@@ -1449,9 +1449,7 @@ func (s *Service) saveChannel(ctx context.Context, c Channel, revision *string) 
 		if !c.Enabled {
 			s.cancelGraphics(c.ID)
 		}
-		for _, cid := range invalidated {
-			s.invalidate(cid, "")
-		}
+		s.channelsSaved(invalidated, true)
 		if !firstRecurringStripDay(c, zoneOf(c.Timezone)).IsZero() {
 			s.RequestGuideRefresh()
 		} else {
@@ -1506,9 +1504,7 @@ func (s *Service) DeleteChannel(ctx context.Context, id string) error {
 	}
 	err = tx.Commit()
 	if err == nil {
-		for _, cid := range invalidated {
-			s.invalidate(cid, "")
-		}
+		s.channelsSaved(invalidated, true)
 		s.cancelGraphics(id)
 		s.invalidate(id, "")
 		s.refreshGuideAfterSave(ctx)
@@ -3329,9 +3325,7 @@ func (s *Service) importSource(whole context.Context, src Source, refreshing boo
 		}
 		err = tx.Commit()
 		if err == nil {
-			for _, cid := range autoInv {
-				s.invalidate(cid, "")
-			}
+			s.channelsSaved(autoInv, true)
 		}
 		s.forgetSourceAuth(current.ID)
 		s.wakeSourceRefresh()
@@ -3605,12 +3599,8 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	if vodStateChanged && s.o.VODSourceChanged != nil {
 		s.o.VODSourceChanged(src.ID, vodTurnedOn)
 	}
-	for _, id := range changedStreams(oldByID, stored) {
-		s.invalidate(id, "")
-	}
-	for _, id := range crossInvalidated {
-		s.invalidate(id, "")
-	}
+	s.channelsSaved(changedStreams(oldByID, stored), false)
+	s.channelsSaved(crossInvalidated, false)
 	defer func() {
 		if guideCommitted && !guideFinished {
 			s.publishPartialGuideImport(ctx, src.ID)
@@ -3681,9 +3671,7 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	}
 	guideFinished = true
 	lineupChanged = lineupChanged || autoChanged
-	for _, id := range autoInvalidated {
-		s.invalidate(id, "")
-	}
+	s.channelsSaved(autoInvalidated, false)
 	if progress != nil {
 		progress.setSavedChannels(len(stored))
 		progress.setSavedProgrammes(len(g.Programmes))
@@ -4292,9 +4280,7 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 	}
 	err = tx.Commit()
 	if err == nil {
-		for _, cid := range delInv {
-			s.invalidate(cid, "")
-		}
+		s.channelsSaved(delInv, true)
 	}
 	s.forgetSourceAuth(id)
 	if err == nil {

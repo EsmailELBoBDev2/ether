@@ -368,8 +368,7 @@ func TestAStartTakesTheInputThatDidNotStop(t *testing.T) {
 
 // Somebody watches a channel whose merge rules sort the inputs. Ether has seen that the one
 // called HD is larger than the one called FHD, and the next refresh turns them round: for
-// the next start. Nobody's picture ends for that, nor for an input more. It ends when an
-// input it can be playing is gone.
+// the next start. Nobody's picture ends for that, for an input more or for one less.
 func TestARefreshThatSortsInputsEndsNobodysPicture(t *testing.T) {
 	s := testService(t, Options{})
 	ctx := t.Context()
@@ -409,7 +408,7 @@ func TestARefreshThatSortsInputsEndsNobodysPicture(t *testing.T) {
 	watch := func() {
 		ends = make(chan struct{})
 		s.mu.Lock()
-		s.sessions["viewer"] = &session{ctx: ctx, cancel: func() { close(ends) }, info: SessionInfo{ID: "viewer", Channel: Channel{ID: c.ID}}}
+		s.sessions["viewer"] = &session{ctx: ctx, cancel: func() { close(ends) }, info: SessionInfo{ID: "viewer", Channel: c}}
 		s.mu.Unlock()
 	}
 	watching := func(when string, want bool) {
@@ -440,7 +439,7 @@ func TestARefreshThatSortsInputsEndsNobodysPicture(t *testing.T) {
 	}
 	watching("one input more", true)
 	load("HD", "4K")
-	watching("one is gone", false)
+	watching("one is gone", true)
 }
 
 // An input that stumbles beside backups that refuse asks them once in 15 seconds at

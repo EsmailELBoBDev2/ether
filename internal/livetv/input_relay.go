@@ -148,6 +148,7 @@ type inputGrant struct {
 	refreshable    bool
 	streamRenewAt  time.Time
 	streamDenied   atomic.Bool
+	moved          atomic.Bool // the owner changed the input
 	// histChannel/histSrc name the source in its history (the session's
 	// original source entry, not the resolved URL); immutable.
 	histChannel   string
@@ -181,8 +182,8 @@ type inputGrant struct {
 }
 
 func (g *inputGrant) needsStreamRenewal(now time.Time) bool {
-	return g != nil && g.refreshable &&
-		(g.streamDenied.Load() || !g.streamRenewAt.IsZero() && !now.Before(g.streamRenewAt))
+	return g != nil && (g.moved.Load() || g.refreshable &&
+		(g.streamDenied.Load() || !g.streamRenewAt.IsZero() && !now.Before(g.streamRenewAt)))
 }
 
 func streamAccessExpired(status int) bool {
@@ -602,14 +603,21 @@ func (s *Service) prepareLiveOutputInput(ctx context.Context, ss *session) (bool
 	}
 	ss.mu.Lock()
 	c, src, headers := ss.info.Channel, ss.inputSource, ss.inputHeaders
-	serving := ss.servingProviderLocked()
+	serving, ephemeral := ss.servingProviderLocked(), ss.ephemeral
 	ss.mu.Unlock()
 	if err := ss.live(ctx); err != nil {
 		return false, err
 	}
-	if serving != nil && serving.active.sourceID != src.ID {
+	if !ephemeral {
+		c = s.withStoredInputs(ctx, c)
+	}
+	want := src.ID
+	if serving != nil {
+		want = serving.active.sourceID
+	}
+	if want != src.ID || !ephemeral && inputMoved(c, src) {
 		for _, candidate := range c.StreamSources {
-			if candidate.ID == serving.active.sourceID {
+			if candidate.ID == want {
 				raw, resolveHeaders, err := s.resolveStreamSource(ctx, c, &candidate)
 				if err != nil {
 					return false, err

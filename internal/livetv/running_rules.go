@@ -29,6 +29,8 @@ func (s *Service) mayWatch(ctx context.Context, ss *session, u *core.User) (view
 	if err != nil {
 		return v, err
 	}
+	// Who watches a channel that was merged into another one stays on it.
+	c.MergedInto = ""
 	v.channel = s.personalChannel(ctx, c, u)
 	ps, err := s.programmes(ctx, v.channel, s.o.Now(), s.o.Now().Add(time.Second))
 	if err != nil {

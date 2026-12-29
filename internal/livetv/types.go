@@ -216,6 +216,7 @@ type Channel struct {
 	// it again. The order ends with the rules.
 	OwnerInputOrder []string  `json:"ownerInputOrder,omitempty"`
 	MergedInto      string    `json:"mergedInto,omitempty"`
+	tuneInputs      bool      // its inputs are an add-on's answer to one tune
 	Group           string    `json:"group,omitempty"`
 	CustomGroup     bool      `json:"customGroup,omitempty"` // preserve owner grouping on provider refresh
 	Epoch           time.Time `json:"epoch"`

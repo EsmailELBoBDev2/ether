@@ -267,6 +267,8 @@ type passthroughProducer struct {
 	directGen           uint64
 	cachedManifest      *cachedManifest
 	directFailoverTried bool
+	look                atomic.Bool // the channel was saved: is its input still the same?
+	opened              atomic.Pointer[StreamSource]
 
 	suggest      chan sourceChoice
 	provider     providerTracker
@@ -415,6 +417,9 @@ func (p *passthroughProducer) open(ctx context.Context, src StreamSource, raw st
 	p.login, p.releaseSlot = lease, release
 	p.inputKey, p.inputAccount = key, source
 	p.heldInput.Store(&recordingInput{ref: providerInputRef{source, key}, login: lease})
+	at := src
+	at.URL = raw
+	p.opened.Store(&at)
 	accepted = true
 	if lease != nil {
 		// The next resolution starts with the original stream coordinates.
@@ -531,6 +536,7 @@ func (p *passthroughProducer) servingProvider() *providerChange {
 
 func (p *passthroughProducer) releaseInput() {
 	p.heldInput.Store(nil)
+	p.opened.Store(nil)
 	p.s.releaseLogin(p.login)
 	p.login = nil
 	if p.releaseSlot != nil {
@@ -575,6 +581,12 @@ func (p *passthroughProducer) run(ctx context.Context) {
 		}
 		if time.Since(p.reportedAt) >= 30*time.Second {
 			p.reportHistory()
+		}
+		if p.look.Swap(false) && inputMoved(p.stored(ctx), p.src) {
+			p.log.Info("owned passthrough opening its changed input")
+			p.failover(ctx)
+			p.errs, p.reresolved = 0, false
+			continue
 		}
 		if now := p.s.clockNow(); p.src.streamRenewalDue(now) && !now.Before(renewAfter) {
 			err := p.reresolve(ctx)
@@ -773,6 +785,13 @@ func (p *passthroughProducer) reportHistory() {
 	p.s.noteSourceEvidence(p.c.ID, p.src, ev)
 }
 
+func (p *passthroughProducer) stored(ctx context.Context) Channel {
+	if p.ephemeral {
+		return p.c
+	}
+	return p.s.withStoredInputs(ctx, p.c)
+}
+
 func (p *passthroughProducer) reresolve(ctx context.Context) error {
 	rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -792,12 +811,15 @@ func (p *passthroughProducer) reresolve(ctx context.Context) error {
 		}
 		return p.open(rctx, src, raw, headers, true)
 	}
-	src := p.src
-	raw, headers, err := p.s.resolveStreamSource(rctx, p.c, &src)
+	c, src := p.stored(rctx), p.src
+	if now, ok := storedInput(c, src.ID); ok {
+		src = now
+	}
+	raw, headers, err := p.s.resolveStreamSource(rctx, c, &src)
 	if err != nil {
 		return err
 	}
-	if src.streamOpenURL != "" {
+	if src.streamOpenURL != "" || raw != p.raw {
 		// Some openers rotate credentials in headers while keeping the root
 		// URL. Re-read its variant URLs as well as the media window.
 		p.cachedManifest = nil
@@ -826,14 +848,22 @@ func (p *passthroughProducer) failover(ctx context.Context) bool {
 		}
 		return false
 	}
-	failed := p.src
-	candidates := append(p.s.orderedSourceCandidates(p.c, failed.ID), failed)
+	c, failed := p.stored(ctx), p.src
+	candidates := p.s.orderedSourceCandidates(c, failed.ID)
+	if now, ok := storedInput(c, failed.ID); ok && !inputMoved(c, failed) {
+		candidates = append(candidates, now)
+	} else if ok {
+		// At its new address it is as good as before.
+		candidates = append([]StreamSource{now}, candidates...)
+	} else if len(candidates) == 0 {
+		candidates = []StreamSource{failed}
+	}
 	for _, src := range candidates {
 		if ctx.Err() != nil {
 			return false
 		}
 		rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		raw, headers, err := p.s.resolveStreamSource(rctx, p.c, &src)
+		raw, headers, err := p.s.resolveStreamSource(rctx, c, &src)
 		if err == nil {
 			err = p.open(rctx, src, raw, headers, src.ID == failed.ID)
 		}

@@ -280,7 +280,7 @@ func (s *Service) openGraphicsDecoder(ctx context.Context, runner transcode.Cont
 }
 
 func (p *scheduleBroadcastPlanner) standbyPlan() (broadcastPlan, bool) {
-	c := p.channel
+	c := p.air()
 	if c.Look == nil || c.Look.LookID == "" || p.s == nil || p.s.o.Graphics == nil {
 		return broadcastPlan{}, false
 	}
@@ -337,13 +337,13 @@ func (p *scheduleBroadcastPlanner) screen(time.Time) broadcastPlan {
 		standby.id = "screen-" + standby.id
 		return standby
 	}
-	return p.s.screenPlan(p.channel, p.runner, p.format)
+	return p.s.screenPlan(p.air(), p.runner, p.format)
 }
 
 // Keep the current title ready independently of provider outage screens.
 // Standby masters contain background only; they cannot air as opening cards.
 func (p *scheduleBroadcastPlanner) momentRequestAt(now time.Time) (core.ClipRequest, string) {
-	c := p.s.graphicsChannel(p.channel)
+	c := p.s.graphicsChannel(p.air())
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	selected := Programme{Item: Item{Slate: "ident"}}
@@ -381,7 +381,7 @@ func (p *scheduleBroadcastPlanner) momentScreenAt(now time.Time) broadcastPlan {
 	if p.s.o.Graphics == nil {
 		return broadcastPlan{}
 	}
-	c := p.channel
+	c := p.air()
 	request, id := p.momentRequestAt(now)
 	return broadcastPlan{id: "moment-card-" + c.ID + "-" + id + "-" + request.Moment, element: request.Moment, open: func(ctx context.Context) (transcode.Decoder, func(), error) {
 		if p.s.o.Graphics == nil || c.Look == nil {
@@ -947,7 +947,7 @@ func (p *scheduleBroadcastPlanner) introPlan(now time.Time) (broadcastPlan, time
 		break
 	}
 	p.mu.Unlock()
-	c := p.s.personalChannel(p.s.serviceContext(), p.channel, &p.user)
+	c := p.s.personalChannel(p.s.serviceContext(), p.air(), &p.user)
 	if welcome, ok := p.s.personalWelcome(c, now); ok {
 		p.joinAt = welcome.End
 		return p.programme(welcome), welcome.End.Sub(now)

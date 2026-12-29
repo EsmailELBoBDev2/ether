@@ -46,6 +46,7 @@ type cursor struct {
 	frontier       int64 // scheduler frontier, including its current claim
 	scheduled      int64 // confirmed frontier after the scheduler returns
 	used           time.Time
+	useSeq         uint64
 	verifying      bool // one archive-layout verification per cursor
 	waited         bool // counted as waiting for a picture; guarded by the source's throughput.mu
 	blocked        bool // failed verification waits for a new foreground read
@@ -91,6 +92,7 @@ type source struct {
 
 	mu      sync.Mutex
 	cursors []*cursor
+	useSeq  uint64 // Orders reads under mu even when clock ticks coincide.
 	closed  bool
 
 	damage damageRecovery
@@ -748,7 +750,7 @@ func (s *source) readAheadPast(off, n, past int64, tally *sessionTally) (*cursor
 		}
 	} else {
 		if tally := c.tally.Load(); slices.ContainsFunc(s.cursors, func(other *cursor) bool {
-			return other != c && other.tally.Load() == tally && other.used.After(c.used)
+			return other != c && other.tally.Load() == tally && other.useSeq > c.useSeq
 		}) {
 			c.playsAfter = c.delivered + s.playMinBytes()
 		}
@@ -774,6 +776,8 @@ func (s *source) readAheadPast(off, n, past int64, tally *sessionTally) (*cursor
 	c.window = min(c.window, windowCap)
 	c.windowCap = windowCap
 	c.used = now
+	s.useSeq++
+	c.useSeq = s.useSeq
 	c.blocked = false // a new demand read permits retrying a failed layout check
 	c.backoffBlocked = false
 	// A read behind the cursor may wake the planner but still belongs to

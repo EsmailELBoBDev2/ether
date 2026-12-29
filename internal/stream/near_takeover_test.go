@@ -393,8 +393,13 @@ func TestPlayingAtAPlace(t *testing.T) {
 	expect("the start", read(3, 5), false)
 	expect("half a minute on", read(8, 60), true)
 	expect("a short jump forward", read(70, 5), false)
-	expect("a while later", read(75, 300), true)
+	before := read(75, 300)
+	expect("a while later", before, true)
 	expect("a jump back", read(8, 5), false)
-	expect("half a minute on from there", read(13, 60), true)
+	after := read(13, 60)
+	expect("half a minute on from there", after, true)
+	src.mu.Lock()
+	before.used = after.used // Both places were read in one clock tick.
+	src.mu.Unlock()
 	expect("back at the place before", read(375, 5), false)
 }

@@ -933,7 +933,10 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Pattern {
-	case "DELETE /vela/v0/downloads/{job}", "POST /vela/v0/diagnostics":
+	// Reminder mutations always check current rights and revision. A replayed
+	// Watch receipt could authorize a second device after the mark was cleared.
+	case "DELETE /vela/v0/live/reminders/{programmeId}", "PATCH /vela/v0/live/reminders", "POST /vela/v0/live/reminders/{id}/answer",
+		"DELETE /vela/v0/downloads/{job}", "POST /vela/v0/diagnostics":
 		i.mux.ServeHTTP(w, r)
 		return
 	}
@@ -1401,6 +1404,11 @@ func (i *instance) routes() {
 	i.route("GET", "/live/guide", i.guide)
 	i.route("POST", "/live/guide/window", i.guideWindow)
 	i.route("GET", "/live/stream", i.liveEventsStream)
+	i.route("GET", "/live/reminders", i.liveReminders)
+	i.route("PATCH", "/live/reminders", i.liveReminders)
+	i.route("PUT", "/live/reminders/{programmeId}", i.liveReminders)
+	i.route("DELETE", "/live/reminders/{programmeId}", i.liveReminders)
+	i.route("POST", "/live/reminders/{id}/answer", i.liveReminders)
 	i.route("GET", "/live/recordings", i.liveRecordings)
 	i.route("POST", "/live/recordings", i.recordLive)
 	i.route("POST", "/live/recording-rules", i.createLiveRecordingRule)

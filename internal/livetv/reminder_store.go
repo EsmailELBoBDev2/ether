@@ -81,6 +81,12 @@ var errReminderConflict = errors.New("reminders changed")
 // Perform guide and policy reads before taking the writer. A losing writer
 // must reload the snapshot and revalidate its decision, including item revision.
 func (s *reminderState) commit(ctx context.Context, db *sql.DB, viewer int64, remove []string, save ...reminderMark) error {
+	return s.commitBefore(ctx, db, viewer, nil, time.Time{}, remove, save...)
+}
+
+// A writer may have waited behind another transaction past the last
+// legal instant to set a mark or accept an answer.
+func (s *reminderState) commitBefore(ctx context.Context, db *sql.DB, viewer int64, clock func() time.Time, deadline time.Time, remove []string, save ...reminderMark) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -103,6 +109,9 @@ func (s *reminderState) commit(ctx context.Context, db *sql.DB, viewer int64, re
 	if n, err := result.RowsAffected(); err != nil {
 		return err
 	} else if n != 1 {
+		return errReminderConflict
+	}
+	if clock != nil && !clock().Before(deadline) {
 		return errReminderConflict
 	}
 	for _, id := range remove {

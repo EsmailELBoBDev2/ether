@@ -1,10 +1,12 @@
 package livetv
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -848,10 +850,14 @@ func TestAConvertedStartOpensItsChannelOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := newStrictProvider(t, media, 1, http.StatusForbidden, 5*time.Second)
-			s := strictService(t, Options{Transcoder: m, Stability: func() string { return stabilityBalanced }}, p, 1, tc.convert)
-			_, err = s.Tune(t.Context(), &core.User{ID: 1}, strictChannel(t, s, "C0"), tc.caps)
+			var log bytes.Buffer // read once the service has ended
+			s := strictService(t, Options{Transcoder: m, Stability: func() string { return stabilityBalanced }, Logger: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))}, p, 1, tc.convert)
+			id := strictChannel(t, s, "C0")
+			_, err = s.Tune(t.Context(), &core.User{ID: 1}, id, tc.caps)
 			if asked, _ := p.count("/0.ts"); err != nil || asked != 1 {
-				t.Errorf("opened %d times: %v", asked, err)
+				t.Errorf("opened %d times: %v; %+v", asked, err, Diagnose("tune", err))
+				s.Close()
+				t.Logf("the channel's log:\n%s", log.String())
 			}
 		})
 	}

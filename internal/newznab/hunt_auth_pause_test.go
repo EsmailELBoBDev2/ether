@@ -59,6 +59,10 @@ func TestForbiddenClassifiesAsRefusedNotAuthFailed(t *testing.T) {
 	if got := classifyIndexerError(&APIError{Code: 101, DocumentCode: 101}); got != "auth_failed" {
 		t.Errorf("suspended: classify = %q, want auth_failed", got)
 	}
+	// The document code outranks the HTTP status that carried it.
+	if got := classifyIndexerError(&APIError{Code: 100, HTTPStatus: 403, DocumentCode: 100}); got != "auth_failed" {
+		t.Errorf("403 carrying document 100: classify = %q, want auth_failed", got)
+	}
 }
 
 // Hunt (asking without end): an indexer that answers "account suspended"

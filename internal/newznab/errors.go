@@ -147,6 +147,12 @@ func refusalCode(err error) int {
 	}
 	var ae *APIError
 	if errors.As(err, &ae) {
+		// The document code says what the indexer meant; the HTTP
+		// status only says how it was carried (a 403 can carry a
+		// document "100 incorrect API key").
+		if ae.DocumentCode != 0 {
+			return ae.DocumentCode
+		}
 		if ae.HTTPStatus != 0 {
 			return ae.HTTPStatus
 		}

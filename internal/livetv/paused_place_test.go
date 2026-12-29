@@ -349,10 +349,7 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 	}
 }
 
-type pauseBroadcastTranscoder struct {
-	fakeTranscoder
-	broadcastFakeRunner
-}
+type pauseBroadcastTranscoder struct{ fakeTranscoder }
 
 var _ transcode.ContinuousRunner = (*pauseBroadcastTranscoder)(nil)
 

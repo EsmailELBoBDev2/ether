@@ -327,6 +327,51 @@ func velaInTheBrowser(caps core.ClientCaps) bool {
 	return caps.Protocol == "vela" && strings.EqualFold(caps.Platform, "web")
 }
 
+// ownedDASHReload is minimumUpdatePeriod in serveOwnedDASH.
+const ownedDASHReload = 2 * time.Second
+
+// browserOpening keeps Chrome's three-segment HLS rule for every viewer
+// except Plex Web playing a copied fMP4 relay through DASH. Waiting for
+// three six-second cuts there would exhaust the entire tune budget.
+// A single long cut can start playback once the next is far enough along
+// to arrive a manifest refresh and a transfer before the first runs out.
+func (l *ownedLease) browserOpening(ctx context.Context, caps core.ClientCaps) int {
+	if l.relay == nil || caps.NativeBrowserLiveHLS || caps.AppleBrowserHLS ||
+		!strings.EqualFold(caps.Product, "Plex Web") || !broadcastUsesFMP4(caps) {
+		return browserOpeningSegments
+	}
+	t := l.tl
+	t.requestOpeningWindow(browserOpeningSegments)
+	for {
+		t.mu.Lock()
+		n := len(t.window)
+		if !t.copyOutputDeadline || t.err != nil || n >= browserOpeningSegments {
+			t.mu.Unlock()
+			return browserOpeningSegments
+		}
+		changed := t.notify
+		var wait <-chan time.Time
+		if n > 0 && t.window[0].ext == "m4s" && !t.window[0].slate && t.window[0].dur >= historyKeyframeGap {
+			left := handOver(ownedDASHReload, 0) - t.now().Sub(t.lastAt)
+			if n > 1 || left <= 0 {
+				t.mu.Unlock()
+				return 1
+			}
+			wait = time.After(left)
+		} else if n > 0 {
+			t.mu.Unlock()
+			return browserOpeningSegments
+		}
+		t.mu.Unlock()
+		select {
+		case <-changed:
+		case <-wait:
+		case <-ctx.Done():
+			return browserOpeningSegments
+		}
+	}
+}
+
 func browserRelayStartup(caps core.ClientCaps) bool {
 	return caps.NativeBrowserLiveHLS || strings.EqualFold(caps.Product, "Plex Web")
 }

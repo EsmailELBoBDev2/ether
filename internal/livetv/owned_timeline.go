@@ -1258,6 +1258,12 @@ func (t *ownedTimeline) dashSnapshot(now time.Time) (origin time.Time, target ti
 				}
 			}
 		}
+		// The first DASH request may deliberately follow publication by
+		// one refresh. Dating the cut at request time would put its
+		// successor in the future and consume that entire head start.
+		if t.copyOutputDeadline && t.lastDur >= historyKeyframeGap && !t.lastAt.IsZero() && t.lastAt.Before(now) {
+			now = t.lastAt
+		}
 		t.dashOrigin = now.Add(-maxEnd)
 	}
 	return t.dashOrigin, t.target, periods, true

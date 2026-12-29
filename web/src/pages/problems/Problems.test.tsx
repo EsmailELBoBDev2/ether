@@ -121,6 +121,18 @@ describe("Problems", () => {
     }
   });
 
+  it("clears the selection with Escape on a focused problem checkbox", async () => {
+    renderApp("/problems/open", { problemsEmpty: false });
+    const box = await screen.findByRole("checkbox", { name: `Select ${TV}` }, WAIT);
+    box.focus();
+    fireEvent.click(box);
+    expect(box).toBeChecked();
+    expect(box).toHaveFocus();
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(box).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Resolve (1)" })).toBeNull();
+  });
+
   it("resolves only the problems the owner selects", async () => {
     const { fake } = renderApp("/problems/open", { problemsEmpty: false });
     expect(await screen.findByText(TV, {}, WAIT)).toBeInTheDocument();

@@ -227,7 +227,9 @@ export function ProblemList({
         aria-label={t("Select {title}", { title: problemHeadline(p) })}
         checked={selection.has(p.id)}
         disabled={resolving}
-        onKeyDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape") e.stopPropagation();
+        }}
         onChange={() => toggle(p.id)}
       />
     </label>

@@ -156,28 +156,29 @@ func TestAheadDoesNotSaveWhileMediaIsPinnedOverShare(t *testing.T) {
 		}
 	}
 	setAhead(false)
-	cache, err := segcache.Open(filepath.Join(dir, "media"), limit, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cache.Close()
-	if err := cache.Account(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := cache.Pin("kept", "owner"); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 2 {
-		if err := cache.Put("kept", i, make([]byte, limit/2)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	var frame bytes.Buffer
 	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 320, 180)), nil); err != nil {
 		t.Fatal(err)
 	}
 	playback := newTicketTestPlayback(t, "mkv")
 	synctest.Test(t, func(t *testing.T) {
+		cache, err := segcache.Open(filepath.Join(dir, "media"), limit, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cache.Close()
+		if err := cache.Account(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := cache.Pin("kept", "owner"); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 2 {
+			if err := cache.Put("kept", i, make([]byte, limit/2)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
 		c := cfg.Read()
 		a := &App{cfg: cfg, cache: cache, playback: playback, previewDisk: newSeekPreviewDisk(dir, c)}
 		ahead := a.previewsAhead(c)
@@ -257,6 +258,7 @@ func TestAheadDoesNotSaveWhileMediaIsPinnedOverShare(t *testing.T) {
 		if err := cache.Unpin("kept", "owner"); err != nil {
 			t.Fatal(err)
 		}
+		synctest.Wait() // Unpin schedules eviction on the cache worker.
 		if used, budget := cache.SegmentUsage(); used > budget {
 			t.Fatalf("media stayed over budget after unpinning: %d of %d bytes", used, budget)
 		}

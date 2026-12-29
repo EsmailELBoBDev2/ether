@@ -159,10 +159,17 @@ func (c *Cache) PutPreviewParts(ctx context.Context, id string, seg int, tag [8]
 	p.written = true
 	c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		os.Remove(tmp)
+		c.removePreviewTemp(p, tmp)
 		return err
 	}
 	return c.placePreview(p, tmp)
+}
+
+func (c *Cache) removePreviewTemp(p *previewWrite, tmp string) {
+	c.mu.Lock()
+	p.written = false
+	c.mu.Unlock()
+	os.Remove(tmp)
 }
 
 func (c *Cache) beginPreview(p *previewWrite) error {
@@ -197,12 +204,27 @@ func (c *Cache) endPreview(p *previewWrite) {
 	c.releaseUseLocked(p.rel)
 }
 
-// A fresh sample of free space already excludes finished temporaries.
-// Add those to its base, as for resident segments. Admission still counts
-// every pending picture, including any started after the sample.
-func (c *Cache) writtenPreviewsLocked() (bytes int64) {
-	for _, p := range c.previewWrites {
+// Credit only files present throughout the disk measurement. Cancellation
+// clears written before unlink, so newly freed space is never counted twice.
+type previewSample [maxPreviewWriters]*previewWrite
+
+func (c *Cache) writtenPreviewsLocked() (sample previewSample) {
+	for i, p := range c.previewWrites {
 		if p.written {
+			sample[i] = p
+		}
+	}
+	return sample
+}
+
+func (c *Cache) stillWritten(sample previewSample) (bytes int64) {
+	if sample == (previewSample{}) {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range sample {
+		if p != nil && p.written {
 			bytes += p.size
 		}
 	}
@@ -212,7 +234,7 @@ func (c *Cache) writtenPreviewsLocked() (bytes int64) {
 // A play can replace a linked picture even before we take the piece lock
 // again. In that case its index entry and file both belong to the play.
 func (c *Cache) placePreview(p *previewWrite, tmp string) error {
-	defer os.Remove(tmp)
+	defer c.removePreviewTemp(p, tmp)
 	id := p.key.id
 	c.mu.Lock()
 	err := c.previewOpenLocked(p)
@@ -365,6 +387,7 @@ func (c *Cache) cancelPreviewsLocked(id string) (sources []string) {
 	for _, p := range c.previewWrites {
 		if id == "" || p.key.id == id {
 			p.gone = true
+			p.written = false
 			if p.source != "" {
 				sources = append(sources, p.source)
 			}

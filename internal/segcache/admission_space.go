@@ -52,8 +52,14 @@ func (c *Cache) measureFileRoom(disk DiskUsageFunc, files FilePool, separate boo
 	}
 	if !separate && c.shared == nil {
 		c.mu.Lock()
-		resident += c.used + c.writtenPreviewsLocked()
+		resident += c.used
+		sample := c.writtenPreviewsLocked()
 		c.mu.Unlock()
+		limit, err := measureDiskLimit(disk, resident)
+		if err == nil {
+			limit.bytes += c.stillWritten(sample)
+		}
+		return limit, err
 	} else if !separate {
 		segments, _, err := c.segmentAllocation()
 		if err != nil {

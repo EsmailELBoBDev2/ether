@@ -1899,7 +1899,7 @@ func (c *Cache) evictLocalTarget(watermarked, forceFloor bool, need, soft int64,
 	var floorCap int64
 	var floorOK bool
 	if need < 0 {
-		floorCap, floorOK = c.floorCap(c.localUsed, forceFloor)
+		floorCap, floorOK = c.floorCap(nil, forceFloor)
 	}
 	c.mu.Lock()
 	if c.closed {

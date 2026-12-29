@@ -182,3 +182,20 @@ func TestPreviewLateLinkAfterRemove(t *testing.T) {
 		noFile(t, c, "film", 0)
 	})
 }
+
+func TestPreviewCancelledDuringDiskSample(t *testing.T) {
+	c := marginCacheT(t, true, 1000, 0)
+	c.beforeRename = func(string) {
+		disk := func() (int64, int64, error) {
+			defer c.barPreviews("film")()
+			return 1000, 60, nil
+		}
+		limit, err := c.measureFileRoom(disk, c.files, false)
+		if err != nil || limit.bytes != 10 {
+			t.Errorf("ten bytes above reserve after cancellation, got %+v %v", limit, err)
+		}
+	}
+	if putPreview(c, "film", 0, 10) == nil {
+		t.Fatal("accepted cancelled picture")
+	}
+}

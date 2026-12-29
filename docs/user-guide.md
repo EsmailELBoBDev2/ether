@@ -1712,7 +1712,7 @@ What syncs:
 
 - Movies and episodes, watched and unwatched, and ratings. Ether's ratings map
   to Plex's stars (half stars included); clearing a rating clears it in Plex.
-  Resume positions are not synced.
+  Resume positions for movies and episodes sync in the direction you choose.
 - **Ether → Plex:** each change is sent within seconds. Turning sending on
   starts from that moment; **Send watched titles to Plex** queues the viewer's
   existing watched and rated titles once.

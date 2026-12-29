@@ -113,7 +113,7 @@ func TestStandbyProgress(t *testing.T) {
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
+	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "shared holder", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
 		t.Run(kind, func(t *testing.T) {
 			var times []time.Duration
 			info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", FrameRate: 2, Width: 64, Height: 36}}}
@@ -205,19 +205,23 @@ func TestStandbyProgress(t *testing.T) {
 						return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
 					})}
 				}
-				checkLine := kind == "busy last" || kind == "frees later" || kind == "earlier busy" || kind == "shared slot"
+				checkLine := kind == "busy last" || kind == "frees later" || kind == "earlier busy" || kind == "shared slot" || kind == "shared holder"
 				var free func()
 				if checkLine {
 					if kind != "earlier busy" {
 						p.channel.StreamSources[2].AuthSourceID = "account"
 					}
-					if kind == "shared slot" || kind == "earlier busy" {
+					if kind == "shared slot" || kind == "shared holder" || kind == "earlier busy" {
 						p.channel.StreamSources[1].AuthSourceID = "account"
 					}
 					s.o.DB = owner.o.DB
 					s.setSourceEntry("account", authEntry{limit: 1, at: time.Now()})
 					var err error
-					free, err = s.acquireProviderInput(ctx, "account", "other", 1)
+					key := "other"
+					if kind == "shared holder" {
+						key = providerInputKey(a.URL, nil, a.Headers)
+					}
+					free, err = s.acquireProviderInput(ctx, "account", key, 1)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -282,7 +286,7 @@ func TestStandbyProgress(t *testing.T) {
 							} else {
 								d.closed = true
 							}
-						case "busy last":
+						case "busy last", "shared holder":
 							d.delay = 6 * time.Second
 						case "frees later":
 							d.closed = true
@@ -333,7 +337,7 @@ func TestStandbyProgress(t *testing.T) {
 					l := &hlsList{target: 2 * time.Second}
 					hls := &hlsInput{g: x.reader.g, lists: map[string]*hlsList{"primary": l}}
 					for tick := 0; tick < 800; tick++ {
-						if tick == 400 || kind == "earlier busy" && tick == 300 {
+						if tick == 400 && kind != "shared holder" || kind == "earlier busy" && tick == 300 {
 							free()
 						}
 						if tick%200 == 0 {
@@ -353,7 +357,7 @@ func TestStandbyProgress(t *testing.T) {
 					if kind == "shared slot" && (chosen != "b" || switched > 11*time.Second) || kind == "earlier busy" && (chosen != "a" || switched > 11*time.Second) {
 						t.Error("available alternative missed the four-second cutoff")
 					}
-					if kind == "busy last" && (chosen != "a" || switched > 12*time.Second || asks["a"] != 1 || asks["b"] != 0) {
+					if (kind == "busy last" || kind == "shared holder") && (chosen != "a" || switched > 12*time.Second || asks["a"] != 1 || asks["b"] != 0) {
 						t.Error("busy alternative shortened the usable backup")
 					}
 					if kind == "frees later" && (chosen != "b" || switched < 8*time.Second || switched > 14*time.Second || asks["a"] != 1 || asks["b"] != 1) {
@@ -365,10 +369,10 @@ func TestStandbyProgress(t *testing.T) {
 					time.Sleep(10 * time.Minute)
 					synctest.Wait()
 					t.Logf("%d busy attempts", len(tries))
-					if len(tries) != 4 {
-						t.Fatal("expected one attempt and three retries")
+					if len(tries) != 5 {
+						t.Fatal("expected three quick retries and one five-minute retry after the first attempt")
 					}
-					for i, gap := range []time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second} {
+					for i, gap := range []time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second, 5 * time.Minute} {
 						if tries[i+1].Sub(tries[i]) < gap {
 							t.Error("retry too soon")
 						}
@@ -583,7 +587,7 @@ func TestStandbyCoveredBursts(t *testing.T) {
 }
 
 func TestStandbyRepeatedLoss(t *testing.T) {
-	for _, kind := range []string{"one pair", "short recovery", "sound only", "both slow", "both recover", "HLS slow", "HLS choppy", "HLS rotating", "HLS busy gaps", "HLS busy outage", "HLS fails", "radio5", "radio10", "three radio", "three good", "three again", "three alternate", "held only", "list2", "list4", "list6"} {
+	for _, kind := range []string{"one pair", "short recovery", "sound only", "both slow", "both recover", "HLS slow", "HLS choppy", "HLS rotating", "HLS busy gaps", "HLS frees", "HLS busy outage", "HLS fails", "radio5", "radio10", "three radio", "three good", "three again", "three alternate", "held only", "list2", "list4", "list6"} {
 		t.Run(kind, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
@@ -596,7 +600,8 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 				}
 				p := &providerBroadcastPlanner{s: s, channel: Channel{ID: "channel", StreamSources: src}, ladder: newSteadyLadder(), format: transcode.RawFormat{Width: 640, Height: 360, FPSNum: 25, FPSDen: 1, Channels: 2, SampleRate: 48000, PixelFormat: "yuv420p"}}
 				var tries []time.Time
-				if kind == "HLS busy gaps" || kind == "HLS busy outage" {
+				started := time.Now()
+				if kind == "HLS frees" || kind == "HLS busy gaps" || kind == "HLS busy outage" {
 					src[len(src)-1].URL = "plugin://p/backup"
 					s.kinds = NewKindRegistry()
 					s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _ *url.URL, _ *url.URL, _ func(string) bool) (context.Context, bool, bool, error) {
@@ -604,6 +609,9 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 					})
 					s.SetStreamOpener(func(context.Context, Channel, StreamSource) (OpenedStream, error) {
 						tries = append(tries, time.Now())
+						if kind == "HLS frees" && time.Since(started) >= time.Minute {
+							return OpenedStream{URL: "http://provider.test/back.ts"}, nil
+						}
 						return OpenedStream{}, ErrProviderBusy
 					})
 				}
@@ -695,6 +703,11 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 						switch kind {
 						case "list2", "list4", "list6":
 							if tick > 300 {
+								continue
+							}
+						case "HLS frees":
+							// A gap every 30 seconds. No minute of uninterrupted pictures.
+							if changes == 0 && tick%1500 < 850 {
 								continue
 							}
 						case "HLS busy outage":
@@ -825,6 +838,12 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 					t.Error("lost playlist head start or switched during delivery")
 				}
 				switch kind {
+				case "HLS frees":
+					t.Logf("tries %v", tries)
+					if changes != 1 || first > 6*time.Minute || len(tries) != 5 {
+						t.Error("missed the newly free backup")
+					}
+					return
 				case "HLS busy outage":
 					t.Fatalf("no return: busy calls %d", len(tries))
 				case "HLS rotating":
@@ -833,7 +852,7 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 					}
 					return
 				case "HLS busy gaps":
-					if len(tries) != 4 {
+					if len(tries) != 5 {
 						t.Errorf("busy calls %d", len(tries))
 					}
 					return

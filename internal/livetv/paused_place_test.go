@@ -335,7 +335,8 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 				t.Fatalf("init-first resume = %d %q", init.Code, init.Body.String())
 			}
 			piece(paused, 1, "live edge m4s")
-			if resumed := list(); resumed == initial || !strings.Contains(resumed, "relay/3.m4s") {
+			if resumed := list(); resumed == initial || !strings.Contains(resumed, "relay/3.m4s") ||
+				!strings.Contains(resumed, "#EXT-X-DISCONTINUITY\n") || !strings.Contains(resumed, "resource/init-2.mp4") {
 				t.Fatalf("playlist did not advance beyond the retained pieces: %s", resumed)
 			}
 			if err := s.Stop(t.Context(), paused.info.ID, &limited); err != nil {

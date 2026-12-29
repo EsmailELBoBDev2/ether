@@ -26,6 +26,7 @@ func TestRecoveringInputIsNotALineLimit(t *testing.T) {
 					return &inputGrant{ctx: t.Context(), login: login, source: "provider", resources: map[string]*relayResource{"0": {url: raw}}}
 				}
 				a, b, g := grant(), grant(), grant()
+				g.firstStart.Store(mode != "backup") // no indexed pictures in this failed input
 				source, limit := s.tapSource(t.Context(), g)
 				key := g.rootTapKey(raw, nil, nil)
 				first, _, _ := r.acquire(key, source, limit, a)

@@ -1404,6 +1404,9 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		}
 		// Provider pacing and slot contention have their own budgets.
 		if err == nil {
+			if g := s.sessionGrant(ss); g != nil && len(inputs) == 1 && ctx.Value(dvrTuneKey{}) == nil {
+				g.firstStart.Store(true)
+			}
 			_, err = s.paceSessionInput(ctx, ss)
 		}
 		admissionElapsed := time.Since(admissionStarted)

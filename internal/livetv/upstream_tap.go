@@ -581,6 +581,16 @@ func (r *tapRegistry) acquireFor(ctx context.Context, only bool, key, source str
 	}
 }
 
+// A new viewer has no earlier pictures to replay. Only use a failed
+// input if the ring still contains a keyframe in the current format.
+func (t *upstreamTap) firstReserveLocked(g *inputGrant) bool {
+	if g == nil || !g.firstStart.Load() || t.ts == nil {
+		return false
+	}
+	_, ok := t.formatEntryLocked()
+	return ok
+}
+
 // tryAcquireOrManifest is one acquisition attempt. When a retiring tap holds
 // the key it returns ErrProviderBusy together with that tap's close signal.
 func (r *tapRegistry) tryAcquireOrManifest(key, source string, limit int, g *inputGrant, cached func() *cachedManifest) (t *upstreamTap, cm *cachedManifest, created bool, retiring <-chan struct{}, err error) {
@@ -594,7 +604,7 @@ func (r *tapRegistry) tryAcquireOrManifest(key, source string, limit int, g *inp
 	}
 	if t = r.byKey[key]; t != nil {
 		t.mu.Lock()
-		available := !t.closed && !t.failed && len(t.refs) != 0
+		available := !t.closed && len(t.refs) != 0 && (!t.failed || t.firstReserveLocked(g))
 		if available {
 			t.refs[g] = struct{}{}
 		} else if t.failed && !t.closed {
@@ -905,7 +915,13 @@ func (t *upstreamTap) joinOffsetLocked() int64 {
 // first keyframe of the current program format (after the latest PMT change),
 // so a decoder reopened for a codec change reads the new format's backlog at once.
 func (t *upstreamTap) joinLocked(g *inputGrant, join string) (off int64) {
-	if t.freshFrom > 0 && join == "" {
+	// The sniff and probe need the same start as the first muxer.
+	// Consume the exception at its first open, even on a healthy tap.
+	first := t.failed && t.firstReserveLocked(g)
+	if g != nil && g.ownedRelay.Load() {
+		g.firstStart.Store(false)
+	}
+	if t.freshFrom > 0 && join == "" && !first {
 		// The ring is still readable by the old readers. A new reader
 		// starts no earlier than the bytes that ended the failure.
 		defer func() { off = max(off, t.freshFrom) }()

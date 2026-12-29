@@ -198,6 +198,10 @@ func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, e
 		var once sync.Once
 		demand.Elsewhere = func() bool {
 			if !active() {
+				// Another range may have switched before this first refusal.
+				if !finished.Load() && g.sess.current() != g {
+					interrupt(errRetired)
+				}
 				return false
 			}
 			if m.playsElsewhere(g.sess) {

@@ -407,7 +407,7 @@ func TestNewsSwitchBelongsToBlockedRead(t *testing.T) {
 }
 
 func TestDepartingNewsReaderLeavesSharedArticleWaiting(t *testing.T) {
-	for _, mode := range []string{"none", "leave", "switch", "encoder leave", "encoder switch", "alone"} {
+	for _, mode := range []string{"none", "leave", "switch", "late refusal", "encoder leave", "encoder switch", "alone"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const size, part = 24 << 20, 256 << 10
@@ -493,8 +493,26 @@ func TestDepartingNewsReaderLeavesSharedArticleWaiting(t *testing.T) {
 				if mode != "none" && !h.m.playsElsewhere(g.sess) {
 					t.Fatal("alternate unavailable before departure")
 				}
-				if mode == "switch" || mode == "encoder switch" {
-					if encoder {
+				if mode == "switch" || mode == "encoder switch" || mode == "late refusal" {
+					if mode == "late refusal" {
+						// A different range of the same film changes copy while the
+						// first range still waits for its first refusal.
+						if !g.acquire() {
+							t.Fatal("old range already retired")
+						}
+						defer g.release()
+						otherCtx, stop := context.WithCancelCause(t.Context())
+						defer stop(nil)
+						otherRange, end := h.m.withUsenetPlaybackDemand(otherCtx, g, false, off+part, stop)
+						defer end()
+						go func() { _, _ = read(otherRange, make([]byte, part), off+part) }()
+						synctest.Wait()
+						core.UsenetPlaybackDemandFrom(otherRange).Elsewhere()
+						synctest.Wait()
+						if core.UsenetPlaybackDemandFrom(a).Elsewhere() {
+							t.Error("late callback affected shared fetch")
+						}
+					} else if encoder {
 						if !h.m.startDownFailover(g.sess, g, g.directFailureTime(off), failoverOpts{hardStall: true, strictDirect: true}) {
 							t.Fatal("switch refused")
 						}

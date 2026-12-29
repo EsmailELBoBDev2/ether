@@ -940,7 +940,11 @@ func (p *pool) waitForDialLocked(ctx context.Context, probe uint64, prio core.Pr
 		if !tearingDown && !waitingOnDetached && p.live >= p.effectiveLocked() {
 			return errAtLimit
 		}
-		blocked := p.handshakesLocked() >= maxPoolHandshakes ||
+		// Reads delayed by the first failed dial wake together. Count
+		// that attempt in their wave until a successful sign-in resets it.
+		// Always leave room for the recovery probe.
+		width := max(1, maxPoolHandshakes-p.limit.dialFails)
+		blocked := p.handshakesLocked() >= width ||
 			(probe == 0 && prio != core.PriorityLive && p.limit.liveDialWaiters > 0)
 		// A refusal or failed handshake while this dial waited paces it too:
 		// every normal dial is reserved outside a dial pause.

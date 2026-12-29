@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -209,4 +210,43 @@ func TestAViewerShortensOnlyTheRestOfAProviderThatIsAway(t *testing.T) {
 			}
 		})
 	}
+}
+
+// One connection can fail before the other reads have reached the
+// provider. When its dial pause ends, the remaining reads wake together.
+// The first failure still belongs to this wave until a login succeeds.
+func TestFirstFailedDialCountsTowardTheWave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var dials atomic.Int32
+		release := make(chan struct{})
+		f := newFetcher(t, []config.UsenetProvider{{ID: "p", Enabled: true, Host: "127.0.0.1", Port: 119, Connections: 10}}, Options{KeepAlive: -1, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if dials.Add(1) > 1 {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+		}})
+		defer f.Close()
+		p := poolFor(t, f, "p")
+		ask := func() {
+			if _, err := p.get(t.Context(), core.PriorityLive); err == nil {
+				t.Error("connected to a provider that refused every dial")
+			}
+		}
+		ask()
+		var reads sync.WaitGroup
+		for range 9 {
+			reads.Go(ask)
+		}
+		time.Sleep(2 * defaultDialBackoff)
+		synctest.Wait()
+		close(release)
+		reads.Wait()
+		if got := dials.Load(); got != maxPoolHandshakes {
+			t.Fatalf("tried %d connections before recovery, want %d", got, maxPoolHandshakes)
+		}
+	})
 }

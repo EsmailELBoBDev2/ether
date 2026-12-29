@@ -30,6 +30,8 @@ type HostKind struct {
 	Resolve func(context.Context, core.KindItem) ([]core.PlayableSource, error)
 	// OpenPlacedFile can open a file held by another node after local open fails.
 	OpenPlacedFile func(context.Context, core.PlayableSource) (kindstream.ByteSource, error)
+	// WrapLocalFile can supply a different byte view of an opened host file.
+	WrapLocalFile func(context.Context, core.PlayableSource, kindstream.ByteSource, os.FileInfo) kindstream.ByteSource
 }
 
 func hostKindKey(pluginID, kindKey string) string { return pluginID + "\x00" + kindKey }
@@ -97,7 +99,7 @@ func (c *KindCatalog) RegisterHostKind(ctx context.Context, hk HostKind) (core.L
 }
 
 // openHostFile opens a file source of a host kind, confined to its root.
-func openHostFile(hk *HostKind, src core.PlayableSource) (kindstream.ByteSource, error) {
+func openHostFile(hk *HostKind, src core.PlayableSource) (*kindLocalFile, error) {
 	root := hk.Root()
 	if root == "" || !filepath.IsAbs(root) || src.Path == "" {
 		return nil, core.SourceUnavailable("the library folder is not set up")
@@ -124,5 +126,5 @@ func openHostFile(hk *HostKind, src core.PlayableSource) (kindstream.ByteSource,
 	if mime == "" {
 		mime = "video/mp2t"
 	}
-	return &kindLocalFile{File: f, size: info.Size(), mime: mime, resolvedPath: src.Path}, nil
+	return &kindLocalFile{File: f, size: info.Size(), fileInfo: info, mime: mime, resolvedPath: src.Path}, nil
 }

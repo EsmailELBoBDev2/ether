@@ -344,6 +344,13 @@ type kindMediaSource struct {
 
 func (k *kindMediaSource) StoredMedia() *core.MediaInfo { return k.media.StoredMedia }
 
+func (k *kindMediaSource) PlaybackPositionLimit() time.Duration {
+	if source, ok := k.inner.(interface{ PlaybackPositionLimit() time.Duration }); ok {
+		return source.PlaybackPositionLimit()
+	}
+	return 0
+}
+
 func (k *kindMediaSource) VerifiedPluginAudio() *core.MediaInfo {
 	if src, ok := k.inner.(interface{ VerifiedPluginAudio() *core.MediaInfo }); ok {
 		return src.VerifiedPluginAudio()

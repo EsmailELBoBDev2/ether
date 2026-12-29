@@ -30,12 +30,40 @@ type Recording struct {
 	Programme  Programme        `json:"programme"`
 	Capture    *CaptureProgress `json:"capture,omitempty"`
 	// Gaps counts interruptions during capture.
-	Gaps int `json:"gaps,omitempty"`
+	Gaps        int             `json:"gaps,omitempty"`
+	ClockRepair *RecordingClock `json:"clockRepair,omitempty"`
 	// MediaPrefix identifies the first bytes committed to this file across
 	// mounts where filesystem device and inode numbers may differ.
 	MediaPrefix *MediaPrefix `json:"mediaPrefix,omitempty"`
 	Created     time.Time    `json:"created"`
 	Updated     time.Time    `json:"updated"`
+}
+
+// RecordingClock describes timestamp offsets in a finished TS file. An
+// empty Spans slice records that a file was checked and needs no offsets.
+type RecordingClock struct {
+	Size  int64           `json:"size"`
+	MTime int64           `json:"mtime"`
+	Spans []RecordingSpan `json:"spans,omitempty"`
+}
+
+type RecordingSpan struct {
+	Offset int64 `json:"offset"`
+	Delta  int64 `json:"delta"`
+}
+
+func (s *Store) SaveRecordingClock(ctx context.Context, rec Recording, clock RecordingClock) error {
+	data, err := json.Marshal(clock)
+	if err != nil {
+		return err
+	}
+	value := "json_set(data,'$.clockRepair',json(?))"
+	if store.DialectOf(s.db) == store.Postgres {
+		value = "jsonb_set(data::jsonb,'{clockRepair}',?::jsonb)::text"
+	}
+	_, err = s.db.ExecContext(ctx, "UPDATE livetv_dvr_recordings SET data="+value+
+		" WHERE id=? AND path=? AND status IN ('completed','partial')", string(data), rec.ID, rec.Path)
+	return err
 }
 
 type MediaPrefix struct {

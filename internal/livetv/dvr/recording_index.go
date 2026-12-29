@@ -129,7 +129,7 @@ EXECUTE FUNCTION livetv_dvr_recording_correct();`+
 	// The libraries hold the guide's genres since version 12. A recording made
 	// before has them in its own record, so it goes through the queue once more.
 	store.Register(component, 12, store.BackfillPending(recordingRequeue))
-	store.RegisterBackfill(recordingRequeue, component, 12, requeueRecordings(false), requeueRecordings(true))
+	store.RegisterBackfill(recordingRequeue, component, 12, requeueRecordings(false, ""), requeueRecordings(true, ""))
 	// Until it is through, viewers with a blocked genre see no recording.
 	store.RegisterOnlineFirst(recordingRequeue, 1)
 
@@ -140,13 +140,19 @@ UPDATE livetv_dvr_totals SET count=count-1,bytes=bytes-OLD.size_bytes WHERE user
 UPDATE livetv_dvr_rule_usage SET count=count-1 WHERE rule_id=OLD.rule_id;`
 	store.Register(component, 13, "")
 	store.RegisterDialect(component, 13, store.Postgres, "CREATE OR REPLACE "+pgRecordingChange(pgSubtract))
+	// Queue older gapped recordings after listening. The startup
+	// migration only records that this work is owed.
+	store.Register(component, 14, store.BackfillPending(recordingClockRequeue))
+	store.RegisterBackfill(recordingClockRequeue, component, 14,
+		requeueRecordings(false, " AND json_extract(data,'$.gaps')>0"),
+		requeueRecordings(true, " AND (data::jsonb->>'gaps')::bigint>0"))
 	// A backup may come from before that, or from the middle of it.
 	store.RegisterRestore(recordingRequeue, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if !store.RestoreImportedTable(ctx, "livetv_dvr_recordings") {
 				return nil
 			}
-			chunk := requeueRecordings(store.RestoreDialect(ctx) == store.Postgres)
+			chunk := requeueRecordings(store.RestoreDialect(ctx) == store.Postgres, "")
 			for cursor, done := "", false; !done; {
 				var err error
 				if cursor, done, err = chunk(ctx, tx, cursor); err != nil {
@@ -158,11 +164,19 @@ UPDATE livetv_dvr_rule_usage SET count=count-1 WHERE rule_id=OLD.rule_id;`
 	})
 }
 
-const recordingRequeue = "livetv_dvr_recording_genres"
+const (
+	recordingRequeue      = "livetv_dvr_recording_genres"
+	recordingClockRequeue = "livetv_dvr_recording_clock"
+)
 
 func (s *Store) requeued(ctx context.Context) (done bool, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=1)`, recordingRequeue).Scan(&done)
 	return done, err
+}
+
+// ClockProjectionReady reports whether the upgrade finished queuing gapped recordings.
+func (s *Store) ClockProjectionReady(ctx context.Context) (bool, error) {
+	return store.Applied(ctx, s.db, recordingClockRequeue, 1)
 }
 
 // GenresUnknown says which recordings are in the libraries without the genres
@@ -203,7 +217,7 @@ func (s *Store) ProjectionLeft(ctx context.Context) (left int, queueing bool, er
 }
 
 // requeueRecordings queues the next finished recordings, by ID, for the libraries.
-func requeueRecordings(postgres bool) store.BackfillChunk {
+func requeueRecordings(postgres bool, filter string) store.BackfillChunk {
 	return func(ctx context.Context, tx *sql.Tx, after string) (string, bool, error) {
 		var last sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT MAX(id) FROM (SELECT id FROM livetv_dvr_recordings WHERE id>? ORDER BY id LIMIT ?) page`,
@@ -215,7 +229,7 @@ func requeueRecordings(postgres bool) store.BackfillChunk {
 			lock = " FOR SHARE" // a recording deleted meanwhile must not come back
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO livetv_dvr_projection(id,data,deleted)
-SELECT id,data,0 FROM livetv_dvr_recordings WHERE id>? AND id<=? AND status IN ('completed','partial')`+lock+`
+SELECT id,data,0 FROM livetv_dvr_recordings WHERE id>? AND id<=? AND status IN ('completed','partial')`+filter+lock+`
 ON CONFLICT(id) DO NOTHING`, after, last.String)
 		return last.String, false, err
 	}

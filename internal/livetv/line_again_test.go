@@ -254,7 +254,8 @@ func TestAProviderThatStaysFullIsAskedAFewTimes(t *testing.T) {
 		status   int
 	}{
 		{"a line closed", 1, true, 1, 1, 3, 503}, {"a line closed, number unknown", 0, true, 1, 1, 4, 503},
-		{"nothing closed", 3, false, 1, 1, 1, 503},
+		// No turn of this rule: three more are the repeats after a dropped input (retryDropped).
+		{"nothing closed", 3, false, 1, 1, 4, 503}, {"nothing closed, refused", 3, false, 1, 1, 1, 403},
 		{"five on one channel", 9, true, 5, 1, 5, 503}, {"five on five", 9, true, 5, 5, 20, 503},
 		// One of them asks at each turn, and "too many streams" goes for all. A ninth is
 		// known: one that was held up asks for a turn that is over.
@@ -488,10 +489,74 @@ func TestTheInputsOfOneAccountShareTheTurns(t *testing.T) {
 				}
 				p.mu.Lock()
 				defer p.mu.Unlock()
-				if n := p.total - before; n > 1+len(askAfterClose) {
+				// Each is asked once by itself; the turns after that are for all of them.
+				if n := p.total - before; n > inputs+len(askAfterClose) {
 					t.Errorf("asked %d times", n)
 				}
 			})
+		}
+	}
+}
+
+// A refusal is about the input it was given for: the next one of the same account is asked
+// next, without a wait and however few turns are left. Only an answer that means a full
+// account goes for them all.
+func TestARefusedInputLeavesTheNextOneItsChance(t *testing.T) {
+	t.Run("full, then only refused", func(t *testing.T) {
+		// Inputs that are tried side by side: the later answer takes nothing back.
+		s := testService(t, Options{})
+		s.inputRelay.taps.fromBefore = map[string]time.Time{"p": time.Now().Add(time.Hour)}
+		asks, c := &lineAsks{}, Channel{ID: "c", SourceID: "p"}
+		for i, tc := range []struct {
+			status int
+			waits  bool
+		}{{http.StatusForbidden, false}, {458, true}, {http.StatusForbidden, true}} {
+			if again, _ := s.askLineAgain(t.Context(), asks, c, StreamSource{ID: fmt.Sprint(i)}, providerResponseError(tc.status)); !again {
+				t.Fatal(i, "no turn")
+			}
+			if _, waits := asks.turn("p", "next"); waits != tc.waits {
+				t.Errorf("after answer %d the next input waits: %t", i+1, waits)
+			}
+		}
+	})
+	o, media := strictMedia(t)
+	for _, convert := range []bool{false, true} {
+		for _, known := range []int{0, 1} {
+			for _, status := range []int{http.StatusForbidden, 509} {
+				t.Run(fmt.Sprintf("convert=%t/known=%d/%d", convert, known, status), func(t *testing.T) {
+					p := newStrictProvider(t, media, 1, status, 0)
+					p.gone = map[string]bool{"/1.ts": true, "/dead.ts": true}
+					s := strictService(t, o, p, known, convert)
+					c, err := s.Channel(t.Context(), strictChannel(t, s, "C1"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, name := range []string{"dead", "2"} {
+						c.StreamSources = append(c.StreamSources, StreamSource{ID: name, Name: name, URL: p.URL + "/" + name + ".ts", AuthSourceID: "p", Enabled: true})
+					}
+					if _, err := s.SaveChannel(t.Context(), c); err != nil {
+						t.Fatal(err)
+					}
+					// A stream of the account ended a while ago: one turn is left at most.
+					taps := &s.inputRelay.taps
+					taps.mu.Lock()
+					taps.fromBefore = map[string]time.Time{"p": time.Now().Add(-4 * time.Second)}
+					taps.mu.Unlock()
+					_, err = s.Tune(t.Context(), &core.User{ID: 1}, c.ID, strictCaps)
+					first, _ := p.count("/1.ts")
+					dead, _ := p.count("/dead.ts")
+					next, _ := p.count("/2.ts")
+					t.Logf("asked %d, %d and %d times: %v", first, dead, next, err)
+					if status == http.StatusForbidden && (err != nil || next != 1) {
+						t.Error("the input that works was not asked")
+					}
+					// Once each, and once more at each turn. (Where the repeat ends in another
+					// answer, a 404 say, the next one may use that turn, too: once more each.)
+					if first+dead > 2+len(askAfterClose) {
+						t.Error("the others were asked again and again")
+					}
+				})
+			}
 		}
 	}
 }

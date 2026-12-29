@@ -1,10 +1,13 @@
 {
   "m_01705388f5ae21": "Erste Wahl",
+  "m_03600156a6d6ab": "Im Ausschnitt war kein Ton zu hören",
   "m_06eff0d4e5207e": "Das schärfere Bild zuerst.",
   "m_07f73bdc09138e": "{height} Zeilen",
   "m_0858d8cc0713eb": "Eigene Gruppen haben Vorrang vor Anbietergruppen. Gilt ab der nächsten Senderwahl.",
   "m_0ad3e79e05c822": "Manuelle Reihenfolge",
+  "m_0bd7d3963df97c": "Sendername geändert: {previous} → {station}, {date}",
   "m_0c5d2057b40b14": "{rate} Bilder/s",
+  "m_11236ec6368882": "Nicht gemessen",
   "m_179faa9124e9b7": "Erscheint, sobald ein Sender dieser Gruppe abgespielt wurde.",
   "m_1a71b16b0a2869": "Flüssige Bewegung bei Veranstaltungen, sonst das schärfere Bild.",
   "m_1b29628f9400a9": "Ab 720p eine höhere Bildrate bevorzugen.",

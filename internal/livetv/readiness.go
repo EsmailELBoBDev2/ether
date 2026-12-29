@@ -319,7 +319,7 @@ func (s *Service) latchProgramme(p Programme) {
 		s.programmeSubs = map[string]Programme{}
 	}
 	s.programmeSubs[programmeReadinessKey(p)] = p
-	s.lineupUnix = max(s.lineupUnix, s.o.Now().Unix())
+	s.advanceLineupLocked(0, s.o.Now().Unix())
 	for k, v := range s.programmeSubs {
 		if v.End.Before(s.o.Now()) {
 			delete(s.programmeSubs, k)

@@ -123,7 +123,6 @@ type Service struct {
 	personalDirty         map[int64]uint64
 	personalRecipes       map[personalKey]string
 	personalMu            sync.Mutex
-	personalLineup        map[int64]time.Time
 	personalSeen          map[personalKey]time.Time     // when the viewer last looked (planPersonal)
 	personalChecked       map[personalKey]time.Time     // when the plan was last brought up to date
 	personalPlans         map[personalKey]*personalPlan // being made now
@@ -168,6 +167,8 @@ type Service struct {
 	mu                    sync.Mutex
 	lineupUnix            int64
 	lineupBoundary        int64
+	personalLineup        map[int64]int64
+	latestPersonal        int64
 	onChange              func()
 	sessions              map[string]*session
 	deviceSwitches        map[string]*deviceSwitch
@@ -1531,6 +1532,27 @@ func (s *Service) SetOnChange(fn func()) {
 // LineupChanged is the DVR refreshedAt clients poll. It moves whenever the
 // channel set changes, including twice in the same wall-clock second.
 func (s *Service) LineupChanged() time.Time {
+	return s.LineupChangedFor(nil)
+}
+
+// Every visible change uses the same clock under mu. Personal plans
+// advance only their viewer. The next shared change must pass even the
+// furthest personal revision, without walking the viewers.
+func (s *Service) advanceLineupLocked(viewer, at int64) {
+	stamp := max(s.lineupUnix+1, at)
+	if viewer == 0 {
+		s.lineupUnix = max(stamp, s.latestPersonal+1)
+		return
+	}
+	if s.personalLineup == nil {
+		s.personalLineup = make(map[int64]int64)
+	}
+	stamp = max(stamp, s.personalLineup[viewer]+1)
+	s.personalLineup[viewer] = stamp
+	s.latestPersonal = max(s.latestPersonal, stamp)
+}
+
+func (s *Service) LineupChangedFor(u *core.User) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lineupUnix == 0 {
@@ -1540,9 +1562,13 @@ func (s *Service) LineupChanged() time.Time {
 	// event transitions with each other and advance the same stamp once.
 	if edge := s.tidyIndex.Load().lastBoundary(s.o.Now()); edge > s.lineupBoundary {
 		s.lineupBoundary = edge
-		s.lineupUnix = max(s.lineupUnix+1, edge)
+		s.advanceLineupLocked(0, edge)
 	}
-	return time.Unix(s.lineupUnix, 0).UTC()
+	stamp := s.lineupUnix
+	if u != nil {
+		stamp = max(stamp, s.personalLineup[u.ID])
+	}
+	return time.Unix(stamp, 0).UTC()
 }
 
 func (s *Service) bumpLineup() {
@@ -1556,11 +1582,7 @@ func (s *Service) bumpLineup() {
 	default:
 	}
 	s.mu.Lock()
-	now := s.o.Now().Unix()
-	if now <= s.lineupUnix {
-		now = s.lineupUnix + 1
-	}
-	s.lineupUnix = now
+	s.advanceLineupLocked(0, s.o.Now().Unix())
 	fn := s.onChange
 	s.mu.Unlock()
 	if fn != nil {

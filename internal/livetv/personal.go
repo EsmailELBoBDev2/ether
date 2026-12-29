@@ -107,19 +107,6 @@ func (s *Service) Rundown(ctx context.Context, id string, viewer int64) ([]Progr
 	return nil, core.ErrNotFound
 }
 
-func (s *Service) LineupChangedFor(u *core.User) time.Time {
-	base := s.LineupChanged()
-	if u == nil {
-		return base
-	}
-	s.personalMu.Lock()
-	defer s.personalMu.Unlock()
-	if at := s.personalLineup[u.ID]; at.After(base) {
-		return at
-	}
-	return base
-}
-
 func (s *Service) viewerGuide(ctx context.Context, c Channel, from, until time.Time) []Programme {
 	if c.Personal == nil {
 		return s.virtualProgrammes(c, from, until, "guide")

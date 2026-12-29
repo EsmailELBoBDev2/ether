@@ -71,3 +71,40 @@ func TestGuideWakesSlot(t *testing.T) {
 	clock.Set(now.Add(195 * time.Minute))
 	check(ownerUser(), "")
 }
+
+func TestPersonalLineupBoundary(t *testing.T) {
+	now := time.Date(2026, 10, 18, 10, 59, 59, 0, time.UTC)
+	clock := &testClock{now: now.Add(-time.Hour)}
+	s := testService(t, Options{Now: clock.Now})
+	s.tidyIndex.Store(&tidyLookup{edges: []int64{now.Unix() + 1}})
+	clock.Set(now)
+	viewer := &core.User{ID: 7}
+	other := &core.User{ID: 8}
+	before := s.LineupChangedFor(other)
+	s.personalPlanned(viewer.ID, now)
+	first := s.LineupChangedFor(viewer)
+	s.personalPlanned(viewer.ID, now)
+	warm := s.LineupChangedFor(viewer)
+	if !warm.After(first) || s.LineupChangedFor(other) != before {
+		t.Fatal("personal revisions", first, warm)
+	}
+	clock.Set(now.Add(2 * time.Second))
+	edge := s.LineupChangedFor(viewer)
+	if !edge.After(warm) || s.LineupChangedFor(viewer) != edge {
+		t.Errorf("event boundary %v -> %v", warm, edge)
+	}
+	s.bumpLineup()
+	saved := s.LineupChangedFor(viewer)
+	if !saved.After(edge) {
+		t.Errorf("save %v -> %v", edge, saved)
+	}
+	s.latchProgramme(Programme{ChannelID: "slot", ID: "sub", Start: now, End: now.Add(time.Hour)})
+	changed := s.LineupChangedFor(viewer)
+	if !changed.After(saved) || s.LineupChangedFor(viewer) != changed {
+		t.Errorf("substitution %v -> %v", saved, changed)
+	}
+	s.personalPlanned(viewer.ID, now)
+	if !s.LineupChangedFor(viewer).After(changed) {
+		t.Error("global stamp masked personal plan")
+	}
+}

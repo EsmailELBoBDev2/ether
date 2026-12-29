@@ -39,6 +39,7 @@ type encodeSpeedSampler struct {
 	key                      encodeSpeedKey
 	baseline                 Progress
 	slow                     int
+	belowRealtime            int
 	ladderSlow               int
 	checkedAt                time.Time
 	live                     LiveEncodeSpeed
@@ -226,6 +227,7 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	if speed < 0 || math.IsNaN(speed) || math.IsInf(speed, 0) || elapsed > 3*speedSampleWindow {
 		sample.slow = 0
 		sample.ladderSlow = 0
+		sample.belowRealtime = 0
 		sample.live = LiveEncodeSpeed{}
 		sample.offered, sample.made, sample.window = 0, 0, 0
 		return
@@ -343,7 +345,14 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	} else {
 		sample.slow = 0
 	}
-	if speed >= 1 || sample.slow >= 2 {
+	// Remember a sustained smaller deficit for the next opening.
+	// Keep the existing two-window threshold for an immediate change.
+	if speed < 1 {
+		sample.belowRealtime++
+	} else {
+		sample.belowRealtime = 0
+	}
+	if speed >= 1 || sample.slow >= 2 || sample.belowRealtime >= 3 {
 		m.encodeSpeeds.Add(key, encodeSpeedSample{at: p.Updated, speed: speed})
 	}
 	m.encodeSpeedsMu.Unlock()

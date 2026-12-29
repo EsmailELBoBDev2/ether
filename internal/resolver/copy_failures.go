@@ -23,6 +23,9 @@ CREATE TABLE resolver_copy_holders (
   id INTEGER PRIMARY KEY,
   holders TEXT NOT NULL
 );`)
+	// Before 0.4.3 an empty page or a cut file instead of the NZB cost the release a day.
+	store.Register("resolver", 31, `
+DELETE FROM resolver_failed_grabs WHERE reason LIKE '%not an NZB%' OR reason LIKE '%nzb: invalid document%';`)
 }
 
 // copyOf is the NZB content among the keys of a release, "" before it was fetched.

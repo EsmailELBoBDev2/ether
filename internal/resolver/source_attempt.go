@@ -3,7 +3,6 @@ package resolver
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -135,7 +134,7 @@ func describeSourceAttempt(ctx context.Context, v validation) sourceAttemptResul
 		result.reason, result.scope, result.retry = attemptMissingArticle, attemptTarget, retryOtherSource
 	case errors.Is(err, core.ErrArticleCorrupt):
 		result.reason, result.scope, result.retry = attemptCorruptArticle, attemptTarget, retryOtherSource
-	case errors.Is(err, nzb.ErrInvalid), strings.Contains(err.Error(), "is not an NZB"):
+	case errors.Is(err, nzb.ErrInvalid), errors.Is(err, newznab.ErrNotNZB):
 		result.reason, result.scope, result.retry = attemptInvalidNZB, attemptRelease, retryOtherSource
 	case errors.Is(err, core.ErrNoUsableFile):
 		result.reason, result.scope, result.retry = attemptNoUsableFile, attemptTarget, retryOtherSource

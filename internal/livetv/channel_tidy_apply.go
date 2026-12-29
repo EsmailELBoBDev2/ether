@@ -160,11 +160,23 @@ func (p *tidyPlan) presentation(c ChannelSummary, l channelLabel, g *labelGroup,
 	return &t
 }
 
-func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, policy tidyPolicy, idx *channelLogoIndex) (*tidyLookup, error) {
+// An edited checkbox changes collision evidence only inside its provider
+// group. Both versions use the same raw rows, mapped artwork and clock.
+type previousProjection struct {
+	plan   *tidyPlan
+	groups map[tidyGroup]bool
+	labels *tidyLookup
+}
+
+func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, policy tidyPolicy, idx *channelLogoIndex, before *previousProjection) (*tidyLookup, error) {
 	started := time.Now()
 	p, err := s.compileTidy(ctx, policy, idx, s.o.Now())
 	if err != nil {
 		return nil, err
+	}
+	if before != nil {
+		before.plan.now = p.now
+		before.labels = &tidyLookup{byID: map[string]*ChannelTidy{}, groups: map[tidyGroup]*groupEvidence{}}
 	}
 	lookup := &tidyLookup{byID: make(map[string]*ChannelTidy, len(list)), groups: map[tidyGroup]*groupEvidence{}}
 	if idx != nil {
@@ -180,7 +192,7 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 		}
 		key := tidyGroup{SourceID: c.SourceID, Group: c.Group}
 		groups[key] = append(groups[key], i)
-		if c.GuideID != "" && !c.customLogo && (c.Logo == "" || c.Tidy != nil && c.Tidy.CleanLogo) && p.clean.matches(targetFromSummary(*c)) {
+		if c.GuideID != "" && !c.customLogo && (c.Logo == "" || c.Tidy != nil && c.Tidy.CleanLogo) && (p.clean.matches(targetFromSummary(*c)) || before != nil && before.groups[key] && before.plan.clean.matches(targetFromSummary(*c))) {
 			artwork[guideKey{summaryGuideSource(*c), c.GuideID}] = ""
 		}
 	}
@@ -214,10 +226,7 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 		}
 		return artwork[guideKey{summaryGuideSource(c), c.GuideID}]
 	}
-	for key, positions := range groups {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	projectGroup := func(key tidyGroup, positions []int, p *tidyPlan, lookup *tidyLookup) {
 		e := &groupEvidence{}
 		active := false
 		for _, i := range positions {
@@ -231,7 +240,7 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 			}
 		}
 		if !active {
-			continue
+			return
 		}
 		if previous != nil && previous.artwork == lookup.artwork {
 			if old := previous.groups[key]; old != nil && old.stamp == e.stamp {
@@ -242,7 +251,7 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 						lookup.byID[id] = t
 					}
 				}
-				continue
+				return
 			}
 		}
 		lookup.groups[key] = e
@@ -270,6 +279,17 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 				lookup.byID[c.ID] = t
 			}
 		}
+	}
+	for key, positions := range groups {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		projectGroup(key, positions, p, lookup)
+		if before != nil && before.groups[key] {
+			before.labels.artwork = lookup.artwork
+			projectGroup(key, positions, before.plan, before.labels)
+		}
+
 	}
 	lookup.buildTime = time.Since(started)
 	return lookup, nil

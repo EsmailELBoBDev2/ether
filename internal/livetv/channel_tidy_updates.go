@@ -136,15 +136,18 @@ func (s *Service) installTidyArt(idx *channelLogoIndex) {
 	if idx == nil || !s.tidyActive.Load() {
 		return
 	}
+	s.reviewLogoMu.Lock()
+	defer s.reviewLogoMu.Unlock()
 	s.lineupMu.Lock()
 	defer s.lineupMu.Unlock()
-	if old := s.tidyArt.Load(); old != nil && old.revision == idx.revision {
-		return
-	}
 	if !s.tidyActive.Load() {
 		return
 	}
-	s.tidyArt.Store(idx)
+	s.cacheReviewIndex(idx)
+	old := s.tidyArt.Swap(idx)
+	if old != nil && old.revision == idx.revision {
+		return
+	}
 	s.lineupRev = -1
 	if s.tidyIndex.Load() != nil {
 		s.updateLabels(nil)

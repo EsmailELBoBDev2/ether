@@ -110,19 +110,31 @@ func (s *Service) reviewLogoIndex(ctx context.Context) *channelLogoIndex {
 	if idx == nil {
 		return fallback()
 	}
+	s.cacheReviewIndex(idx)
+	return idx
+}
+
+// Hold reviewLogoMu while replacing the shared review entry. Imports
+// publish the same index they install for viewers, even within the TTL.
+func (s *Service) cacheReviewIndex(idx *channelLogoIndex) {
+	cache := s.o.ReviewCache
+	if cache == nil {
+		return
+	}
+	key := ramcache.Key{Kind: ramcache.LiveLogoIndex, ID: fmt.Sprintf("%p", s)}
 	const ttl = 5 * time.Minute
-	idx.until = time.Now().Add(ttl)
-	cache.Put(key, idx, idx.cost)
+	entry := *idx
+	entry.until = time.Now().Add(ttl)
+	cache.Put(key, &entry, idx.cost)
 	if cache.Has(key) {
 		// Capture only the deadline, never pin an evicted map in a timer.
-		until := idx.until
+		until := entry.until
 		time.AfterFunc(ttl, func() {
 			if current, ok := cache.Get(key).(*channelLogoIndex); ok && current.until == until {
 				cache.Remove(key)
 			}
 		})
 	}
-	return idx
 }
 
 func (s *Service) loadLogoIndex(ctx context.Context, raw string) *channelLogoIndex {

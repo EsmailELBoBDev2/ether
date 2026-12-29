@@ -211,6 +211,35 @@ it("keeps the current page and its history when an exclusion is accepted", async
   expect(preview.mock.calls[3]?.[3]).toBe("v2");
 });
 
+it("shows changed earlier proposals before applying the current selection", async () => {
+  const second = {
+    ...page,
+    total: 2,
+    rows: [{ ...sample, id: "two", nextName: "Other" }],
+  };
+  vi.spyOn(tidy, "preview")
+    .mockResolvedValueOnce({ ...page, total: 2 })
+    .mockResolvedValueOnce(second)
+    .mockResolvedValueOnce({
+      ...second,
+      revision: "v2",
+      revised: [{ ...sample, name: "Harbor", nextName: "Harbor HD", related: true }],
+    });
+  const apply = vi.spyOn(tidy, "apply").mockResolvedValue({ changed: 1 });
+  render(
+    <TidyPreview request={{ action: "clean", all: true }} onSaved={vi.fn()} onCancel={vi.fn()} />,
+  );
+  fireEvent.click(await screen.findByText("Next"));
+  fireEvent.click(await screen.findByText("Other"));
+  await screen.findByText("Harbor HD");
+  expect(screen.queryByText("Apply")).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(screen.getByText("Done"));
+  expect(screen.getByText("Other")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Apply"));
+  expect(apply).toHaveBeenCalledWith({ action: "clean", all: true }, "v2", new Set(["two"]));
+});
+
 it("restores headings and protects unsaved edits", async () => {
   const preview = vi.spyOn(tidy, "preview").mockResolvedValue(page);
   const channel = {

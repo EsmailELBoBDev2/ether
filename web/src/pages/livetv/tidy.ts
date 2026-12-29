@@ -23,7 +23,13 @@ export type Proposal = {
   hidden?: boolean;
   related?: boolean;
 };
-export type Page = { revision: string; total: number; selected?: number; rows: Proposal[] | null };
+export type Page = {
+  revision: string;
+  total: number;
+  selected?: number;
+  rows: Proposal[] | null;
+  revised?: Proposal[];
+};
 
 export function groupKey(g: TidyGroup) {
   return JSON.stringify("ownerGroupId" in g ? [g.ownerGroupId] : [g.sourceId, g.group ?? ""]);

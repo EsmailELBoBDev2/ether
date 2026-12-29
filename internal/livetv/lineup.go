@@ -250,7 +250,7 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 		if err := json.Unmarshal([]byte(rules), &p); err != nil {
 			return nil, err
 		}
-		labels, err = s.projectLabels(ctx, out, p, s.tidyArt.Load())
+		labels, err = s.projectLabels(ctx, out, p, s.tidyArt.Load(), nil)
 		if err != nil {
 			return nil, err
 		}

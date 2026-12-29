@@ -92,6 +92,19 @@ export function GroupActions({
   );
 }
 
+// A collision can disappear and take the last page with it.
+function returnToExistingPage(
+  page: Page,
+  history: number[],
+  offset: number,
+  move: (cursor: { offset: number; back: number[]; revision: string }) => void,
+) {
+  if (!offset || page.total > offset) return false;
+  const back = history.filter((start) => start < page.total);
+  move({ offset: back.at(-1) ?? 0, back: back.slice(0, -1), revision: page.revision });
+  return true;
+}
+
 export function TidyPreview({
   request,
   onCancel,
@@ -120,7 +133,9 @@ export function TidyPreview({
   const keepPosition = useRef(false);
   const single = "channelIds" in request;
   const selectable = !single && !request.restore;
-  const rows = page?.rows ?? [];
+  const reviewing = !!page?.revised?.length;
+  const returnScroll = useRef(0);
+  const rows = (reviewing ? page?.revised : page?.rows) ?? [];
   const selected = (page?.selected ?? page?.total ?? 0) - exclude.size;
   const fail = (err: unknown) => {
     setPage(undefined);
@@ -151,10 +166,13 @@ export function TidyPreview({
           fail({ status: 409 });
           return;
         }
-        // A collision can disappear and take the last page with it.
-        if (cursor.offset > 0 && result.total <= cursor.offset && cursor.previousExclude) {
-          const back = cursor.back.filter((offset) => offset < result.total);
-          setCursor({ offset: back.at(-1) ?? 0, back: back.slice(0, -1), revision: result.revision });
+        if (result.revised?.length) {
+          returnScroll.current = list.current?.scrollTop ?? 0;
+          keepPosition.current = false;
+        } else if (
+          cursor.previousExclude &&
+          returnToExistingPage(result, cursor.back, cursor.offset, setCursor)
+        ) {
           return;
         }
         setPage(result);
@@ -191,7 +209,7 @@ export function TidyPreview({
     });
   }
   async function apply() {
-    if (!page || saving || disabled) return;
+    if (!page || reviewing || saving || disabled) return;
     setSaving(true);
     try {
       const result = await tidy.apply(request, page.revision, exclude);
@@ -226,7 +244,7 @@ export function TidyPreview({
               key={row.id}
               className="flex items-center gap-2 px-3 py-3 hover:bg-surface-hover"
             >
-              {selectable && !row.related && (
+              {selectable && !reviewing && !row.related && (
                 <Checkbox
                   checked={!exclude.has(row.id)}
                   disabled={saving || !page?.revision}
@@ -257,7 +275,11 @@ export function TidyPreview({
                       icon={false}
                       className="size-8 shrink-0"
                       imgClassName="object-contain"
-                      src={"/ether/api/livetv/channels/" + encodeURIComponent(row.id) + "/logo"}
+                      src={
+                        row.logo.startsWith("/ether/api/livetv/tidy/logo/")
+                          ? row.logo
+                          : "/ether/api/livetv/channels/" + encodeURIComponent(row.id) + "/logo"
+                      }
                     />
                   )}
                   {row.name}
@@ -291,7 +313,7 @@ export function TidyPreview({
             {tn(selected, "{count} selected", "{count} selected")}
           </span>
         )}
-        {page && (cursor.offset > 0 || page.total > rows.length) && (
+        {!reviewing && page && (cursor.offset > 0 || page.total > rows.length) && (
           <>
             <Button
               variant="outline"
@@ -328,6 +350,23 @@ export function TidyPreview({
             }}
           >
             {t("Refresh preview")}
+          </Button>
+        ) : reviewing && page ? (
+          <Button
+            size="sm"
+            onClick={() => {
+              if (returnToExistingPage(page, cursor.back, cursor.offset, setCursor)) {
+                setPage(undefined);
+                return;
+              }
+              setPage({ ...page, revised: undefined });
+              const scroll = returnScroll.current;
+              requestAnimationFrame(() => {
+                if (list.current) list.current.scrollTop = scroll;
+              });
+            }}
+          >
+            {t("Done")}
           </Button>
         ) : (
           <Button

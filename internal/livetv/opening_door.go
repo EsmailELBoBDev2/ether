@@ -166,6 +166,12 @@ type advancedStart struct{ *TuneError }
 
 func (e *advancedStart) Unwrap() error { return e.TuneError }
 
+func (turn *openingTurn) inherit(other *openingTurn) {
+	if due := other.Load(); due != nil {
+		turn.CompareAndSwap(nil, due)
+	}
+}
+
 func (turn *openingTurn) failure(detail *TuneError) error {
 	if turn.Load() != nil {
 		return &advancedStart{detail}

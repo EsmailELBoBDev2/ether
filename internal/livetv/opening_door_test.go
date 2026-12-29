@@ -1092,3 +1092,49 @@ func TestEarlyOpeningPreservesDiagnosis(t *testing.T) {
 		}
 	}
 }
+
+func TestConvertedInputRecoversAtOriginalTurn(t *testing.T) {
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/media.ts" {
+			w.Write(makeValidTSPacket())
+			return
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(503)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nmedia.ts\n")
+	}))
+	t.Cleanup(up.Close)
+	s := testService(t, Options{HTTPClient: up.Client(), Transcoder: admissionTranscoder{}})
+	src := StreamSource{ID: "one", URL: up.URL + "/a", Enabled: true}
+	c, err := s.SaveChannel(t.Context(), Channel{ID: "c", Name: "News", Number: "1", Kind: "iptv", Enabled: true, Transcode: true, OwnerStreamSources: true, Screens: &ChannelScreens{NoSignal: "error"}, StreamSources: []StreamSource{src}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src = c.StreamSources[0]
+	key := openingKey(c.ID, src.ID)
+	now := time.Now()
+	last := now.Add(-12 * time.Second)
+	d := &s.inputRelay.door
+	d.mu.Lock()
+	d.inputs = map[string]*openings{key: {failed: 5, since: now.Add(-time.Minute), last: last, opened: last, why: providerResponseError(503)}}
+	d.mu.Unlock()
+	ss := &session{tuneStartedAt: now, info: SessionInfo{ID: "viewer", Channel: c}}
+	err = s.startWhenOpen(t.Context(), ss, func() error {
+		a, code, _, e := s.admitSteady(t.Context(), c)
+		if e != nil {
+			return e
+		}
+		if a == nil || a.link == nil {
+			return fmt.Errorf("no input: %s", code)
+		}
+		a.link.close(s)
+		return nil
+	})
+	if err != nil || calls.Load() != 2 {
+		t.Fatalf("after %d calls: %v", calls.Load(), err)
+	}
+}

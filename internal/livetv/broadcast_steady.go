@@ -556,6 +556,11 @@ func (s *Service) probeSteadyLink(life context.Context, sniffBudget, budget time
 		return nil, waited, err
 	}
 	defer s.revokeInput(probe)
+	// The probe opens the input on behalf of the link. Preserve its turn
+	// before releasing the temporary grant, even when the sniff failed.
+	if parent, child := s.sessionGrant(link.ss), s.sessionGrant(probe); parent != nil && child != nil {
+		defer parent.turn.inherit(&child.turn)
+	}
 	s.setInputAdmission(probe, true)
 	// The link's own grant already booked and waited any provider tune gap for
 	// this tune; probing the same input must not pace against itself.

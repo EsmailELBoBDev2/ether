@@ -1519,6 +1519,9 @@ func (f *Fetcher) each(ctx context.Context, id, kind string, req routeReq, op fu
 	// loop. One fixed budget spans all probes, so a broken provider cannot turn
 	// retries into an unbounded wave. STAT/health probes keep their fast failure.
 	if kind == "fetch-body" && errors.Is(err, ErrProviderBackoff) && core.SourceRetryAt(err).IsZero() && ctxErr(ctx) == nil {
+		if elsewhere := core.UsenetPlaybackDemandFrom(ctx).Elsewhere; elsewhere != nil && elsewhere() {
+			return err
+		}
 		recovery, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		lastBackoff := err

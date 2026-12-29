@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -241,4 +242,35 @@ func TestWaitRestWaitsForTheFirstAccount(t *testing.T) {
 			t.Fatalf("the first account's rest took %s", time.Since(began))
 		}
 	})
+}
+
+func TestBodyRecoveryWithAnotherCopy(t *testing.T) {
+	for _, other := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			srv := nntptest.Start(t, nntptest.Options{Pipe: true})
+			addSeg(t, srv, "rest@test", []byte("film"))
+			var dials atomic.Int64
+			start := time.Now()
+			f := newFetcher(t, []config.UsenetProvider{srv.Provider("primary", 1)}, Options{
+				MinIdle: -1, KeepAlive: -1,
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					dials.Add(1)
+					if time.Since(start) < time.Second {
+						return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+					}
+					return srv.Dial(ctx, network, addr)
+				}})
+			ctx := core.WithUsenetPlaybackDemand(t.Context(), core.UsenetPlaybackDemand{Elsewhere: func() bool { return other }})
+			got, err := f.Body(ctx, "rest@test", nil, core.PriorityLive)
+			took := time.Since(start)
+			t.Logf("other=%t after %v (%d attempts): %v", other, took, dials.Load(), err)
+			if other {
+				if !errors.Is(err, ErrProviderBackoff) || took >= time.Second {
+					t.Error("waited for provider with another copy available")
+				}
+			} else if err != nil || string(got) != "film" || took < time.Second {
+				t.Error("lost normal recovery")
+			}
+		})
+	}
 }

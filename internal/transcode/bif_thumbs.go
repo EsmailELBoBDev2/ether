@@ -116,15 +116,16 @@ type ThumbOptions struct {
 }
 
 type thumbJob struct {
-	cancel       context.CancelFunc
-	canceled     bool
-	pending      []core.TrickplaySource
-	source       core.TrickplaySource
-	tap          *previewTap
-	previewDirty bool
-	previewDone  bool
-	place        chan struct{} // the place currently held; only the worker uses it
-	wantedPlace  chan struct{} // the place to reclaim after playback admission
+	cancel             context.CancelFunc
+	canceled           bool
+	pending            []core.TrickplaySource
+	source             core.TrickplaySource
+	tap                *previewTap
+	previewDirty       bool
+	previewDone        bool
+	place              chan struct{} // the place currently held; only the worker uses it
+	wantedPlace        chan struct{} // the place to reclaim after playback admission
+	waitingForPlayback bool          // a non-pointed admission wait, guarded by Thumbnails.mu
 
 	previewStarted bool // set before extracting a pointed picture
 }
@@ -348,6 +349,9 @@ func (t *Thumbnails) EnsureTrickplay(_ context.Context, src core.TrickplaySource
 			job.enqueuePreview(src, t.interval)
 		} else if job.canceled {
 			job.pending = []core.TrickplaySource{src}
+		}
+		if t.demand {
+			job.yieldWaitingSheet()
 		}
 		t.mu.Unlock()
 		return

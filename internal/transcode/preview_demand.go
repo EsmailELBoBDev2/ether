@@ -105,11 +105,32 @@ func (job *thumbJob) leave() {
 	}
 }
 
+// A title has one worker. Give a new pointed request that worker when
+// its current sheet is only waiting, and put the sheet back for later.
+// The caller holds Thumbnails.mu.
+func (job *thumbJob) yieldWaitingSheet() {
+	if !job.waitingForPlayback || job.canceled || len(job.pending) == 0 || !pointedAt(job.pending[0]) {
+		return
+	}
+	job.pending = append(job.pending, job.source)
+	job.canceled = true
+	job.cancel()
+}
+
 // An admission wait must not occupy a preview place. Reclaim the same
 // place after playback capacity is granted, using its preemptible context.
 func (t *Thumbnails) waitForPreviewPlayback(ctx context.Context, src core.TrickplaySource) (context.Context, func(), error) {
 	t.mu.Lock()
 	job := t.running[src.ReleaseID]
+	if job != nil && !pointedAt(src) {
+		job.waitingForPlayback = true
+		job.yieldWaitingSheet()
+		defer func() {
+			t.mu.Lock()
+			job.waitingForPlayback = false
+			t.mu.Unlock()
+		}()
+	}
 	t.mu.Unlock()
 	var place chan struct{}
 	if job != nil {

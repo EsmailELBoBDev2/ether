@@ -159,3 +159,26 @@ func TestPreviewCloseDuringDiscard(t *testing.T) {
 		}
 	})
 }
+
+func TestPreviewLateLinkAfterRemove(t *testing.T) {
+	writeModes(t, func(t *testing.T, pooled bool) {
+		c := marginCacheT(t, pooled, 1000, 0)
+		whileRenaming(t, c, func() {
+			src := c.previewWrites[0].source
+			// Leave the source intact through a failed attempt to revoke it.
+			if err := errors.Join(os.Rename(src, src+".saved"), os.MkdirAll(src+"/x", 0o755)); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Remove("film"); err != nil {
+				t.Log(err)
+			}
+			if err := errors.Join(os.Remove(src+"/x"), os.Remove(src), os.Rename(src+".saved", src)); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if putPreview(c, "film", 0, 10) == nil {
+			t.Fatal("accepted removed picture")
+		}
+		noFile(t, c, "film", 0)
+	})
+}

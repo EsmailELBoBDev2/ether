@@ -267,7 +267,11 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 	p.source = ""
 	if c.closed || p.gone {
 		stopped := c.previewOpenLocked(p)
-		// Removal owns the directory, or the next cache already uses it.
+		// Removing the source may have failed. A link that landed after
+		// the directory scan is ours unless playback took the piece.
+		if !c.closed && err == nil && p.rel.segs[p.seg] == nil {
+			return errors.Join(stopped, c.discardPicture(st, p, path, false))
+		}
 		c.mu.Unlock()
 		return stopped
 	}

@@ -166,7 +166,7 @@ func (c *Cache) trimFloor() error {
 	}
 	c.evictMu.Lock()
 	defer c.evictMu.Unlock()
-	_, err := c.evictLocalTarget(false, true, -1, time.Time{}, nil)
+	_, err := c.evictLocalTarget(false, true, -1, 0, time.Time{}, nil)
 	return err
 }
 
@@ -218,6 +218,9 @@ func (c *Cache) SegmentDiskSpace(remote bool) (space SegmentSpace, err error) {
 	for id, r := range c.rels {
 		if c.pinnedLocked(id) || prot[id] {
 			space.Protected += r.bytes
+			if r.previewBytes > 0 && !c.previewPinnedLocked(id) {
+				space.Protected -= r.previewBytes
+			}
 		}
 	}
 	return space, nil

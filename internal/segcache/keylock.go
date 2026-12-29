@@ -49,6 +49,14 @@ func (k keyLock[K]) Unlock()  { k.lock.Unlock(); k.done() }
 func (k keyLock[K]) RLock()   { k.lock.RLock() }
 func (k keyLock[K]) RUnlock() { k.lock.RUnlock(); k.done() }
 
+func (k keyLock[K]) TryLock() bool {
+	locked := k.lock.TryLock()
+	if !locked {
+		k.done()
+	}
+	return locked
+}
+
 type segmentKey struct {
 	release string
 	segment int

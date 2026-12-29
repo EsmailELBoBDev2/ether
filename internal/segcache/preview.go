@@ -1,0 +1,368 @@
+package segcache
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+const (
+	previewPercent   = 2
+	previewFilmLimit = 400 << 20
+	// maxPreviewWriters pictures at most are on their way to the disk at once.
+	maxPreviewWriters = 2
+	// defaultPreviewMargin stays free beside the pictures under way when one begins:
+	// a piece for each of the maxWriters places, most below 1 MiB.
+	defaultPreviewMargin = maxWriters << 20
+)
+
+type previewKey struct {
+	id  string
+	tag [8]byte
+}
+
+type previewFilm struct {
+	key    previewKey
+	pieces lruList
+	bytes  int64
+}
+
+func (c *Cache) previewExcessLocked() int64 {
+	used := c.previewUsed.Load()
+	if used == 0 {
+		return 0
+	}
+	return used - scalePercent(c.usageLimitLocked(c.floorCapSnap, c.floorOKSnap), previewPercent)
+}
+
+func (c *Cache) blocked(id string) bool {
+	c.mu.Lock()
+	check := c.blockCheck
+	c.mu.Unlock()
+	return check != nil && check(id)
+}
+
+// previewWrite is a picture on its way to the disk. It only uses room that is free,
+// by the answer that the read-ahead gets as well (AdmissibleRoom). It never drops or
+// deletes a segment and wakes no sweep, and nothing of a play looks at it.
+//
+// Its file is renamed with nothing but its segment locked. Close and Remove let no
+// more pictures come to that, and wait for those that have (placed).
+type previewWrite struct {
+	key    previewKey
+	seg    int
+	size   int64 // 0 once it is entered
+	rel    *release
+	files  FilePool      // of its first check
+	gone   bool          // its release was removed or the cache closed
+	placed chan struct{} // made by the last check, closed after the entry
+}
+
+// PreviewRoom goes by the last measurement. It reserves no bytes.
+func (c *Cache) PreviewRoom(id string, tag [8]byte, size int64) bool {
+	if id == "" || c.blocked(id) {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.previewRoomLocked(&previewWrite{key: previewKey{id, tag}, size: size}, c.previewMargin) == nil
+}
+
+// previewRoomLocked looks for room for p beside the pictures under way, if its film is
+// being played. What can't fit whatever goes is refused for good, the rest for now.
+func (c *Cache) previewRoomLocked(p *previewWrite, margin int64) error {
+	film, pending, held := p.size, p.size, int64(0)
+	for _, q := range c.previewWrites {
+		if q == p {
+			continue
+		}
+		pending += q.size
+		if q.key == p.key {
+			film += q.size
+		}
+	}
+	for key, f := range c.previews {
+		if key == p.key {
+			film += f.bytes
+		}
+		// The sweeps take all others first, so those are in nobody's way.
+		if _, live := c.pins[key.id][livePlaybackPin]; live || c.previewPinnedLocked(key.id) {
+			held += f.bytes
+		}
+	}
+	limit := c.usageLimitLocked(c.floorCapSnap, c.floorOKSnap)
+	share := scalePercent(limit, previewPercent)
+	if p.size <= 0 || limit > 0 && p.size > share || film > previewFilmLimit {
+		return core.ErrPreviewFull
+	}
+	// While an admission works out its room (poolUsage), it may have counted already.
+	_, live := c.pins[p.key.id][livePlaybackPin]
+	if !live || c.poolUsage.Load() != nil || held+pending > share || pending+margin > c.roomLocked(limit) {
+		return core.ErrPreviewBusy
+	}
+	return nil
+}
+
+// previewOpenLocked refuses a picture that the cache doesn't take, or no longer.
+func (c *Cache) previewOpenLocked(p *previewWrite) error {
+	if c.closed || c.shared != nil || c.policy.Mode == "off" {
+		return core.ErrPreviewFull
+	}
+	if p.gone || c.previewBars[p.key.id] > 0 {
+		return core.ErrPreviewBusy
+	}
+	return nil
+}
+
+// checkPreviewLocked is asked before p has a file, and again before its rename.
+func (c *Cache) checkPreviewLocked(p *previewWrite, margin int64) error {
+	if err := c.previewOpenLocked(p); err != nil {
+		return err
+	}
+	r := c.rels[p.key.id]
+	if r != nil && r.segs[p.seg] != nil {
+		return core.ErrPreviewTaken
+	}
+	if err := c.previewRoomLocked(p, margin); err != nil {
+		return err
+	}
+	// Only a play makes the folder of a release.
+	if r == nil || !r.metaOK || r.deleting[p.seg] > 0 || c.files != p.files {
+		return core.ErrPreviewBusy
+	}
+	return nil
+}
+
+// PutPreviewParts writes the same bytes as PutParts.
+func (c *Cache) PutPreviewParts(ctx context.Context, id string, seg int, tag [8]byte, head, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validKey(id, seg); err != nil {
+		return err
+	}
+	if c.blocked(id) {
+		return core.ErrPreviewFull
+	}
+	p := &previewWrite{key: previewKey{id, tag}, seg: seg, size: int64(len(head)) + int64(len(data))}
+	if err := c.beginPreview(p); err != nil {
+		return err
+	}
+	defer c.endPreview(p)
+	tmp, err := c.writeTemp(p.rel.dir, seg, head, data)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.placePreview(p, tmp)
+}
+
+func (c *Cache) beginPreview(p *previewWrite) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p.files = c.files
+	if err := c.checkPreviewLocked(p, c.previewMargin); err != nil {
+		return err
+	}
+	if len(c.previewWrites) == maxPreviewWriters {
+		return core.ErrPreviewBusy
+	}
+	p.rel = c.rels[p.key.id]
+	p.rel.users++
+	c.previewWrites = append(c.previewWrites, p)
+	return nil
+}
+
+func (c *Cache) endPreview(p *previewWrite) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.previewWrites = slices.DeleteFunc(c.previewWrites, func(q *previewWrite) bool { return q == p })
+	c.releaseUseLocked(p.rel)
+}
+
+// placePreview asks for the room without the margin, which plays may have used by
+// now. After the rename the picture is entered in any case.
+func (c *Cache) placePreview(p *previewWrite, tmp string) error {
+	c.mu.Lock()
+	err := c.previewOpenLocked(p)
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if c.blocked(p.key.id) {
+		return core.ErrPreviewFull
+	}
+	st := c.segmentLock(p.key.id, p.seg)
+	if !st.TryLock() {
+		return core.ErrPreviewBusy
+	}
+	defer st.Unlock()
+	c.mu.Lock()
+	err = c.checkPreviewLocked(p, 0)
+	if err == nil {
+		p.placed = make(chan struct{})
+	}
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if c.beforeRename != nil {
+		c.beforeRename(p.key.id)
+	}
+	renaming := time.Now()
+	err = os.Rename(tmp, filepath.Join(p.rel.dir, segName(p.seg)))
+	c.noteDisk(diskRename, renaming)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil {
+		c.markPreviewLocked(c.indexEntryLocked(p.rel, p.seg, p.size, c.now().UnixNano()), p.key)
+		p.size = 0
+	}
+	close(p.placed)
+	return err
+}
+
+// barPreviews is awaitPreviews for a release that is being removed, whether it has a
+// record yet or not. None of its pictures begins until done is called.
+func (c *Cache) barPreviews(id string) (done func()) {
+	c.mu.Lock()
+	if c.previewBars == nil {
+		c.previewBars = make(map[string]int)
+	}
+	c.previewBars[id]++
+	c.mu.Unlock()
+	c.awaitPreviews(id)
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.previewBars[id]--; c.previewBars[id] == 0 {
+			delete(c.previewBars, id)
+		}
+	}
+}
+
+// awaitPreviews gives up the pictures of a release, or all without an ID, and waits
+// for those past their last check. Callers hold neither the allocation nor evictMu.
+func (c *Cache) awaitPreviews(id string) {
+	var placing []chan struct{}
+	c.mu.Lock()
+	for _, p := range c.previewWrites {
+		if id != "" && p.key.id != id {
+			continue
+		}
+		p.gone = true
+		if p.placed != nil {
+			placing = append(placing, p.placed)
+		}
+	}
+	c.mu.Unlock()
+	for _, placed := range placing {
+		<-placed
+	}
+}
+
+func (c *Cache) markPreviewLocked(e *entry, key previewKey) {
+	if c.previews == nil {
+		c.previews = make(map[previewKey]*previewFilm)
+	}
+	f := c.previews[key]
+	if f == nil {
+		f = &previewFilm{key: key}
+		c.previews[key] = f
+	}
+	if e.rel.previews == nil {
+		e.rel.previews = make(map[int]*previewFilm)
+	}
+	e.rel.previews[e.seg] = f
+	e.preview = true
+	f.pieces.pushFront(e)
+	f.bytes += e.size
+	e.rel.previewBytes += e.size
+	c.previewUsed.Add(e.size)
+}
+
+func (c *Cache) unmarkPreviewLocked(e *entry) {
+	r := e.rel
+	f := r.previews[e.seg]
+	f.pieces.remove(e)
+	f.bytes -= e.size
+	r.previewBytes -= e.size
+	c.previewUsed.Add(-e.size)
+	e.preview = false
+	delete(r.previews, e.seg)
+	if r.previewBytes == 0 {
+		r.previews = nil
+	}
+	if f.bytes == 0 {
+		delete(c.previews, f.key)
+	}
+}
+
+// PromotePreview records successful playback of the matching file.
+func (c *Cache) PromotePreview(id string, seg int, tag [8]byte) bool {
+	if c.previewUsed.Load() == 0 {
+		return false
+	}
+	st := c.segmentLock(id, seg)
+	st.RLock()
+	defer st.RUnlock()
+	c.mu.Lock()
+	r := c.rels[id]
+	if c.closed || r == nil || r.previews[seg] == nil || r.previews[seg].key.tag != tag {
+		c.mu.Unlock()
+		return false
+	}
+	e := r.segs[seg]
+	now := c.now()
+	c.unmarkPreviewLocked(e)
+	c.useEntryLocked(e, now.UnixNano())
+	e.touched = now.UnixNano()
+	c.mu.Unlock()
+	path := filepath.Join(r.dir, segName(seg))
+	if err := os.Chtimes(path, now, now); err != nil && !errors.Is(err, os.ErrNotExist) {
+		c.logger.Debug("touch segment", "path", path, "err", err)
+	}
+	return true
+}
+
+func (c *Cache) previewPinnedLocked(id string) bool {
+	for reason := range c.pins[id] {
+		if !transient(reason) {
+			return true
+		}
+	}
+	return false
+}
+
+// Within a film, later fetches usually lie farther ahead.
+func (c *Cache) dropPreviewsLocked(need int64, playing bool, victims []*entry) []*entry {
+	if need <= 0 || c.previewUsed.Load() == 0 {
+		return victims
+	}
+	for key, f := range c.previews {
+		_, live := c.pins[key.id][livePlaybackPin]
+		if live != playing || c.previewPinnedLocked(key.id) {
+			continue
+		}
+		for f.pieces.head != nil {
+			e := f.pieces.head
+			need -= e.size
+			c.metrics.EvictedBytes += e.size
+			c.dropLocked(e)
+			victims = append(victims, e)
+			if need <= 0 {
+				return victims
+			}
+		}
+	}
+	return victims
+}

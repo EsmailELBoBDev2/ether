@@ -12,6 +12,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -31,7 +32,21 @@ type ChannelEvent struct {
 // ListedAt applies only to new viewer requests. Existing inputs, recordings
 // and the owner editor keep access to the underlying slot.
 func (e *ChannelEvent) ListedAt(at time.Time) bool {
-	return e == nil || (!e.Empty && !at.Before(e.Start.Add(-time.Hour)) && at.Before(e.End.Add(15*time.Minute)))
+	return e.inWindow(at, time.Hour, 15*time.Minute)
+}
+
+// Daily playlists need tonight's channels at the morning refresh. A
+// finished slot drops out on the next fetch. Playback IDs do not change.
+func listingWindow(ctx context.Context) (ahead, after time.Duration) {
+	switch core.LiveApp(ctx) {
+	case "m3u", "xtream":
+		return 24 * time.Hour, 0
+	default:
+		return time.Hour, 15 * time.Minute
+	}
+}
+func (e *ChannelEvent) inWindow(at time.Time, ahead, after time.Duration) bool {
+	return e == nil || (!e.Empty && !e.Start.After(at.Add(ahead)) && e.End.After(at.Add(-after)))
 }
 
 func scheduledLabel(c Channel, since int64) *ChannelEvent {
@@ -113,7 +128,11 @@ func pinLabel(c Channel) string {
 // Only discovery and guide presentation use this filter. DVR planning
 // needs the provider airings even for slots missing from a viewer list.
 func (s *Service) eventListed(ctx context.Context, c Channel) bool {
-	return c.Tidy == nil || c.Tidy.Event == nil || frontend.ProviderAirings(ctx) || c.Tidy.Event.ListedAt(s.availabilityNow(ctx))
+	if c.Tidy == nil || c.Tidy.Event == nil || frontend.ProviderAirings(ctx) {
+		return true
+	}
+	ahead, after := listingWindow(ctx)
+	return c.Tidy.Event.inWindow(s.availabilityNow(ctx), ahead, after)
 }
 
 // A guide label has no airing identity. Fill only uncovered time, before

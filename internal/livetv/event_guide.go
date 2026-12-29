@@ -18,6 +18,7 @@ func (s *Service) wakeSlots(ctx context.Context, u *core.User, cs []Channel) err
 		return nil
 	}
 	now := s.availabilityNow(ctx)
+	ahead, after := listingWindow(ctx)
 	var batch []Channel
 	var positions []int
 	flush := func() error {
@@ -28,7 +29,7 @@ func (s *Service) wakeSlots(ctx context.Context, u *core.User, cs []Channel) err
 		for i, c := range batch {
 			index[c.ID] = positions[i]
 		}
-		err := s.ScanGuide(ctx, u, batch, now.Add(-15*time.Minute), now.Add(time.Hour+time.Millisecond), time.Time{}, false, func(p Programme) error {
+		err := s.ScanGuide(ctx, u, batch, now.Add(-after), now.Add(ahead+time.Millisecond), time.Time{}, false, func(p Programme) error {
 			i := index[p.ChannelID]
 			c := cs[i]
 			title := foldProgrammeTitle(p.Item.Title)

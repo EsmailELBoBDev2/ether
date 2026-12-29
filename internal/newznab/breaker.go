@@ -457,6 +457,7 @@ func (c *Client) noteCapsTimeout(ctx context.Context, br *breaker, err error, st
 // failures say nothing of when the indexer answers again.
 func (c *Client) searchPaused(ctx context.Context) error {
 	if err := c.accountRest(ctx, false); err != nil {
+		noteSearchMiss(ctx, err)
 		return err
 	}
 	now := c.now()

@@ -30,6 +30,9 @@ func (m *Manager) HeldParts(input string) int {
 // asks indexes only and reads nothing. busy: a preview somebody asked for is
 // reading the title's setup, so nil says nothing about the title.
 func (m *Manager) HeldPreviews(input string) (has func(at time.Duration) bool, busy bool) {
+	if m.previewAheadReading.Load() {
+		return nil, true
+	}
 	g := m.generationFor(input)
 	if g == nil || !g.acquire() {
 		return nil, false
@@ -83,9 +86,9 @@ func (g *generation) heldPreviewHead(src core.HeldReaderAt, index previewIndex) 
 	if !g.preview.headMu.TryLock() {
 		return false, true
 	}
-	defer g.preview.headMu.Unlock()
+	g.preview.headMu.Unlock()
 	limit := min(index.points[0].Offset, indexedHeaderLimit)
-	return g.preview.head != nil || src.HeldFrom(0, limit) >= limit, false
+	return g.preview.head.Load() != nil || src.HeldFrom(0, limit) >= limit, false
 }
 
 // HeldPreviewInput offers the indexed keyframe at or before at (title time)
@@ -109,7 +112,7 @@ func (m *Manager) HeldPreviewInput(ctx context.Context, input string, at time.Du
 		return "", nil, core.ErrNotAvailable
 	}
 	if index.source == core.KeyframeIndexMP4STSS {
-		sample, err := readHeldSpan(reading, g, off, length)
+		sample, err := m.readHeldSpan(reading, g, off, length)
 		if err != nil {
 			return "", nil, err
 		}
@@ -139,11 +142,11 @@ func (m *Manager) heldPreviewClip(ctx context.Context, g *generation, index prev
 			clip, err = nil, errPreviewLayout
 		}
 	}()
-	head, err := g.heldPreviewSetup(ctx, index)
+	head, err := m.heldPreviewSetup(ctx, g, index)
 	if err != nil {
 		return nil, err
 	}
-	data, err := readHeldSpan(ctx, g, off, length)
+	data, err := m.readHeldSpan(ctx, g, off, length)
 	if err != nil {
 		return nil, err
 	}
@@ -153,22 +156,64 @@ func (m *Manager) heldPreviewClip(ctx context.Context, g *generation, index prev
 	return clip, err
 }
 
-// heldPreviewSetup keeps the lock no longer than it needs for the decoder setup:
-// a frame that somebody asks for needs that too.
-func (g *generation) heldPreviewSetup(ctx context.Context, index previewIndex) (*previewHead, error) {
+// Read speculative headers without the lock used by interactive scrubs.
+func (m *Manager) heldPreviewSetup(ctx context.Context, g *generation, index previewIndex) (*previewHead, error) {
+	if head := g.preview.head.Load(); head != nil {
+		return head, nil
+	}
+	head, err := g.readPreviewSetup(ctx, index.points[0].Offset, index.source == core.KeyframeIndexMP4SIDX, m.readHeldSpan)
+	if err != nil {
+		return nil, err
+	}
 	if !g.preview.headMu.TryLock() {
 		return nil, core.ErrNotAvailable
 	}
 	defer g.preview.headMu.Unlock()
-	return g.previewHeadLocked(ctx, index.points[0].Offset, index.source == core.KeyframeIndexMP4SIDX, readHeldSpan)
+	if existing := g.preview.head.Load(); existing != nil {
+		return existing, nil
+	}
+	g.preview.head.Store(head)
+	return head, nil
 }
 
-func readHeldSpan(ctx context.Context, g *generation, off, length int64) ([]byte, error) {
+func (m *Manager) readHeldSpan(ctx context.Context, g *generation, off, length int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	src, ok := g.src.(core.HeldReaderAt)
-	if !ok {
+	if !ok || !m.previewAheadReading.CompareAndSwap(false, true) {
 		return nil, core.ErrNotAvailable
 	}
-	buf := make([]byte, length)
-	n, err := src.ReadHeldAtContext(ctx, buf, off)
-	return buf[:n], err
+	if !g.acquire() {
+		m.previewAheadReading.Store(false)
+		return nil, core.ErrNotAvailable
+	}
+
+	type result struct {
+		data []byte
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		var out result
+		defer func() {
+			if recover() != nil {
+				out = result{err: errPreviewLayout}
+			}
+			g.release()
+			m.previewAheadReading.Store(false)
+			done <- out
+		}()
+		buf := make([]byte, length)
+		n, err := src.ReadHeldAtContext(ctx, buf, off)
+		out = result{buf[:n], err}
+	}()
+	// The disk call may not honor cancellation. Its private buffer and
+	// reference stay with it, and it keeps the single read place.
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case out := <-done:
+		return out.data, out.err
+	}
 }

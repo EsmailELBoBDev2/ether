@@ -18,9 +18,6 @@ func (c *Cache) ReadIndexedSegment(releaseID string, segment int) ([]byte, bool)
 	if c = c.localIndex(); c == nil {
 		return nil, false
 	}
-	st := c.segmentLock(releaseID, segment)
-	st.RLock()
-	defer st.RUnlock()
 	c.mu.Lock()
 	var e *entry
 	r := c.rels[releaseID]
@@ -33,8 +30,13 @@ func (c *Cache) ReadIndexedSegment(releaseID string, segment int) ([]byte, bool)
 	}
 	path, size := filepath.Join(r.dir, segName(segment)), e.size
 	c.mu.Unlock()
+	// The reader owns its descriptor, and readSegment verifies the complete
+	// record. A speculative disk read must not queue a writer ahead of Play.
 	data, err := readSegment(path, size)
-	return data, err == nil
+	c.mu.Lock()
+	current := !c.closed && c.rels[releaseID] == r && r.segs[segment] == e
+	c.mu.Unlock()
+	return data, err == nil && current
 }
 
 // IndexedSegments counts the segments of a release in the local index.

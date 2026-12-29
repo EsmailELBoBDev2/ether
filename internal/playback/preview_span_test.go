@@ -1036,7 +1036,7 @@ func TestPreviewWithoutUsableIndex(t *testing.T) {
 
 	// A layout nobody has thought of costs the picture, not the server.
 	g, _ = open(good, core.KeyframeIndexMKVCues)
-	g.preview.head = &previewHead{track: testVideo} // without a scale the reader divides by zero
+	g.preview.head.Store(&previewHead{track: testVideo}) // without a scale the reader divides by zero
 	if clip, err := h.m.previewClip(t.Context(), g, 6*time.Second); clip != nil || !errors.Is(err, errPreviewLayout) {
 		t.Errorf("panic in the reader: clip of %d bytes, %v", len(clip), err)
 	}

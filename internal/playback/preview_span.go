@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -35,8 +36,8 @@ var errPreviewLayout = errors.New("unsupported seek preview layout")
 type singleReadKey struct{}
 
 type previewSpans struct {
-	headMu sync.Mutex // held while the head is read
-	head   *previewHead
+	headMu sync.Mutex // serializes foreground header reads and publication
+	head   atomic.Pointer[previewHead]
 
 	mu    sync.Mutex
 	sizes []int64 // the latest reads that would have covered a frame
@@ -230,13 +231,17 @@ func (m *Manager) readPreviewSpan(ctx context.Context, g *generation, off, lengt
 func (m *Manager) readPreviewHead(ctx context.Context, g *generation, first int64, mp4 bool) (*previewHead, error) {
 	g.preview.headMu.Lock()
 	defer g.preview.headMu.Unlock()
-	return g.previewHeadLocked(ctx, first, mp4, m.readPreviewSpan)
+	if head := g.preview.head.Load(); head != nil {
+		return head, nil
+	}
+	head, err := g.readPreviewSetup(ctx, first, mp4, m.readPreviewSpan)
+	if err == nil {
+		g.preview.head.Store(head)
+	}
+	return head, err
 }
 
-func (g *generation) previewHeadLocked(ctx context.Context, first int64, mp4 bool, read func(ctx context.Context, g *generation, off, length int64) ([]byte, error)) (*previewHead, error) {
-	if g.preview.head != nil {
-		return g.preview.head, nil
-	}
+func (g *generation) readPreviewSetup(ctx context.Context, first int64, mp4 bool, read func(ctx context.Context, g *generation, off, length int64) ([]byte, error)) (*previewHead, error) {
 	limit := min(first, indexedHeaderLimit)
 	parse, data := parseMatroskaPreviewHead, []byte(nil)
 	if mp4 {
@@ -251,7 +256,6 @@ func (g *generation) previewHeadLocked(ctx context.Context, first int64, mp4 boo
 		if len(data) > 0 {
 			head, err := parse(data, limit)
 			if head != nil {
-				g.preview.head = head
 				return head, nil
 			}
 			if readErr == nil && err != nil {

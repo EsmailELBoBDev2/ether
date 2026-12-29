@@ -406,6 +406,7 @@ type Manager struct {
 	cancelAvailabilityVerify context.CancelFunc // guarded by mu
 	pendingVersionSwitches   int                // guarded by mu
 	previewAheadWatch        *previewAheadWatch // guarded by mu
+	previewAheadReading      atomic.Bool        // bounds stalled held reads to one per server
 
 	abandonedPrepares map[*flight]flightKey
 	cooldownFailures  *lru.Cache[flightKey, *core.PlaybackCooldownError]

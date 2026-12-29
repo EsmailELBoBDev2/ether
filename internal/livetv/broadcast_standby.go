@@ -347,13 +347,13 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			p.mu.Lock()
 			racing := p.stalledAttempt != nil
 			p.mu.Unlock()
-			if !racing && beside == a && (round.finished || sb != nil && sb.src.ID == backup.ID && len(sb.more) == 0) {
+			if !racing && beside == a && (round.finished || sb == nil && !round.retry.IsZero() || sb != nil && sb.src.ID == backup.ID && len(sb.more) == 0) {
 				// Asking again beside it changes nothing. One that stays silent
 				// is left for the backup, with the decoder that waits for it.
 				if healthy && h.Stalled && h.DataAge > standbyGone && (h.Kind != "hls" || waiting || lost) && p.leaveFor(a, backup) {
 					left = a.src.ID
+					continue
 				}
-				continue
 			}
 			if sb == nil && !racing && !round.finished && !now.Before(round.retry) {
 				serial++
@@ -550,6 +550,18 @@ type standbyRound struct {
 	reason    string
 	finished  bool
 	retry     time.Time
+	refusals  map[string]standbyRefusal
+}
+
+type standbyRefusal struct {
+	tries int
+	next  time.Time
+}
+
+func (round *standbyRound) retryAt(at time.Time) {
+	if round.retry.IsZero() || at.Before(round.retry) {
+		round.retry = at
+	}
 }
 
 // The actual grant still arbitrates admission. Avoid resolving a provider
@@ -580,21 +592,37 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 		return !parked && !round.tried[src.ID]
 	}
 	retrying := !round.retry.IsZero()
-	busy := false
+	round.retry = time.Time{}
 	for i, src := range candidates {
 		if !eligible(src) {
 			continue
 		}
+		refusal := round.refusals[src.ID]
+		if time.Now().Before(refusal.next) {
+			round.retryAt(refusal.next)
+			continue
+		}
 		if retrying && !p.standbyRoom(ctx, src) {
-			busy = true
+			round.retryAt(time.Now().Add(3 * time.Second))
 			continue
 		}
 		round.tried[src.ID] = true
 		link, err := p.s.linkSteadySource(ctx, c, src, "broadcast-"+c.ID+steadyStandbyID+"-"+strconv.Itoa(serial), 0)
 		if err != nil {
 			if errors.Is(err, ErrProviderBusy) {
-				delete(round.tried, src.ID)
-				busy = true
+				// The local count can be free while a plugin or login
+				// pool still refuses. Bound actual opens independently.
+				rests := [...]time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second}
+				if refusal.tries < len(rests) {
+					if round.refusals == nil {
+						round.refusals = make(map[string]standbyRefusal)
+					}
+					refusal.next = time.Now().Add(rests[refusal.tries])
+					refusal.tries++
+					round.refusals[src.ID] = refusal
+					delete(round.tried, src.ID)
+					round.retryAt(refusal.next)
+				}
 				round.reason = "no free connection"
 			} else {
 				round.reason = "backup unavailable"
@@ -634,11 +662,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 			"silence", h.DataAge, "threshold", threshold, "reserve", h.ReserveDepth}, p.s.duplicateFailoverLogAttrs(c, primary, src)...)...)
 		return
 	}
-	if busy {
-		round.retry = time.Now().Add(3 * time.Second)
-	} else {
-		round.finished = true
-	}
+	round.finished = round.retry.IsZero()
 	if !retrying {
 		p.logger().Info("live input kept", "input", primary.ID, "reason", round.reason)
 	}

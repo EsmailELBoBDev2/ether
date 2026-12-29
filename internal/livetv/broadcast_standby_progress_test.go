@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -112,7 +113,7 @@ func TestStandbyProgress(t *testing.T) {
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "busy last", "frees later", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
+	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
 		t.Run(kind, func(t *testing.T) {
 			var times []time.Duration
 			info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", FrameRate: 2, Width: 64, Height: 36}}}
@@ -166,7 +167,20 @@ func TestStandbyProgress(t *testing.T) {
 				var switched, opened time.Duration
 				var chosen string
 				p := &providerBroadcastPlanner{s: s, channel: Channel{ID: "channel", StreamSources: []StreamSource{primary, a, b}}, ladder: newSteadyLadder(), format: transcode.RawFormat{Width: 640, Height: 360, FPSNum: 25, FPSDen: 1, Channels: 2, SampleRate: 48000, PixelFormat: "yuv420p"}, attempt: &steadyAttempt{src: primary, link: &steadyLink{ss: ss}, decoder: dec}}
-				if kind == "recording" || burst != 0 || (kind == "503" || kind == "HLS busy") || kind == "recovered" {
+				var tries []time.Time
+				if kind == "plugin busy" {
+					p.channel.StreamSources = p.channel.StreamSources[:2]
+					p.channel.StreamSources[1].URL = "plugin://p/backup"
+					s.kinds = NewKindRegistry()
+					s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _ *url.URL, _ *url.URL, _ func(string) bool) (context.Context, bool, bool, error) {
+						return ctx, true, false, nil
+					})
+					s.SetStreamOpener(func(context.Context, Channel, StreamSource) (OpenedStream, error) {
+						tries = append(tries, time.Now())
+						return OpenedStream{}, ErrProviderBusy
+					})
+				}
+				if kind == "recording" || burst != 0 || (kind == "503" || kind == "HLS busy" || kind == "HLS full") || kind == "recovered" {
 					s.o.DB = owner.o.DB
 					p.channel.SourceID = "account"
 					for i := range p.channel.StreamSources {
@@ -184,7 +198,7 @@ func TestStandbyProgress(t *testing.T) {
 						defer release()
 					}
 				}
-				if kind == "503" || kind == "HLS busy" {
+				if kind == "503" || kind == "HLS busy" || kind == "HLS full" {
 					p.channel.StreamSources[2].AuthSourceID = ""
 					p.channel.SourceID = ""
 					s.o.HTTPClient = &http.Client{Transport: lifecycleTransport(func(r *http.Request) (*http.Response, error) {
@@ -203,6 +217,11 @@ func TestStandbyProgress(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer free()
+				}
+				if kind == "HLS full" {
+					p.channel.StreamSources[2].AuthSourceID = "account"
+					p.channel.StreamSources[1].AuthSourceID = ""
+					s.setSourceEntry("account", authEntry{limit: 1, at: time.Now()})
 				}
 				if kind == "two fps" {
 					p.format = shape.format
@@ -236,7 +255,7 @@ func TestStandbyProgress(t *testing.T) {
 					d := &standbyFirstFrame{delay: time.Duration(delay) * time.Second}
 					if id == "a" || kind == "all silent" || kind == "all failed" {
 						switch kind {
-						case "503", "HLS busy":
+						case "503", "HLS busy", "HLS full":
 							fetch, stop := context.WithCancel(ctx)
 							defer stop()
 							grant.admitting.Store(true)
@@ -247,7 +266,11 @@ func TestStandbyProgress(t *testing.T) {
 							if !s.inputRelay.door.full("channel", "a", start) {
 								t.Error("503 did not reach opening door")
 							}
-							d.closed = true
+							if kind == "HLS full" {
+								d.delay = time.Hour
+							} else {
+								d.closed = true
+							}
 						case "busy last":
 							d.delay = 6 * time.Second
 						case "frees later":
@@ -324,12 +347,30 @@ func TestStandbyProgress(t *testing.T) {
 					}
 					return
 				}
-				if kind == "HLS busy" {
+				if kind == "plugin busy" {
+					time.Sleep(10 * time.Minute)
+					synctest.Wait()
+					t.Logf("%d busy attempts", len(tries))
+					if len(tries) != 4 {
+						t.Fatal("expected one attempt and three retries")
+					}
+					for i, gap := range []time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second} {
+						if tries[i+1].Sub(tries[i]) < gap {
+							t.Error("retry too soon")
+						}
+					}
+					return
+				}
+				if kind == "HLS busy" || kind == "HLS full" {
 					l := &hlsList{target: 2 * time.Second, advancedAt: start, fetchedAt: start, stalled: true}
 					hls := &hlsInput{g: x.reader.g, lists: map[string]*hlsList{"primary": l}}
 					h, due := hls.healthLocked(start)
 					hls.g.snap.Store(&healthSnap{h: h, due: due})
-					for range 200 {
+					end := 8 * time.Second
+					if kind == "HLS full" {
+						end = 14 * time.Second
+					}
+					for range int(end / (40 * time.Millisecond)) {
 						time.Sleep(40 * time.Millisecond)
 						dec.decodedAt.Store(time.Now().UnixNano())
 						dec.realPairs.Add(1)
@@ -337,7 +378,7 @@ func TestStandbyProgress(t *testing.T) {
 					time.Sleep(2 * time.Second)
 					synctest.Wait()
 					t.Logf("busy backup chosen at %v", switched)
-					if chosen != "a" || switched < 8400*time.Millisecond || switched > 9*time.Second {
+					if chosen != "a" || switched < end+400*time.Millisecond || switched > end+time.Second {
 						t.Error("left buffered HLS while pictures still playing or failed to leave it")
 					}
 					return

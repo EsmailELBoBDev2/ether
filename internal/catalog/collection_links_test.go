@@ -1,0 +1,162 @@
+package catalog_test
+
+import (
+	"context"
+	"database/sql"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/tmdb"
+)
+
+func newCollectionLinkCatalog(t *testing.T, now time.Time) (*catalog.Catalog, *sql.DB) {
+	t.Helper()
+	db := store.OpenTest(t)
+	client := tmdb.New("testkey", nil, tmdb.WithBaseURL(fakeTMDB(t).URL))
+	t.Cleanup(client.Close)
+	c, err := catalog.New(db, client,
+		config.Catalog{Language: "en-US", Region: "US", RefreshInterval: config.Duration(24 * time.Hour)},
+		slog.New(slog.DiscardHandler), catalog.WithNow(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	return c, db
+}
+
+func seedCollectionFilm(t *testing.T, ctx context.Context, c *catalog.Catalog, id int64, title string, released time.Time, detailed bool) {
+	t.Helper()
+	film := core.Title{
+		Key: core.MovieKey(id), Type: core.TypeMovie, IDs: core.IDs{TMDB: id},
+		Title: title, Released: released, Year: released.Year(), Popularity: 15, VoteCount: 900,
+	}
+	var err error
+	if detailed {
+		err = c.UpsertDetailedTitle(ctx, film)
+	} else {
+		err = c.UpsertTitle(ctx, film, true)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func collectionLink(t *testing.T, ctx context.Context, db *sql.DB, key core.RatingKey) (int64, string) {
+	t.Helper()
+	var id int64
+	var name string
+	if err := db.QueryRowContext(ctx, `SELECT collection_id, collection_name FROM catalog_titles WHERE key=?`, int64(key)).Scan(&id, &name); err != nil {
+		t.Fatal(err)
+	}
+	return id, name
+}
+
+// Franchise parts already in the catalogue without a link must be linked by
+// a refresh, including rows that already hold full details.
+func TestCollectionRefreshLinksCatalogueFilms(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	c, db := newCollectionLinkCatalog(t, now)
+	seedCollectionFilm(t, ctx, c, 550, "Fjord Harbor", time.Date(1999, 10, 15, 0, 0, 0, 0, time.UTC), true)
+	seedCollectionFilm(t, ctx, c, 552, "Saga Two", time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC), false)
+
+	if _, _, err := c.Collection(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	c.WaitRefreshes()
+
+	for _, key := range []core.RatingKey{core.MovieKey(550), core.MovieKey(552)} {
+		id, name := collectionLink(t, ctx, db, key)
+		if id != 10 || name != "Saga Collection" {
+			t.Fatalf("%s collection link = %d %q, want 10 %q", key, id, name, "Saga Collection")
+		}
+	}
+	_, parts, err := c.Collection(ctx, 10)
+	if err != nil || len(parts) != 2 {
+		t.Fatalf("collection after refresh: %d parts, %v", len(parts), err)
+	}
+}
+
+// The preserveDetailed conflict path skips detailed rows, so a missing
+// sibling part that makes the summary mirror run must not be the only way
+// the detailed part receives its link.
+func TestCollectionRefreshLinksDetailedRowWhenSiblingIsMissing(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	c, db := newCollectionLinkCatalog(t, now)
+	seedCollectionFilm(t, ctx, c, 550, "Fjord Harbor", time.Date(1999, 10, 15, 0, 0, 0, 0, time.UTC), true)
+
+	if _, _, err := c.Collection(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	c.WaitRefreshes()
+
+	id, name := collectionLink(t, ctx, db, core.MovieKey(550))
+	if id != 10 || name != "Saga Collection" {
+		t.Fatalf("detailed part link = %d %q, want 10 %q", id, name, "Saga Collection")
+	}
+	id, name = collectionLink(t, ctx, db, core.MovieKey(552))
+	if id != 10 || name != "Saga Collection" {
+		t.Fatalf("missing part link = %d %q, want 10 %q", id, name, "Saga Collection")
+	}
+}
+
+// A published detail list may outlive one of its links. Even within the
+// refresh window, a subsequent read should queue a repair.
+func TestCollectionRefreshRepairsPublishedMembership(t *testing.T) {
+	ctx := context.Background()
+	c, db := newCollectionLinkCatalog(t, time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC))
+	if _, _, err := c.Collection(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	c.WaitRefreshes()
+	if _, err := db.ExecContext(ctx, `UPDATE catalog_titles SET collection_id=0 WHERE key=?`, int64(core.MovieKey(552))); err != nil {
+		t.Fatal(err)
+	}
+	if _, parts, err := c.Collection(ctx, 10); err != nil || len(parts) != 1 {
+		t.Fatalf("partial collection: %d parts, %v", len(parts), err)
+	}
+	c.WaitRefreshes()
+	if id, _ := collectionLink(t, ctx, db, core.MovieKey(552)); id != 10 {
+		t.Fatalf("repaired link = %d, want 10", id)
+	}
+}
+
+// A franchise refreshed within the daily period by the old writer must still
+// repair its missing part links on a later read.
+func TestCollectionRefreshedWithinDayRepairsMissingLinks(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	c, db := newCollectionLinkCatalog(t, now)
+	if _, err := db.ExecContext(ctx, `INSERT INTO catalog_collections(tmdb_id,name,summary,poster,backdrop,fetched_at) VALUES(10,'Saga Collection','','','',?)`, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	seedCollectionFilm(t, ctx, c, 550, "Fjord Harbor", time.Date(1999, 10, 15, 0, 0, 0, 0, time.UTC), false)
+	if _, err := db.ExecContext(ctx, `UPDATE catalog_titles SET collection_id=10, collection_name='Saga Collection' WHERE key=?`, int64(core.MovieKey(550))); err != nil {
+		t.Fatal(err)
+	}
+	seedCollectionFilm(t, ctx, c, 552, "Saga Two", time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC), false)
+
+	_, parts, err := c.Collection(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parts) != 1 {
+		t.Fatalf("partial collection before repair: %d parts, want 1", len(parts))
+	}
+	c.WaitRefreshes()
+
+	id, name := collectionLink(t, ctx, db, core.MovieKey(552))
+	if id != 10 || name != "Saga Collection" {
+		t.Fatalf("missing part link = %d %q, want 10 %q", id, name, "Saga Collection")
+	}
+	_, parts, err = c.Collection(ctx, 10)
+	if err != nil || len(parts) != 2 {
+		t.Fatalf("collection after repair: %d parts, %v", len(parts), err)
+	}
+}

@@ -473,9 +473,15 @@ describe("Activity", () => {
     const card = (await screen.findByText("An open book", {}, WAIT)).closest("article")!;
     expect(within(card).getByText("Reading now")).toBeVisible();
     expect(within(card).queryByText("Bitrate")).toBeNull();
-    expect(within(card).queryByText("Waiting for playback position")).toBeNull();
+    for (const label of ["Waiting for playback position", "Video", "Audio"]) {
+      expect(within(card).queryByText(label)).toBeNull();
+    }
     const unknown = screen.getByText("Plugin item").closest("article")!;
     expect(within(unknown).getByText("In use")).toBeVisible();
+    for (const label of ["Direct play", "Bitrate", "Video", "Audio"]) {
+      expect(within(unknown).queryByText(label)).toBeNull();
+    }
+    expect(screen.queryByText("Streaming now")).toBeNull();
     const film = screen.getByText("A film in a plugin app").closest("article")!;
     expect(within(film).getByText("Direct play")).toBeVisible();
     expect(within(film).getByText("Waiting for playback position")).toBeVisible();
@@ -483,7 +489,14 @@ describe("Activity", () => {
 
     fireEvent.click(within(card).getByRole("button", { name: "An open book" }));
     const drawer = await screen.findByRole("dialog", { name: "An open book" }, WAIT);
-    for (const label of ["Bitrate", "Buffering", "Start time", "Waiting for playback position"]) {
+    for (const label of [
+      "Bitrate",
+      "Buffering",
+      "Start time",
+      "Waiting for playback position",
+      "Source switches",
+      "Source",
+    ]) {
       expect(within(drawer).queryByText(label)).toBeNull();
     }
     for (const label of ["Device", "App"]) {
@@ -506,6 +519,9 @@ describe("Activity", () => {
       expect(within(ended).queryByText("In use")).toBeNull();
       if (title === "An ended plugin item") {
         expect(within(ended).getByText("Viewing time")).toBeVisible();
+        for (const label of ["Average bitrate", "Start time", "Source switches", "Delivered as"]) {
+          expect(within(ended).queryByText(label)).toBeNull();
+        }
       }
       fireEvent.click(within(ended).getByRole("button", { name: "Close" }));
       await waitFor(() => expect(ended).not.toBeInTheDocument());

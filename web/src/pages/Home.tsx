@@ -76,8 +76,17 @@ import { useTitle } from "../lib/titles";
 import type { EtherConfig } from "../lib/types";
 import { useLocale } from "../i18n/react";
 import { streamNodeName } from "./activity/cluster";
-import { activityMedium, activityNow, hasPlaybackFigures } from "./activity/activity-media";
-import { PlayDrawer, progressLabel as streamProgressLabel, usePlayParam } from "./activity/PlayDrawer";
+import {
+  activityMedium,
+  activityNow,
+  hasPlaybackFigures,
+  showsDelivery,
+} from "./activity/activity-media";
+import {
+  PlayDrawer,
+  progressLabel as streamProgressLabel,
+  usePlayParam,
+} from "./activity/PlayDrawer";
 import { hoursOf, streamDeliveryReasonLabel } from "./activity/types";
 import { connectDevicePath } from "./setup/connect-path";
 
@@ -459,7 +468,7 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
             className="flex gap-1 overflow-x-auto whitespace-nowrap rounded-sm [scrollbar-width:none] focus-visible:outline-1 [&>*]:shrink-0 [&>*]:px-2"
           >
             {isPausedSession(s) ? <Badge variant="warning">{t("Paused")}</Badge> : null}
-            {figures ? (
+            {showsDelivery(medium, s.decision === "transcode" || reservationLabel(s)) ? (
               <Badge
                 variant={s.decision === "transcode" ? "warning" : "success"}
                 title={s.decisionReason ? streamDeliveryReasonLabel(s.decisionReason) : undefined}

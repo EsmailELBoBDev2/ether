@@ -27,6 +27,23 @@ export function hasPlaybackFigures(medium: Medium) {
   return medium !== "book" && medium !== "photo";
 }
 
+/** A film always shows its playback figures; anything else only those it really has. */
+export function showsFigure(medium: Medium, value: unknown) {
+  return hasPlaybackFigures(medium) && (medium === "video" || Boolean(value));
+}
+
+/** How a play is delivered says nothing about a kind Ether doesn't know, until it is converted. */
+export function showsDelivery(medium: Medium, converting: unknown) {
+  return hasPlaybackFigures(medium) && (medium !== "unknown" || Boolean(converting));
+}
+
+/** One heading for everything in use: the exact words while all of it is the same kind. */
+export function activityNowAll(mediums: Medium[]) {
+  const kinds = new Set(mediums);
+  if (kinds.size > 1) return t("In use");
+  return activityNow([...kinds][0] ?? "video");
+}
+
 export function activityNow(medium: Medium) {
   switch (medium) {
     case "audio":

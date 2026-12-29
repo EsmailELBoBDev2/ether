@@ -37,8 +37,9 @@ import { ActivityTable } from "./ActivityTable";
 import {
   activityCompleted,
   activityMedium,
-  hasPlaybackFigures,
   historyDevice,
+  showsDelivery,
+  showsFigure,
 } from "./activity-media";
 import { ToneValue } from "./ExperienceDrawer";
 import {
@@ -638,7 +639,13 @@ export function PlayHistory({
               mobileRole: "meta",
               cell: (p) => {
                 const device = historyDevice(p) || t("Unknown");
-                if (!hasPlaybackFigures(activityMedium(p, isLivePlay(p)))) return device;
+                if (
+                  !showsDelivery(
+                    activityMedium(p, isLivePlay(p)),
+                    p.deliveryKind && p.deliveryKind !== "direct-play",
+                  )
+                )
+                  return device;
                 const explanation =
                   p.reasonKind === "mp4_interleave" && p.deliveryKind === "direct-stream"
                     ? mp4InterleaveRemuxLabel()
@@ -678,9 +685,9 @@ export function PlayHistory({
               mobileLabel: tc("playback start duration", "Start"),
               align: "right",
               sortValue: (p) =>
-                hasPlaybackFigures(activityMedium(p, isLivePlay(p))) ? p.startMs : null,
+                showsFigure(activityMedium(p, isLivePlay(p)), p.startMs) ? p.startMs : null,
               cell: (p) =>
-                hasPlaybackFigures(activityMedium(p, isLivePlay(p))) ? (
+                showsFigure(activityMedium(p, isLivePlay(p)), p.startMs) ? (
                   <span className="whitespace-nowrap">
                     <ToneValue
                       value={formatSeconds(p.startMs)}
@@ -696,9 +703,9 @@ export function PlayHistory({
               mobileRole: "meta",
               align: "right",
               sortValue: (p) =>
-                hasPlaybackFigures(activityMedium(p, isLivePlay(p))) ? p.watchedMs : null,
+                showsFigure(activityMedium(p, isLivePlay(p)), p.watchedMs) ? p.watchedMs : null,
               cell: (p) =>
-                hasPlaybackFigures(activityMedium(p, isLivePlay(p)))
+                showsFigure(activityMedium(p, isLivePlay(p)), p.watchedMs)
                   ? formatViewingTime(p.watchedMs)
                   : null,
             },

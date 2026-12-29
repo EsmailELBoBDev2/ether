@@ -67,6 +67,8 @@ import {
   activityNow,
   hasPlaybackFigures,
   historyDevice,
+  showsDelivery,
+  showsFigure,
 } from "./activity-media";
 import { BadRelease, useCanBlockRelease } from "./BadRelease";
 import { PlayerMessageDrawer, sendPlayerMessage } from "./PlayerMessage";
@@ -684,7 +686,10 @@ export function PlayDrawer({
       : "";
 
   const medium = activityMedium(
-    { mediaClass: live?.mediaClass || p?.mediaClass, pluginItem: live?.pluginItem || p?.pluginItem },
+    {
+      mediaClass: live?.mediaClass || p?.mediaClass,
+      pluginItem: live?.pluginItem || p?.pluginItem,
+    },
     isLivePlay,
   );
   const figures = hasPlaybackFigures(medium);
@@ -709,6 +714,7 @@ export function PlayDrawer({
   const ip = live?.ip || p?.ip || "";
   const networkReason = networkReasonLabel(live?.networkReason || p?.networkReason);
   const origin = live?.origin ?? p?.origin ?? "";
+  const source = playbackSourceLabel(origin, live?.sourceServedBytes, live?.sourceCachedBytes);
   const release = live?.release ?? p?.release ?? "";
   const fallback = live?.qualityFallback || p?.qualityFallback;
   const bytes = Math.max(live?.bytesServed ?? 0, p?.bytes ?? 0);
@@ -909,6 +915,7 @@ export function PlayDrawer({
                   alt={displayTitle}
                   title={displayTitle}
                   className="aspect-[2/3] w-14 shrink-0 rounded-md"
+                  mediaClass={p?.mediaClass}
                 />
               )}
             </TitleLink>
@@ -933,7 +940,7 @@ export function PlayDrawer({
                 {!live && p?.failed ? (
                   <Badge variant="destructive">{t("Never started")}</Badge>
                 ) : null}
-                {figures && decision ? (
+                {decision && showsDelivery(medium, converting) ? (
                   <Badge variant={live ? (converting ? "warning" : "success") : "secondary"}>
                     {decision}
                   </Badge>
@@ -1004,23 +1011,25 @@ export function PlayDrawer({
             <Kpi label={t("Transferred")} value={bytes ? formatBytes(bytes) : DASH} />
           ) : live ? (
             <div className="grid grid-cols-2 gap-3">
-              <Kpi
-                label={t("Bitrate")}
-                value={
-                  live.bitrateKbps
-                    ? formatBitrate(live.bitrateKbps * 1000)
-                    : p?.avgBitrateKbps
-                      ? t("{rate} Mbps", { rate: fixed(p.avgBitrateKbps / 1000, 1) })
-                      : DASH
-                }
-                detail={
-                  live.bitrateCapSource === "upload_budget" && live.bitrateCapKbps
-                    ? configuredUploadBudgetLabel(live.bitrateCapKbps)
-                    : sourceKbps
-                      ? t("Source {rate} Mbps", { rate: fixed(sourceKbps / 1000, 1) })
-                      : undefined
-                }
-              />
+              {showsFigure(medium, live.bitrateKbps || p?.avgBitrateKbps) ? (
+                <Kpi
+                  label={t("Bitrate")}
+                  value={
+                    live.bitrateKbps
+                      ? formatBitrate(live.bitrateKbps * 1000)
+                      : p?.avgBitrateKbps
+                        ? t("{rate} Mbps", { rate: fixed(p.avgBitrateKbps / 1000, 1) })
+                        : DASH
+                  }
+                  detail={
+                    live.bitrateCapSource === "upload_budget" && live.bitrateCapKbps
+                      ? configuredUploadBudgetLabel(live.bitrateCapKbps)
+                      : sourceKbps
+                        ? t("Source {rate} Mbps", { rate: fixed(sourceKbps / 1000, 1) })
+                        : undefined
+                  }
+                />
+              ) : null}
               <Kpi
                 label={t("Throughput")}
                 value={formatBitrate((live.speedBps || 0) * 8)}
@@ -1031,16 +1040,18 @@ export function PlayDrawer({
                 value={bytes ? formatBytes(bytes) : DASH}
                 detail={p?.watchedMs ? formatViewingTime(p.watchedMs) : undefined}
               />
-              <Kpi
-                label={t("Start time")}
-                value={
-                  startMs != null ? (
-                    <ToneValue value={formatSeconds(startMs)} tone={startTone(startMs)} />
-                  ) : (
-                    DASH
-                  )
-                }
-              />
+              {showsFigure(medium, startMs != null) ? (
+                <Kpi
+                  label={t("Start time")}
+                  value={
+                    startMs != null ? (
+                      <ToneValue value={formatSeconds(startMs)} tone={startTone(startMs)} />
+                    ) : (
+                      DASH
+                    )
+                  }
+                />
+              ) : null}
             </div>
           ) : p ? (
             <div className="grid grid-cols-2 gap-3">
@@ -1057,38 +1068,42 @@ export function PlayDrawer({
                 }
               />
               <Kpi label={t("Transferred")} value={p.bytes ? formatBytes(p.bytes) : DASH} />
-              <Kpi
-                label={t("Average bitrate")}
-                value={
-                  p.avgBitrateKbps
-                    ? t("{rate} Mbps", { rate: fixed(p.avgBitrateKbps / 1000, 1) })
-                    : DASH
-                }
-                detail={
-                  p.sourceKbps
-                    ? t("Source {rate} Mbps", { rate: fixed(p.sourceKbps / 1000, 1) })
-                    : undefined
-                }
-              />
-              <Kpi
-                label={t("Start time")}
-                value={
-                  p.failed ? (
-                    <span className="text-danger">{t("Failed")}</span>
-                  ) : p.measured ? (
-                    <ToneValue value={formatSeconds(p.startMs)} tone={startTone(p.startMs)} />
-                  ) : (
-                    DASH
-                  )
-                }
-                detail={
-                  p.failed ? (
-                    <span title={p.error || undefined}>
-                      {failedReason(p.error, p.attemptOutcome)}
-                    </span>
-                  ) : undefined
-                }
-              />
+              {showsFigure(medium, p.avgBitrateKbps) ? (
+                <Kpi
+                  label={t("Average bitrate")}
+                  value={
+                    p.avgBitrateKbps
+                      ? t("{rate} Mbps", { rate: fixed(p.avgBitrateKbps / 1000, 1) })
+                      : DASH
+                  }
+                  detail={
+                    p.sourceKbps
+                      ? t("Source {rate} Mbps", { rate: fixed(p.sourceKbps / 1000, 1) })
+                      : undefined
+                  }
+                />
+              ) : null}
+              {showsFigure(medium, p.failed || p.measured) ? (
+                <Kpi
+                  label={t("Start time")}
+                  value={
+                    p.failed ? (
+                      <span className="text-danger">{t("Failed")}</span>
+                    ) : p.measured ? (
+                      <ToneValue value={formatSeconds(p.startMs)} tone={startTone(p.startMs)} />
+                    ) : (
+                      DASH
+                    )
+                  }
+                  detail={
+                    p.failed ? (
+                      <span title={p.error || undefined}>
+                        {failedReason(p.error, p.attemptOutcome)}
+                      </span>
+                    ) : undefined
+                  }
+                />
+              ) : null}
             </div>
           ) : null}
 
@@ -1131,7 +1146,7 @@ export function PlayDrawer({
               {figures ? t("Playback") : t("Delivery")}
             </h3>
             <dl className="divide-y divide-border">
-              {figures ? (
+              {showsDelivery(medium, converting) ? (
                 <Detail label={t("Delivered as")}>
                   {decision || DASH}
                   {why ? <span className="block text-xs text-fg-muted">{why}</span> : null}
@@ -1172,7 +1187,7 @@ export function PlayDrawer({
               {p?.chapterCount != null ? (
                 <Detail label={t("Detected chapters")}>{p.chapterCount}</Detail>
               ) : null}
-              {figures ? (
+              {showsFigure(medium, measured) ? (
                 <Detail label={t("Buffering")}>
                   {measured && bufferEvents != null
                     ? bufferEvents
@@ -1183,19 +1198,22 @@ export function PlayDrawer({
                     : DASH}
                 </Detail>
               ) : null}
-              <Detail label={t("Source switches")}>{String(switches)}</Detail>
-              <Detail label={t("Source")}>
-                {playbackSourceLabel(origin, live?.sourceServedBytes, live?.sourceCachedBytes) ||
-                  DASH}
-                {release ? (
-                  <span
-                    className="block font-mono text-xs text-fg-muted [overflow-wrap:anywhere]"
-                    title={release}
-                  >
-                    {release}
-                  </span>
-                ) : null}
-              </Detail>
+              {switches || showsFigure(medium, false) ? (
+                <Detail label={t("Source switches")}>{String(switches)}</Detail>
+              ) : null}
+              {source || release || showsFigure(medium, false) ? (
+                <Detail label={t("Source")}>
+                  {source || (showsFigure(medium, false) ? DASH : null)}
+                  {release ? (
+                    <span
+                      className="block font-mono text-xs text-fg-muted [overflow-wrap:anywhere]"
+                      title={release}
+                    >
+                      {release}
+                    </span>
+                  ) : null}
+                </Detail>
+              ) : null}
             </dl>
           </section>
 
@@ -1241,7 +1259,7 @@ export function PlayDrawer({
               ) : null}
             </dl>
           </section>
-          {figures && !live && p && !p.measured ? (
+          {showsFigure(medium, false) && !live && p && !p.measured ? (
             <p className="text-xs text-fg-muted">
               {t("This play was recorded before start time and buffering were measured.")}
             </p>

@@ -222,10 +222,12 @@ func TestLockedAutomaticSubtitlesGetOneMoreTry(t *testing.T) {
 }
 
 // Plays that ended after a failed file left rows that are cancelled and spent. They get
-// one more try once their rest is over. Joining two viewers leaves such rows too, and
-// there one of them may have got a file: those stay closed.
+// one more try once their rest is over. Joining two viewers leaves such rows too. Those
+// don't show their release: after the rest it has its own two tries.
 func TestCancelledAutomaticSubtitlesGetOneMoreTry(t *testing.T) {
 	const viewer, other = 1, 2
+	p := automaticFixture()
+	shown := automaticLookupKey(p.Release, p.Preferences)
 	for _, tc := range []struct {
 		name   string
 		joined string // the status of the other viewer's row, "none" without one
@@ -233,15 +235,15 @@ func TestCancelledAutomaticSubtitlesGetOneMoreTry(t *testing.T) {
 		want   int32
 	}{
 		{"never joined", "", 0, 1},
-		{"joined with a viewer who got a file", "attached", other, 0},
+		{"joined with a viewer who got a file", "attached", other, 2},
 		{"joined with a viewer without a row", "none", other, 1},
-		{"moved from another viewer", "none", viewer, 0},
+		{"moved from another viewer", "none", viewer, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRefusingService(t, broken)
 			row := func(viewer int64, status string) {
-				if _, err := f.budget.db.ExecContext(t.Context(), `INSERT INTO subtitles_auto_attempts(viewer_id,rating_key,language,token,retry_at,spent,status,failures) VALUES(?,?,'de','old',?,1,?,?)`,
-					viewer, int64(episode.Key), f.now.Add(24*time.Hour).UnixMilli(), status, automaticUnknownOutcome); err != nil {
+				if _, err := f.budget.db.ExecContext(t.Context(), `INSERT INTO subtitles_auto_attempts(viewer_id,rating_key,language,token,retry_at,spent,status,failures,lookup_key) VALUES(?,?,'de','old',?,1,?,?,?)`,
+					viewer, int64(episode.Key), f.now.Add(24*time.Hour).UnixMilli(), status, automaticUnknownOutcome, shown); err != nil {
 					t.Fatal(err)
 				}
 			}

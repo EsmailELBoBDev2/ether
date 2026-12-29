@@ -287,6 +287,7 @@ func TestAutomaticRowsFromBeforeReleases(t *testing.T) {
 		{name: "no match for the projector", status: "no_match", token: "old", key: projectorKey, rest: 6 * time.Hour, projectorFirst: 6 * time.Hour, projectorTries: 2, phoneTries: 2},
 		{name: "one failure for the projector", status: "error", token: "old", key: projectorKey, spent: 1, failures: 10, rest: day, projectorFirst: day, projectorTries: 1, phoneTries: 2},
 		{name: "two failures for the projector", status: "error", token: "old", key: projectorKey, spent: 1, failures: 20, rest: day, phoneTries: 2},
+		{name: "a play of the projector's that ended after a failed file", status: "cancelled", token: "old", key: projectorKey, spent: 1, failures: 10, rest: day, projectorFirst: day, projectorTries: 1, phoneTries: 2},
 		{name: "a file for an unknown release", status: "attached", token: "old", spent: 1, failures: 10, rest: day, projectorFirst: day, projectorTries: 2, phoneFirst: day, phoneTries: 2},
 		{name: "a file for an unknown release, without a rest", status: "attached", token: "old", spent: 1, failures: 10, rest: time.UnixMilli(0).Sub(start), projectorTries: 2, phoneTries: 2},
 		{name: "two viewers joined", status: "cancelled", key: projectorKey, spent: 1, failures: 10, rest: day, projectorFirst: day, projectorTries: 2, phoneFirst: day, phoneTries: 2},

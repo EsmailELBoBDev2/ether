@@ -1048,7 +1048,7 @@ func (t *ownedTimeline) trimWindowLocked() {
 				}
 			}
 		}
-		if aged.disk.Ready() {
+		if aged.disk.Ready() && aged.seq >= t.dvr.Floor() {
 			aged.data = nil
 		} else {
 			// Keep the only copy for readers of the previous playlist.

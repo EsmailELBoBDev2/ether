@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -139,10 +140,11 @@ func (a *SourceAuth) header() http.Header {
 	return h
 }
 
-// sameLogin reports whether both send the provider the same. A name or a token inside an
-// address is part of the address.
+// sameLogin reports whether both sign in as the same account and send the same headers. A
+// name or a token that only an address holds is part of the address.
 func (a *SourceAuth) sameLogin(b *SourceAuth) bool {
-	return maps.EqualFunc(a.header(), b.header(), slices.Equal[[]string])
+	x, y := cmp.Or(a, &SourceAuth{}), cmp.Or(b, &SourceAuth{})
+	return x.Username == y.Username && x.Password == y.Password && x.Token == y.Token && maps.EqualFunc(x.header(), y.header(), slices.Equal[[]string])
 }
 
 // xtreamURLs derives an Xtream Codes panel's lineup (its JSON API, see

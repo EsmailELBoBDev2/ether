@@ -21,16 +21,32 @@ type movingProvider struct {
 	*httptest.Server
 	mu    sync.Mutex
 	asked []string
-	login []string // the Authorization of each request
+	login []string // the Authorization of each request, or the account in an Xtream address
 }
 
 func newMovingProvider(t *testing.T) *movingProvider {
 	t.Helper()
 	p := &movingProvider{}
 	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/player_api.php" { // the panel of an Xtream account
+			fmt.Fprint(w, map[string]string{
+				"":                    `{"user_info":{"auth":1,"status":"Active","max_connections":"1","allowed_output_formats":["ts"]}}`,
+				"get_live_categories": `[{"category_id":"1","category_name":"News"}]`,
+				"get_live_streams":    `[{"num":1,"name":"News","stream_type":"live","stream_id":1,"category_id":"1"}]`,
+			}[r.URL.Query().Get("action")])
+			return
+		}
+		if r.URL.Path == "/xmltv.php" {
+			fmt.Fprint(w, "<tv></tv>")
+			return
+		}
+		login := r.Header.Get("Authorization")
+		if in, ok := strings.CutPrefix(r.URL.Path, "/live/"); ok {
+			login, _, _ = strings.Cut(in, "/")
+		}
 		p.mu.Lock()
 		p.asked = append(p.asked, r.URL.Path)
-		p.login = append(p.login, r.Header.Get("Authorization"))
+		p.login = append(p.login, login)
 		p.mu.Unlock()
 		if strings.HasSuffix(r.URL.Path, ".m3u8") {
 			fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\ncut.ts\n")
@@ -197,8 +213,20 @@ func TestEveryPathOpensTheStoredAddress(t *testing.T) {
 // server saved of it.
 func (p *movingProvider) loggedIn(t *testing.T, s *Service, id, path, login string) Channel {
 	t.Helper()
-	if _, err := s.ImportSource(t.Context(), Source{ID: id, Name: id, MaxConnections: 1, Auth: &SourceAuth{Headers: map[string]string{"Authorization": login}},
-		Playlist: "#EXTM3U\n#EXTINF:-1 tvg-id=\"" + id + "\"," + id + "\n" + p.URL + path + "\n"}); err != nil {
+	return imported(t, s, Source{ID: id, Name: id, MaxConnections: 1, Auth: &SourceAuth{Headers: map[string]string{"Authorization": login}},
+		Playlist: "#EXTM3U\n#EXTINF:-1 tvg-id=\"" + id + "\"," + id + "\n" + p.URL + path + "\n"})
+}
+
+// account is loggedIn for an Xtream account.
+func (p *movingProvider) account(t *testing.T, s *Service, id, user string) Channel {
+	t.Helper()
+	return imported(t, s, Source{ID: id, Name: id, MaxConnections: 1, Auth: &SourceAuth{Type: "xtream", Server: p.URL, Username: user, Password: "secret"}})
+}
+
+func imported(t *testing.T, s *Service, src Source) Channel {
+	t.Helper()
+	id := src.ID
+	if _, err := s.ImportSource(t.Context(), src); err != nil {
 		t.Fatal(err)
 	}
 	all, err := s.Channels(t.Context())
@@ -246,14 +274,19 @@ func moveTo(t *testing.T, s *Service, c Channel, source, address string) Channel
 // the same login. With another provider or login the play ends, and the next press brings
 // the new login to the new address and nothing else.
 func TestAPlayEndsWithItsLogin(t *testing.T) {
-	for _, change := range []string{"another provider", "address and login", "address, then login", "a token in the address"} {
+	for _, change := range []string{"another provider", "address and login", "address, then login", "another Xtream account", "a token in the address"} {
 		for _, state := range []string{"playing", "paused"} {
 			t.Run(change+"/"+state, func(t *testing.T) {
 				t.Parallel()
 				one, two := newMovingProvider(t), newMovingProvider(t)
 				s := testService(t, Options{DB: store.OpenTest(t), HTTPClient: one.Client(), Transcoder: &stagedIPTVTranscoder{info: stagedIPTVInfo()}})
 				ctx := t.Context()
-				c := one.loggedIn(t, s, "one", "/old?token=1", "old")
+				var c Channel
+				if change == "another Xtream account" {
+					c = one.account(t, s, "one", "old")
+				} else {
+					c = one.loggedIn(t, s, "one", "/old?token=1", "old")
+				}
 				tune := func(user int64) *session {
 					t.Helper()
 					info, err := s.Tune(ctx, &core.User{ID: user}, c.ID, core.ClientCaps{Product: "Vela", Protocol: "vela", ClientID: fmt.Sprint(user), VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}, HLSContainers: []string{"mpegts"}})
@@ -276,7 +309,7 @@ func TestAPlayEndsWithItsLogin(t *testing.T) {
 				}
 				asked := one.seen(t, 0, "old")
 
-				next, login := one, "new"
+				next, login, opens := one, "new", "/new"
 				switch change {
 				case "another provider":
 					next = two
@@ -290,8 +323,11 @@ func TestAPlayEndsWithItsLogin(t *testing.T) {
 						t.Fatal("a new address under the same login took the picture away")
 					}
 					one.loggedIn(t, s, "one", "/new", "new")
+				case "another Xtream account":
+					opens = "/live/new/secret/1.ts"
+					one.account(t, s, "one", "new")
 				case "a token in the address":
-					login = "old"
+					login, opens = "old", "/old"
 					one.loggedIn(t, s, "one", "/new?token=2", "old")
 				}
 				stays := login == "old"
@@ -306,8 +342,8 @@ func TestAPlayEndsWithItsLogin(t *testing.T) {
 				if tune(2).isClosed() {
 					t.Fatal("a new press got nothing")
 				}
-				if want := map[bool]string{true: "/old", false: "/new"}[stays]; next.last() != want {
-					t.Errorf("a new press opened %s, want %s", next.last(), want)
+				if next.last() != opens {
+					t.Errorf("a new press opened %s, want %s", next.last(), opens)
 				}
 				if stays {
 					if viewer.owned.relay.recover(ctx, "relay ended"); !strings.HasSuffix(input.inputURL, "/new?token=2") {

@@ -76,9 +76,10 @@ export function createTidyMock() {
     }
     const excluded = new Set(input.exclude);
     for (const group of next.groups ?? []) {
-      if (!match(group) || !excluded.size) continue;
+      if (!match(group) || (!excluded.size && !input.include?.length)) continue;
       const key = groupKey(group);
       const skip = new Set(skipped.get(key));
+      for (const id of input.include ?? []) skip.delete(id);
       for (const c of channels) {
         if (!excluded.has(c.id)) continue;
         const member =
@@ -105,7 +106,7 @@ export function createTidyMock() {
       const state = { ...c.tidy };
       const active = single
         ? !input.restore
-        : !manual.has(c.id) &&
+        : (!manual.has(c.id) || input.include?.includes(c.id) === true) &&
           membership.some((g) => enabled(g) && !pending.get(groupKey(g))?.has(c.id));
       state.keepOriginal = membership.some(enabled) && (manual.has(c.id) || !active);
       let name = c.name;
@@ -122,8 +123,10 @@ export function createTidyMock() {
         sourceId: c.sourceId ?? "",
         nextName: input.exclude?.includes(c.id) ? c.name : name,
         hidden: state.heading,
+        excluded: !single && !input.restore && (excluded.has(c.id) || !active),
       });
       edits.set(c.id, () => {
+        if (input.include?.includes(c.id)) manual.delete(c.id);
         if (input.exclude?.includes(c.id)) {
           if (!active) c.tidy = { ...c.tidy, keepOriginal: state.keepOriginal };
           return;
@@ -151,6 +154,7 @@ export function createTidyMock() {
         body: {
           revision,
           total: rows.length,
+          selected: rows.filter((r) => !r.excluded).length,
           rows: rows.slice(offset, offset + (input.limit ?? 200)),
         },
       };

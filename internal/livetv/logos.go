@@ -71,13 +71,22 @@ func (s *Service) readLogoIndex(ctx context.Context) *channelLogoIndex {
 	if raw == "" {
 		return nil
 	}
-	return s.loadLogoIndex(ctx, raw)
+	idx := s.loadLogoIndex(ctx, raw)
+	if idx != nil && !s.currentLogoConfig(idx) {
+		return nil
+	}
+	return idx
 }
 
 // A single immutable review index per server, charged to the shared byte
 // limit. Keep imports fresh. Eviction or expiry simply rechecks the content
 // revision on the next page, so changed artwork needs a new preview.
+func (s *Service) currentLogoConfig(idx *channelLogoIndex) bool {
+	return s.o.LogoIndexURL != nil && idx.config == sha256.Sum256([]byte(strings.TrimSpace(s.o.LogoIndexURL())))
+}
+
 func (s *Service) reviewLogoIndex(ctx context.Context) *channelLogoIndex {
+	s.reviewStarted.Store(true)
 	if s.o.LogoIndexURL == nil {
 		return nil
 	}

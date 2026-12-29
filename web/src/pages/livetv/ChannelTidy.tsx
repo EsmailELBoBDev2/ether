@@ -6,6 +6,7 @@ import { formatNumber } from "../../lib/format";
 import type { Channel, ChannelSummary } from "./model";
 import {
   policyIndex,
+  previewPageSize,
   tidy,
   type Page,
   type Policies,
@@ -121,11 +122,15 @@ export function TidyPreview({
     offset: number;
     revision?: string;
     previousExclude?: string[];
+    previousInclude?: string[];
+    revisedOffset?: number;
+    revisedRevision?: string;
     back: number[];
   }>({
     offset: 0,
     back: [],
   });
+  const [include, setInclude] = useState(new Set<string>());
   const [exclude, setExclude] = useState(new Set<string>());
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -136,7 +141,10 @@ export function TidyPreview({
   const reviewing = !!page?.revised?.length;
   const returnScroll = useRef(0);
   const rows = (reviewing ? page?.revised : page?.rows) ?? [];
-  const selected = (page?.selected ?? page?.total ?? 0) - exclude.size;
+  const selected = page?.selected ?? (page?.total ?? 0) - exclude.size;
+  const revisedOffset = cursor.revisedOffset ?? 0;
+  const revisedTotal = page?.revisedTotal ?? rows.length;
+  const moreRevisions = reviewing && revisedOffset + rows.length < revisedTotal;
   const fail = (err: unknown) => {
     setPage(undefined);
     if ((err as { code?: string })?.code === "group_removed") {
@@ -153,7 +161,12 @@ export function TidyPreview({
     const controller = new AbortController();
     tidy
       .preview(
-        request,
+        {
+          ...request,
+          ...(include.size && { include: [...include] }),
+          ...(cursor.previousInclude?.length && { previousInclude: cursor.previousInclude }),
+          ...(revisedOffset && { revisedOffset }),
+        },
         cursor.offset,
         controller.signal,
         cursor.revision,
@@ -162,12 +175,13 @@ export function TidyPreview({
       )
       .then((result) => {
         if (controller.signal.aborted) return;
-        if (!cursor.previousExclude && cursor.revision && result.revision !== cursor.revision) {
+        const expected = cursor.previousExclude ? cursor.revisedRevision : cursor.revision;
+        if (expected && result.revision !== expected) {
           fail({ status: 409 });
           return;
         }
         if (result.revised?.length) {
-          returnScroll.current = list.current?.scrollTop ?? 0;
+          if (!cursor.revisedRevision) returnScroll.current = list.current?.scrollTop ?? 0;
           keepPosition.current = false;
         } else if (
           cursor.previousExclude &&
@@ -188,7 +202,7 @@ export function TidyPreview({
         if (!controller.signal.aborted) fail(err);
       });
     return () => controller.abort();
-  }, [request, cursor, single, exclude]);
+  }, [request, cursor, single, exclude, include, revisedOffset]);
   useEffect(() => {
     const escape = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !single) {
@@ -212,7 +226,11 @@ export function TidyPreview({
     if (!page || reviewing || saving || disabled) return;
     setSaving(true);
     try {
-      const result = await tidy.apply(request, page.revision, exclude);
+      const result = await tidy.apply(
+        include.size ? { ...request, include: [...include] } : request,
+        page.revision,
+        exclude,
+      );
       toast.success(t("Channels updated"), {
         description: t("Updated") + " · " + formatNumber(result.changed),
       });
@@ -246,7 +264,7 @@ export function TidyPreview({
             >
               {selectable && !reviewing && !row.related && (
                 <Checkbox
-                  checked={!exclude.has(row.id)}
+                  checked={!row.excluded && !exclude.has(row.id)}
                   disabled={saving || !page?.revision}
                   onChange={() => {
                     if (!page?.revision) return;
@@ -257,12 +275,18 @@ export function TidyPreview({
                       back: cursor.back,
                       revision: page.revision,
                       previousExclude: [...exclude],
+                      previousInclude: [...include],
                     });
-                    setExclude((prev) => {
-                      const next = new Set(prev);
-                      if (!next.delete(row.id)) next.add(row.id);
-                      return next;
-                    });
+                    const next = new Set(exclude);
+                    const checked = new Set(include);
+                    if (next.delete(row.id) || row.excluded) {
+                      if (row.excluded) checked.add(row.id);
+                    } else {
+                      checked.delete(row.id);
+                      next.add(row.id);
+                    }
+                    setInclude(checked);
+                    setExclude(next);
                   }}
                 />
               )}
@@ -313,6 +337,27 @@ export function TidyPreview({
             {tn(selected, "{count} selected", "{count} selected")}
           </span>
         )}
+        {reviewing && page && revisedTotal > rows.length && (
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!revisedOffset}
+              onClick={() => {
+                setPage(undefined);
+                setCursor({
+                  ...cursor,
+                  revisedOffset: Math.max(0, revisedOffset - previewPageSize),
+                });
+              }}
+            >
+              {t("Previous")}
+            </Button>
+            <span>
+              {revisedOffset + 1}–{revisedOffset + rows.length} / {revisedTotal}
+            </span>
+          </>
+        )}
         {!reviewing && page && (cursor.offset > 0 || page.total > rows.length) && (
           <>
             <Button
@@ -345,6 +390,7 @@ export function TidyPreview({
             onClick={() => {
               keepPosition.current = false;
               setExclude(new Set());
+              setInclude(new Set());
               setError("");
               setCursor({ offset: 0, back: [] });
             }}
@@ -355,6 +401,15 @@ export function TidyPreview({
           <Button
             size="sm"
             onClick={() => {
+              if (moreRevisions) {
+                setPage(undefined);
+                setCursor({
+                  ...cursor,
+                  revisedOffset: revisedOffset + rows.length,
+                  revisedRevision: page.revision,
+                });
+                return;
+              }
               if (returnToExistingPage(page, cursor.back, cursor.offset, setCursor)) {
                 setPage(undefined);
                 return;
@@ -366,7 +421,7 @@ export function TidyPreview({
               });
             }}
           >
-            {t("Done")}
+            {moreRevisions ? t("Next") : t("Done")}
           </Button>
         ) : (
           <Button

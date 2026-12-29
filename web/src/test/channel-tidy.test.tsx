@@ -331,3 +331,63 @@ it("sends just the favourite when the editor still shows a previous name", () =>
     name: "Pines",
   });
 });
+
+it("shows saved exceptions unchecked and re-enables them explicitly", async () => {
+  const preview = vi
+    .spyOn(tidy, "preview")
+    .mockResolvedValueOnce({
+      ...page,
+      selected: 0,
+      rows: [{ ...sample, nextName: "Unchanged", excluded: true }],
+    })
+    .mockResolvedValueOnce({ ...page, revision: "v2", selected: 1 });
+  const apply = vi.spyOn(tidy, "apply").mockResolvedValue({ changed: 1 });
+  render(
+    <TidyPreview request={{ action: "clean", all: true }} onSaved={vi.fn()} onCancel={vi.fn()} />,
+  );
+  await screen.findByText("Unchanged");
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  fireEvent.click(screen.getByText("Unchanged"));
+  await screen.findByText("Harbor");
+  expect(preview.mock.calls[1]?.[0]).toMatchObject({ include: ["one"] });
+  fireEvent.click(screen.getByText("Apply"));
+  expect(apply).toHaveBeenCalledWith(
+    { action: "clean", all: true, include: ["one"] },
+    "v2",
+    new Set(),
+  );
+});
+
+it("pages through revised proposals before enabling Apply", async () => {
+  const revised = {
+    ...page,
+    total: 2,
+    selected: 1,
+    revision: "v2",
+    revisedTotal: 2,
+  };
+  const preview = vi
+    .spyOn(tidy, "preview")
+    .mockResolvedValueOnce(page)
+    .mockResolvedValueOnce({
+      ...revised,
+      revised: [{ ...sample, id: "two", nextName: "First revision" }],
+    })
+    .mockResolvedValueOnce({
+      ...revised,
+      revised: [{ ...sample, id: "three", nextName: "Last revision" }],
+    });
+  render(
+    <TidyPreview request={{ action: "clean", all: true }} onSaved={vi.fn()} onCancel={vi.fn()} />,
+  );
+  fireEvent.click(await screen.findByText("Harbor"));
+  await screen.findByText("First revision");
+  expect(screen.queryByText("Done")).toBeNull();
+  expect(screen.queryByText("Apply")).toBeNull();
+  fireEvent.click(screen.getByText("Next"));
+  await screen.findByText("Last revision");
+  expect(preview.mock.calls[2]?.[0]).toMatchObject({ revisedOffset: 1 });
+  expect(screen.queryByText("First revision")).toBeNull();
+  fireEvent.click(screen.getByText("Done"));
+  expect(screen.getByText("Apply")).toBeEnabled();
+});

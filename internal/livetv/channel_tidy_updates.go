@@ -133,17 +133,21 @@ func (s *Service) withSessionLabel(observe func(*core.PlaySession, bool, string)
 // The configured index is read only during review or source work. A
 // temporary outage leaves the last good artwork in place.
 func (s *Service) installTidyArt(idx *channelLogoIndex) {
-	if idx == nil || !s.tidyActive.Load() {
+	if idx == nil {
 		return
 	}
 	s.reviewLogoMu.Lock()
 	defer s.reviewLogoMu.Unlock()
+	if !s.currentLogoConfig(idx) {
+		return
+	}
+	s.cacheReviewIndex(idx)
+	s.reviewVersion.Add(1)
 	s.lineupMu.Lock()
 	defer s.lineupMu.Unlock()
 	if !s.tidyActive.Load() {
 		return
 	}
-	s.cacheReviewIndex(idx)
 	old := s.tidyArt.Swap(idx)
 	if old != nil && old.revision == idx.revision {
 		return

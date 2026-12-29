@@ -10,7 +10,13 @@ export type TidyGroup = { ownerGroupId: string } | { sourceId: string; group: st
 export type Scope = { all?: boolean; groups?: TidyGroup[]; except?: TidyGroup[] };
 export type Policies = { clean: Scope };
 export type Selection = { all: true } | { groups: TidyGroup[] } | { channelIds: string[] };
-export type Request = Selection & { action: "clean"; restore?: boolean };
+export type Request = Selection & {
+  action: "clean";
+  restore?: boolean;
+  include?: string[];
+  previousInclude?: string[];
+  revisedOffset?: number;
+};
 export type Proposal = {
   id: string;
   number: string;
@@ -22,6 +28,7 @@ export type Proposal = {
   nextLogo?: string;
   hidden?: boolean;
   related?: boolean;
+  excluded?: boolean;
 };
 export type Page = {
   revision: string;
@@ -29,6 +36,7 @@ export type Page = {
   selected?: number;
   rows: Proposal[] | null;
   revised?: Proposal[];
+  revisedTotal?: number;
 };
 
 export function groupKey(g: TidyGroup) {
@@ -42,6 +50,8 @@ export function policyIndex(scope: Scope) {
     return !excluded.has(key) && (!!scope.all || included.has(key));
   };
 }
+
+export const previewPageSize = 100;
 
 export const tidy = {
   policies: (signal: AbortSignal) => apiFetch<Policies>("/livetv/tidy", { signal }),
@@ -58,7 +68,7 @@ export const tidy = {
       body: JSON.stringify({
         ...request,
         offset,
-        limit: 100,
+        limit: previewPageSize,
         revision,
         exclude: exclude ? [...exclude] : [],
         previousExclude,

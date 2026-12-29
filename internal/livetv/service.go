@@ -181,6 +181,8 @@ type Service struct {
 	progressMu       sync.Mutex
 	progress         map[string]*progressTracker
 	reviewLogoMu     sync.Mutex
+	reviewStarted    atomic.Bool
+	reviewVersion    atomic.Uint64
 	tidyIndex        atomic.Pointer[tidyLookup]
 	tidyArt          atomic.Pointer[channelLogoIndex]
 	tidyActive       atomic.Bool
@@ -3400,7 +3402,7 @@ func (s *Service) importSource(whole context.Context, src Source, lease *refresh
 		return src, err
 	}
 	cs, g := fetched.Channels, fetched.Guide
-	if idx := s.matchLogos(ctx, cs); idx != nil && s.tidyActive.Load() {
+	if idx := s.matchLogos(ctx, cs); idx != nil && (s.tidyActive.Load() || s.reviewStarted.Load()) {
 		s.installTidyArt(idx)
 	}
 	g.Programmes = dedupeProgrammes(g.Programmes)

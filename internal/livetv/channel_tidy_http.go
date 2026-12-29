@@ -26,16 +26,18 @@ type tidyRow struct {
 	Logo     string `json:"logo,omitempty"`
 	NextName string `json:"nextName"`
 	NextLogo string `json:"nextLogo,omitempty"`
+	Excluded bool   `json:"excluded,omitempty"`
 	Related  bool   `json:"related,omitempty"`
 	Hidden   bool   `json:"hidden,omitempty"`
 }
 type tidyResult struct {
-	Revised  []tidyRow `json:"revised,omitempty"`
-	Revision string    `json:"revision"`
-	Selected int       `json:"selected"`
-	Total    int       `json:"total"`
-	Rows     []tidyRow `json:"rows"`
-	Changed  int       `json:"changed"`
+	RevisedTotal int       `json:"revisedTotal,omitempty"`
+	Revised      []tidyRow `json:"revised,omitempty"`
+	Revision     string    `json:"revision"`
+	Selected     int       `json:"selected"`
+	Total        int       `json:"total"`
+	Rows         []tidyRow `json:"rows"`
+	Changed      int       `json:"changed"`
 }
 
 var errTidyGroupRemoved = errors.New("a selected group was removed during cleanup")
@@ -230,7 +232,7 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		change.All = false
 		change.Groups = add
 	}
-	if (r.PreviousExclude != nil || len(r.Exclude) > 0) && (r.Restore || len(ids) > 0) {
+	if (r.PreviousExclude != nil || len(r.Exclude) > 0 || len(r.Include) > 0) && (r.Restore || len(ids) > 0) {
 		return result, false, ErrChannelChanged
 	}
 	p.change(change)
@@ -245,21 +247,35 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		for _, id := range r.Exclude {
 			changedIDs[id] = !changedIDs[id]
 		}
+		for _, id := range r.Include {
+			changedIDs[id] = true
+		}
+		for _, id := range r.PreviousInclude {
+			changedIDs[id] = true
+		}
 		for i := range list {
 			if c := &list[i]; changedIDs[c.ID] {
 				before.groups[tidyGroup{SourceID: c.SourceID, Group: c.Group}] = true
 			}
 		}
-		oldPolicy, err = p.excluding(*r.PreviousExclude, change.Groups, list, match, prior)
+		oldPolicy, err = p.including(r.PreviousInclude, change.Groups, list, match)
 		if err != nil {
 			return result, false, err
 		}
+		oldPolicy, err = oldPolicy.excluding(*r.PreviousExclude, change.Groups, list, match, prior)
+		if err != nil {
+			return result, false, err
+		}
+	}
+	p, err = p.including(r.Include, change.Groups, list, match)
+	if err != nil {
+		return result, false, err
 	}
 	p, err = p.excluding(r.Exclude, change.Groups, list, match, prior)
 	if err != nil {
 		return result, false, err
 	}
-	artBefore := s.tidyArt.Load()
+	artBefore := s.reviewVersion.Load()
 	var idx *channelLogoIndex
 	if len(p.Clean.Groups) > 0 {
 		idx = s.reviewLogoIndex(ctx)
@@ -288,6 +304,7 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	scope := change
 	scope.Offset, scope.Limit, scope.Revision = 0, 0, ""
 	scope.Exclude, scope.PreviousExclude = nil, nil
+	scope.Include, scope.PreviousInclude, scope.RevisedOffset = nil, nil, 0
 	if err := inputs.Encode(scope); err != nil {
 		return result, false, err
 	}
@@ -295,6 +312,16 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		r.Limit = channelPageDefault
 	}
 	result.Rows = []tidyRow{}
+	directCount := 0
+	unchecked := map[string]bool{}
+	for _, id := range r.Exclude {
+		unchecked[id] = true
+	}
+	for _, id := range r.Include {
+		if unchecked[id] {
+			return result, false, ErrChannelChanged
+		}
+	}
 	for i := range list {
 		c := &list[i]
 		if c.Kind != "iptv" || c.SourceID == "" || c.MergedInto != "" {
@@ -330,22 +357,29 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 				}
 			}
 			if !onPage && (old.Name != after.Name || old.Logo != after.Logo || heading != flags.Heading) {
-				row := tidyRow{ID: c.ID, Number: c.Number, Name: old.Name, Group: c.Group, SourceID: c.SourceID, NextName: after.Name, Hidden: flags.Heading, Related: true}
-				if old.Logo != "" {
-					row.Logo = s.tidyLogoPath(c.ID, old.Logo)
+				result.RevisedTotal++
+				if result.RevisedTotal > r.RevisedOffset && len(result.Revised) < r.Limit {
+					row := tidyRow{ID: c.ID, Number: c.Number, Name: old.Name, Group: c.Group, SourceID: c.SourceID, NextName: after.Name, Hidden: flags.Heading, Related: true}
+					if old.Logo != "" {
+						row.Logo = s.tidyLogoPath(c.ID, old.Logo)
+					}
+					if after.Logo != "" {
+						row.NextLogo = s.tidyLogoPath(c.ID, after.Logo)
+					}
+					result.Revised = append(result.Revised, row)
 				}
-				if after.Logo != "" {
-					row.NextLogo = s.tidyLogoPath(c.ID, after.Logo)
-				}
-				result.Revised = append(result.Revised, row)
 			}
 		}
 		if !visible {
 			continue
 		}
 		result.Total++
+		excluded := !r.Restore && len(ids) == 0 && (unchecked[c.ID] || flags.KeepOriginal)
 		if direct {
-			result.Selected++
+			directCount++
+			if !excluded {
+				result.Selected++
+			}
 		}
 		if changed {
 			result.Changed++
@@ -356,7 +390,7 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		if save || !onPage {
 			continue
 		}
-		row := tidyRow{Related: !direct, ID: c.ID, Number: c.Number, Name: c.Name, Group: c.Group, SourceID: c.SourceID, NextName: after.Name, Hidden: flags.Heading}
+		row := tidyRow{Excluded: excluded, Related: !direct, ID: c.ID, Number: c.Number, Name: c.Name, Group: c.Group, SourceID: c.SourceID, NextName: after.Name, Hidden: flags.Heading}
 		if c.Logo != "" {
 			row.Logo = "/ether/api/livetv/channels/" + url.PathEscape(c.ID) + "/logo"
 		}
@@ -367,7 +401,7 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		}
 		result.Rows = append(result.Rows, row)
 	}
-	if len(ids) > 0 && result.Selected != len(ids) || result.Selected == 0 && !r.Restore {
+	if len(ids) > 0 && directCount != len(ids) || directCount == 0 && !r.Restore {
 		return result, false, core.ErrNotFound
 	}
 	// Recheck the entire previous output. Only a toggled provider group
@@ -399,12 +433,12 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	return result, retry, err
 }
 
-func (s *Service) commitReview(ctx context.Context, gen int64, data []byte, active bool, artBefore, idx *channelLogoIndex, next *tidyLookup) (bool, error) {
+func (s *Service) commitReview(ctx context.Context, gen int64, data []byte, active bool, artBefore uint64, idx *channelLogoIndex, next *tidyLookup) (bool, error) {
 	// An import that overtakes the review must win. Do not install an
 	// older index after validating the proposed names.
 	s.reviewLogoMu.Lock()
 	defer s.reviewLogoMu.Unlock()
-	if current := s.tidyArt.Load(); current != artBefore && current != nil && (idx == nil || current.config != idx.config || current.revision != idx.revision) {
+	if active && (s.reviewVersion.Load() != artBefore || idx != nil && !s.currentLogoConfig(idx)) {
 		return true, nil
 	}
 	tx, err := s.beginOwnerGroupWrite(ctx)

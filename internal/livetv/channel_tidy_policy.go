@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -47,6 +48,9 @@ type tidyRequest struct {
 	All             bool        `json:"all,omitempty"`
 	Groups          []tidyGroup `json:"groups,omitempty"`
 	ChannelIDs      []string    `json:"channelIds,omitempty"`
+	Include         []string    `json:"include,omitempty"`
+	PreviousInclude []string    `json:"previousInclude,omitempty"`
+	RevisedOffset   int         `json:"revisedOffset,omitempty"`
 	PreviousExclude *[]string   `json:"previousExclude,omitempty"`
 	Exclude         []string    `json:"exclude,omitempty"`
 	Offset          int         `json:"offset,omitempty"`
@@ -55,6 +59,9 @@ type tidyRequest struct {
 }
 
 func (r *tidyRequest) validate() error {
+	if r.RevisedOffset < 0 || (r.PreviousExclude == nil && (r.RevisedOffset != 0 || len(r.PreviousInclude) > 0)) || len(r.Include) > 200000 || len(r.PreviousInclude) > 200000 {
+		return ErrChannelChanged
+	}
 	if r.PreviousExclude != nil && (r.Revision == "" || len(*r.PreviousExclude) > 200000) {
 		return ErrChannelChanged
 	}
@@ -293,4 +300,65 @@ func (s *Service) tidyOwners(ctx context.Context, scopes ...tidyScope) (map[stri
 		}
 	}
 	return out, nil
+}
+
+// Rechecking a saved exception opts that station back into the selected
+// rules. Keep exceptions belonging to unrelated groups intact. Both
+// projections share the original policy, so never edit its slices in place.
+func (p tidyPolicy) including(ids []string, groups []tidyGroup, list []ChannelSummary, match tidyMatcher) (tidyPolicy, error) {
+	if len(ids) == 0 {
+		return p, nil
+	}
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	for i := range list {
+		c := &list[i]
+		if wanted[c.ID] && c.Kind == "iptv" && c.SourceID != "" && c.MergedInto == "" && match.matches(targetFromSummary(*c)) {
+			wanted[c.ID] = false
+		}
+	}
+	p.Keep = maps.Clone(p.Keep)
+	for id, missing := range wanted {
+		if missing {
+			return p, ErrChannelChanged
+		}
+		delete(p.Keep, id)
+	}
+	chosen := make(map[tidyGroup]bool, len(groups))
+	for _, g := range groups {
+		chosen[g] = true
+	}
+	batches := p.Exceptions
+	p.Exceptions = nil
+	for _, x := range batches {
+		var affected, other []string
+		for _, id := range x.IDs {
+			if _, ok := wanted[id]; ok {
+				affected = append(affected, id)
+			} else {
+				other = append(other, id)
+			}
+		}
+		if len(affected) == 0 {
+			p.Exceptions = append(p.Exceptions, x)
+			continue
+		}
+		add := func(ids []string, scope []tidyGroup) {
+			if len(ids) == 0 || len(scope) == 0 {
+				return
+			}
+			part := tidyExceptions{IDs: ids, Groups: scope, Prior: map[string][]tidyGroup{}}
+			for _, id := range ids {
+				if prior := x.Prior[id]; len(prior) > 0 {
+					part.Prior[id] = prior
+				}
+			}
+			p.Exceptions = append(p.Exceptions, part)
+		}
+		add(other, x.Groups)
+		add(affected, slices.DeleteFunc(slices.Clone(x.Groups), func(g tidyGroup) bool { return chosen[g] }))
+	}
+	return p, nil
 }

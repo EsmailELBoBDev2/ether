@@ -260,9 +260,9 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 		labels := make([]channelLabel, len(positions))
 		for j, i := range positions {
 			c := rawSummary(list[i])
-			if p.clean.matches(targetFromSummary(c)) {
-				labels[j] = readGroupLabel(c.Name, p.now, nil, g)
-			}
+			// The provider's tagging convention is independent of which
+			// stations the owner chose to clean.
+			labels[j] = readGroupLabel(c.Name, p.now, nil, g)
 		}
 		for j, i := range positions {
 			c := rawSummary(list[i])

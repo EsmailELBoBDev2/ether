@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -61,6 +62,7 @@ type dvrRuntime struct {
 	// recordings library follows.
 	changed       atomic.Pointer[func()]
 	bufferedBytes atomic.Int64
+	bufferLimit   int64
 }
 
 // SetDVRRecordingsChanged registers the callback the recordings library
@@ -94,6 +96,10 @@ func newDVRRuntime(s *Service) *dvrRuntime {
 	}
 	st := dvr.NewStore(s.o.DB, s.o.Now)
 	d := &dvrRuntime{s: s, store: st, holder: randomID(), wake: make(chan struct{}, 1), replan: make(chan struct{}, 1), active: map[string]*dvrRecorder{}, watchedCursor: map[string]dvr.Recording{}, reserved: map[string]int64{}}
+	if s.clustered() {
+		capacity := hoststat.ResolveMemoryCapacity("", hoststat.PhysicalMemory()).Effective()
+		d.bufferLimit = int64(min(capacity/4, dvrBufferMax))
+	}
 	d.planner = &dvr.Planner{Store: st, Guide: dvrGuide{s}, Location: time.Local, Now: s.o.Now}
 	d.tune = s.tuneWithSession
 	return d

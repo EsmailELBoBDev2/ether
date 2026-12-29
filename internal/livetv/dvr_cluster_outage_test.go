@@ -3,9 +3,11 @@ package livetv
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,12 +31,35 @@ func TestDVRClusterDatabaseOutage(t *testing.T) {
 		t.Skip(err)
 	}
 	mockDVRFreeSpace(t)
-	path := filepath.Join(t.TempDir(), "uhd.ts")
-	runDVRClockTool(t, ffmpeg, "-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=6",
-		"-t", "1", "-threads", "2", "-c:v", "libx264", "-preset", "ultrafast", "-f", "mpegts", path)
-	uhd, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	makePiece := func(name, testSource string) []byte {
+		path := filepath.Join(t.TempDir(), name+".ts")
+		runDVRClockTool(t, ffmpeg, "-f", "lavfi", "-i", testSource,
+			"-t", "2", "-threads", "2", "-c:v", "libx264", "-preset", "ultrafast", "-f", "mpegts", path)
+		piece, err := os.ReadFile(path)
+		if err != nil || !isTS(piece) {
+			t.Fatalf("%s fixture: %d bytes, %v", name, len(piece), err)
+		}
+		return piece
+	}
+	hd := makePiece("hd", "testsrc2=size=320x180:rate=12")
+	uhd := makePiece("uhd", "testsrc2=size=3840x2160:rate=6")
+	var highRate [][]byte
+	for _, colour := range []string{"red", "blue", "green"} {
+		path := filepath.Join(t.TempDir(), colour+".ts")
+		runDVRClockTool(t, ffmpeg, "-f", "lavfi", "-i", "color="+colour+":size=320x180:rate=12",
+			"-t", "2", "-threads", "2", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "1M", "-muxrate", "24M", "-f", "mpegts", path)
+		piece, err := os.ReadFile(path)
+		if err != nil || !isTS(piece) {
+			t.Fatalf("24 Mbit fixture: %d bytes, %v", len(piece), err)
+		}
+		// FFmpeg need not emit null packets right up to the last frame.
+		// Fill that mux padding so each two-second response carries 6 MB.
+		for len(piece) < 6_000_000-tsPacket {
+			var padding [tsPacket]byte
+			copy(padding[:], []byte{0x47, 0x1f, 0xff, 0x10})
+			piece = append(piece, padding[:]...)
+		}
+		highRate = append(highRate, piece)
 	}
 	wire, proxyURL := newDVRDatabaseWire(t, rawURL)
 	ctx := t.Context()
@@ -44,51 +69,108 @@ func TestDVRClusterDatabaseOutage(t *testing.T) {
 	}
 	defer db.Close()
 	for i, row := range []struct {
+		name     string
 		downtime time.Duration
+		cutAfter time.Duration
 		takeover bool
+		silent   bool
+		isolated bool
+		memory   int64
+		pressure bool
 	}{
-		{downtime: 5 * time.Second},
-		{downtime: 30 * time.Second},
-		{downtime: 60 * time.Second, takeover: true},
+		{name: "5s", downtime: 5 * time.Second},
+		{name: "30s", downtime: 30 * time.Second},
+		{name: "1m0s", downtime: 60 * time.Second, takeover: true},
+		{name: "silent 30s", downtime: 30 * time.Second, silent: true},
+		{name: "one server silent for 60s", downtime: time.Minute, silent: true, isolated: true, takeover: true},
+		{name: "40s beginning fourteen seconds after renewal", downtime: 40 * time.Second, cutAfter: 14 * time.Second},
+		{name: "three 24 Mbit streams, 8 GiB", downtime: 35 * time.Second, memory: 8 << 30},
+		{name: "three 24 Mbit streams, 2 GiB", downtime: 35 * time.Second, memory: 2 << 30},
+		{name: "three 24 Mbit streams, 2 GiB with existing buffers", downtime: 35 * time.Second, memory: 2 << 30, pressure: true},
 	} {
-		t.Run(row.downtime.String(), func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			now, advance := dvrTestClock()
 			start := now()
-			cut := start.Add(4 * time.Second)
+			cut := start.Add(max(4*time.Second, row.cutAfter))
 			back := cut.Add(row.downtime)
 			end := back.Add(10 * time.Second)
 			dir := t.TempDir()
 			owner := &core.User{ID: 1, IsOwner: true}
 			available := store.NewAvailability(now)
+			peerAvailable := available
+			peerDB := db
+			if row.isolated {
+				peerAvailable = store.NewAvailability(now)
+				var schema string
+				if err := db.QueryRowContext(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
+					t.Fatal(err)
+				}
+				address, err := url.Parse(rawURL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				q := address.Query()
+				q.Set("search_path", schema)
+				address.RawQuery = q.Encode()
+				peerDB, err = store.OpenPostgresMonitor(address.String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { peerDB.Close() })
+			}
 			type request struct {
 				delay time.Duration
 				next  chan struct{}
 			}
-			waiting := make(chan request, 2)
-			finished := make(chan struct{}, 2)
+			channels := 2
+			if row.memory != 0 {
+				channels = len(highRate)
+			}
+			waiting := make(chan request, channels)
+			finished := make(chan struct{}, channels)
 			defer func() { wire.switchTo(""); available.OK() }()
 			type running struct {
-				r      *dvrRecorder
-				ss     *Service
-				tl     *ownedTimeline
-				pieces [][]byte
-				added  int
-				rec    dvr.Recording
+				r       *dvrRecorder
+				ss      *Service
+				tl      *ownedTimeline
+				pieces  [][]byte
+				added   int
+				rec     dvr.Recording
+				queued  int64
+				ch      Channel
+				stopped time.Time
 			}
-			runs := make([]running, 2)
+			runs := make([]running, channels)
+			byChannel := make(map[string]*running, channels)
 			for n := range runs {
 				x := &runs[n]
-				x.ss = testService(t, Options{
-					DB: db, Now: now, Database: available, Clustered: func() bool { return true },
-					WorkAllowed: func() bool { return false }, DVR: func() DVRSettings { return DVRSettings{Dir: dir, Placed: true} },
-					InputUser: func(context.Context) (*core.User, error) { return owner, nil },
-				})
+				if row.memory != 0 && n > 0 {
+					x.ss = runs[0].ss
+				} else {
+					conn, health := db, available
+					if n == 1 && row.isolated {
+						conn, health = peerDB, peerAvailable
+					}
+					x.ss = testService(t, Options{
+						DB: conn, Now: now, Database: health, Clustered: func() bool { return true },
+						WorkAllowed: func() bool { return false }, DVR: func() DVRSettings { return DVRSettings{Dir: dir, Placed: true} },
+						InputUser: func(context.Context) (*core.User, error) { return owner, nil },
+					})
+					if row.memory != 0 {
+						x.ss.recorder.bufferLimit = min(row.memory/4, dvrBufferMax)
+						if row.pressure {
+							x.ss.recorder.bufferedBytes.Store(x.ss.recorder.bufferLimit - 48_000_000)
+						}
+					}
+				}
 				id := fmt.Sprintf("two-nodes-%d-%d", i, n)
 				channel, err := x.ss.SaveChannel(ctx, Channel{ID: id, Name: id, Number: fmt.Sprint(2*i + n + 1), Kind: "iptv", Enabled: true,
 					StreamURL: fmt.Sprintf("http://example.invalid/%d", n)})
 				if err != nil {
 					t.Fatal(err)
 				}
+				x.ch = channel
+				byChannel[channel.ID] = x
 				job := dvr.Job{ID: id, UserID: owner.ID, Programme: dvr.Programme{
 					ID: id, ChannelID: channel.ID, Title: id, Start: start, End: end,
 				}}
@@ -116,15 +198,24 @@ func TestDVRClusterDatabaseOutage(t *testing.T) {
 				x.tl = newOwnedTimeline("cluster DVR outage fixture", x.ss.logger(), now, 0, nil)
 				x.tl.target, x.tl.lastPDT = 2*time.Second, start
 				for p := range int(end.Sub(start) / (2 * time.Second)) {
-					piece := []byte(fmt.Sprintf("piece-%03d|", p))
-					if n == 1 {
-						piece = uhd
+					part := hd
+					if row.memory != 0 {
+						part = highRate[n]
+					} else if n == 1 {
+						part = uhd
 					}
+					// Mark each piece in a null packet so replays are visible
+					// without changing the two seconds of picture data.
+					piece := make([]byte, len(part)+tsPacket)
+					copy(piece, part)
+					copy(piece[len(part):], []byte{0x47, 0x1f, 0xff, 0x10})
+					binary.BigEndian.PutUint64(piece[len(piece)-8:], uint64(p))
 					x.pieces = append(x.pieces, piece)
 				}
-				x.ss.recorder.tune = func(ctx context.Context, _ *core.User, _ string, caps core.ClientCaps, _ string) (SessionInfo, error) {
+				x.ss.recorder.tune = func(ctx context.Context, _ *core.User, id string, caps core.ClientCaps, _ string) (SessionInfo, error) {
+					x := byChannel[id]
 					s := x.ss
-					ss := &session{info: SessionInfo{ID: id, Channel: channel, UserID: owner.ID, StartedAt: now()}, ctx: ctx,
+					ss := &session{info: SessionInfo{ID: id, Channel: x.ch, UserID: owner.ID, StartedAt: now()}, ctx: ctx,
 						user: *owner, caps: caps, ready: true, last: now(), owned: &ownedLease{tl: x.tl, release: func() {}}}
 					s.mu.Lock()
 					s.sessions[id] = ss
@@ -154,11 +245,18 @@ func TestDVRClusterDatabaseOutage(t *testing.T) {
 			for n := range runs {
 				workers.Go(func() {
 					runs[n].r.run(runCtx)
+					runs[n].stopped = now()
 					finished <- struct{}{}
 				})
 			}
+			var safetyReturn *time.Timer
+			defer func() {
+				if safetyReturn != nil {
+					safetyReturn.Stop()
+				}
+			}()
 			lost, recovered := false, false
-			active, pending := 2, []request(nil)
+			active, pending := channels, []request(nil)
 			for active != 0 {
 				for len(pending) < active {
 					select {
@@ -186,18 +284,31 @@ func TestDVRClusterDatabaseOutage(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					wire.switchTo("refused")
-					available.Fail(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")})
+					if row.silent {
+						wire.switchTo("silent")
+						// If a regression blocks capture, reconnect the wire
+						// even though the fixture's programme clock stopped.
+						safetyReturn = time.AfterFunc(row.downtime+10*time.Second, func() { wire.switchTo("") })
+					} else {
+						wire.switchTo("refused")
+						available.Fail(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")})
+					}
 					lost = true
 				}
 				if lost && !recovered {
-					for _, x := range runs {
+					for n, x := range runs {
+						if row.isolated && n > 0 {
+							continue
+						}
 						stat, err := os.Stat(x.rec.Path + dvrPartialSuffix)
 						if err != nil || stat.Size() != x.rec.SizeBytes {
 							t.Errorf("shared file changed during outage: %v, want %d bytes (%v)", stat, x.rec.SizeBytes, err)
 						}
 					}
 					if !now().Before(back) {
+						for n := range runs {
+							runs[n].queued = runs[n].r.buffer.bytes
+						}
 						wire.switchTo("")
 						available.OK()
 						recovered = true
@@ -212,12 +323,19 @@ func TestDVRClusterDatabaseOutage(t *testing.T) {
 			wire.switchTo("")
 			available.OK()
 			if row.takeover {
-				if !lost || now().Sub(cut) < 40*time.Second || now().Sub(cut) > 46*time.Second {
-					t.Errorf("cluster left its queue at %v, want just after 45 seconds", now().Sub(cut))
+				if delay := runs[0].stopped.Sub(cut); !lost || delay < 40*time.Second || delay > 46*time.Second {
+					t.Errorf("cluster left its queue at %v, want just after 45 seconds", delay)
 				}
 				for n := range runs {
 					x := &runs[n]
 					rec, err := x.ss.recorder.store.RecordingForJob(ctx, x.r.job.ID)
+					if row.isolated && n > 0 {
+						got, readErr := os.ReadFile(rec.Path)
+						if err != nil || readErr != nil || rec.Status != dvr.JobCompleted || !bytes.Equal(got, bytes.Join(x.pieces, nil)) {
+							t.Fatalf("the healthy peer did not keep its own recording whole: %s, %v, %v", rec.Status, err, readErr)
+						}
+						continue
+					}
 					if err != nil || rec.Status != dvr.JobRecording || rec.SizeBytes != x.rec.SizeBytes {
 						t.Fatalf("taken-over checkpoint was finalized or changed: %+v, %v", rec, err)
 					}
@@ -264,6 +382,17 @@ func TestDVRClusterDatabaseOutage(t *testing.T) {
 					t.Fatal(err)
 				}
 				got, err := os.ReadFile(rec.Path)
+				if row.pressure {
+					if err != nil || rec.Gaps == 0 || x.queued == 0 {
+						t.Errorf("expected a tail gap after retaining %d bytes: %s, gaps %d, err %v", x.queued, rec.Status, rec.Gaps, err)
+					}
+					oldest := x.rec.SizeBytes + x.queued
+					size := int64(len(x.pieces[0]))
+					if int64(len(got)) < oldest || !bytes.Equal(got[:oldest], bytes.Join(x.pieces[:oldest/size], nil)) {
+						t.Errorf("did not retain the oldest %d bytes under pressure (file %d bytes)", oldest, len(got))
+					}
+					continue
+				}
 				want := bytes.Join(x.pieces, nil)
 				if err != nil || rec.Status != dvr.JobCompleted || !bytes.Equal(got, want) {
 					t.Errorf("%s: %s and %d bytes, want completed and %d source bytes once (%v)",
@@ -282,14 +411,15 @@ func TestDVRClusterBufferLimits(t *testing.T) {
 	if got := r.buffer.until.Sub(now()); got != 15*time.Second {
 		t.Fatalf("buffer can outlast the lease margin by %s", got-15*time.Second)
 	}
-	s.recorder.bufferedBytes.Store(dvrBufferPerServer - 1_000_000)
-	piece := make([]byte, 1, 2<<20)
-	if err := r.bufferPieces(dvrProgress{}, nil, piece); !errors.Is(err, errDVRWriteInterrupted) || s.recorder.bufferedBytes.Load() != dvrBufferPerServer-1_000_000 {
+	s.recorder.bufferLimit = 250_000_000
+	s.recorder.bufferedBytes.Store(s.recorder.bufferLimit - 1_000_000)
+	piece := make([]byte, 2<<20)
+	if err := r.bufferPieces(dvrProgress{}, nil, piece); !errors.Is(err, errDVRBufferFull) || s.recorder.bufferedBytes.Load() != s.recorder.bufferLimit-1_000_000 {
 		t.Fatalf("shared limit: bytes %d, err %v", s.recorder.bufferedBytes.Load(), err)
 	}
 	s.recorder.bufferedBytes.Store(0)
 	r.buffer.bytes = dvrBufferPerRecording - 1_000_000
-	if err := r.bufferPieces(dvrProgress{}, nil, piece); !errors.Is(err, errDVRWriteInterrupted) || len(r.buffer.parts) != 0 {
+	if err := r.bufferPieces(dvrProgress{}, nil, piece); !errors.Is(err, errDVRBufferFull) || len(r.buffer.parts) != 0 {
 		t.Fatalf("individual limit: bytes %d, err %v", r.buffer.bytes, err)
 	}
 	r.buffer.bytes = 0

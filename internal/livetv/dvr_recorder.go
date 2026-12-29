@@ -457,7 +457,7 @@ func openDVRFile(dir string, rec *dvr.Recording) (*os.File, error) {
 		_ = f.Close()
 		return nil, errDVRMediaUnavailable
 	}
-	if rec.Capture != nil && info.Size() > rec.SizeBytes {
+	if (rec.Capture != nil || rec.MediaPrefix != nil && rec.SizeBytes == 0) && info.Size() > rec.SizeBytes {
 		// Replay bytes written before the source checkpoint committed.
 		if err := f.Truncate(rec.SizeBytes); err != nil {
 			_ = f.Close()
@@ -616,6 +616,10 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				leaseAt = now
 			}
 		}
+		if r.buffer.full {
+			r.wait(mediaCtx, time.Second, waitUntil)
+			continue
+		}
 		if !r.databaseAway() && now.Sub(leaseAt) >= dvrLeaseFor/4 {
 			if err := r.recordDatabase(ctx, held, func(ctx context.Context) error { return s.DVRRecordAccess(ctx, user) }); err != nil {
 				if errors.Is(err, ErrDVRNotAllowed) {
@@ -765,8 +769,10 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				sum := sha256.Sum256(first[:n])
 				rec.MediaPrefix = &dvr.MediaPrefix{Size: n, Hash: hex.EncodeToString(sum[:])}
 				if err := retryDVRPostgresWrite(ctx, func(bool) error {
-					return r.d.store.WithLease(bg, r.lease, 0, func(tx dvr.LeaseTx) error {
-						return tx.SaveRecording(rec)
+					return dvrDatabaseAttempt(bg, func(ctx context.Context) error {
+						return r.d.store.WithLease(ctx, r.lease, 0, func(tx dvr.LeaseTx) error {
+							return tx.SaveRecording(rec)
+						})
 					})
 				}); err != nil {
 					return r.interruptDatabase(err)
@@ -774,6 +780,9 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			}
 
 			if err := r.appendWithLease(ctx, f, rec, *prog, next, init, data); err != nil {
+				if errors.Is(err, errDVRBufferFull) {
+					break
+				}
 				return err
 			}
 			*prog = next
@@ -960,7 +969,7 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 	}
 	if !r.d.s.clustered() && expected.Capture != nil {
 		err = r.waitForDatabase(ctx, func(ctx context.Context) error {
-			return r.localDatabaseAttempt(ctx, true, func(ctx context.Context) error {
+			return dvrDatabaseAttempt(ctx, func(ctx context.Context) error {
 				if user != nil && r.offline.Load() {
 					if err := r.d.s.DVRRecordAccess(ctx, user); errors.Is(err, ErrDVRNotAllowed) {
 						prog.permissionWithdrawn()

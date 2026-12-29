@@ -110,7 +110,8 @@ type Cache struct {
 	floorOKSnap        bool
 	floorCapSnap       int64
 	floorAtNs          int64
-	beforeUnlink       func() // tests: runs between victim selection and file unlinks
+	stuck              map[stuckFile]int64 // of roomUnlinkBytes, by file, those that could not be deleted
+	beforeUnlink       func()              // tests: runs between victim selection and file unlinks
 	lastOverLog        time.Time
 	policy             Policy
 	metrics            Metrics
@@ -1438,6 +1439,7 @@ func (c *Cache) listOf(e *entry) *lruList {
 }
 
 func (c *Cache) insertLocked(r *release, seg int, size, nowNs int64) {
+	c.unstickLocked(r.id, seg) // c.used counts the file from here on
 	e := r.segs[seg]
 	if e != nil {
 		c.used -= e.size
@@ -1497,10 +1499,30 @@ func (c *Cache) finishDeletingLocked(r *release, seg int) {
 
 func (c *Cache) finishDroppedLocked(e *entry, gone bool) {
 	c.finishDeletingLocked(e.rel, e.seg)
+	c.unstickLocked(e.rel.id, e.seg) // one file, charged once
 	if gone {
 		c.roomUnlinkBytes -= e.size
+	} else {
+		if c.stuck == nil {
+			c.stuck = make(map[stuckFile]int64)
+		}
+		c.stuck[stuckFile{e.rel.id, e.seg}] = e.size
 	}
 	c.publishRoomLocked()
+}
+
+// stuckFile is the file of a dropped piece that could not be deleted.
+type stuckFile struct {
+	release string
+	seg     int
+}
+
+// unstickLocked gives back what was charged for a file that could not be deleted:
+// it is in the index again or gone.
+func (c *Cache) unstickLocked(id string, seg int) {
+	file := stuckFile{id, seg}
+	c.roomUnlinkBytes -= c.stuck[file]
+	delete(c.stuck, file)
 }
 
 func (c *Cache) overBudgetLocked() bool     { return c.budget > 0 && c.used > c.budget }
@@ -2202,9 +2224,13 @@ func (c *Cache) inspectLocked(ctx context.Context, id string, seg int) *release 
 		}
 		r.deleting[seg]++
 		c.mu.Unlock()
-		_ = os.Remove(path)
+		err := os.Remove(path)
 		c.mu.Lock()
 		c.finishDeletingLocked(r, seg)
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			c.unstickLocked(id, seg)
+			c.publishRoomLocked()
+		}
 		return r
 	}
 	if info == nil {

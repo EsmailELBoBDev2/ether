@@ -3,6 +3,9 @@ package newznab
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -10,22 +13,31 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-type refusingBackend struct{ searches int }
+type refusingBackend struct {
+	searches    int
+	beforeReply func()
+}
 
 func (f *refusingBackend) Search(ctx context.Context, req core.SearchRequest, reserve func(context.Context, string) error) ([]core.Release, error) {
 	if err := reserve(ctx, "hit"); err != nil {
 		return nil, err
 	}
 	f.searches++
+	if f.beforeReply != nil {
+		f.beforeReply()
+	}
 	return nil, &AccountRefusedError{Code: 401, Err: errors.New("sign-in failed")}
 }
 
 func (f *refusingBackend) FetchNZB(ctx context.Context, r core.Release, reserve func(context.Context, string) error) ([]byte, error) {
-	return nil, errors.New("unused")
+	return nil, &AccountRefusedError{Code: 401, Err: errors.New("sign-in failed")}
 }
 
 func (f *refusingBackend) ResolveTorrent(ctx context.Context, r core.Release, reserve func(context.Context, string) error) (core.Release, error) {
-	return r, errors.New("unused")
+	if f.beforeReply != nil {
+		f.beforeReply()
+	}
+	return r, &AccountRefusedError{Code: 401, Err: errors.New("sign-in failed")}
 }
 
 type partlyRefusingBackend struct{ searches int }
@@ -112,4 +124,69 @@ func TestRefusingBackendRestsLikeAnIndexer(t *testing.T) {
 	if fb.searches != 2 {
 		t.Fatalf("new credentials did not ask again at once: %d searches, want 2", fb.searches)
 	}
+}
+
+func TestLateRefusalAfterCredentialChange(t *testing.T) {
+	for _, kind := range []string{"indexer", "tracker", "factory", "torrent", "nzb", "recent"} {
+		t.Run(kind, func(t *testing.T) {
+			cfg := testConfig("https://site.invalid")
+			cfg.ID = "site"
+			var c *Client
+			changed := false
+			save := func() {
+				next := cfg
+				if kind != "indexer" {
+					next.SecretSettings = map[string]string{"password": "corrected"}
+				} else {
+					next.APIKey = "corrected"
+				}
+				c.UpdateConfig(next)
+				changed = true
+			}
+			var opts Options
+			if kind != "indexer" {
+				cfg.Kind, cfg.Definition = config.IndexerKindCardigann, "fake"
+				cfg.SecretSettings = map[string]string{"password": "old"}
+				opts.Backend = func(config.Indexer) (Backend, error) {
+					if kind == "tracker" || kind == "torrent" {
+						return &refusingBackend{beforeReply: save}, nil
+					}
+					save()
+					return &refusingBackend{}, nil
+				}
+			} else {
+				opts.UnguardedTransportForTests = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Query().Get("t") == "caps" {
+						return &http.Response{StatusCode: http.StatusOK, Request: req, Body: io.NopCloser(strings.NewReader("<caps/>"))}, nil
+					}
+					save()
+					return &http.Response{StatusCode: http.StatusUnauthorized, Request: req, Body: http.NoBody}, nil
+				})
+			}
+			c = New(cfg, nil, opts)
+			var err error
+			switch kind {
+			case "torrent":
+				_, _, err = c.resolveTorrent(t.Context(), core.Release{})
+			case "nzb":
+				_, _, err = c.fetchNZB(t.Context(), core.Release{})
+			case "recent":
+				_, err = c.backendRecent(t.Context())
+			case "indexer":
+				_, err = c.Search(t.Context(), core.SearchRequest{Type: core.TypeMovie, Title: "Film"})
+			default:
+				_, _, err = c.backendSearch(t.Context(), core.SearchRequest{Type: core.TypeMovie, Title: "Film"})
+			}
+			if !changed || err == nil {
+				t.Fatalf("expected the old request to fail after the change: changed=%v err=%v", changed, err)
+			}
+			if got := c.refusedHealth(t.Context()); got != "" {
+				t.Fatalf("old refusal rested the new credentials: %s", got)
+			}
+		})
+	}
+}
+
+func (f *refusingBackend) Recent(ctx context.Context, reserve func(context.Context, string) error) ([]core.Release, error) {
+	return f.Search(ctx, core.SearchRequest{}, reserve)
 }

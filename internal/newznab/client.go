@@ -3594,6 +3594,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		if keepFlight(ctx) {
 			return nil, false, core.ErrForegroundOnly // configured since the flight began
 		}
+		hctx := c.withCooldownAccount(ctx)
 		b, err := c.backend()
 		if err != nil {
 			return nil, false, err
@@ -3606,7 +3607,6 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 			}
 			fetchRel.NZBURL = authURL
 		}
-		hctx := c.withCooldownAccount(ctx)
 		if cfg.IsStremio() {
 			target := fetchRel.NZBURL
 			if target == "" {
@@ -3832,7 +3832,7 @@ func (c *Client) backend() (Backend, error) {
 // caller's fleet search coverage is marked incomplete.
 func (c *Client) backendSearch(ctx context.Context, req core.SearchRequest) ([]core.Release, bool, error) {
 	started := time.Now()
-	ctx = withAPIFunction(ctx, functionSearch)
+	ctx = withAPIFunction(c.withCooldownAccount(ctx), functionSearch)
 	if err := c.accountRest(ctx, false); err != nil {
 		return nil, false, err
 	}
@@ -3923,6 +3923,7 @@ func setAddonStreamRefs(rels []core.Release, req core.SearchRequest) {
 
 // backendRecent lists a built-in site's latest releases.
 func (c *Client) backendRecent(ctx context.Context) ([]core.Release, error) {
+	ctx = c.withCooldownAccount(ctx)
 	b, err := c.backend()
 	if err != nil {
 		return nil, err

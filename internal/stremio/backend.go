@@ -206,6 +206,7 @@ func (b *Backend) Search(ctx context.Context, req core.SearchRequest, reserve fu
 			return nil, rl
 		}
 		if rf := accountRefused(err); rf != nil {
+			core.NoteSearchIncomplete(ctx)
 			return nil, rf
 		}
 		if ctx.Err() == nil {

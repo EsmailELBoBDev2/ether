@@ -571,14 +571,14 @@ func (c *Client) resolveTorrentCached(ctx context.Context, r core.Release) (out 
 func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Release, bool, error) {
 	ctx = withPaceGrab(ctx)
 	if cfg := c.Config(); cfg.UsesBackend() {
+		hctx := c.withCooldownAccount(ctx)
 		b, err := c.backend()
 		if err != nil {
 			return r, false, err
 		}
-		hctx := ctx
 		if cfg.IsStremio() {
 			var releaseHost func()
-			hctx, releaseHost, err = c.acquireHost(ctx, cfg.URL)
+			hctx, releaseHost, err = c.acquireHost(hctx, cfg.URL)
 			if err != nil {
 				return r, false, err
 			}

@@ -70,9 +70,9 @@ func humanError(indexer string, err error) error {
 		case ae.Code == 100:
 			return fmt.Errorf("indexer %q: incorrect API key", indexer)
 		case ae.DocumentCode == 501:
-			return fmt.Errorf("indexer %q: the service reports that its daily download limit was reached", indexer)
+			return fmt.Errorf("indexer %q: the service reports that its download limit was reached", indexer)
 		case ae.DocumentCode == 500 || quotaDescription(ae.Description):
-			return fmt.Errorf("indexer %q: the service reports that its daily API limit was reached", indexer)
+			return fmt.Errorf("indexer %q: the service reports that its API limit was reached", indexer)
 		case ae.Budget || ae.HTTPStatus == http.StatusTooManyRequests:
 			return fmt.Errorf("indexer %q: the service asked Ether to wait because it received too many requests", indexer)
 		case ae.Code == 101:

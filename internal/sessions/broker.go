@@ -2431,6 +2431,9 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		return err
 	}
 	if !accepted {
+		if s.live && s.public.Protocol == "silo" && ctx.Value(forwardedBrokerControl{}) == nil {
+			return frontend.ErrStaleLiveReport
+		}
 		return nil
 	}
 	if err := b.enrichCapabilities(ctx, &s.public); err != nil && b.deps.OnEventError != nil {

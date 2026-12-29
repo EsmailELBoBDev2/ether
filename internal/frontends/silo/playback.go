@@ -922,6 +922,15 @@ func (i *instance) rememberLiveStop(key liveStop) {
 	i.liveStops.Add(key, time.Now().Add(5*time.Minute))
 }
 
+func (i *instance) liveProgressSession(ctx context.Context, access frontend.SessionAccess, id string) bool {
+	if plan, ok := i.rememberedPlan(id); ok {
+		return plan.live && plan.viewerID == access.Viewer.ID && plan.deviceID == access.Device.ID
+	}
+	// Another node may have opened the channel, or the local plan expired.
+	session, ok := i.ownedSession(ctx, access, id)
+	return ok && session.Channel != ""
+}
+
 func (i *instance) applyProgress(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, b progressRequest, sample frontend.ProgressSample, hasSample bool) {
 	var err error
 	stop := r.Method == http.MethodDelete
@@ -946,7 +955,7 @@ func (i *instance) applyProgress(w http.ResponseWriter, r *http.Request, v *fron
 		}
 		i.forgetPlaybackPlan(sessionID, access)
 		outcome = frontend.ReportApplied
-	} else if plan, ok := i.rememberedPlan(sessionID); ok && plan.live && plan.viewerID == v.ID && plan.deviceID == access.Device.ID {
+	} else if i.liveProgressSession(r.Context(), access, sessionID) {
 		// Live channels have no resume point or progress receipt. A final
 		// sample still carries the player's stop.
 		if stop {
@@ -965,6 +974,9 @@ func (i *instance) applyProgress(w http.ResponseWriter, r *http.Request, v *fron
 			})
 		}
 		outcome = frontend.ReportApplied
+		if errors.Is(err, frontend.ErrStaleLiveReport) {
+			outcome, err = frontend.ReportStale, nil
+		}
 	} else if reporter, ok := i.host.Sessions.(frontend.SampleReporter); ok {
 		outcome, err = reporter.ReportSample(r.Context(), access, sessionID, sample)
 		if err == nil && stop && (outcome == frontend.ReportApplied || outcome == frontend.ReportReplayed) {

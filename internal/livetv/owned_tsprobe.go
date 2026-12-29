@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // The owned timeline republishes provider segments byte for byte. These
@@ -20,11 +22,13 @@ import (
 // mediaFormat is what a player's decoder chain is configured from. Unknown
 // fields (zero values) never count as a change.
 type mediaFormat struct {
-	video  string // "h264", "hevc", "mpeg2video", ...
-	width  int
-	height int
-	audio  []audioFormat // ordered by PID
-	known  bool          // a PMT was found
+	video                         string // "h264", "hevc", "mpeg2video", ...
+	width                         int
+	height                        int
+	fields, interlaced, scanKnown bool
+	fromInput                     bool          // newest program at the tap, before any conversion
+	audio                         []audioFormat // ordered by PID
+	known                         bool          // a PMT was found
 	// A video PID can rule out radio even when we cannot inspect its codec.
 	unparsedVideo bool
 	// mislabeled: an audio payload is not the codec the PMT declares (a
@@ -292,7 +296,7 @@ func inspectTS(b []byte) mediaFormat {
 			case "h264":
 				f.width, f.height = h264Size(st.pes)
 			case "hevc":
-				f.width, f.height = hevcSize(st.pes)
+				f.readHEVC(st.pes)
 			}
 		case "audio":
 			a := audioFormat{pid: st.pid, codec: st.codec}
@@ -634,16 +638,15 @@ func parseH264SPS(b []byte) (int, int) {
 	return w, h
 }
 
-func hevcSize(es []byte) (int, int) {
-	w, h := 0, 0
+func (f *mediaFormat) readHEVC(es []byte) {
 	nalUnits(es, func(nal []byte) bool {
 		if len(nal) < 4 || (nal[0]>>1)&0x3f != 33 {
 			return true
 		}
-		w, h = parseHEVCSPS(unescapeRBSP(nal[2:]))
+		f.width, f.height = parseHEVCSPS(unescapeRBSP(nal[2:]))
+		f.fields, f.interlaced, f.scanKnown = transcode.HEVCScan(nal)
 		return false
 	})
-	return w, h
 }
 
 func parseHEVCSPS(b []byte) (int, int) {

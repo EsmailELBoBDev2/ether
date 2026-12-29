@@ -831,6 +831,9 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 				provider.startupOutage = admitted.outage
 				if admitted.link != nil {
 					provider.primed = admitted.link
+					if admitted.info != nil {
+						provider.primed.admittedVideo = admitted.info.Video()
+					}
 					provider.ladder.next = admitted.link.src.ID
 					provider.handoffSource = admitted.link.src.ID
 					provider.handoffPosition = admitted.link.handoffPosition

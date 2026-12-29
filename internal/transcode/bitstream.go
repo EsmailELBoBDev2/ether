@@ -275,6 +275,13 @@ func matrixName(code int) string {
 	return ""
 }
 
+// HEVCScan reads a program change's SPS using the same evidence as a probe.
+// An incomplete header cannot establish that a field sequence ended.
+func HEVCScan(nal []byte) (fields, interlaced, known bool) {
+	f, err := hevcSPS(nal)
+	return f.fieldHeight > 0, f.interlaced != nil && *f.interlaced, err == nil
+}
+
 // hevcSPS parses an HEVC sequence parameter set NAL (2-byte header
 // included), following ITU-T H.265 7.3.2.2 through the VUI colour
 // description.

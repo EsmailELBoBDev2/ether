@@ -451,7 +451,7 @@ func (m *Manager) continuousDecoderArgsFor(st *hardwareState, r DecoderRequest, 
 	// memory for the compositor; unsupported source codecs retain software decode.
 	if r.Live {
 		args = append(args, hardware.input...)
-	} else if st.hw.Name == AccelVideoToolbox && library == nil {
+	} else if st.hw.Name == AccelVideoToolbox && library == nil && !needsSoftwareFields(r.InputVideo) {
 		args = append(args, "-hwaccel", "videotoolbox")
 	}
 	if r.Live {
@@ -476,7 +476,7 @@ func (m *Manager) continuousDecoderArgsFor(st *hardwareState, r DecoderRequest, 
 	}
 	if r.Live {
 		videoFilter = liveVideoJumps(f, liveForwardJump(r, u)) + liveDecoderVideoFilter(f, hardware, r.InputVideo) + ","
-	} else if r.InputVideo != nil && r.InputVideo.HEVCFieldSequence {
+	} else if needsSoftwareFields(r.InputVideo) {
 		videoFilter = hevcFieldFilter + "," + videoFilter
 	}
 	audioFilter := "aresample=48000:async=1:first_pts=0"

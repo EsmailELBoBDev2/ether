@@ -85,3 +85,17 @@ func TestHEVCFieldRows(t *testing.T) {
 		}
 	}
 }
+
+func TestHEVCFieldReplacement(t *testing.T) {
+	original, _ := yellowstone()
+	replacement := original
+	replacement.Streams = append([]core.StreamInfo(nil), original.Streams...)
+	replacement.Video().HEVCFieldSequence = true
+	replacement.Video().Interlaced = true
+	c, _ := contractOf(original, copyMKV())
+	for _, contract := range []*videoContract{nil, c} {
+		if d := adaptToContract(copyMKV(), original, replacement, ContainerMatroska, contract); !d.EncodesVideo(replacement) {
+			t.Fatalf("copied fields on failover: %+v", d)
+		}
+	}
+}

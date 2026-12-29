@@ -209,3 +209,17 @@ func TestLiveHardwareDecoderArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestScheduledHEVCFieldsOnMac(t *testing.T) {
+	m := (&Manager{}).setTestState(hardwareState{hw: core.HWAccel{Name: AccelVideoToolbox}, feat: testFeatures()})
+	r := DecoderRequest{InputURL: "/media/film.mp4", Format: RawFormat{Width: 1920, Height: 1080, FPSNum: 50, FPSDen: 1}, InputVideo: &core.StreamInfo{Codec: "hevc", Width: 1920, Height: 1080, Interlaced: true}}
+	u, _ := url.Parse(r.InputURL)
+	args := func() []string {
+		return m.continuousDecoderArgs(r, u, liveDecodeGraph{}, "tcp://127.0.0.1:19001", "tcp://127.0.0.1:19002")
+	}
+	mustContain(t, args(), "-hwaccel videotoolbox")
+	mustNotContain(t, args(), hevcFieldFilter)
+	r.InputVideo.HEVCFieldSequence = true
+	mustNotContain(t, args(), "-hwaccel")
+	mustContain(t, args(), hevcFieldFilter+",scale=")
+}

@@ -104,12 +104,10 @@ func (f *dvrAppend) Write(p []byte) (int, error) {
 }
 
 func (f *dvrAppend) Truncate(size int64) error {
-	return f.step(func() error {
-		if err := f.dvrAppendFile.Truncate(size); err != nil {
-			return err
-		}
-		return nil
-	})
+	if disk, ok := f.dvrAppendFile.(*os.File); ok {
+		return truncateDVRFile(disk, size, f.step)
+	}
+	return f.step(func() error { return f.dvrAppendFile.Truncate(size) })
 }
 
 // replay clears an incomplete batch under the same check as any other

@@ -65,7 +65,7 @@ func (f *dvrBudgetFixtureFile) Truncate(size int64) error {
 	if err != nil {
 		return err
 	}
-	if err := f.File.Truncate(size); err != nil {
+	if err := truncateDVRFile(f.File, size, func(work func() error) error { return work() }); err != nil {
 		return err
 	}
 	f.free.Add(info.Size() - size)

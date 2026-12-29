@@ -106,7 +106,9 @@ func TestDVRCappedSchedulerPreservesOrReclaimsSpace(t *testing.T) {
 				if _, err := file.Write(bytes.Repeat([]byte("!"), mib)); err != nil {
 					t.Fatal(err)
 				}
-				file.Close()
+				if err := file.Close(); err != nil {
+					t.Fatal(err)
+				}
 				release()
 			}
 			tl := newOwnedTimeline("capped recording", peer.logger(), now, 0, nil)

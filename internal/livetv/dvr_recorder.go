@@ -528,11 +528,8 @@ func (r *dvrRecorder) openDVRFile(dir string, rec *dvr.Recording) (*os.File, err
 	}
 	if dvrHasReplayPoint(*rec) && info.Size() > rec.SizeBytes {
 		// Replay bytes written before the source checkpoint committed.
-		if err := r.checkFileLease(); err != nil {
-			_ = f.Close()
-			return nil, err
-		}
-		if err := f.Truncate(rec.SizeBytes); err != nil {
+		file := dvrAppend{dvrAppendFile: f, check: r.checkFileLease}
+		if err := file.Truncate(rec.SizeBytes); err != nil {
 			_ = f.Close()
 			return nil, err
 		}

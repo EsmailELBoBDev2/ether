@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -134,4 +136,61 @@ func TestBackupProbeWindow(t *testing.T) {
 			})
 		})
 	}
+}
+
+type overlappingBackupProbe struct {
+	*fakeTranscoder
+	release chan struct{}
+	calls   int
+}
+
+func (p *overlappingBackupProbe) ProbeLive(ctx context.Context, input string) (*core.MediaInfo, error) {
+	p.calls++
+	if p.calls == 1 {
+		<-p.release
+		return nil, core.ErrNotAvailable
+	}
+	return &core.MediaInfo{Container: "hls", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 640, Height: 360}}}, nil
+}
+
+func TestBackupProbeOverlappingWindows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		tc := &overlappingBackupProbe{fakeTranscoder: &fakeTranscoder{}, release: make(chan struct{})}
+		var reads int
+		client := &http.Client{Transport: lifecycleTransport(func(r *http.Request) (*http.Response, error) {
+			reads++
+			body := emptyBackupList
+			if reads > 1 {
+				body += "#EXTINF:2,\npiece.ts\n"
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/vnd.apple.mpegurl"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		})}
+		s := &Service{ctx: ctx, o: Options{Transcoder: tc, HTTPClient: client, Now: time.Now, Logger: slog.New(slog.DiscardHandler)}, inputRelay: inputRelay{host: "unused.test", grants: make(map[[32]byte]*inputGrant), bySess: make(map[*session]*inputGrant)}}
+		s.history.s = s
+		src := StreamSource{ID: "backup", URL: "http://provider.test/live.m3u8", Enabled: true}
+		c := Channel{ID: "channel", Kind: "iptv", StreamSources: []StreamSource{src}}
+		open := func(id string) <-chan error {
+			ss := &session{info: SessionInfo{ID: id, Channel: c}, ctx: ctx, inputSource: src, inputURL: src.URL}
+			p := s.newRelayProducer(ss, core.MediaInfo{Container: "hls"}, ss.caps, core.Decision{Container: "mpegts", VideoCopy: true}, 2*time.Second)
+			done := make(chan error, 1)
+			go func() {
+				defer s.revokeInput(ss)
+				defer p.close()
+				done <- p.switchSource(ctx, ss, c, src, true)
+			}()
+			synctest.Wait()
+			return done
+		}
+		first := open("empty")
+		second := open("advanced")
+		close(tc.release)
+		if err := <-first; err == nil {
+			t.Fatal("expected empty window")
+		}
+		if err := <-second; err != nil || len(tc.requests) != 1 {
+			t.Fatalf("fresh opening: %v, %d reads, %d probes", err, reads, tc.calls)
+		}
+	})
 }

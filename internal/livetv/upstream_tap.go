@@ -3251,7 +3251,11 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 		return []byte("<?xml"), "application/dash+xml", nil
 	}
 	if created {
-		s.openTap(t, g, raw, http.Header{"User-Agent": {defaultUserAgent()}}, ctx)
+		hdr := http.Header{"User-Agent": {defaultUserAgent()}}
+		// Even the first tune can be joined by a different viewer.
+		// Each reader waits below on its own clock. The last grant
+		// closes the shared request, including a pending header read.
+		go s.openTap(t, g, raw, hdr, g.ctx)
 	}
 	select {
 	case <-t.ready:

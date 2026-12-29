@@ -492,6 +492,9 @@ type App struct {
 	liveTVStandIn      atomic.Bool
 	liveTVAlone        atomic.Bool // no other live node could serve Live TV, as last seen
 	liveTVLockWait     atomic.Bool
+	placeServers       atomic.Pointer[[]cluster.Node] // who else could use the providers' connections
+	placeRound         atomic.Pointer[placeRound]
+	placesAnswered     usedOnce
 	liveTVActivityAt   atomic.Int64
 	liveTVRequests     atomic.Pointer[lifecycle.Group]
 	liveTVOwnerHandler http.Handler

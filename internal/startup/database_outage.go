@@ -46,8 +46,15 @@ const saveWait = 15 * time.Second
 // savesKept is how many saves wait at a time. One above it is refused at once.
 const savesKept = 256
 
+// PlacesPath is where the servers of a cluster ask each other about their Live TV places
+// while they can't reach the database. Such a question stores nothing and waits for none.
+const PlacesPath = "/ether/api/cluster/places"
+
 // saves reports whether a request stores something. Plex's apps do that with GET, too.
 func saves(r *http.Request) bool {
+	if r.URL.Path == PlacesPath {
+		return false
+	}
 	switch r.Method {
 	case http.MethodGet:
 		return repeatable(r) || r.URL.Path == "/:/scrobble" || r.URL.Path == "/:/unscrobble" || r.URL.Path == "/:/rate"

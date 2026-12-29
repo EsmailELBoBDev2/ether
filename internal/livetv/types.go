@@ -514,7 +514,12 @@ type Options struct {
 	Database *store.Availability
 	// Alone reports that no other server could use the providers' connections.
 	// Nil is a server that has no others.
-	Alone           func() bool
+	Alone func() bool
+	// Node is this server among several, empty on one that has no others.
+	Node string
+	// AskPlaces asks another server which of its places (HeldPlaces) it still
+	// shows. One that doesn't answer shows none.
+	AskPlaces       func(ctx context.Context, node string, holders []string) []string
 	AdmitWork       func(context.Context) (context.Context, func(), error)
 	PlacedGuide     func(context.Context, string) (PlacedGuideSnapshot, error)
 	PlacedVODSearch func(context.Context, core.SearchRequest, func([]core.Release)) ([]core.Release, error)

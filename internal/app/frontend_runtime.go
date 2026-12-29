@@ -573,12 +573,15 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			a.opts.front.dbOutage.Store(a.dbOutage)
 		}
 	}
-	keeper := mediacheck.Keeper{Down: a.dbAvail.Down, Alone: a.liveTVAloneNow, Window: livetv.LoginPlaceFor, Patience: pieceWait, Now: time.Now, Reach: func(ctx context.Context) error {
+	keeper := mediacheck.Keeper{Down: a.dbAvail.Down, Alone: func() bool { return a.liveTVAloneNow() || a.databaseAwayForAll() }, Window: livetv.LoginPlaceFor, Patience: pieceWait, Now: time.Now, Reach: func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		return a.db.PingContext(ctx)
 	}}
 	a.dbOutage.SetMedia(func(next http.Handler, w http.ResponseWriter, req *http.Request) bool {
+		if a.answerPlaces(w, req) {
+			return true
+		}
 		if req.Method != "GET" && req.Method != "HEAD" || req.URL.RawPath != "" {
 			return false
 		}

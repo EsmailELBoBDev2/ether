@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -597,31 +598,23 @@ func (r standbyRests) lost(id string, now time.Time) {
 	r[id] = v
 }
 
-// Compare automatic backups and their original inputs using the same
-// identity that syncAutoDonorInput assigns, whichever one opened first.
-func standbyDonorID(channel string, src StreamSource) string {
-	if src.AutoFrom != "" {
-		return src.ID
-	}
-	return autoBackupInputID(Channel{ID: channel}, src)
-}
-
-// A plugin can rotate an address without announcing an expiry. A live
-// grant for this same channel input is a reason to resolve again. Never
-// reuse its address or bypass the ordinary admission check.
+// Merges and automatic backups assign their own IDs but keep the
+// original plugin reference. A live grant for that reference on the
+// same account can signal an unannounced rotation. Resolve afresh and
+// let admission check the actual address and headers.
 func (p *providerBroadcastPlanner) pluginRefresh(src StreamSource, rest standbyRest) bool {
 	if !rest.renewAt.IsZero() && !p.s.o.Now().Before(rest.renewAt) {
 		return true
 	}
-	if !isPluginStreamURL(src.URL) && !isPluginStreamURL(src.streamOpenURL) {
+	want := cmp.Or(src.streamOpenURL, src.URL)
+	if !isPluginStreamURL(want) {
 		return false
 	}
 	account := providerSourceID(p.channel, src)
-	want := standbyDonorID(p.channel.ID, src)
 	found := false
 	p.s.inputRelay.health.Range(func(_, value any) bool {
 		g := value.(*inputGrant)
-		found = g.source == account && !g.finite && g.ctx.Err() == nil && standbyDonorID(g.histChannel, g.histSrc) == want
+		found = g.source == account && !g.finite && g.ctx.Err() == nil && cmp.Or(g.histSrc.streamOpenURL, g.histSrc.URL) == want
 		return !found
 	})
 	return found

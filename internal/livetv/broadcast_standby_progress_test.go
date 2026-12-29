@@ -103,6 +103,19 @@ func (d *standbyFirstFrame) Next(ctx context.Context) (transcode.RawFrame, error
 	return d.standbyTestDecoder.Next(ctx)
 }
 
+func mergedPluginInput(t *testing.T, targetID string, donor Channel) StreamSource {
+	t.Helper()
+	rule := compileSingleOwnerGroupBestEffort(OwnerGroup{Match: "any", Rules: []OwnerGroupRule{{Field: "name", Op: "startsWith", Value: "Local"}}}, nil)
+	plan := planChannelMerge(&Channel{ID: targetID, Kind: "iptv"}, []Channel{donor}, rule, nil, func(string, StreamSource) int { return 0 })
+	for _, c := range plan.candidates {
+		if c.included && c.input.MergedFrom == donor.ID {
+			return c.input
+		}
+	}
+	t.Fatal("missing donor in merge plan")
+	return StreamSource{}
+}
+
 func TestStandbyProgress(t *testing.T) {
 	// Stop the service before sharing the fixture with a virtual clock.
 	// Its background database work must stay outside the test bubble.
@@ -113,7 +126,7 @@ func TestStandbyProgress(t *testing.T) {
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "shared holder", "both held", "joins later", "plugin joins", "plugin full", "plugin expires", "plugin rotates", "plugin donor", "plugin stale", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
+	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "shared holder", "both held", "joins later", "plugin joins", "plugin full", "plugin expires", "plugin rotates", "plugin donor", "plugin merged", "plugin original", "plugin unrelated", "plugin stale", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
 		t.Run(kind, func(t *testing.T) {
 			var times []time.Duration
 			info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", FrameRate: 2, Width: 64, Height: 36}}}
@@ -168,10 +181,11 @@ func TestStandbyProgress(t *testing.T) {
 				var chosen string
 				p := &providerBroadcastPlanner{s: s, channel: Channel{ID: "channel", StreamSources: []StreamSource{primary, a, b}}, ladder: newSteadyLadder(), format: transcode.RawFormat{Width: 640, Height: 360, FPSNum: 25, FPSDen: 1, Channels: 2, SampleRate: 48000, PixelFormat: "yuv420p"}, attempt: &steadyAttempt{src: primary, link: &steadyLink{ss: ss}, decoder: dec}}
 				var tries []time.Time
-				auto := kind == "plugin donor"
-				donor := Channel{ID: "donor", SourceID: "account", Kind: "iptv"}
+				merged := kind == "plugin merged" || kind == "plugin original" || kind == "plugin unrelated"
+				donorCase := kind == "plugin donor" || merged
+				donor := Channel{ID: "donor", Name: "Local donor", SourceID: "account", Kind: "iptv"}
 				donor.StreamSources = []StreamSource{{ID: AddonInputID(donor.ID, 0), URL: "plugin://p/backup", Enabled: true}}
-				pluginLine := auto || kind == "plugin joins" || kind == "plugin full" || kind == "plugin expires" || kind == "plugin rotates"
+				pluginLine := donorCase || kind == "plugin joins" || kind == "plugin full" || kind == "plugin expires" || kind == "plugin rotates"
 				stale := kind == "plugin stale"
 				pluginHeaders := http.Header{"X-Stream": {"stable"}}
 				if stale || pluginLine || kind == "plugin busy" {
@@ -189,7 +203,7 @@ func TestStandbyProgress(t *testing.T) {
 					})
 					s.SetStreamOpener(func(context.Context, Channel, StreamSource) (OpenedStream, error) {
 						tries = append(tries, time.Now())
-						if len(tries) == 1 && (auto || kind == "plugin expires" || kind == "plugin rotates" || stale) {
+						if len(tries) == 1 && (donorCase || kind == "plugin expires" || kind == "plugin rotates" || stale) {
 							answer := OpenedStream{URL: a.URL, Headers: pluginHeaders}
 							if kind == "plugin expires" {
 								answer.ExpiresAt = time.Now().Add(5 * time.Second)
@@ -244,7 +258,16 @@ func TestStandbyProgress(t *testing.T) {
 					if kind == "both held" {
 						limit = 2
 					}
-					if auto {
+					if merged {
+						p.channel.StreamSources[2] = mergedPluginInput(t, p.channel.ID, donor)
+						if kind != "plugin original" {
+							second := mergedPluginInput(t, "other-channel", donor)
+							if kind == "plugin unrelated" {
+								second.URL = "plugin://p/unrelated"
+							}
+							donor = Channel{ID: "other-channel", Kind: "iptv", StreamSources: []StreamSource{second}}
+						}
+					} else if donorCase {
 						p.channel.StreamSources[2] = syncAutoDonorInput(donor, donor.StreamSources[0], nil, false)
 					}
 					if pluginLine || kind == "joins later" {
@@ -393,7 +416,7 @@ func TestStandbyProgress(t *testing.T) {
 							}
 
 							free()
-							if auto {
+							if donorCase {
 								link, err := s.linkSteadySource(ctx, donor, donor.StreamSources[0], "other", 0)
 								if err != nil {
 									t.Fatal(err)
@@ -444,7 +467,13 @@ func TestStandbyProgress(t *testing.T) {
 					}
 					if pluginLine {
 						t.Logf("plugin calls in ten minutes: %d", len(tries))
-						if auto {
+						if donorCase {
+							if kind == "plugin unrelated" {
+								if len(tries) != 2 || chosen != "" {
+									t.Error("unrelated plugin prompted a fresh resolution")
+								}
+								return
+							}
 							if len(tries) != 3 || chosen != p.channel.StreamSources[1].ID || switched > 11*time.Second || s.inputRelay.taps.inUse("account") != 1 {
 								t.Error("missed shared donor after plugin rotation")
 							}

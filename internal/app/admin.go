@@ -244,6 +244,9 @@ func (a *App) buildAdmin() http.Handler {
 			return a.debrid.Test(ctx, p)
 		},
 		TestTMDB: func(ctx context.Context, key string) error {
+			if a.tmdb != nil {
+				return a.tmdb.TestKey(ctx, key)
+			}
 			c := tmdb.New(key, a.log.With("component", "tmdb"))
 			defer c.Close()
 			_, err := c.Configuration(ctx)

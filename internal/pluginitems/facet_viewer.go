@@ -50,11 +50,7 @@ type viewerFacet struct {
 // when that is not asked for, or when the library is small enough to look at everything.
 func (s *Service) limitedFacet(ctx context.Context, rec KindRecord, q viewerFacet, scoped bool, where string, args []any) (out []viewerFacetValue, ok bool, err error) {
 	if q.kept {
-		extra := ",MIN(k.item_ref),0"
-		if q.people {
-			extra = ",MIN(k.item_ref),MIN(f.v_int)"
-		}
-		sql, bind, err := s.groupKept(ctx, BrowseQuery{LibraryID: rec.LibraryID, Level: q.level, ProjectedVisibility: where, ProjectedVisibilityArgs: args}, q.field, extra)
+		sql, bind, err := s.groupKept(ctx, BrowseQuery{LibraryID: rec.LibraryID, Level: q.level, AnyLevel: q.level == "", ProjectedVisibility: where, ProjectedVisibilityArgs: args}, q.field, &q)
 		if err != nil {
 			return nil, true, err
 		}

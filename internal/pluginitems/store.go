@@ -3211,7 +3211,7 @@ func (s *Service) ListedTally(ctx context.Context, libraryID core.LibraryID, sto
 		}
 		return s.StoredTally(ctx, libraryID)
 	}
-	query, args, err := s.groupKept(ctx, BrowseQuery{LibraryID: libraryID, AnyLevel: true}, "", "")
+	query, args, err := s.groupKept(ctx, BrowseQuery{LibraryID: libraryID, AnyLevel: true}, "", nil)
 	if err != nil {
 		return nil, err
 	}

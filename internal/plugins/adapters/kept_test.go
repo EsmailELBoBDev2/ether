@@ -27,8 +27,8 @@ func demoLibrary(t *testing.T) (*kindTestHarness, core.Library, func(string)) {
 		"capabilities": []string{"catalog_provider", "kind_resolver"},
 		"settings":     map[string]any{"type": "object", "properties": map[string]any{"size": map[string]any{"type": "string", "default": "standard"}}},
 		"contributes": map[string]any{"mediaKinds": []any{map[string]any{"key": "music", "label": "Music", "media": "music",
-			"fields":  []map[string]any{{"key": "genre", "type": "string", "label": "Genre", "indexed": true}, {"key": "guests", "type": "people", "label": "Guests", "indexed": true}},
-			"browse":  map[string]any{"sorts": []string{"added", "title"}, "facets": []string{"genre", "guests", "year"}},
+			"fields":  []map[string]any{{"key": "genre", "type": "string", "label": "Genre", "indexed": true}, {"key": "era", "type": "enum", "label": "Era", "indexed": true, "enum": []string{"1990s", "2000s", "2020s"}}, {"key": "guests", "type": "people", "label": "Guests", "indexed": true}},
+			"browse":  map[string]any{"sorts": []string{"added", "title"}, "facets": []string{"genre", "guests", "year", "era"}},
 			"present": map[string]any{"vela": map[string]any{"type": "shows"}, "mediaBrowser": map[string]any{"collectionType": "music"}},
 			"library": map[string]any{"name": "Music", "shelves": []map[string]any{{"key": "demo", "label": "Demo albums", "level": "album", "sort": "added", "direction": "desc"}}, "keptOnly": map[string]string{"setting": "size", "value": "own"}},
 			"levels":  []any{map[string]any{"key": "artist", "label": "Artist", "container": true}, map[string]any{"key": "album", "parent": "artist", "label": "Album", "container": true}, map[string]any{"key": "track", "parent": "album", "label": "Track", "playable": true}},
@@ -220,14 +220,16 @@ func TestKeptListingMatrix(t *testing.T) {
 	h.users[2] = &core.User{ID: 2, Username: "guest", AllowedLibraries: []core.LibraryID{lib.ID}}
 	for _, name := range []string{"Day", "Night"} {
 		b, _ := json.Marshal(name)
+		era := json.RawMessage(`"2000s"`)
 		year := 0
 		if name == "Day" {
 			year = 2020
+			era = json.RawMessage(`"2020s"`)
 		}
 		guest, _ := json.Marshal([]string{"Guest " + name})
 		if _, err := h.items.KindUpsert(ctx, keptID, "music", []core.KindItem{
 			{ID: "act" + name, Level: "artist", Title: name, Fields: map[string]json.RawMessage{"genre": b}},
-			{ID: name, ParentID: "act" + name, Level: "album", Title: name, Year: year, Fields: map[string]json.RawMessage{"genre": b}},
+			{ID: name, ParentID: "act" + name, Level: "album", Title: name, Year: year, Fields: map[string]json.RawMessage{"genre": b, "era": era}},
 			{ID: "song" + name, ParentID: name, Level: "track", Playable: true, Title: name, Recording: "isrc:ZZAAA0000001", Fields: map[string]json.RawMessage{"guests": guest}},
 		}); err != nil {
 			t.Fatal(err)
@@ -339,12 +341,38 @@ func TestKeptListingMatrix(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			for _, field := range rec.Decl.Fields {
+				for _, offered := range rec.Decl.Browse.Facets {
+					if offered == field.Key {
+						switch field.Type {
+						case "int", "float", "duration", "date":
+							t.Fatalf("add a numeric listing row for %s", field.Key)
+						}
+					}
+				}
+			}
 			buckets, err := h.items.ShelfFacetBuckets(ctx, lib, rec, "genre", 10)
 			check("shelf genres", len(buckets), err)
 			buckets, err = h.items.FacetBuckets(ctx, lib.ID, "album", nil, "genre")
 			check("genre buckets", len(buckets), err)
 			fields, err := h.items.FieldValues(ctx, pluginitems.FieldValuesQuery{LibraryID: lib.ID, Level: "album", FieldKey: "genre"})
 			check("field values", len(fields.Values), err)
+			for _, level := range []string{"", "album"} {
+				picker, err := h.items.FieldValues(ctx, pluginitems.FieldValuesQuery{LibraryID: lib.ID, Level: level, FieldKey: "era", IncludeDeclared: true})
+				active := 0
+				for _, v := range picker.Values {
+					if v.Count == 0 && step.mode == "standard" {
+						continue
+					}
+					if v.Count != 1 || v.Value == "1990s" || step.want == 1 && v.Value != "2020s" {
+						t.Errorf("unexpected era %q %+v", level, v)
+					}
+					active++
+				}
+				check("Era picker at level "+level, active, err)
+				all, err := h.items.Facets(ctx, lib.ID, level, "era", 10)
+				check("Era values at level "+level, len(all.Values), err)
+			}
 			year, err := h.items.Facets(ctx, lib.ID, "album", "year", 20)
 			if err != nil || len(year.Values) != min(step.want, 1) || len(year.Values) > 0 && year.Values[0].Value != "2020" {
 				t.Error("year", year, err)
@@ -418,6 +446,35 @@ func TestKeptListingMatrix(t *testing.T) {
 				check("Home "+u.Username, count, err)
 			}
 		})
+	}
+}
+
+func TestKeptGuestIdentity(t *testing.T) {
+	h, lib, set := demoLibrary(t)
+	ctx := t.Context()
+	for i, label := range []string{"Guest", "GUEST"} {
+		guest, _ := json.Marshal([]string{label})
+		if _, err := h.items.KindUpsert(ctx, keptID, "music", []core.KindItem{
+			{ID: fmt.Sprint("a", i), Level: "artist", Title: "Act"},
+			{ID: fmt.Sprint("b", i), Level: "album", ParentID: fmt.Sprint("a", i), Title: "Album"},
+			{ID: fmt.Sprint("c", i), Level: "track", ParentID: fmt.Sprint("b", i), Title: "Song", Playable: true, Fields: map[string]json.RawMessage{"guests": guest}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.db.Exec("INSERT INTO state_watch(user_id,rating_key,view_count) SELECT 1,seq+?,1 FROM plugin_items WHERE level='track'", core.PluginKeyOffset); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"standard", "own"} {
+		set(mode)
+		page, err := h.items.FacetPeople(ctx, pluginitems.FacetPeopleQuery{LibraryID: lib.ID, Level: "track", FieldKey: "guests"})
+		if err != nil || len(page.Items) != 1 || page.Items[0].Count != 2 || page.Items[0].PersonID != core.PluginPersonID("Guest") {
+			t.Errorf("%s guests %+v %v", mode, page, err)
+		}
+		people, err := h.catalog.FacetsAtLevel(ctx, lib, "track", "person")
+		if err != nil || len(people) != 1 || people[0].Count != 2 {
+			t.Errorf("%s person projection %+v %v", mode, people, err)
+		}
 	}
 }
 

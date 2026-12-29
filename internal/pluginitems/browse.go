@@ -2117,7 +2117,7 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 	if own, err := s.own(ctx, libraryID); err != nil {
 		return FacetPage{}, err
 	} else if own {
-		query, args, err = s.groupKept(ctx, BrowseQuery{LibraryID: libraryID, Level: level}, fieldKey, "")
+		query, args, err = s.groupKept(ctx, BrowseQuery{LibraryID: libraryID, Level: level, AnyLevel: level == ""}, fieldKey, nil)
 		if err != nil {
 			return FacetPage{}, err
 		}
@@ -4238,7 +4238,7 @@ func browseOffset(offsets []int) int {
 	return offsets[0]
 }
 
-func (s *Service) groupKept(ctx context.Context, q BrowseQuery, field, extra string) (string, []any, error) {
+func (s *Service) groupKept(ctx context.Context, q BrowseQuery, field string, sample *viewerFacet) (string, []any, error) {
 	p, err := s.buildBrowsePlan(ctx, q, "", q.Level, "sort_title", "str", false, false, 1, browseTallyInfo{})
 	if err != nil {
 		return "", nil, err
@@ -4255,5 +4255,12 @@ func (s *Service) groupKept(ctx context.Context, q BrowseQuery, field, extra str
 		value = "f.v_text"
 		args = append(args, field)
 	}
-	return "SELECT " + value + ",COUNT(DISTINCT k.item_ref)" + extra + " FROM " + from + " GROUP BY 1 ORDER BY 2 DESC,1", args, nil
+	group, extra := "1", ""
+	if sample != nil {
+		extra = ",MIN(k.item_ref),0"
+		if sample.people {
+			value, group, extra = "MIN(f.v_text)", "f.v_int", ",MIN(k.item_ref),f.v_int"
+		}
+	}
+	return "SELECT " + value + ",COUNT(DISTINCT k.item_ref)" + extra + " FROM " + from + " GROUP BY " + group + " ORDER BY 2 DESC,1", args, nil
 }

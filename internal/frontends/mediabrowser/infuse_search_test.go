@@ -44,7 +44,7 @@ func TestInfuseLibraryBeforeCatchUp(t *testing.T) {
 		Experience: frontendtest.Experience{SearchFunc: func(_ context.Context, _ *frontend.Viewer, _ frontend.Device, _ string, q frontend.ItemQuery) (frontend.SearchPage, error) {
 			page := frontend.Page{Total: 7}
 			for n := q.Offset; n < min(7, q.Offset+q.Limit); n++ {
-				page.Items = append(page.Items, core.Title{Key: core.MovieKey(int64(90+n)), Type: core.TypeMovie, Title: fmt.Sprintf("News film %d", n)})
+				page.Items = append(page.Items, core.Title{Key: core.MovieKey(int64(90 + n)), Type: core.TypeMovie, Title: fmt.Sprintf("News film %d", n)})
 			}
 			return frontend.SearchPage{Page: page}, nil
 		}},
@@ -110,7 +110,9 @@ func TestInfuseLibraryBeforeCatchUp(t *testing.T) {
 		}
 		seen[item.ID] = true
 	}
-	var info struct{ MediaSources []struct{ TranscodingURL string } }
+	var info struct {
+		MediaSources []struct{ TranscodingURL string }
+	}
 	request("POST", "/Items/"+first.Items[7].ID+"/PlaybackInfo?IsPlayback=true", "Infuse-Direct", &info)
 	if len(info.MediaSources) != 1 || live.Opened.ProgrammeID != live.Item.Programme.ID {
 		t.Fatal("search result did not open the airing")

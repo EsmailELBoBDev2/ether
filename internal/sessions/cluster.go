@@ -159,9 +159,7 @@ func (c *brokerCluster) reconcileExternal(ctx context.Context, s *brokerSession)
 	}
 	retireEncoder := true
 	localExecution := false
-	if runtime, ok := b.deps.DistributedHLS.(interface {
-		OwnsPlexExecution(id, playID string) bool
-	}); ok {
+	if runtime, ok := b.deps.DistributedHLS.(PlexExecutionOwner); ok {
 		localExecution = runtime.OwnsPlexExecution(s.public.ID, s.playID)
 		retireEncoder = localExecution || (b.canFallbackLocally() && !ownsDistributed(b.deps.DistributedHLS, s.public.ID))
 	}

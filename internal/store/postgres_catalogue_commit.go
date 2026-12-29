@@ -63,17 +63,21 @@ func (o *postgresCatalogueCommitObserver) configure(_ context.Context, cfg *pgx.
 
 type postgresCatalogueCommitTrace struct {
 	observer         *postgresCatalogueCommitObserver
+	query            string
 	cataloguePending bool // used only by this pgx connection
 	policyPending    bool
 	backfillWaits    map[string]struct{}
 }
 
-func (t *postgresCatalogueCommitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (t *postgresCatalogueCommitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	t.query = data.SQL
 	return ctx
 }
 
 func (t *postgresCatalogueCommitTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	if data.Err != nil {
+	query := t.query
+	t.query = ""
+	if data.Err != nil && classifySQL(query, true) == readsRows {
 		// A streamed read can fail after the caller already has rows.
 		// Record the failure for later reads without replaying that stream.
 		t.observer.readMode.disableParallelReads(ctx, data.Err)

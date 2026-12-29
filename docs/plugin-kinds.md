@@ -57,6 +57,13 @@ the `catalog_provider` / `kind_resolver` capabilities (plus optional
 }
 ```
 
+`library` is optional. A kind without it adds no library, but still gives the
+plugin a cache of its own, under the same `libraryKey`
+(`pk-<plugin>-<kind>`). Use that for a plugin that only finds or prepares
+files, such as a source plugin. The cache has the kind's `cache` limits, and
+its files are deleted when the plugin is removed. An update may drop `library`
+from a kind: the library goes, and the cached files stay.
+
 At least one level must be `playable` or `launchable` unless the kind
 declares `"metadataOnly": true`. Facet fields must be `indexed` (except `people`, which is
 always indexed); `enum` fields declare a closed `enum` list, while
@@ -1077,7 +1084,7 @@ every other add-on keeps refusing scoped searches:
   redirect must be on the plugin's `permissions.network` hosts (or an
   owner-granted local host), so a plugin cannot point Ether at an arbitrary
   host. Header values may use `{secret:name}` with the plugin's own secrets.
-  Answer `{blobRef}` for a file in the plugin's own library cache. A blob
+  Answer `{blobRef}` for a file in the plugin's own cache. A blob
   that was evicted, or that another plugin saved, makes the release
   unavailable.
 - A release that has to be fetched or built first can answer either route with

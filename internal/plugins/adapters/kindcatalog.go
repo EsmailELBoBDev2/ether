@@ -127,6 +127,8 @@ type KindCatalog struct {
 
 	quotaMu sync.RWMutex
 	quotas  map[string]blobcache.Quota
+	// cacheOnly names the cache keys of kinds that declare no library.
+	cacheOnly map[string]map[string]bool
 
 	liveMu    sync.Mutex
 	liveCalls map[liveSearchKey]*liveSearchCall
@@ -174,6 +176,7 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 		log:               log.With("component", "kindcatalog"),
 		liveSearchTimeout: timeout,
 		quotas:            make(map[string]blobcache.Quota),
+		cacheOnly:         make(map[string]map[string]bool),
 		liveCalls:         make(map[liveSearchKey]*liveSearchCall),
 		liveSems:          make(map[string]chan struct{}),
 		liveMemo:          make(map[liveSearchKey]liveSearchMemo),
@@ -203,7 +206,8 @@ func (c *KindCatalog) QuotaFor(pluginID, libraryKey string) blobcache.Quota {
 	return blobcache.Quota{}
 }
 
-// OwnsCacheLibrary checks the exact owner registered by library reconciliation.
+// OwnsCacheLibrary checks the exact owner registered by library reconciliation,
+// or by syncCacheOnlyKinds for a kind that declares no library.
 func (c *KindCatalog) OwnsCacheLibrary(pluginID, libraryKey string) bool {
 	c.quotaMu.RLock()
 	defer c.quotaMu.RUnlock()
@@ -228,6 +232,101 @@ func (c *KindCatalog) deleteQuota(pluginID, libraryKey string) {
 	c.quotaMu.Unlock()
 }
 
+// bindCache lets a plugin use the cache of one of its kinds.
+func (c *KindCatalog) bindCache(pluginID, key string, decl plugins.KindCacheDecl) {
+	q := c.setQuota(pluginID, key, decl)
+	if c.blobs == nil {
+		return
+	}
+	c.blobs.BindPluginLibrary(pluginID, key)
+	if c.blobNamespaceExistsOnDisk(key) {
+		c.blobs.Namespace(key, q).SetQuota(q)
+	}
+}
+
+// syncCacheOnlyKinds gives each kind without a library its cache, so a plugin
+// that only finds or prepares files needs no empty library to keep them in.
+func (c *KindCatalog) syncCacheOnlyKinds(ctx context.Context, r plugins.Record) {
+	keep := map[string]bool{}
+	declared := map[string]bool{}
+	if e := r.Manifest.EffectiveEther(); e != nil {
+		for _, k := range e.Contributes.MediaKinds {
+			key := core.PluginLibraryKey(r.ID, k.Key)
+			declared[key] = true
+			if k.HasLibrary() {
+				continue
+			}
+			taken, err := c.cacheKeyTaken(ctx, r, key)
+			if err != nil {
+				c.log.Warn("check cache key failed", "plugin", r.ID, "kind", k.Key, "err", err)
+				keep[key] = c.isCacheOnly(r.ID, key)
+				continue
+			}
+			if taken {
+				c.log.Warn("another plugin uses this cache key", "plugin", r.ID, "kind", k.Key)
+				c.deleteQuota(r.ID, key)
+				continue
+			}
+			keep[key] = true
+			c.bindCache(r.ID, key, k.Cache)
+		}
+	}
+	c.quotaMu.Lock()
+	before := c.cacheOnly[r.ID]
+	if len(keep) > 0 {
+		c.cacheOnly[r.ID] = keep
+	} else {
+		delete(c.cacheOnly, r.ID)
+	}
+	c.quotaMu.Unlock()
+	for key, own := range before {
+		if own && !declared[key] {
+			c.deleteQuota(r.ID, key)
+			c.purgeBlobNamespace(key)
+		}
+	}
+}
+
+// cacheKeyTaken reports whether another plugin has key. Two plugin ids can
+// give the same key; a library keeps it, then the plugin installed first.
+func (c *KindCatalog) cacheKeyTaken(ctx context.Context, r plugins.Record, key string) (bool, error) {
+	libs, err := c.libs.List(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, lib := range libs {
+		if lib.Key == key && lib.PluginID != r.ID {
+			return true, nil
+		}
+	}
+	if c.mgr == nil {
+		return false, nil
+	}
+	records, err := c.mgr.List(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, other := range records {
+		e := other.Manifest.EffectiveEther()
+		if other.ID == r.ID || e == nil {
+			continue
+		}
+		first := other.InstalledAt.Before(r.InstalledAt) || other.InstalledAt.Equal(r.InstalledAt) && other.ID < r.ID
+		for _, k := range e.Contributes.MediaKinds {
+			if core.PluginLibraryKey(other.ID, k.Key) == key && (first || k.HasLibrary()) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (c *KindCatalog) isCacheOnly(pluginID, key string) bool {
+	c.quotaMu.RLock()
+	defer c.quotaMu.RUnlock()
+	return c.cacheOnly[pluginID][key]
+}
+
 // RefreshPlugin reconciles an explicitly restored library with current setup
 // and enabled state, including restarting its background synchronization.
 func (c *KindCatalog) RefreshPlugin(ctx context.Context, r plugins.Record) { c.syncPlugin(ctx, r) }
@@ -236,6 +335,7 @@ func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
 	if c == nil || c.items == nil || c.libs == nil || r.Removed {
 		return
 	}
+	c.syncCacheOnlyKinds(ctx, r)
 	var declared []plugins.MediaKindMeta
 	if e := r.Manifest.EffectiveEther(); e != nil {
 		for _, k := range e.Contributes.MediaKinds {
@@ -250,7 +350,7 @@ func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
 		return
 	}
 	// Binding owner rule: plugins without any library-declaring mediaKinds
-	// never touch the libraries store or create blobcache namespaces.
+	// never touch the libraries store.
 	if len(declared) == 0 && len(existing) == 0 {
 		return
 	}
@@ -305,13 +405,7 @@ func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
 				lib.Present = reconciled.Effective
 			}
 		}
-		q := c.setQuota(r.ID, lib.Key, k.Cache)
-		if c.blobs != nil {
-			c.blobs.BindPluginLibrary(r.ID, lib.Key)
-			if c.blobNamespaceExistsOnDisk(lib.Key) {
-				c.blobs.Namespace(lib.Key, q).SetQuota(q)
-			}
-		}
+		c.bindCache(r.ID, lib.Key, k.Cache)
 		// Cancel any in-flight pull sync BEFORE UpsertKind so a running
 		// sync pass releases kindLock after at most one chunk rather than
 		// blocking plugin install/upgrade/disable.
@@ -360,7 +454,8 @@ func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
 		if err := c.libs.Purge(ctx, old.LibraryID); err != nil && !errors.Is(err, core.ErrNotFound) {
 			c.log.Warn("delete removed kind library failed", "plugin", r.ID, "kind", old.KindKey, "err", err)
 		}
-		if oldKey != "" {
+		// A kind that only gave up its library keeps its cached files.
+		if oldKey != "" && !c.isCacheOnly(r.ID, oldKey) {
 			c.deleteQuota(r.ID, oldKey)
 			c.purgeBlobNamespace(oldKey)
 		}
@@ -401,12 +496,22 @@ func (c *KindCatalog) removePlugin(ctx context.Context, pluginID string) {
 		return
 	}
 	c.items.StopPluginSync(pluginID)
+	c.quotaMu.Lock()
+	cacheOnly := c.cacheOnly[pluginID]
+	delete(c.cacheOnly, pluginID)
+	c.quotaMu.Unlock()
+	for key, own := range cacheOnly {
+		if own {
+			c.deleteQuota(pluginID, key)
+			c.purgeBlobNamespace(key)
+		}
+	}
 	existing, err := c.items.ListKinds(ctx, pluginID)
 	if err != nil {
 		c.log.Warn("list kinds on remove failed", "plugin", pluginID, "err", err)
 	}
 	// Non-kind plugins (or kinds that never declared a library) leave
-	// libraries and blobcache completely untouched.
+	// libraries completely untouched.
 	if len(existing) == 0 {
 		return
 	}

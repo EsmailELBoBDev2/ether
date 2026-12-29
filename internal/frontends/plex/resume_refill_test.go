@@ -123,10 +123,10 @@ type etheLab struct {
 	resolverDB bool
 	audio      map[string][]string // languages of a release's audio tracks
 	height     map[string]int      // picture height of a release, else 1080
-	later      time.Duration       // how far the clock is past fixedNow; set before a start
+	later      atomic.Int64        // how far the clock is past fixedNow; an instance that ended may still read it
 }
 
-func (x *etheLab) now() time.Time { return fixedNow.Add(x.later) }
+func (x *etheLab) now() time.Time { return fixedNow.Add(time.Duration(x.later.Load())) }
 
 func newEtheLab(t *testing.T, resumed bool, remembered string, n int) *etheLab {
 	t.Helper()

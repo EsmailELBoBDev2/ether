@@ -2537,6 +2537,9 @@ func DescribeTrack(stream core.StreamInfo) trackmatch.EffectiveTrack {
 	return trackmatch.Describe(stream)
 }
 
+// AudioTrackRole tells a commentary or a description from the main sound.
+func AudioTrackRole(stream core.StreamInfo) string { return trackmatch.AudioRole(stream) }
+
 // IsPartialSubtitle reports forced or signs-only subtitles.
 func IsPartialSubtitle(title string, forced bool) bool {
 	return trackmatch.Partial(core.StreamInfo{Type: "subtitle", Title: title, Forced: forced})

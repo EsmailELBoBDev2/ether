@@ -27,20 +27,24 @@ func (tc *cacheReturnTC) Probe(_ context.Context, _ string) (*core.MediaInfo, er
 	return &info, nil
 }
 func TestOpenAgainAfterSoundChanged(t *testing.T) {
-	for _, name := range []string{"mpegts", "hls", "hls between viewings"} {
+	for _, name := range []string{"mpegts", "hls", "hls between viewings", "hls refused backup", "hls copy first refused backup"} {
 		t.Run(name, func(t *testing.T) {
 			kind := name
 			between := name == "hls between viewings"
-			if between {
+			copyFirst := name == "hls copy first refused backup"
+			backup := copyFirst || name == "hls refused backup"
+			if between || backup {
 				kind = "hls"
 			}
 			tc := &cacheReturnTC{}
 			tc.info = core.MediaInfo{Container: kind, Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 1280, Height: 720}, {Index: 1, Type: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, Default: true}}}
 			var down atomic.Bool
-			var refused atomic.Int32
+			var refused, backupFirst atomic.Int32
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if down.Load() {
-					refused.Add(1)
+					if n := refused.Add(1); r.URL.Path == "/backup" {
+						backupFirst.CompareAndSwap(0, n)
+					}
 					w.WriteHeader(503)
 					return
 				}
@@ -67,7 +71,11 @@ func TestOpenAgainAfterSoundChanged(t *testing.T) {
 			s := testService(t, Options{HTTPClient: up.Client(), Transcoder: tc})
 			defer s.Close()
 			ctx := t.Context()
-			ch, err := s.SaveChannel(ctx, Channel{Number: "1", Name: "Fixture", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/live"})
+			channel := Channel{Number: "1", Name: "Fixture", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/live"}
+			if copyFirst {
+				channel.PlaybackMode = PlaybackCopyFirst
+			}
+			ch, err := s.SaveChannel(ctx, channel)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -88,7 +96,10 @@ func TestOpenAgainAfterSoundChanged(t *testing.T) {
 				tc.ac3.Store(true)
 			}
 			src := s.orderedSourceCandidates(ch)[0]
-			ss := &session{ctx: ctx, info: SessionInfo{ID: "before", Channel: ch}, caps: caps, inputSource: src, inputURL: src.URL}
+			if backup {
+				ch.StreamSources = []StreamSource{src, {ID: "backup", URL: up.URL + "/backup", Enabled: true}}
+			}
+			ss := &session{ctx: ctx, ephemeral: backup, copyFirst: copyFirst, info: SessionInfo{ID: "before", Channel: ch}, caps: caps, inputSource: src, inputURL: src.URL}
 			raw, _, headers, err := s.resolveSessionSource(ctx, ss, ch, &src)
 			if err != nil {
 				t.Fatal(err)
@@ -108,6 +119,18 @@ func TestOpenAgainAfterSoundChanged(t *testing.T) {
 			initial, err := s.probeSessionInput(ctx, ss)
 			if err != nil {
 				t.Fatal(err)
+			}
+			g := s.sessionGrant(ss)
+			if g == nil || (g.copyInput != nil) != copyFirst {
+				t.Fatal("unexpected grant mode")
+			}
+			key := grantProbeKey(ss, g)
+			s.probeMu.Lock()
+			_, cached := s.probeCache[key]
+			s.storeProbeLocked("unrelated", *initial)
+			s.probeMu.Unlock()
+			if !cached {
+				t.Fatal("missing original probe")
 			}
 			ss.info.MediaInfo = initial
 			s.rememberTuneFacts(ss)
@@ -130,6 +153,16 @@ func TestOpenAgainAfterSoundChanged(t *testing.T) {
 				if refused.Load() == 0 {
 					t.Fatal("no refusal")
 				}
+			}
+			if backup && (backupFirst.Load() != 1 || refused.Load() < 2) {
+				t.Fatalf("backup request=%d refusals=%d", backupFirst.Load(), refused.Load())
+			}
+			s.probeMu.Lock()
+			_, stale := s.probeCache[key]
+			_, kept := s.probeCache["unrelated"]
+			s.probeMu.Unlock()
+			if stale || !kept {
+				t.Errorf("departing cached=%v unrelated kept=%v", stale, kept)
 			}
 			p.close()
 			s.revokeInput(ss)

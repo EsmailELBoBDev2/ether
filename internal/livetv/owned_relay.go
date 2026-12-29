@@ -2054,20 +2054,18 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 			inputFailed = why == "no segment"
 		}
 	}
+	// Even a failed backup can revoke the departing grant. Forget its
+	// codecs now so a fresh tune can inspect a changed program at the same URL.
+	if g := p.s.sessionGrant(ss); g != nil {
+		key := grantProbeKey(ss, g)
+		p.s.probeMu.Lock()
+		delete(p.s.probeCache, key)
+		p.s.probeMu.Unlock()
+	}
 	var due time.Time // when an input may be opened again
 	for _, src := range candidates {
 		if ctx.Err() != nil {
 			return
-		}
-		// The URL can stay the same across a program change. Let the next
-		// tune inspect the restored stream even if this recovery fails.
-		if src.ID == cur.ID {
-			if g := p.s.sessionGrant(ss); g != nil {
-				key := grantProbeKey(ss, g)
-				p.s.probeMu.Lock()
-				delete(p.s.probeCache, key)
-				p.s.probeMu.Unlock()
-			}
 		}
 		err := p.switchSource(ctx, ss, c, src, src.ID != cur.ID)
 		if refusedInText(err) && src.ID != cur.ID {

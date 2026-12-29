@@ -69,7 +69,7 @@ var (
 	// providers that answer everything with a bare 403, and the entry
 	// breaker counts those (bareForbiddenLimit in service.go).
 	errBareForbidden = fmt.Errorf("debrid: refused without words: %w", ErrTransient)
-	ErrPending   = fmt.Errorf("debrid: provider is still processing the torrent: %w", core.ErrSourceUnavailable)
+	ErrPending       = fmt.Errorf("debrid: provider is still processing the torrent: %w", core.ErrSourceUnavailable)
 	// ErrAddRefused is a temporary refusal to add a torrent. The release is
 	// skipped on that provider for now and repeated refusals pause adds.
 	// Permanent per-release rejections (including infringing_file) use

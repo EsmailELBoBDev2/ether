@@ -3,6 +3,7 @@ package adapters
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -30,6 +31,11 @@ type relatedMemo struct {
 	label string
 	keys  []core.RatingKey
 	done  chan struct{} // closed when the call finishes
+	// err is set only when the call itself failed (the plugin was away,
+	// its answer was unreadable, or storing it failed). A failed memo is
+	// handed to its waiters and dropped, never held as a miss: only a
+	// successful empty answer is a miss worth keeping.
+	err error
 }
 
 // relatedMemos is a bounded memo and in-flight table of plugin related-item
@@ -90,6 +96,11 @@ func (c *KindCatalog) Related(ctx context.Context, key core.RatingKey, purpose s
 	if memo != nil {
 		select {
 		case <-memo.done:
+			if memo.err != nil {
+				delete(c.relatedMemos.m, mk)
+				memo = nil
+				break
+			}
 			ttl := relatedMissTTL
 			if len(memo.keys) > 0 {
 				ttl = relatedHitTTL
@@ -133,6 +144,18 @@ func (c *KindCatalog) Related(ctx context.Context, key core.RatingKey, purpose s
 	case <-ctx.Done():
 		return "", nil, ctx.Err()
 	}
+	if memo.err != nil {
+		// The call failed, so this answer says nothing about related
+		// items: give the waiters the failure and drop the memo, so the
+		// next ask calls the plugin again instead of serving the
+		// failure as an hour-long miss.
+		c.relatedMemos.mu.Lock()
+		if c.relatedMemos.m[mk] == memo {
+			delete(c.relatedMemos.m, mk)
+		}
+		c.relatedMemos.mu.Unlock()
+		return "", nil, memo.err
+	}
 	if len(memo.keys) == 0 {
 		return "", nil, core.ErrNotFound
 	}
@@ -152,12 +175,21 @@ func (c *KindCatalog) fetchRelated(parent context.Context, pluginID, kindKey str
 	}()
 	ctx, cancel := context.WithTimeout(parent, relatedCallDeadline)
 	defer cancel()
+	fail := func(err error) {
+		memo.err = fmt.Errorf("related items from %s: %v: %w", pluginID, err, core.ErrNotAvailable)
+	}
 	body, err := json.Marshal(map[string]any{"item": item, "purpose": purpose, "limit": limit})
 	if err != nil {
+		fail(err)
 		return
 	}
 	resp, err := c.mgr.Call(ctx, pluginID, plugins.Request{Method: http.MethodPost, Path: "/ether/v1/kinds/" + kindKey + "/related", Body: body})
-	if err != nil || resp.Status != http.StatusOK {
+	if err != nil {
+		fail(err)
+		return
+	}
+	if resp.Status != http.StatusOK {
+		fail(fmt.Errorf("plugin answered HTTP %d", resp.Status))
 		return
 	}
 	var answer struct {
@@ -165,14 +197,19 @@ func (c *KindCatalog) fetchRelated(parent context.Context, pluginID, kindKey str
 		Items []core.KindItem `json:"items"`
 		Order []string        `json:"order"`
 	}
-	if json.Unmarshal(resp.Body, &answer) != nil || len(answer.Items) == 0 {
+	if err := json.Unmarshal(resp.Body, &answer); err != nil {
+		fail(err)
 		return
+	}
+	if len(answer.Items) == 0 {
+		return // a successful empty answer is the one real miss
 	}
 	if len(answer.Items) > 4*relatedMaxItems {
 		answer.Items = answer.Items[:4*relatedMaxItems]
 	}
 	if _, err := c.items.UpsertPinnedItems(ctx, pluginID, kindKey, answer.Items); err != nil {
 		c.log.Debug("related upsert failed", "plugin", pluginID, "kind", kindKey, "err", err)
+		fail(err)
 		return
 	}
 	// The answer lists what to show in order; supporting items (an album a

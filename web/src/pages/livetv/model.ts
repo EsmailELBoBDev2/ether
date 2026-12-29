@@ -1139,13 +1139,6 @@ export function duration(ms: number): string {
   const r = m % 60;
   return h ? (r ? `${unit(h, "hour")} ${unit(r, "minute")}` : unit(h, "hour")) : unit(r, "minute");
 }
-/** UTC block minutes rendered in the owner's local time. */
-export function localBlockTime(utcMinutes: number): string {
-  const d = new Date();
-  d.setUTCHours(0, 0, 0, 0);
-  d.setUTCMinutes(utcMinutes);
-  return clock(d);
-}
 
 // ---- channel helpers ------------------------------------------------------------------
 
@@ -1212,58 +1205,6 @@ export function nextNumber(channels: Pick<Channel, "number">[]): string {
 export function programmingMode(c: Channel): "movies" | "collection" | "genre" | "mix" {
   if (c.sources?.length) return "mix";
   return c.collection ? "collection" : c.filter ? "genre" : "movies";
-}
-
-/** The playout the owner sees. Order and shuffle stay on the original engine until a newer mode is chosen. */
-export function playoutValue(mode: string | undefined, shuffle: boolean): string {
-  if (mode === "random" || mode === "marathon" || mode === "newest") return mode;
-  return shuffle ? "shuffle" : "order";
-}
-
-export function playoutPatch(value: string): { mode?: string; shuffle: boolean } {
-  if (value === "shuffle") return { mode: undefined, shuffle: true };
-  if (value === "order") return { mode: undefined, shuffle: false };
-  return { mode: value, shuffle: false };
-}
-
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-/** Move UTC minute-of-day blocks onto today's offset in `timeZone`, splitting any block that crosses local midnight. */
-export function blocksInZone(blocks: Block[], timeZone: string): Block[] {
-  const probe = new Date();
-  probe.setSeconds(0, 0);
-  const utcMidnight = Date.UTC(probe.getUTCFullYear(), probe.getUTCMonth(), probe.getUTCDate());
-  const out: Block[] = [];
-  for (const block of blocks) {
-    const startAt = utcMidnight + block.start * MINUTE;
-    const endAt = utcMidnight + block.end * MINUTE;
-    const start = zonedMinutes(startAt, timeZone);
-    const end = zonedMinutes(endAt, timeZone);
-    const span = block.end - block.start;
-    if (end.day === start.day || span <= 0) {
-      const endMin = end.day === start.day ? end.minute : 1440;
-      out.push({ ...block, start: start.minute, end: Math.max(start.minute + 30, endMin) });
-      continue;
-    }
-    out.push({ ...block, start: start.minute, end: 1440 });
-    if (end.minute > 0) out.push({ ...block, start: 0, end: end.minute });
-  }
-  return out;
-}
-
-function zonedMinutes(ms: number, timeZone: string): { day: number; minute: number } {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).formatToParts(new Date(ms));
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-  const hour = Number(get("hour"));
-  const minute = Number(get("minute"));
-  const day = WEEKDAYS.indexOf(get("weekday"));
-  return { day: day < 0 ? 0 : day, minute: (hour % 24) * 60 + minute };
 }
 
 export function loopLength(items: Item[]): number {

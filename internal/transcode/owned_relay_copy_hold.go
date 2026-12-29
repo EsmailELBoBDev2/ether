@@ -49,7 +49,7 @@ func HoldAudio(init []byte) (core.StreamInfo, bool) {
 // RepeatHEVCPicture builds a hold from the source random access picture without a new
 // sample description. Unknown layouts, encrypted samples and dependent
 // pictures cannot be used to keep a decoder alive.
-func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byte, samples uint32) []byte {
+func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byte, samples uint32, next *func(int) []byte) []byte {
 	tracks, err := ParseDASHInit(init)
 	if err != nil || len(tracks) != 2 || len(silence) == 0 || duration <= 0 || duration > 3*time.Second {
 		return nil
@@ -88,7 +88,7 @@ func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byt
 			break
 		}
 	}
-	independent := false
+	independent, cra := false, false
 	for rest := sample; len(rest) > 0; {
 		if len(rest) < 6 {
 			return nil
@@ -99,7 +99,9 @@ func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byt
 		}
 		kind := (rest[4] >> 1) & 63
 		if kind < 32 {
-			if kind != 19 && kind != 20 {
+			if kind == 21 {
+				cra = true
+			} else if kind != 19 && kind != 20 {
 				return nil
 			}
 			independent = true
@@ -108,6 +110,14 @@ func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byt
 	}
 	if !independent {
 		return nil
+	}
+	var repeat func(int) []byte
+	if cra {
+		repeat = craRepeater(init, media, video.ID)
+		if repeat == nil {
+			return nil
+		}
+		sample = repeat(1)
 	}
 	var out []byte
 	for _, tr := range []DASHTrack{video, audio} {
@@ -128,6 +138,18 @@ func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byt
 			data = bytes.Repeat(silence, frames)
 			for range frames {
 				frag.samples = append(frag.samples, fragSample{dur: samples, size: uint32(len(silence))})
+			}
+		}
+		if tr.Kind == "video" && repeat != nil {
+			vf := frag
+			*next = func(i int) []byte {
+				v := repeat(i)
+				vf.samples = []fragSample{{dur: ticks, size: uint32(len(v))}}
+				b := vf.moof()
+				b = binary.BigEndian.AppendUint32(b, uint32(len(v)+8))
+				b = append(b, "mdat"...)
+				b = append(b, v...)
+				return append(b, out[len(frag.moof())+8+len(data):]...)
 			}
 		}
 		out = append(out, frag.moof()...)

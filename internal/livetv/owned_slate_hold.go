@@ -72,10 +72,7 @@ func repeatTS(seg *ownedSegment, dur time.Duration) (*slateClip, string) {
 	if !vps || !sps || !pps || !bytes.Equal(desc, pics.description) {
 		return nil, "missing or changed VPS/SPS/PPS"
 	}
-	if cra {
-		return nil, "CRA picture"
-	}
-	if !idr {
+	if !idr && !cra {
 		return nil, "no random access picture"
 	}
 	// Carry the input's continuity counters across the boundary.
@@ -86,9 +83,23 @@ func repeatTS(seg *ownedSegment, dur time.Duration) (*slateClip, string) {
 			cc[uint16(pkt[1]&31)<<8|uint16(pkt[2])] = pkt[3] & 15
 		}
 	}
+	delta := int64(seg.dur.Seconds()*90000 + 0.5)
+	if cra {
+		render := craVideo(b, pics.pid)
+		if render == nil {
+			return nil, "unsupported CRA headers"
+		}
+		tables := bytes.Clone(pics.tables)
+		sound := a.appendTS(nil, end-delta)
+		next := func(i int) []byte {
+			data := append(bytes.Clone(tables), render(i)...)
+			data = append(data, sound...)
+			return shiftTS(data, delta, cc)
+		}
+		return &slateClip{ext: "ts", dur: a.duration(), repeat: next}, ""
+	}
 	data := pics.tables
 	data = append(data, video...)
-	delta := int64(seg.dur.Seconds()*90000 + 0.5)
 	data = a.appendTS(data, end-delta)
 	return &slateClip{ext: "ts", data: shiftTS(data, delta, cc), dur: a.duration()}, ""
 }
@@ -125,11 +136,12 @@ func (t *ownedTimeline) holdHEVCLocked(seg *ownedSegment) (*slateClip, string) {
 	if sound.Codec == "aac" {
 		unit = unit[7:]
 	}
-	data := transcode.RepeatHEVCPicture(init, seg.data, dur, unit, uint32(a.samples))
+	var next func(int) []byte
+	data := transcode.RepeatHEVCPicture(init, seg.data, dur, unit, uint32(a.samples), &next)
 	if data == nil {
 		return nil, "dependent picture or unsupported fragment"
 	}
-	return &slateClip{ext: "m4s", dur: dur, data: data, initRes: seg.mapRes, scales: mp4Timescales(init)}, ""
+	return &slateClip{ext: "m4s", dur: dur, repeat: next, data: data, initRes: seg.mapRes, scales: mp4Timescales(init)}, ""
 }
 
 func soundReason(a audioFormat) string {
@@ -212,5 +224,20 @@ func (t *ownedTimeline) holdAtLookLocked(now time.Time) {
 	}
 	if t.publishSlateLocked() {
 		t.wakeLocked()
+	}
+}
+
+func (t *ownedTimeline) resumeCRALocked(seg *ownedSegment) {
+	if t.heldPicture == nil || t.heldPicture.repeat == nil || seg.key.method != "" || seg.ext != t.heldPicture.ext {
+		return
+	}
+	var data []byte
+	if seg.ext == "ts" {
+		data = resumeCRAStream(seg.data)
+	} else {
+		data = transcode.ResumeCRA(t.resources[seg.mapRes].data, seg.data)
+	}
+	if data != nil {
+		seg.data = data
 	}
 }

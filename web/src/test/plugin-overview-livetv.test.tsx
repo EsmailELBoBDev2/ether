@@ -1,3 +1,4 @@
+import { jsonResponse as jsonResp } from "./jsonResponse";
 import { screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderPluginDrawer } from "./renderPluginDrawer";
@@ -57,13 +58,6 @@ function makeLiveTVPluginDetail(): PluginDetail {
       restarts: 0,
     },
   };
-}
-
-function jsonResp(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 afterEach(() => {

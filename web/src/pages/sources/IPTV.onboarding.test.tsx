@@ -1,3 +1,4 @@
+import { jsonResponse } from "../../test/jsonResponse";
 import { ConfirmRoot } from "@braedonsaunders/appkit-ui";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -6,13 +7,6 @@ import { invalidateRegistry, type Descriptor } from "../../lib/extend";
 import livetvDescriptors from "../../mock/extend/descriptors/livetv.json";
 import LiveTV from "../livetv/LiveTV";
 import { IPTVProviders } from "./IPTV";
-
-function jsonResponse(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 const seedChannel = {
   id: "ch-1",

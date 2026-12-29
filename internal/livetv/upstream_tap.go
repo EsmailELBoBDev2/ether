@@ -2696,11 +2696,12 @@ func (s *Service) startTapRace(t *upstreamTap, decision tapStallDecision) bool {
 		t.mu.Unlock()
 		return false
 	}
+	waiting := false
 	var g *inputGrant
 	for ref := range t.refs {
 		if ref.ctx.Err() == nil && ref.copyInput == nil {
 			g = ref
-			break
+			waiting = waiting || ref.backupWaiting.Load()
 		}
 	}
 	raw := t.rawURL
@@ -2712,6 +2713,14 @@ func (s *Service) startTapRace(t *upstreamTap, decision tapStallDecision) bool {
 	}
 
 	source, limit := s.tapSource(g.ctx, g)
+	// Keep the last place for the standby. An unknown limit gives
+	// no assurance that a second replacement connection fits too.
+	if waiting {
+		if limit <= 1 {
+			return false
+		}
+		limit--
+	}
 	release, err := s.reserveParallelTapSlot(source, limit)
 	if err != nil {
 		return false
@@ -2722,6 +2731,17 @@ func (s *Service) startTapRace(t *upstreamTap, decision tapStallDecision) bool {
 		t.mu.Unlock()
 		release()
 		return false
+	}
+	// Admission or a new decoder can have joined while we looked up
+	// the account. Give the place back before making a request.
+	if !waiting {
+		for ref := range t.refs {
+			if ref.backupWaiting.Load() {
+				t.mu.Unlock()
+				release()
+				return false
+			}
+		}
 	}
 	candCtx, candCancel := context.WithCancel(t.ctx)
 	done := make(chan struct{})
@@ -3251,7 +3271,11 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 		return []byte("<?xml"), "application/dash+xml", nil
 	}
 	if created {
-		s.openTap(t, g, raw, http.Header{"User-Agent": {defaultUserAgent()}}, ctx)
+		hdr := http.Header{"User-Agent": {defaultUserAgent()}}
+		// Even the first tune can be joined by a different viewer.
+		// Each reader waits below on its own clock. The last grant
+		// closes the shared request, including a pending header read.
+		go s.openTap(t, g, raw, hdr, g.ctx)
 	}
 	select {
 	case <-t.ready:

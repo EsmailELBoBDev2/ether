@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -21,18 +20,19 @@ import (
 // of waiting for the provider's next one. It holds its own provider
 // connection, so it only exists while the account's budget has room.
 type steadyStandby struct {
-	src      StreamSource
-	link     *steadyLink
-	decoder  transcode.Decoder
-	frames   chan transcode.RawFrame
-	err      error
-	opened   time.Time
-	more     []StreamSource // alternatives that could use this place
-	produced atomic.Bool
-	failed   atomic.Bool
-	done     chan struct{}
-	cancel   context.CancelFunc // stops run, which may be parked on a full frames channel
-	once     sync.Once
+	src        StreamSource
+	link       *steadyLink
+	decoder    transcode.Decoder
+	frames     chan transcode.RawFrame
+	err        error
+	opened     time.Time
+	checkSince time.Time // nonzero when another candidate can follow a final refusal
+	others     []StreamSource
+	produced   atomic.Bool
+	failed     atomic.Bool
+	done       chan struct{}
+	cancel     context.CancelFunc // stops run, which may be parked on a full frames channel
+	once       sync.Once
 
 	releaseLookahead func()
 }
@@ -142,6 +142,15 @@ func (d *standbyDecoder) Diagnostics() string {
 
 const steadyStandbyLinger = 30 * time.Second
 
+func hasAccountBackup(c Channel, primary StreamSource) bool {
+	for _, src := range c.StreamSources {
+		if src.Enabled && src.ID != primary.ID && providerSourceID(c, src) == providerSourceID(c, primary) {
+			return true
+		}
+	}
+	return false
+}
+
 // watchStandby opens a backup when the primary input shows stress and
 // keeps the spare through brief recoveries. A waiting viewer has priority.
 // Stress is upstream data older than a second when little reserve remains,
@@ -151,6 +160,13 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 	defer tick.Stop()
 	serial := 0
 	var round standbyRound
+	var grant *inputGrant
+	var reserve bool
+	defer func() {
+		if grant != nil {
+			grant.backupWaiting.Store(false)
+		}
+	}()
 	var supply standbySupply
 	var recovery standbyRecovery
 	var pause time.Duration
@@ -174,6 +190,18 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		a, sb := p.attempt, p.standby
 		p.mu.Unlock()
 		if a != round.primary {
+			previous := grant
+			grant, reserve = nil, false
+			if a != nil {
+				grant = p.s.healthGrant(a.link.ss)
+				reserve = hasAccountBackup(p.channel, a.src)
+				if grant != nil {
+					grant.backupWaiting.Store(reserve)
+				}
+			}
+			if previous != nil && previous != grant {
+				previous.backupWaiting.Store(false)
+			}
 			round = standbyRound{primary: a, rests: rests}
 			supply = standbySupply{}
 			recovery = standbyRecovery{}
@@ -185,31 +213,13 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 				}
 			}
 		}
-		// Give the last candidate the whole picture hold. Earlier ones
-		// get one rejoin interval so a silent playlist cannot block the rest.
-		expired := false
-		if sb != nil && !sb.produced.Load() {
-			limit := steadyHoldPicture
-			if len(sb.more) > 0 && now.Sub(sb.opened) >= steadyFirstFrameRejoin {
-				// Decide once, at the cutoff. An occupied alternative must
-				// not shorten the only decoder that can actually start.
-				if slices.ContainsFunc(sb.more, func(src StreamSource) bool {
-					rest := rests[src.ID]
-					if now.Before(rest.next) || !round.failed && now.Before(rest.lostUntil) {
-						return false
-					}
-					// A plugin may return a different input next time. An old
-					// match alone must never cost the opening decoder its place.
-					return p.standbyRoom(ctx, src, sb, providerInputRef{})
-				}) {
-					limit = steadyFirstFrameRejoin
-				} else {
-					sb.more = nil
-				}
-			}
-			expired = now.Sub(sb.opened) >= limit
-		}
-		if sb != nil && (sb.failed.Load() || expired || p.s.healthGrant(sb.link.ss).needsStreamRenewal(renewAt)) {
+		// Open one at a time. A later candidate may never deliver, so
+		// every opening gets the full picture hold.
+		expired := sb != nil && !sb.produced.Load() && now.Sub(sb.opened) >= steadyHoldPicture
+		// A refusal ends the opening even if the decoder keeps retrying.
+		// Give untried candidates a turn before releasing the primary.
+		refused := sb != nil && !sb.produced.Load() && p.s.inputRelay.door.full(p.channel.ID, sb.src.ID, sb.checkSince)
+		if sb != nil && (sb.failed.Load() || expired || refused && !sb.checkSince.IsZero() || p.s.healthGrant(sb.link.ss).needsStreamRenewal(renewAt)) {
 			p.mu.Lock()
 			if p.standby != sb {
 				p.mu.Unlock()
@@ -224,7 +234,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 				}
 				round.reason = "backup opened without a picture"
 			}
-			if !sb.produced.Load() && p.s.inputRelay.door.full(p.channel.ID, sb.src.ID, time.Time{}) {
+			if refused {
 				beside, backup = a, sb.src
 			}
 			sb.close(p.s)
@@ -308,7 +318,17 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		if soundOnly {
 			stressed, short = false, false
 		}
-		if sb != nil && !sb.produced.Load() && p.s.inputRelay.door.full(p.channel.ID, sb.src.ID, time.Time{}) {
+		// A pending 509 is a reason to release a drained primary for
+		// its only backup, never to abandon the decoder waiting for it.
+		needsLine := false
+		if sb != nil && !sb.produced.Load() {
+			if g := p.s.healthGrant(sb.link.ss); g != nil && g.source == providerSourceID(p.channel, a.src) && g.lineRetry.Load() > 0 &&
+				!p.otherStandbyReady(ctx, sb.others, &round, now) {
+				needsLine = true
+				beside, backup = a, sb.src
+			}
+		}
+		if refused {
 			beside, backup = a, sb.src // its decoder asks again by itself
 		}
 		if healthy && !h.Stalled && h.DataAge < time.Second {
@@ -365,7 +385,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			p.mu.Lock()
 			racing := p.stalledAttempt != nil
 			p.mu.Unlock()
-			if !racing && beside == a && (round.finished || sb == nil && !round.retry.IsZero() || sb != nil && sb.src.ID == backup.ID && len(sb.more) == 0) {
+			if !racing && beside == a && (round.finished || sb == nil && round.retry.After(now) || sb != nil && sb.src.ID == backup.ID && (sb.checkSince.IsZero() || needsLine)) {
 				// Asking again beside it changes nothing. One that stays silent
 				// is left for the backup, with the decoder that waits for it.
 				if healthy && h.Stalled && h.DataAge > standbyGone && (h.Kind != "hls" || waiting || lost) && p.leaveFor(a, backup) {
@@ -382,6 +402,9 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			if sb == nil && !racing && !round.finished && (urgent || !now.Before(round.retry)) {
 				serial++
 				p.openStandby(ctx, a.src, left, serial, h, threshold, &round)
+				if grant != nil && round.finished {
+					grant.backupWaiting.Store(false)
+				}
 			}
 			continue
 		}
@@ -401,6 +424,9 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			p.mu.Unlock()
 		}
 		recovered := good >= time.Second || healthy && h.ReserveDepth >= standbyReserveFloor
+		if recovered && grant != nil {
+			grant.backupWaiting.Store(reserve)
+		}
 		if (round.tried != nil || round.lingering != "") && recovered {
 			if round.tried != nil && !round.finished && round.retry.IsZero() {
 				p.logger().Info("live input kept", "input", a.src.ID, "reason", "primary recovered first")
@@ -626,19 +652,28 @@ func (round *standbyRound) retryAt(at time.Time) {
 	}
 }
 
+// A final refusal frees the standby's place. During a paced retry,
+// check which alternatives have room while the standby still holds it.
+func (p *providerBroadcastPlanner) otherStandbyReady(ctx context.Context, others []StreamSource, round *standbyRound, now time.Time) bool {
+	for _, other := range others {
+		rest := round.rests[other.ID]
+		if now.Before(rest.next) || !round.failed && now.Before(rest.lostUntil) {
+			continue
+		}
+		if p.standbyRoom(ctx, other, rest.plugin) || p.pluginRefresh(other, rest) {
+			return true
+		}
+	}
+	return false
+}
+
 // The actual grant still arbitrates admission. Avoid resolving a provider
 // URL just to rediscover a local limit on every retry.
-func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSource, closing *steadyStandby, join providerInputRef) bool {
+func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSource, join providerInputRef) bool {
 	account := providerSourceID(p.channel, src)
 	limit := p.s.sourceConnectionLimit(ctx, account)
 	if limit <= 0 {
 		return true
-	}
-	var ref providerInputRef
-	if closing != nil {
-		if grant := p.s.sessionGrant(closing.link.ss); grant != nil {
-			ref = grant.inputRef
-		}
 	}
 	// A full account can still share an existing upstream. Derive the
 	// grant key only for a direct URL, without contacting a resolver.
@@ -650,8 +685,6 @@ func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSo
 			join = providerInputRef{account, providerInputKey(src.URL, headers, src.Headers)}
 		}
 	}
-	// A viewer or recording can share the exact same logical input.
-	// Closing this standby helps only if its grant owns the last reference.
 	r := &p.s.inputRelay.taps
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -663,8 +696,7 @@ func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSo
 			return true
 		}
 	}
-	used := r.inUseLocked(account)
-	return used < limit || used == limit && ref.source == account && r.inputs[account][ref.key] == 1
+	return r.inUseLocked(account) < limit
 }
 
 // openStandby opens a backup beside primary. The input just left stays closed: it
@@ -701,11 +733,12 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 			round.retryAt(refusal.next)
 			continue
 		}
-		if (retrying || refusal.tries > 0) && !p.standbyRoom(ctx, src, nil, refusal.plugin) && !p.pluginRefresh(src, refusal) {
+		if (retrying || refusal.tries > 0) && !p.standbyRoom(ctx, src, refusal.plugin) && !p.pluginRefresh(src, refusal) {
 			round.retryAt(time.Now().Add(3 * time.Second))
 			continue
 		}
 		round.tried[src.ID] = true
+		requested := time.Now()
 		link, err := p.s.linkSteadySource(ctx, c, src, "broadcast-"+c.ID+steadyStandbyID+"-"+strconv.Itoa(serial), 0)
 		if err != nil {
 			if errors.Is(err, ErrProviderBusy) {
@@ -750,7 +783,8 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 		sb.releaseLookahead = releaseLookahead
 		for _, other := range candidates {
 			if eligible(other) {
-				sb.more = append(sb.more, other)
+				sb.checkSince = requested
+				sb.others = append(sb.others, other)
 			}
 		}
 		p.mu.Lock()

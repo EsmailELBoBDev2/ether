@@ -150,14 +150,16 @@ type inputGrant struct {
 	streamDenied   atomic.Bool
 	// histChannel/histSrc name the source in its history (the session's
 	// original source entry, not the resolved URL); immutable.
-	histChannel string
-	histSrc     StreamSource
-	admitting   atomic.Bool  // cold admission tries another input after one refusal
-	paced       atomic.Bool  // initial provider tune-gap slot booked once per grant
-	reported    atomic.Bool  // the grant's session has been counted in history
-	handOver    atomic.Int64 // how far its reader runs ahead when it copies whole pieces (time.Duration); see relayProducer.handOver
-	service     *Service
-	direct      *directStreamState // shared reuse/re-resolve state for direct live streams
+	histChannel   string
+	histSrc       StreamSource
+	lineRetry     atomic.Int32 // active fetches waiting for a provider line after HTTP 509
+	backupWaiting atomic.Bool  // a converted channel still needs a place for its standby
+	admitting     atomic.Bool  // cold admission tries another input after one refusal
+	paced         atomic.Bool  // initial provider tune-gap slot booked once per grant
+	reported      atomic.Bool  // the grant's session has been counted in history
+	handOver      atomic.Int64 // how far its reader runs ahead when it copies whole pieces (time.Duration); see relayProducer.handOver
+	service       *Service
+	direct        *directStreamState // shared reuse/re-resolve state for direct live streams
 
 	mu               sync.Mutex
 	paired           map[int]*pairedReader // the inputs of its last decoders; see pairedInput
@@ -1713,11 +1715,20 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 	}
 	var last error
 	var limitRetries int
+	// A 509 has its own paced retries. Publish a refusal only where
+	// the fetch actually gives up, whichever budget ends it.
+	var refusedKey string
+	finish := func() (*http.Response, error) {
+		if refusedKey != "" {
+			s.inputRelay.door.failed(refusedKey, last)
+		}
+		return nil, last
+	}
 	for attempt := 1; ; {
 		if account != "" {
 			if err := s.inputRelay.taps.waitForProviderRelease(ctx, account, limit); err != nil {
 				if limitRetries > 0 && ctx.Err() == nil {
-					return nil, last
+					return finish()
 				}
 				return nil, err
 			}
@@ -1735,6 +1746,17 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		if !segment && g.opens(raw) {
 			opening = g.openingKey(raw)
 			if err := door.enter(ctx, opening); err != nil {
+				// The opening burst can end a retry before another
+				// request goes out. Keep the provider's last answer.
+				if refusedKey != "" && ctx.Err() == nil {
+					door.failed(refusedKey, last)
+					// enter already copied the previous answer. Keep its
+					// pacing deadline but report this fetch's refusal.
+					var early *earlyOpeningError
+					if errors.As(err, &early) {
+						return nil, &earlyOpeningError{until: early.until, why: last}
+					}
+				}
 				return nil, err
 			}
 		}
@@ -1784,10 +1806,11 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		}
 		if opening != "" && err == nil && res.StatusCode < 400 {
 			res.Body = &openingBody{ReadCloser: res.Body, door: door, key: opening, input: policy.openingAddress(raw), opened: time.Now()}
-		} else if opening != "" && err == nil {
-			door.failed(opening, providerResponseError(res.StatusCode))
 		}
 		if err == nil && res.StatusCode < 500 && res.StatusCode != 429 {
+			if opening != "" && res.StatusCode >= 400 {
+				door.failed(opening, providerResponseError(res.StatusCode))
+			}
 			return res, nil
 		}
 		if res != nil {
@@ -1797,20 +1820,28 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 			return nil, Diagnose("upstream_headers", ctx.Err())
 		}
 		if err != nil {
+			refusedKey = ""
 			last = Diagnose("upstream_headers", err)
 		} else {
+			refusedKey = opening
 			last = providerResponseError(res.StatusCode)
 			if res.StatusCode == 509 && account != "" {
 				s.inputRelay.taps.noteProviderRelease(account, true, time.Now())
 				if cached || limitRetries >= 2 {
-					return nil, last
+					return finish()
+				}
+				if limitRetries == 0 && opening != "" {
+					// A sole standby can use the line of a drained
+					// primary for the very next paced request.
+					g.lineRetry.Add(1)
+					defer g.lineRetry.Add(-1)
 				}
 				limitRetries++
 				continue
 			}
 		}
 		if attempt >= attempts {
-			return nil, last
+			return finish()
 		}
 		select {
 		case <-ctx.Done():

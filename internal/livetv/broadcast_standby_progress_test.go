@@ -117,15 +117,6 @@ func mergedPluginInput(t *testing.T, targetID string, donor Channel) StreamSourc
 }
 
 func TestStandbyProgress(t *testing.T) {
-	// Stop the service before sharing the fixture with a virtual clock.
-	// Its background database work must stay outside the test bubble.
-	owner := testService(t, Options{})
-	if _, err := owner.ImportSource(t.Context(), Source{ID: "account", Name: "Local", Playlist: "#EXTM3U\n#EXTINF:-1,Local\nhttp://provider.test/primary.ts\n"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Close(); err != nil {
-		t.Fatal(err)
-	}
 	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "shared holder", "both held", "joins later", "plugin joins", "plugin full", "plugin expires", "plugin rotates", "plugin donor", "plugin merged", "plugin original", "plugin unrelated", "plugin stale", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
 		t.Run(kind, func(t *testing.T) {
 			var times []time.Duration
@@ -220,7 +211,7 @@ func TestStandbyProgress(t *testing.T) {
 					})
 				}
 				if kind == "recording" || burst != 0 || (kind == "503" || kind == "HLS busy" || kind == "HLS full") || kind == "recovered" {
-					s.o.DB = owner.o.DB
+					s.o.DB = standbyAccounts(t)
 					p.channel.SourceID = "account"
 					for i := range p.channel.StreamSources {
 						p.channel.StreamSources[i].AuthSourceID = "account"
@@ -253,7 +244,7 @@ func TestStandbyProgress(t *testing.T) {
 					if stale || kind == "both held" || kind == "shared slot" || kind == "shared holder" || kind == "earlier busy" {
 						p.channel.StreamSources[1].AuthSourceID = "account"
 					}
-					s.o.DB = owner.o.DB
+					s.o.DB = standbyAccounts(t)
 					limit := 1
 					if kind == "both held" {
 						limit = 2
@@ -404,7 +395,7 @@ func TestStandbyProgress(t *testing.T) {
 				if checkLine {
 					l := &hlsList{target: 2 * time.Second}
 					hls := &hlsInput{g: x.reader.g, lists: map[string]*hlsList{"primary": l}}
-					ticks := 800
+					ticks := 1000
 					if pluginLine {
 						ticks = 30000
 					}
@@ -491,8 +482,8 @@ func TestStandbyProgress(t *testing.T) {
 						}
 						return
 					}
-					if (kind == "both held" || kind == "joins later" || kind == "shared slot") && (chosen != "b" || switched > 11*time.Second) || kind == "earlier busy" && (chosen != "a" || switched > 11*time.Second) {
-						t.Error("available alternative missed the four-second cutoff")
+					if (kind == "both held" || kind == "shared slot") && (chosen != "b" || switched > 17*time.Second) || kind == "earlier busy" && (chosen != "a" || switched > 17*time.Second) || kind == "joins later" && (chosen != "b" || switched > 11*time.Second) {
+						t.Error("missed available alternative after the serial hold")
 					}
 					if (kind == "busy last" || kind == "shared holder") && (chosen != "a" || switched > 12*time.Second || asks["a"] != 1 || asks["b"] != 0) {
 						t.Error("busy alternative shortened the usable backup")
@@ -616,7 +607,7 @@ func TestStandbyProgress(t *testing.T) {
 						time.Sleep(200 * time.Millisecond)
 					}
 				} else {
-					time.Sleep(20 * time.Second)
+					time.Sleep(25 * time.Second)
 				}
 				synctest.Wait()
 				t.Logf("switched %q at %v, asks %v", chosen, switched, asks)

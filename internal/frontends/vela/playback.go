@@ -1080,7 +1080,9 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		s.stopping = true
 		defer func() { s.stopping = false }()
 		var e error
-		if !s.stopPort(w, func() { e = i.host.Sessions.Stop(r.Context(), i.access(r, v), id) }) {
+		if !s.stopPort(w, func() {
+			e = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error { return i.host.Sessions.Stop(ctx, i.access(r, v), id) })
+		}) {
 			return
 		}
 		if e != nil {
@@ -1212,10 +1214,12 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 				var err error
 				if !s.stopPort(w, func() {
 					access := i.access(r, v)
-					err = i.host.Sessions.Report(r.Context(), access, id, frontend.Timeline{Position: duration, Duration: duration, State: "ended", UserAction: true})
-					if err == nil {
-						err = i.host.Sessions.Stop(r.Context(), access, id)
-					}
+					err = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
+						if e := i.host.Sessions.Report(ctx, access, id, frontend.Timeline{Position: duration, Duration: duration, State: "ended", UserAction: true}); e != nil {
+							return e
+						}
+						return i.host.Sessions.Stop(ctx, access, id)
+					})
 				}) {
 					return
 				}

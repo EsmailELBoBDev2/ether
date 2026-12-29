@@ -130,3 +130,50 @@ func TestHuntCancelledCatchUpStopReachesWorker(t *testing.T) {
 		t.Fatal("accepted stop could not reach remote worker after client disconnected")
 	}
 }
+
+func TestDisconnectDuringExplicitStop(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body string
+		report           bool
+	}{
+		{"timeline", "/Sessions/Playing/Stopped", `{"PlaySessionId":"session","PositionTicks":10000000}`, true},
+		{"stream", "/LiveStreams/Close?liveStreamId=session", `{}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reported, stopped := false, false
+			sessions := frontendtest.Sessions{
+				ReportFunc: func(work context.Context, _ frontend.SessionAccess, id string, report frontend.Timeline) error {
+					cancel()
+					if err := work.Err(); err != nil {
+						return err
+					}
+					reported = id == "session" && report.Position == time.Second && report.State == "stopped"
+					return nil
+				},
+				StopFunc: func(work context.Context, _ frontend.SessionAccess, id string) error {
+					cancel()
+					if err := work.Err(); err != nil {
+						return err
+					}
+					stopped = id == "session"
+					return frontend.ErrNotFound
+				},
+			}
+			ident := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 1}, nil }}
+			inst, err := (Jellyfin{MachineID: "test"}).Mount(t.Context(), frontend.Host{Identity: ident, Sessions: sessions})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inst.Close(t.Context())
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(ctx, "POST", tc.path, strings.NewReader(tc.body))
+			r.Header.Set("X-Emby-Token", "grant")
+			inst.Handler().ServeHTTP(w, r)
+			if ctx.Err() == nil || !stopped || reported != tc.report || w.Code != 204 {
+				t.Fatalf("disconnect=%v final position saved=%v stopped=%v status=%d", ctx.Err(), reported, stopped, w.Code)
+			}
+		})
+	}
+}

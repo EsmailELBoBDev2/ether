@@ -879,6 +879,18 @@ func (i *instance) progress(w http.ResponseWriter, r *http.Request) {
 		}
 		sample = frontend.ProgressSample{InstallationID: b.InstallationID, Sequence: b.Sequence, PositionSeconds: *b.Position, Paused: *b.Paused, Stop: stop}
 	}
+	if stop {
+		_ = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
+			i.applyProgress(w, r.WithContext(ctx), v, b, sample, hasSample)
+			return nil
+		})
+		return
+	}
+	i.applyProgress(w, r, v, b, sample, hasSample)
+}
+func (i *instance) applyProgress(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, b progressRequest, sample frontend.ProgressSample, hasSample bool) {
+	var err error
+	stop := r.Method == http.MethodDelete
 	access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: "silo"}
 	sessionID := r.PathValue("session")
 	var outcome frontend.ReportOutcome

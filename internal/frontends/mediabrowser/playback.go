@@ -1503,7 +1503,7 @@ func (i *instance) liveStreamsClose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: i.protocol}
-	if err := i.host.Sessions.Stop(r.Context(), access, liveStreamID); err != nil && !errors.Is(err, frontend.ErrNotFound) {
+	if err := frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error { return i.host.Sessions.Stop(ctx, access, liveStreamID) }); err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
@@ -1917,6 +1917,18 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 	if i.protocol == "jellyfin" && body.LiveStreamId == "" && !timelineLiveItem(body) {
 		body.PlaySessionId = canonicalPlaySessionID(body.PlaySessionId)
 	}
+	if stopped {
+		_ = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
+			i.applyTimeline(w, r.WithContext(ctx), v, body, stopped, started)
+			return nil
+		})
+		return
+	}
+	i.applyTimeline(w, r, v, body, stopped, started)
+}
+
+func (i *instance) applyTimeline(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, body timelineRequest, stopped, started bool) {
+	var err error
 	i.introFeatureTimeline(r, v, &body, stopped, started)
 	// One out-of-range tick field must not drop the whole report (#1315).
 	// Clients send -1 for "position unknown" while live, paused or before a

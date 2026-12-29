@@ -3808,6 +3808,13 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 	if !transcodeControlSession(w, r) {
 		return
 	}
+	// Lookup and owner locks must survive the same disconnect as Stop.
+	_ = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
+		s.finishTranscodeStop(w, r.WithContext(ctx))
+		return nil
+	})
+}
+func (s *Server) finishTranscodeStop(w http.ResponseWriter, r *http.Request) {
 	id := sanitizeSessionID(r.URL.Query().Get("session"))
 	pr := FromContext(r.Context())
 	explicitStop := r.Method == http.MethodGet || r.Method == http.MethodPost

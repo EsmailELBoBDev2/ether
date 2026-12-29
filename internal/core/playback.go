@@ -171,6 +171,8 @@ type HLSRequest struct {
 	// SoftSubtitleStream, when set, asks the encoder to expose this embedded
 	// text stream as ASS alongside its ordinary media output.
 	SoftSubtitleStream *int
+	// SelectedSubtitle is the viewer selection, including out-of-band text.
+	SelectedSubtitle *int `json:"-"`
 	// TextSubtitleStreams tees embedded text tracks from the HLS video input.
 	TextSubtitleStreams []int `json:",omitempty"`
 	// TextSubtitleSource is the host-verified file revision for durable cue windows.

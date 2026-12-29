@@ -72,6 +72,25 @@ type hlsSeekHandover struct {
 	output  *transcode.Session
 }
 
+// Workers mux selected Matroska text but cannot serve separate cue streams.
+func (b *Broker) workerSubtitles(q *core.HLSRequest) error {
+	if b.deps.DistributedHLS == nil || b.canFallbackLocally() {
+		return nil
+	}
+	q.TextSubtitleStreams = nil
+	selected := q.Decision.SubtitleStream
+	if i := cmp.Or(q.SelectedSubtitle, q.SoftSubtitleStream); i != nil && *i >= 0 {
+		selected = *i
+	}
+	if st, ok := subtitleStream(q.Info, selected); ok && !st.External && transcode.IsTextSubtitle(st.Codec) {
+		if selected != q.Decision.SubtitleStream || !transcode.MuxedSourceSubtitle(q.Info, q.Decision, q.Protocol) {
+			return frontend.ErrWorkerSubtitle
+		}
+		q.SoftSubtitleStream = nil
+	}
+	return nil
+}
+
 func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id string, req frontend.StreamRequest) (_ string, streamErr error) {
 	streamReqStarted := time.Now()
 	if (req.AudioStream != nil || req.SubtitleStream != nil) && req.Format != frontend.StreamHLS && req.Format != frontend.StreamDASH {
@@ -877,6 +896,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	protocol := string(s.public.Protocol)
 	request.TextSubtitleStreams = textSubtitleStreams(protocol, s.caps, ps.Info)
+	request.SelectedSubtitle = cmp.Or(req.SubtitleStream, &s.opts.SubtitleStream)
+	if err := b.workerSubtitles(&request); err != nil {
+		return "", err
+	}
 	remote := b.deps.DistributedHLS
 	distributed := remote != nil && !request.QualityRungs && len(request.TextSubtitleStreams) == 0 && remote.Supports(request)
 	if !distributed {

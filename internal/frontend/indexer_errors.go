@@ -15,6 +15,8 @@ import (
 type IndexersPausedError = core.IndexersPausedError
 type NoProfileReleaseError = core.NoProfileReleaseError
 
+var ErrWorkerSubtitle = errors.New("This server can't play this title with the selected subtitles. Turn subtitles off and try again.")
+
 const PlaybackCapacityCode = "playback_capacity"
 
 var playbackErrorLocaleMatcher = language.NewMatcher([]language.Tag{
@@ -112,7 +114,14 @@ var playbackRetryText = [...]string{
 
 // PlaybackSourceProblem maps internal causes to viewer messages and media response status.
 func PlaybackSourceProblem(err error, languages ...string) (code string, status int, message string) {
-	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
+	tag, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
+	if errors.Is(err, ErrWorkerSubtitle) {
+		msg := ErrWorkerSubtitle.Error()
+		if base, _ := tag.Base(); base.String() == "fr" {
+			msg = "Ce serveur ne peut pas lire ce titre avec les sous-titres sélectionnés. Désactive les sous-titres et réessaie."
+		}
+		return "subtitle_unavailable", http.StatusUnprocessableEntity, msg
+	}
 	text := viewerPlaybackText[locale]
 	if delay := time.Until(core.SourceRetryAt(err)); delay > 0 {
 		if core.SourceRetryAssumed(err) {

@@ -483,6 +483,7 @@ func TestStartSegmentedHLSPlexDistributedFallbackSpecialistNoFallback(t *testing
 			viewer := &core.Viewer{ID: 5}
 			publicID := "plex-spec-1"
 			ps := openPlexFallbackFixture(t, broker, pb, viewer, publicID, "rev-spec")
+			ps.Info.Streams = append(ps.Info.Streams, core.StreamInfo{Index: 2, Type: "subtitle", Codec: "subrip"}, core.StreamInfo{Index: 3, Type: "subtitle", Codec: "subrip"})
 
 			q := core.HLSRequest{
 				SessionID: publicID,
@@ -490,6 +491,8 @@ func TestStartSegmentedHLSPlexDistributedFallbackSpecialistNoFallback(t *testing
 				Info:      ps.Info,
 				Decision:  core.Decision{Kind: core.DecisionRemux, VideoCopy: true, AudioCopy: true, Container: "mpegts"},
 			}
+			q.TextSubtitleStreams = []int{2, 3}
+			q.Decision.SubtitleStream = -1
 			hs, err := broker.StartSegmentedHLS(ctx, viewer, ps.ID, publicID, q)
 			if !errors.Is(err, errNoWorker) || hs != nil {
 				t.Fatalf("specialist StartSegmentedHLS must return remote error %v, got hs=%v err=%v", errNoWorker, hs, err)
@@ -649,15 +652,25 @@ func (d *specialistWorker) Supports(q core.HLSRequest) bool {
 }
 
 func TestSpecialistVelaConversion(t *testing.T) {
-	for _, mode := range []string{"single", "adaptive", "measured"} {
+	for _, mode := range []string{"single", "adaptive", "measured", "off", "on"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
-			b, tc := capBrokerWithMedia(t, capHDMP4, 0, false)
+			info := capHDMP4
+			info.Container = "mkv"
+			info.Streams = append(info.Streams, core.StreamInfo{Index: 2, Type: "subtitle", Codec: "subrip"}, core.StreamInfo{Index: 3, Type: "subtitle", Codec: "subrip"})
+			b, tc := capBrokerWithMedia(t, info, 0, false)
 			remote := &specialistWorker{fakeFallbackDistributed: newFakeFallbackDistributed()}
 			remote.startErr = errors.New("reached encoder")
 			b.deps.Transcoder = &specialistConversion{tc}
 			b.deps.DistributedHLS = remote
 			req := capRequest(500000, 640, 360)
+			if mode == "off" || mode == "on" {
+				req.Caps.Profiles = &core.ClientCapabilityProfiles{Subtitles: []core.ClientSubtitleProfile{{Format: "ether-vtt-window", Method: "external"}, {Format: "webvtt", Method: "external"}}, Transcoding: []core.ClientTranscodeProfile{{MediaType: "Video", Delivery: "hls", Containers: []string{"mp4"}, VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}}}}
+				req.Intent.SubtitleSet = true
+				if mode == "on" {
+					req.Intent.Options.SubtitleStream = 3
+				}
+			}
 			viewer, dev := req.Viewer, req.Device
 			plan, err := b.Plan(ctx, req)
 			if err != nil {
@@ -672,6 +685,12 @@ func TestSpecialistVelaConversion(t *testing.T) {
 				stream.VelaABR = &frontend.VelaABRHint{SustainableBitrateKbps: 500, EstimateSource: "history"}
 			}
 			_, err = b.StartStream(ctx, frontend.SessionAccess{Viewer: viewer, Device: dev, Protocol: "vela"}, sess.ID, stream)
+			if mode == "on" {
+				if err == nil || !strings.Contains(err.Error(), "selected subtitles") || remote.startCalls != 0 || tc.starts != 0 {
+					t.Fatalf("selected track lost: %v", err)
+				}
+				return
+			}
 			if !errors.Is(err, remote.startErr) || tc.starts != 0 || remote.startCalls != 1 {
 				t.Fatalf("remote starts=%d, local starts=%d, error=%v", remote.startCalls, tc.starts, err)
 			}
@@ -680,5 +699,25 @@ func TestSpecialistVelaConversion(t *testing.T) {
 				t.Fatalf("worker received %+v", d)
 			}
 		})
+	}
+}
+
+func TestWorkerSelectedText(t *testing.T) {
+	b := &Broker{deps: BrokerDeps{DistributedHLS: newFakeFallbackDistributed(), Transcoder: &specialistStubTranscoder{}}}
+	selected := 3
+	q := core.HLSRequest{Info: core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{{Index: 2, Type: "subtitle", Codec: "subrip"}, {Index: 3, Type: "subtitle", Codec: "subrip"}}}, Decision: core.Decision{SubtitleStream: -1, Container: "mpegts"}, SoftSubtitleStream: &selected, TextSubtitleStreams: []int{2, 3}}
+	if err := b.workerSubtitles(&q); !errors.Is(err, frontend.ErrWorkerSubtitle) {
+		t.Fatal(err)
+	}
+	q.SoftSubtitleStream = nil
+	q.SelectedSubtitle = &selected
+	q.Decision.Container = "fmp4"
+	if err := b.workerSubtitles(&q); !errors.Is(err, frontend.ErrWorkerSubtitle) {
+		t.Fatal(err)
+	}
+	q.Decision.Container = "mkv"
+	q.Decision.SubtitleStream = selected
+	if err := b.workerSubtitles(&q); err != nil || q.Decision.SubtitleStream != 3 {
+		t.Fatal(err)
 	}
 }

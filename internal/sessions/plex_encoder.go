@@ -55,6 +55,9 @@ func (b *Broker) StartSegmentedHLS(ctx context.Context, viewer *core.User, playI
 			return nil, err
 		}
 	}
+	if err := b.workerSubtitles(&q); err != nil {
+		return nil, err
+	}
 	remote := b.deps.DistributedHLS
 	if remote != nil {
 		if len(q.TextSubtitleStreams) > 0 || !remote.Supports(q) {

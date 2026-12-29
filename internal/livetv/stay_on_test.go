@@ -284,3 +284,19 @@ func TestANewOrderWaitsForTheNextProgramme(t *testing.T) {
 		t.Fatalf("after its end: %+v", later)
 	}
 }
+
+// An input that an add-on opened is still the stored one, whatever address and headers
+// the add-on gave. Only another reference is another input.
+func TestAnAddOnsInputStaysWithItsReference(t *testing.T) {
+	stored := StreamSource{ID: "a", URL: "plugin://p/one", Enabled: true}
+	opened := stored
+	opened.URL, opened.streamOpenURL, opened.Headers = "https://a.invalid/today.ts", stored.URL, map[string]string{"Referer": "https://a.invalid/"}
+	c := Channel{ID: "c", Name: "Another name", StreamSources: []StreamSource{stored}}
+	if inputMoved(c, opened) {
+		t.Fatal("a new name moved the input")
+	}
+	c.StreamSources[0].URL = "plugin://p/two"
+	if !inputMoved(c, opened) {
+		t.Fatal("another reference is not opened")
+	}
+}

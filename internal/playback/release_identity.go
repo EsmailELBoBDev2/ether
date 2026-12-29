@@ -65,6 +65,9 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 	if !valid {
 		return false
 	}
+	if p.Target != nil && p.Target.SeasonLocal && episode > 0 {
+		absolute = episode
+	}
 	if season == 0 {
 		if p.Target == nil || p.Target.Season != 0 || p.Target.Episode != episode {
 			return false
@@ -321,6 +324,9 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	season, episode, valid = targetEpisodeNumbers(rel.Target, season, episode)
 	if !valid {
 		return "invalid_target_numbering"
+	}
+	if rel.Target != nil && rel.Target.SeasonLocal && episode > 0 {
+		absolute = episode
 	}
 	// Zero season denotes a special only when an episode number is known.
 	// Partially hydrated titles still carry usable series/year identity.

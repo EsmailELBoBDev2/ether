@@ -99,6 +99,11 @@ type ReleaseTarget struct {
 	FileName string `json:"fileName,omitempty"`
 	// AbsoluteEpisode is the verified anime episode number across seasons.
 	AbsoluteEpisode int `json:"absoluteEpisode,omitempty"`
+	// SeasonLocal marks Season/Episode as a verified season-local number from
+	// a release title that names this season, not the series-wide absolute
+	// count. Open-time checks compare its number with Episode instead of
+	// conflicting with AbsoluteEpisode (additive).
+	SeasonLocal bool `json:"seasonLocal,omitempty"`
 	// Cour and CourEpisode identify the cour (part) and relative episode
 	// within a multi-cour anime season pack (0 when unmapped).
 	Cour          int      `json:"cour,omitempty"`

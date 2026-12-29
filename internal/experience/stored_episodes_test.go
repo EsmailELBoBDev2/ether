@@ -204,16 +204,3 @@ func TestMergeShareFilterIntersectsAllowLists(t *testing.T) {
 		t.Fatalf("share alone = %+v", f)
 	}
 }
-
-// An app may ask for more than a plex.tv share's minimum, never for less: also
-// "any rating at all" (hasParentalRating) is a minimum, the lowest one.
-func TestMergeShareFilterKeepsTheHigherMinimum(t *testing.T) {
-	for _, tc := range []struct{ app, share, want string }{
-		{"", "PG-13", "PG-13"}, {"G", "PG-13", "PG-13"}, {"PG", "PG-13", "PG-13"},
-		{"R", "PG-13", "R"}, {"G", "", "G"}, {"", "", ""},
-	} {
-		if f, _ := MergeShareFilter(core.Filter{MinContentRating: tc.app}, core.Filter{MinContentRating: tc.share}); f.MinContentRating != tc.want {
-			t.Errorf("app %q, share %q: %q, want %q", tc.app, tc.share, f.MinContentRating, tc.want)
-		}
-	}
-}

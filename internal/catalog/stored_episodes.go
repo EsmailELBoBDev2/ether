@@ -219,9 +219,6 @@ func (c *Catalog) childFilterConds(ctx context.Context, alias string, f core.Fil
 		conds = append(conds, resolution)
 		args = append(args, values...)
 	}
-	if cond := requireImagesSQL(alias, f.RequireImages); cond != "" {
-		conds = append(conds, cond)
-	}
 	if f.IncludeKeys != nil {
 		if len(f.IncludeKeys) == 0 {
 			return []string{"1=0"}, nil

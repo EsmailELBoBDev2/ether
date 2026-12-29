@@ -1237,8 +1237,6 @@ func itemQuery(r *http.Request) frontend.ItemQuery {
 	for _, rating := range itemTextList(route.Query(r.URL.Query(), "OfficialRatings")) {
 		q.Filter.ContentRatings = append(q.Filter.ContentRatings, contentrating.FromPrefixed(rating))
 	}
-	applyOfficialRatingBounds(r, &q.Filter)
-	applyImageTypes(r, &q)
 	addStudios(&q.Filter, itemTextList(route.Query(r.URL.Query(), "Studios")))
 	// The alphabet jump: NameStartsWith=B for a letter, NameLessThan=A
 	// for "#", NameStartsWithOrGreater=B to start the list there.
@@ -1292,92 +1290,6 @@ func itemQuery(r *http.Request) frontend.ItemQuery {
 	q.Favorite = favoriteFilter(r)
 	q.ProviderIDs, q.FilterByProviderIDs = parseAnyProviderIDEquals(route.Query(r.URL.Query(), "AnyProviderIdEquals"))
 	return q
-}
-
-// officialRatingBound reads a minOfficialRating or maxOfficialRating value:
-// a rating label ("PG-13", "TV-14", "de/12") or the plain age a client sends
-// as a number ("13", the Android TV screen saver's age rule). Ether's own
-// rating bands compare them. A value naming no band is no bound, as in
-// Jellyfin, whose rating score lookup leaves the filter unset then.
-func officialRatingBound(r *http.Request, name string) (contentrating.Level, bool) {
-	values := route.Query(r.URL.Query(), name)
-	if len(values) != 1 {
-		return contentrating.Unrated, false
-	}
-	value := strings.TrimSpace(values[0])
-	if value == "" || contentrating.IsNotRated(value) {
-		return contentrating.Unrated, false
-	}
-	level := contentrating.LevelOf(contentrating.FromPrefixed(value))
-	return level, level != contentrating.Unrated
-}
-
-// applyOfficialRatingBounds reads maxOfficialRating, minOfficialRating,
-// hasParentalRating and hasOfficialRating into the catalogue filter, so
-// counts and pages are filtered alike. Ether's comparison is the viewer's
-// own: a title with no usable rating is above every maximum and below
-// every minimum. Jellyfin tells a parental rating (a known score) from an
-// official rating (any label at all); Ether's rows carry one rating, so
-// both questions ask for a usable one.
-func applyOfficialRatingBounds(r *http.Request, f *frontend.Filter) {
-	if level, ok := officialRatingBound(r, "MaxOfficialRating"); ok {
-		f.MaxContentRating = level.Key()
-	}
-	var minLevel contentrating.Level
-	if level, ok := officialRatingBound(r, "MinOfficialRating"); ok {
-		minLevel = level
-	}
-	for _, name := range []string{"HasParentalRating", "HasOfficialRating"} {
-		values := route.Query(r.URL.Query(), name)
-		if len(values) != 1 {
-			continue
-		}
-		switch parsed, err := strconv.ParseBool(strings.TrimSpace(values[0])); {
-		case err != nil:
-		case parsed:
-			// Only titles with a rating: at least the mildest band.
-			minLevel = max(minLevel, contentrating.AllAges)
-		default:
-			f.ContentRatings = append(f.ContentRatings, contentrating.NotRatedKey)
-		}
-	}
-	if minLevel != contentrating.Unrated {
-		f.MinContentRating = minLevel.Key()
-	}
-}
-
-// applyImageTypes reads imageTypes: only titles that have at least one of
-// the named pictures. A list row can show Primary, Backdrop and Logo from
-// what the catalogue stores; kinds it cannot promise (Thumb, Banner and
-// the rest of Jellyfin's list) match nothing when they are all that is
-// asked for, and known kinds beside them still count. A word that is no
-// image kind at all is ignored, as an unknown enum word is in Jellyfin's
-// binder list. Episodes keep their still as Primary in the catalogue.
-func applyImageTypes(r *http.Request, q *frontend.ItemQuery) {
-	var kinds []string
-	unsupportedOnly := false
-	for _, value := range route.Query(r.URL.Query(), "ImageTypes") {
-		for _, part := range strings.FieldsFunc(value, func(c rune) bool { return c == ',' || c == '|' }) {
-			switch strings.ToLower(strings.TrimSpace(part)) {
-			case "primary":
-				kinds = append(kinds, frontend.ImagePoster)
-			case "backdrop":
-				kinds = append(kinds, frontend.ImageBackdrop)
-			case "logo":
-				kinds = append(kinds, frontend.ImageLogo)
-			case "art", "banner", "box", "boxrear", "chapter", "disc", "menu", "profile", "screenshot", "thumb":
-				unsupportedOnly = true
-			}
-		}
-	}
-	if len(kinds) > 0 {
-		slices.Sort(kinds)
-		q.Filter.RequireImages = slices.Compact(kinds)
-		return
-	}
-	if unsupportedOnly && q.Filter.IncludeKeys == nil {
-		q.Filter.IncludeKeys = []frontend.RatingKey{}
-	}
 }
 
 const maxProviderIDs = 200

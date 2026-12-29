@@ -12,16 +12,20 @@ import (
 // askedResolver takes the copy played last until its search has named a better one.
 type askedResolver struct {
 	weighingResolver
-	named  atomic.Bool
-	refill func() <-chan struct{}
-	ends   chan struct{}
+	named   atomic.Bool
+	entered chan struct{}
+	ends    chan struct{}
 }
 
 func (r *askedResolver) PreparedLeads(context.Context, core.ResolveRequest, *core.Resolution, bool) bool {
 	return !r.named.Load()
 }
-func (r *askedResolver) RefillWarmupSearchCache(*core.Title) <-chan struct{} { return r.refill() }
-func (r *askedResolver) SearchEnd(*core.Title) <-chan struct{}               { return r.ends }
+func (r *askedResolver) SearchEnd(*core.Title) <-chan struct{} {
+	if r.entered != nil {
+		close(r.entered)
+	}
+	return r.ends
+}
 
 // A page opened right after a restart knows only the copy played last. It must change to the
 // better one whenever its search names that, not only if the page itself has to wait for it.
@@ -29,7 +33,7 @@ func TestAPageFindsTheBetterCopy(t *testing.T) {
 	for _, when := range []string{"the search has just ended", "a search still runs", "the page prepares the old copy meanwhile"} {
 		t.Run(when, func(t *testing.T) {
 			h := newHarness(t, []*fakeRelease{mkv("r1", 2<<20, 90*time.Minute), mkv("r2", 2<<20, 90*time.Minute)}, []string{"r1", "r2"}, withPlaybackDB)
-			r := &askedResolver{refill: func() <-chan struct{} { return nil }}
+			r := &askedResolver{}
 			r.weighingResolver = weighingResolver{h.resolver, func(_ context.Context, prepared *core.Resolution) *core.Resolution {
 				if !r.named.Load() {
 					return prepared
@@ -44,16 +48,16 @@ func TestAPageFindsTheBetterCopy(t *testing.T) {
 				t.Fatal(err)
 			}
 			page := core.PrewarmOptions{Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true}
+			id := identity{userID: owner.ID, clientID: caps.ClientID, key: epKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+			searched := func(*core.Title) <-chan struct{} { return nil }
 			switch when {
 			case "the search has just ended":
-				r.refill = func() <-chan struct{} { r.named.Store(true); return nil }
-				h.m.Prewarm(t.Context(), owner, epKey, caps, page)
+				searched = func(*core.Title) <-chan struct{} {
+					r.named.Store(true)
+					return nil
+				}
 			case "a search still runs":
-				r.ends = make(chan struct{})
-				h.m.Prewarm(t.Context(), owner, epKey, caps, page)
-				settleWarm(t, h, identity{userID: owner.ID, clientID: caps.ClientID, key: epKey, surface: h.m.playbackSurface(string(caps.Protocol))})
-				r.named.Store(true)
-				close(r.ends)
+				r.entered, r.ends = make(chan struct{}), make(chan struct{})
 			default:
 				r.named.Store(true)
 				var begun atomic.Bool
@@ -62,16 +66,31 @@ func TestAPageFindsTheBetterCopy(t *testing.T) {
 						h.m.prewarm(t.Context(), owner, epKey, caps, page, true, false, nil)
 					}
 				}
-				h.m.weighPage(owner, caps, epKey, false, func(*core.Title) <-chan struct{} { return nil })
 			}
-			for began := time.Now(); ; time.Sleep(5 * time.Millisecond) {
-				_, shown, _ := h.m.WarmProbeRelease(owner, caps, epKey)
-				if shown == "r2" {
-					return
+			if !h.m.weighPage(owner, caps, epKey, false, searched) {
+				t.Fatal("page did not start comparing copies")
+			}
+			h.m.mu.Lock()
+			done := h.m.pageWeighs[id].done
+			h.m.mu.Unlock()
+			if r.entered != nil {
+				select {
+				case <-r.entered:
+					r.named.Store(true)
+					close(r.ends)
+				case <-done:
+					t.Fatal("comparison finished before checking the running search")
 				}
-				if time.Since(began) > 10*time.Second {
-					t.Fatalf("the page prepared %q, want r2", shown)
-				}
+			}
+			<-done
+			h.m.mu.Lock()
+			warm := h.m.warm[id]
+			h.m.mu.Unlock()
+			if warm != nil {
+				<-warm.done
+			}
+			if _, shown, _ := h.m.WarmProbeRelease(owner, caps, epKey); shown != "r2" {
+				t.Fatalf("the page prepared %q, want r2", shown)
 			}
 		})
 	}

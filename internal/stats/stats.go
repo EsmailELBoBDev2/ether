@@ -162,10 +162,12 @@ type Options struct {
 	OwnsLiveSamples func() bool
 	LocalityReason  func(ip string, remote bool) string
 	Playback        core.Playback
-	Providers       func() []usenet.ProviderStats
-	Indexers        func(context.Context) ([]newznab.Remaining, error)
-	Logger          *slog.Logger
-	Now             func() time.Time
+	// PluginMedia names the plugin items and apps of history rows.
+	PluginMedia PluginMediaLookup
+	Providers   func() []usenet.ProviderStats
+	Indexers    func(context.Context) ([]newznab.Remaining, error)
+	Logger      *slog.Logger
+	Now         func() time.Time
 	// NodeID identifies this node in a cluster. Plays are tagged with it and
 	// New closes only this node's unfinished plays. Empty for a standalone
 	// server, which therefore closes every unfinished play as before.
@@ -1240,11 +1242,12 @@ func historyWindow(since, until time.Time, user int64) (string, []any) {
 	return where, args
 }
 
-type historyReader interface {
+// HistoryReader reads a page of history: the database, or one snapshot of it.
+type HistoryReader = interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func (s *Service) historyRows(ctx context.Context, db historyReader, where string, args []any, limit int) ([]Play, error) {
+func (s *Service) historyRows(ctx context.Context, db HistoryReader, where string, args []any, limit int) ([]Play, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -1254,15 +1257,15 @@ func (s *Service) historyRows(ctx context.Context, db historyReader, where strin
 	pageArgs = append(pageArgs, args...)
 	pageArgs = append(pageArgs, limit, limit)
 	// Limit both populations before merging. The outer lookup reads plays
-	// by primary key and joins plugin metadata for just those page rows.
+	// by primary key.
 	rows, err := db.QueryContext(ctx, `WITH page AS MATERIALIZED (
 		SELECT id,started FROM (`+keys+historyRecorded+` AND `+where+bound+`) recorded
 		UNION ALL
 		SELECT id,started FROM (`+keys+historyRefused+` AND `+where+bound+`) refused`+bound+`
 	) SELECT p.id,user_id,rating_key,username,p.title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,client_protocol,p.started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
 		`+historyFailedStart+`,`+measuredStartMS+`,`+deliveryKind+`,
-		release_id,release_name,quality_fallback,attempt_outcome,transcode_node_id,delivery_processor,delivery_height,audio_effects,software_encode_reason,reason_kind,source_kind,`+activityMediaColumns+`
-	FROM page CROSS JOIN stats_plays p`+activityMediaJoins+` WHERE p.id=page.id ORDER BY page.started DESC`, pageArgs...)
+		release_id,release_name,quality_fallback,attempt_outcome,transcode_node_id,delivery_processor,delivery_height,audio_effects,software_encode_reason,reason_kind,source_kind
+	FROM page CROSS JOIN stats_plays p WHERE p.id=page.id ORDER BY page.started DESC`, pageArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -1272,8 +1275,8 @@ func (s *Service) historyRows(ctx context.Context, db historyReader, where strin
 	var scanErr error
 	for rows.Next() {
 		var p Play
-		var outcome, level, decl string
-		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.ClientProtocol, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.StartMS, &p.DeliveryKind, &p.ReleaseID, &p.ReleaseName, &p.QualityFallback, &outcome, &p.TranscodeNodeID, &p.DeliveryProcessor, &p.DeliveryHeight, &p.AudioEffects, &p.SoftwareEncodeReason, &p.ReasonKind, &p.SourceKind, &level, &decl, &p.PluginName); err != nil {
+		var outcome string
+		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.ClientProtocol, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.StartMS, &p.DeliveryKind, &p.ReleaseID, &p.ReleaseName, &p.QualityFallback, &outcome, &p.TranscodeNodeID, &p.DeliveryProcessor, &p.DeliveryHeight, &p.AudioEffects, &p.SoftwareEncodeReason, &p.ReasonKind, &p.SourceKind); err != nil {
 			if scanErr == nil {
 				scanErr = err
 			}
@@ -1281,7 +1284,6 @@ func (s *Service) historyRows(ctx context.Context, db historyReader, where strin
 			continue
 		}
 		p.Error = clampTimelineText(p.Error)
-		p.setActivityMedia(level, decl)
 		p.AttemptOutcome = decodeAttemptOutcome(outcome)
 		p.TranscodeNodeName = s.resolveNodeName(p.TranscodeNodeID)
 		out = append(out, p)
@@ -1293,7 +1295,10 @@ func (s *Service) historyRows(ctx context.Context, db historyReader, where strin
 	if len(out) == 0 && scanErr != nil {
 		return nil, scanErr
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, s.setActivityMedia(ctx, db, out)
 }
 
 type historyTotals struct {

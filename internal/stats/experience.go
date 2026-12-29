@@ -760,14 +760,18 @@ func (s *Service) PlayByID(ctx context.Context, id string) (map[string]any, erro
 		return nil, nil
 	}
 	var p Play
-	var outcome, level, decl string
-	err = s.db.QueryRowContext(ctx, `SELECT p.id,user_id,rating_key,username,p.title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,client_protocol,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,`+historyFailedStart+`,`+deliveryKind+`,attempt_outcome,transcode_node_id,`+activityMediaColumns+` FROM stats_plays p`+activityMediaJoins+` WHERE p.id=?`, rowID).
-		Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.ClientProtocol, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.DeliveryKind, &outcome, &p.TranscodeNodeID, &level, &decl, &p.PluginName)
+	var outcome string
+	err = s.db.QueryRowContext(ctx, `SELECT p.id,user_id,rating_key,username,p.title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,client_protocol,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,`+historyFailedStart+`,`+deliveryKind+`,attempt_outcome,transcode_node_id FROM stats_plays p WHERE p.id=?`, rowID).
+		Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.ClientProtocol, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.DeliveryKind, &outcome, &p.TranscodeNodeID)
 	if err != nil {
 		return nil, err
 	}
 	p.Error = clampTimelineText(p.Error)
-	p.setActivityMedia(level, decl)
+	named := []Play{p}
+	if err := s.setActivityMedia(ctx, s.db, named); err != nil {
+		return nil, err
+	}
+	p = named[0]
 	p.AttemptOutcome = decodeAttemptOutcome(outcome)
 	p.TranscodeNodeName = s.resolveNodeName(p.TranscodeNodeID)
 	out := map[string]any{}

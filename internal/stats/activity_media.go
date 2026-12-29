@@ -1,40 +1,45 @@
 package stats
 
 import (
+	"context"
 	"fmt"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/libraries"
 )
 
-const activityMediaColumns = `COALESCE(i.level,parent.level,''),COALESCE(k.decl,''),COALESCE(app.name,'')`
+// PluginMediaLookup names what the plays of one page were: the media class of
+// each plugin item, and the name of each installed app. The plugin packages
+// own those tables and import this one, so the server hands the lookup in. It
+// reads through db, which may be the page's own snapshot.
+type PluginMediaLookup func(ctx context.Context, db HistoryReader, items []core.RatingKey, apps []string) (map[core.RatingKey]core.MediaClass, map[string]string, error)
 
-// Join only the selected plays. Stored part keys share the item sequence
-// space, while synthetic chapters and parts encode the parent sequence.
-var activityMediaJoins = func() string {
-	chapter, _ := core.PluginChapterKey(core.PluginKey(1), 0)
-	part, _ := core.PluginPartKey(core.PluginKey(1), 0)
-	chapterBase := int64(chapter) - core.PluginPartStride
-	partBase := int64(part) - core.PluginPartStride
-	const span = core.PluginPartMaxSeq * core.PluginPartStride
-	const end = core.PluginKeyOffset + core.PluginKeyMaxSeq
-	return fmt.Sprintf(`
-		LEFT JOIN plugin_items i ON i.seq=CASE
-			WHEN p.rating_key > %[1]d AND p.rating_key < %[2]d THEN p.rating_key-%[1]d
-			WHEN p.rating_key >= %[3]d AND p.rating_key < %[4]d THEN (p.rating_key-%[5]d)/%[6]d
-			WHEN p.rating_key >= %[7]d AND p.rating_key < %[8]d THEN (p.rating_key-%[9]d)/%[6]d
-		END
-		LEFT JOIN plugin_item_parts part ON i.seq IS NULL
-			AND p.rating_key > %[1]d AND p.rating_key < %[2]d AND part.seq=p.rating_key-%[1]d
-		LEFT JOIN plugin_items parent ON parent.item_ref=part.item_ref
-		LEFT JOIN plugin_kinds k ON k.plugin_id=COALESCE(i.plugin_id,parent.plugin_id)
-			AND k.kind_key=COALESCE(i.kind_key,parent.kind_key)
-		LEFT JOIN plugins_installed app ON substr(p.client_protocol,1,7)='plugin:'
-			AND app.id=substr(p.client_protocol,8)`, core.PluginKeyOffset, end,
-		chapter, chapterBase+span, chapterBase, core.PluginPartStride, part, partBase+span, partBase)
-}()
-
-func (p *Play) setActivityMedia(level, decl string) {
-	p.PluginItem = core.RatingKey(p.Key).IsPluginKey()
-	p.MediaClass = libraries.StoredLevelClass(level, decl)
+// setActivityMedia fills in the plugin fields of plays. A page of films and
+// episodes asks nothing.
+func (s *Service) setActivityMedia(ctx context.Context, db HistoryReader, plays []Play) error {
+	var items []core.RatingKey
+	var apps []string
+	for i := range plays {
+		key := core.RatingKey(plays[i].Key)
+		if plays[i].PluginItem = key.IsPluginKey(); plays[i].PluginItem {
+			items = append(items, key)
+		}
+		if app, ok := strings.CutPrefix(string(plays[i].ClientProtocol), "plugin:"); ok {
+			apps = append(apps, app)
+		}
+	}
+	if s.opts.PluginMedia == nil || len(items)+len(apps) == 0 {
+		return nil
+	}
+	classes, names, err := s.opts.PluginMedia(ctx, db, items, apps)
+	if err != nil {
+		return fmt.Errorf("read plugin media of plays: %w", err)
+	}
+	for i := range plays {
+		plays[i].MediaClass = classes[core.RatingKey(plays[i].Key)]
+		if app, ok := strings.CutPrefix(string(plays[i].ClientProtocol), "plugin:"); ok {
+			plays[i].PluginName = names[app]
+		}
+	}
+	return nil
 }

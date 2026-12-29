@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/pluginitems"
+	"github.com/braedonsaunders/ether/internal/libraries"
 )
 
 const activityMediaColumns = `COALESCE(i.level,parent.level,''),COALESCE(k.decl,''),COALESCE(app.name,'')`
@@ -36,5 +36,5 @@ var activityMediaJoins = func() string {
 
 func (p *Play) setActivityMedia(level, decl string) {
 	p.PluginItem = core.RatingKey(p.Key).IsPluginKey()
-	p.MediaClass = pluginitems.ActivityMediaClass(level, decl)
+	p.MediaClass = libraries.StoredLevelClass(level, decl)
 }

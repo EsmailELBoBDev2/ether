@@ -62,16 +62,6 @@ func ResolveMediaClassAndRole(level string, decl plugins.MediaKindMeta, present 
 	return class, role
 }
 
-// ActivityMediaClass projects a stored kind declaration for Activity.
-func ActivityMediaClass(level, raw string) core.MediaClass {
-	var decl plugins.MediaKindMeta
-	if raw == "" || json.Unmarshal([]byte(raw), &decl) != nil {
-		return ""
-	}
-	class, _ := ResolveMediaClassAndRole(level, decl, decl.Present)
-	return class
-}
-
 func resolveLevelPresentation(level string, decl plugins.MediaKindMeta, present core.Presentations) (core.MediaClass, core.MediaRole, string) {
 	levels := make([]libraries.KindPresentationLevel, len(decl.Levels))
 	for i, lv := range decl.Levels {

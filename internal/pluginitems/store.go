@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/partids"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -3131,7 +3132,7 @@ func (s *Service) ActivityItem(ctx context.Context, ref core.ItemRef) (core.Kind
 		LEFT JOIN plugin_kinds k ON k.plugin_id=i.plugin_id AND k.kind_key=i.kind_key
 		LEFT JOIN plugins_installed app ON app.id=i.plugin_id
 		WHERE i.item_ref=?`, string(ref), &decl, &name)
-	return item, ActivityMediaClass(item.Level, decl), name, err
+	return item, libraries.StoredLevelClass(item.Level, decl), name, err
 }
 
 // GetByKey returns one stored KindItem and its LibraryID by its PluginKey RatingKey.

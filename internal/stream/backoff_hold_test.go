@@ -531,8 +531,11 @@ func TestProviderRestFollowsEachReader(t *testing.T) {
 func TestAlternateJoinsRecoveringArticle(t *testing.T) {
 	for _, never := range []bool{false, true} {
 		var baseline int64
-		for _, mode := range []string{"alone", "neither", "second", "late", "both", "after"} {
-			t.Run(fmt.Sprintf("never=%t/%s", never, mode), func(t *testing.T) {
+		for _, mode := range []string{"alone", "neither", "second", "late", "both", "after", "during check"} {
+			if never && mode == "during check" {
+				continue
+			}
+			run := func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					const part = 64 << 10
 					want := mkvBytes(41, 8*part)
@@ -564,11 +567,21 @@ func TestAlternateJoinsRecoveringArticle(t *testing.T) {
 					down.Store(true)
 					fetcher.Redial()
 					start := time.Now()
+					checking, releaseCheck := make(chan struct{}, 1), make(chan struct{})
 					read := func(other bool) <-chan error {
 						done := make(chan error, 1)
 						ctx := core.WithUsenetReadAhead(t.Context(), func() bool { return false })
 						if other {
-							ctx = core.WithUsenetPlaybackDemand(ctx, core.UsenetPlaybackDemand{Elsewhere: func() bool { return true }})
+							ctx = core.WithUsenetPlaybackDemand(ctx, core.UsenetPlaybackDemand{Elsewhere: func() bool {
+								if mode == "during check" {
+									select {
+									case checking <- struct{}{}:
+									default:
+									}
+									<-releaseCheck
+								}
+								return true
+							}})
 						}
 						go func() {
 							buf := make([]byte, part)
@@ -596,6 +609,18 @@ func TestAlternateJoinsRecoveringArticle(t *testing.T) {
 						time.Sleep(800 * time.Millisecond)
 						second = read(true)
 						synctest.Wait()
+					}
+					if mode == "during check" {
+						<-checking
+						err := <-first
+						close(releaseCheck)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := <-second; err != nil {
+							t.Fatalf("article already arrived: %v", err)
+						}
+						return
 					}
 					if second != nil {
 						if e.coalesced.Load() == before {
@@ -630,7 +655,12 @@ func TestAlternateJoinsRecoveringArticle(t *testing.T) {
 						}
 					}
 				})
-			})
+			}
+			if mode == "alone" {
+				run(t)
+			} else {
+				t.Run(fmt.Sprintf("never=%t/%s", never, mode), run)
+			}
 		}
 	}
 }

@@ -583,12 +583,11 @@ func (r *tapRegistry) acquireFor(ctx context.Context, only bool, key, source str
 
 // A new viewer has no earlier pictures to replay. Only use a failed
 // input if the ring still contains a keyframe in the current format.
-func (t *upstreamTap) firstReserveLocked(g *inputGrant) bool {
-	if g == nil || !g.firstStart.Load() || t.ts == nil {
-		return false
+func (t *upstreamTap) firstReserveLocked(g *inputGrant) (int64, bool) {
+	if !t.failed || g == nil || !g.firstStart.Load() || t.ts == nil {
+		return 0, false
 	}
-	_, ok := t.formatEntryLocked()
-	return ok
+	return t.formatEntryLocked()
 }
 
 // tryAcquireOrManifest is one acquisition attempt. When a retiring tap holds
@@ -604,7 +603,8 @@ func (r *tapRegistry) tryAcquireOrManifest(key, source string, limit int, g *inp
 	}
 	if t = r.byKey[key]; t != nil {
 		t.mu.Lock()
-		available := !t.closed && len(t.refs) != 0 && (!t.failed || t.firstReserveLocked(g))
+		_, first := t.firstReserveLocked(g)
+		available := !t.closed && len(t.refs) != 0 && (!t.failed || first)
 		if available {
 			t.refs[g] = struct{}{}
 		} else if t.failed && !t.closed {
@@ -917,11 +917,13 @@ func (t *upstreamTap) joinOffsetLocked() int64 {
 func (t *upstreamTap) joinLocked(g *inputGrant, join string) (off int64) {
 	// The sniff and probe need the same start as the first muxer.
 	// Consume the exception at its first open, even on a healthy tap.
-	first := t.failed && t.firstReserveLocked(g)
+	floor, first := t.firstReserveLocked(g)
 	if g != nil && g.ownedRelay.Load() {
 		g.firstStart.Store(false)
 	}
-	if t.freshFrom > 0 && join == "" && !first {
+	if first {
+		defer func() { off = max(off, floor) }()
+	} else if t.freshFrom > 0 && join == "" {
 		// The ring is still readable by the old readers. A new reader
 		// starts no earlier than the bytes that ended the failure.
 		defer func() { off = max(off, t.freshFrom) }()
@@ -3303,6 +3305,11 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 	defer t.detach()
 	out := make([]byte, 0, n)
 	var off int64
+	if g.firstStart.Load() {
+		t.mu.Lock()
+		off, _ = t.firstReserveLocked(g)
+		t.mu.Unlock()
+	}
 	for len(out) < n {
 		buf := make([]byte, n-len(out))
 		got, next, err := t.read(ctx, off, buf)

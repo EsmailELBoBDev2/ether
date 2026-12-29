@@ -96,3 +96,33 @@ func TestFirstViewerOnFailedInput(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedReserveStartsInCurrentFormat(t *testing.T) {
+	tap, feed := keyStartTap()
+	gen := &tsGen{cc: map[int]byte{}, gop: 25, dts: 900000}
+	for range 250 {
+		feed(gen.next())
+	}
+	gen.ac3 = true
+	gen.videoPID = 0x120
+	for range 75 {
+		feed(gen.next())
+	}
+	tap.failed = true
+	tap.freshFrom = tap.written
+	at, ok := tap.formatEntryLocked()
+	if !ok || at == 0 || tap.depthLocked(at) > 4*time.Second {
+		t.Fatal("missing format change")
+	}
+	g := &inputGrant{steady: true, reserve: 12 * time.Second}
+	g.firstStart.Store(true)
+	for _, mux := range []bool{false, true} {
+		g.ownedRelay.Store(mux)
+		if off := tap.joinLocked(g, ""); off < at || off >= tap.written {
+			t.Errorf("mux=%t starts at %d, current format starts at %d", mux, off, at)
+		}
+	}
+	if off := tap.joinLocked(g, ""); off != tap.written {
+		t.Fatal("replayed on restart")
+	}
+}

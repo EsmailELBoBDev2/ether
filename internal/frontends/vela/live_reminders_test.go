@@ -13,7 +13,8 @@ import (
 )
 
 type reminderFake struct {
-	next time.Time
+	next   time.Time
+	onRead func()
 	liveRecorderFake
 	q     frontend.ReminderRequest
 	calls int
@@ -22,6 +23,11 @@ type reminderFake struct {
 func (f *reminderFake) LiveReminders(_ context.Context, v *frontend.Viewer, q frontend.ReminderRequest) (frontend.ReminderResult, error) {
 	f.q = q
 	f.calls++
+	if f.onRead != nil {
+		fn := f.onRead
+		f.onRead = nil
+		fn()
+	}
 	out := frontend.ReminderResult{Revision: 1, Next: f.next}
 	if q.Action == "answer" {
 		out.Code = "reminder_stale"
@@ -138,5 +144,35 @@ func TestReminderSharedDeadline(t *testing.T) {
 	closeB()
 	if len(i.listeners.viewers) > 0 {
 		t.Fatal("leaked listener")
+	}
+}
+
+func TestReminderOverlappingSnapshots(t *testing.T) {
+	now := time.Unix(100, 0)
+	f := &reminderFake{next: now.Add(time.Second)}
+	i := &instance{host: frontend.Host{Now: func() time.Time { return now }, Identity: identityFake{}, Experience: frontendtest.Experience{}, LiveTV: f}}
+	r := httptest.NewRequest("GET", "/events?reminders=1", nil)
+	r.Header.Set("Authorization", "Bearer token")
+	r.Header.Set("X-Vela-Device-Id", "tv")
+	a, closeA := i.listenReminders(r, 1)
+	defer closeA()
+	b, closeB := i.listenReminders(r, 1)
+	defer closeB()
+	w := httptest.NewRecorder()
+	f.onRead = func() {
+		if err := a(w, w); err != nil {
+			t.Fatal(err)
+		}
+		now = f.next
+		f.next = now.Add(time.Minute)
+	}
+	if err := b(w, w); err != nil {
+		t.Fatal(err)
+	}
+	if err := a(w, w); err != nil {
+		t.Fatal(err)
+	}
+	if f.calls != 3 {
+		t.Fatal("second snapshot hid first screen's deadline")
 	}
 }

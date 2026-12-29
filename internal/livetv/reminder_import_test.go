@@ -1,12 +1,14 @@
 package livetv
 
 import (
-	"github.com/braedonsaunders/ether/internal/clusterbus"
-	"github.com/braedonsaunders/ether/internal/frontend"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/clusterbus"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 func TestReminderImport(t *testing.T) {
@@ -30,7 +32,25 @@ func TestReminderImport(t *testing.T) {
 	if err != nil || out.Mark.ID == "" {
 		t.Fatal(out, err)
 	}
+	if _, err := s.o.DB.Exec("INSERT INTO auth_users(id,username,title,active,created_at,updated_at) VALUES(1,'other','Other',1,0,0)"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.Reminders(ctx, &core.User{ID: 1}, frontend.ReminderRequest{Action: "put", ProgrammeID: p.ID})
+	if err != nil || other.Mark.ID == "" {
+		t.Fatal(other, err)
+	}
+	if _, err := s.o.DB.Exec("UPDATE auth_users SET active=0 WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
 	refresh(time.Minute, "2")
+	// Explicit retry also catches the error when the inactive viewer comes last.
+	if err := s.followReminders(ctx, "src"); err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := readReminders(ctx, s.o.DB, 1)
+	if err != nil || !disabled.marks[other.Mark.ID].Start.Equal(p.Start) {
+		t.Fatal(disabled, err)
+	}
 	state, err := readReminders(ctx, s.o.DB, u.ID)
 	m := state.marks[out.Mark.ID]
 	if err != nil || m.Uncertain || !m.Start.Equal(p.Start.Add(time.Minute)) || m.Revision <= out.Revision {

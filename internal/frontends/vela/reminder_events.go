@@ -30,6 +30,7 @@ func (i *instance) NotifyLiveLineupChanged(viewer int64) {
 	for id, l := range h.viewers {
 		if viewer == 0 || id == viewer {
 			l.generation++
+			l.next = time.Time{}
 		}
 	}
 }
@@ -54,7 +55,7 @@ func (i *instance) listenReminders(r *http.Request, viewer int64) (func(http.Res
 	var seen uint64
 	device := requestDevice(r)
 	_, locale := language.MatchStrings(downloadLocaleMatcher, device.Language)
-	return func(w http.ResponseWriter, flush http.Flusher) error {
+	send := func(w http.ResponseWriter, flush http.Flusher) error {
 		h.Lock()
 		if !l.next.IsZero() && !i.serverNow().Before(l.next) {
 			l.generation++
@@ -82,7 +83,12 @@ func (i *instance) listenReminders(r *http.Request, viewer int64) (func(http.Res
 			h.Unlock()
 			return nil
 		}
-		seen, l.next = gen, result.Next
+		seen = gen
+		// Two screens can read opposite sides of the same warning boundary.
+		// The later snapshot must not hide the earlier screen's deadline.
+		if l.next.IsZero() || !result.Next.IsZero() && result.Next.Before(l.next) {
+			l.next = result.Next
+		}
 		h.Unlock()
 		data, err := json.Marshal(reminderSnapshot(result, locale))
 		if err != nil {
@@ -93,7 +99,8 @@ func (i *instance) listenReminders(r *http.Request, viewer int64) (func(http.Res
 			flush.Flush()
 		}
 		return err
-	}, func() {
+	}
+	return send, func() {
 		h.Lock()
 		defer h.Unlock()
 		l.count--

@@ -17,7 +17,7 @@ func reminderOccurrence(c Channel, id string) (Programme, string, bool) {
 
 func (s *Service) followReminders(ctx context.Context, source string) error {
 	now := s.o.Now()
-	rows, err := s.o.DB.QueryContext(ctx, "SELECT DISTINCT viewer_id FROM livetv_reminders WHERE expires_ms>?", now.UnixMilli())
+	rows, err := s.o.DB.QueryContext(ctx, "SELECT DISTINCT viewer_id FROM livetv_reminders WHERE source_id=? AND expires_ms>?", source, now.UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -43,7 +43,7 @@ func (s *Service) followReminders(ctx context.Context, source string) error {
 			var remove []string
 			var save []reminderMark
 			for _, m := range state.marks {
-				if !m.expires().After(now) {
+				if m.Source != source || !m.expires().After(now) {
 					continue
 				}
 				c, err := s.DisplayChannel(ctx, m.ChannelID)
@@ -77,6 +77,9 @@ func (s *Service) followReminders(ctx context.Context, source string) error {
 				break
 			}
 			err = state.commit(ctx, s.o.DB, id, remove, save...)
+			if errors.Is(err, core.ErrUnauthorized) {
+				break
+			} // disabled while its marks are retained
 			if err == errReminderConflict {
 				continue
 			}

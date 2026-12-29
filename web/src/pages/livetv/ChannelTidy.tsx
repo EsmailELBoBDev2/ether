@@ -1,0 +1,364 @@
+import { Button, Checkbox, toast } from "@braedonsaunders/appkit-ui";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Artwork } from "../../components/Artwork";
+import { useInterval } from "../../lib/hooks";
+import { t, tn } from "../../i18n";
+import { formatNumber } from "../../lib/format";
+import type { Channel, ChannelSummary } from "./model";
+import {
+  policyIndex,
+  tidy,
+  type Page,
+  type Policies,
+  type Request,
+  type TidyGroup,
+} from "./tidy";
+
+function label(restore = false) {
+  return restore ? t("Restore names and logos") : t("Clean up");
+}
+
+export function useGroupPolicies(channels: ChannelSummary[] | null) {
+  const [policies, setPolicies] = useState<Policies>();
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [removed, setRemoved] = useState(false);
+  useInterval(() => setRetry((n) => n + 1), policies?.busy && !failed ? 5000 : null);
+  useEffect(() => {
+    const controller = new AbortController();
+    setFailed(false);
+    tidy
+      .policies(controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setPolicies(data);
+        if (data.notice === "groupRemoved") setRemoved(true);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setFailed(true);
+          setPolicies(undefined);
+        }
+      });
+    return () => controller.abort();
+  }, [channels, retry]);
+  return useMemo(
+    () => ({
+      policies,
+      failed,
+      reload: () => setRetry((n) => n + 1),
+      clean: policyIndex(policies?.clean ?? {}),
+      removed,
+      setRemoved,
+    }),
+    [policies, failed, removed],
+  );
+}
+type Rules = ReturnType<typeof useGroupPolicies>;
+export type GroupControls = { rules: Rules; review: (request: Request) => void };
+
+export function GroupState({ rules, group }: { rules: Rules; group: TidyGroup }) {
+  return rules.clean(group) ? (
+    <span className="block text-xs text-primary">{t("Clean up on")}</span>
+  ) : null;
+}
+
+export function GroupActions({
+  rules,
+  review,
+  groups,
+  disabled,
+}: { groups: TidyGroup[] | null; disabled: boolean } & GroupControls) {
+  if (rules.failed)
+    return (
+      <Button size="sm" onClick={rules.reload}>
+        {t("Try again")}
+      </Button>
+    );
+  const scope = rules.policies?.clean;
+  const some = groups ? groups.some(rules.clean) : scope?.all || scope?.groups?.length;
+  const every = groups ? groups.every(rules.clean) : scope?.all && !scope.except?.length;
+  return (
+    <>
+      {[false, true].map((restore) =>
+        (restore ? !some : every) ? null : (
+          <Button
+            key={String(restore)}
+            size="sm"
+            variant="outline"
+            className="h-auto max-w-full whitespace-normal text-primary"
+            disabled={disabled || !scope || rules.policies?.busy || groups?.length === 0}
+            onClick={() => review({ action: "clean", restore, ...(groups ? { groups } : { all: true }) })}
+          >
+            {label(restore)}
+          </Button>
+        ),
+      )}
+    </>
+  );
+}
+
+export function TidyPreview({
+  request,
+  onCancel,
+  onSaved,
+  disabled = false,
+}: {
+  request: Request;
+  onCancel: () => void;
+  onSaved: (notice?: Policies["notice"]) => void;
+  disabled?: boolean;
+}) {
+  const [page, setPage] = useState<Page>();
+  const [cursor, setCursor] = useState<{ offset: number; revision?: string; back: number[] }>({
+    offset: 0,
+    back: [],
+  });
+  const [exclude, setExclude] = useState(new Set<string>());
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  const single = "channelIds" in request;
+  const selectable = !single && !request.restore;
+  const rows = page?.rows ?? [];
+  const fail = (err: unknown) => {
+    setPage(undefined);
+    setError(
+      (err as { status?: number })?.status === 409
+        ? t("Channels changed. Refresh the preview.")
+        : t("Couldn't update the channels"),
+    );
+  };
+  useEffect(() => {
+    const controller = new AbortController();
+    tidy
+      .preview(request, cursor.offset, controller.signal, cursor.revision)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (cursor.revision && result.revision !== cursor.revision) {
+          fail({ status: 409 });
+          return;
+        }
+        setPage(result);
+        if (list.current) {
+          list.current.scrollTop = 0;
+          const scroller = list.current.closest<HTMLElement>(".workspace-scroll-root");
+          if (scroller && !single) scroller.scrollTop = 0;
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) fail(err);
+      });
+    return () => controller.abort();
+  }, [request, cursor, single]);
+  useEffect(() => {
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !single) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!saving) onCancel();
+      }
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [onCancel, saving, single]);
+  function move(offset: number) {
+    setPage(undefined);
+    setCursor({
+      offset,
+      revision: page?.revision,
+      back: offset > cursor.offset ? [...cursor.back, cursor.offset] : cursor.back.slice(0, -1),
+    });
+  }
+  async function apply() {
+    if (!page || saving || disabled) return;
+    setSaving(true);
+    try {
+      const result = await tidy.apply(request, page.revision, exclude);
+      if (!result.notice) {
+        toast.success(t("Channels updated"), {
+          description: t("Updated") + " · " + formatNumber(result.changed),
+        });
+      }
+      onSaved(result.notice);
+    } catch (err) {
+      fail(err);
+      setSaving(false);
+    }
+  }
+  return (
+    <section
+      aria-label={t("Channel preview")}
+      className="flex min-h-0 min-w-0 flex-1 flex-col text-sm"
+    >
+      <div ref={list} className="app-scroll min-h-0 flex-1 divide-y divide-border overflow-y-auto">
+        {error ? (
+          <p role="alert" className="p-3">
+            {error}
+          </p>
+        ) : !page ? (
+          <p role="status" className="p-3">
+            {t("Loading preview…")}
+          </p>
+        ) : !rows.length ? (
+          <p className="p-3">{t("No changes")}</p>
+        ) : (
+          rows.map((row) => (
+            <label
+              key={row.id}
+              className="flex items-center gap-2 px-3 py-3 hover:bg-surface-hover"
+            >
+              {selectable && (
+                <Checkbox
+                  checked={!exclude.has(row.id)}
+                  disabled={saving}
+                  onChange={() =>
+                    setExclude((prev) => {
+                      const next = new Set(prev);
+                      if (!next.delete(row.id)) next.add(row.id);
+                      return next;
+                    })
+                  }
+                />
+              )}
+              <span className="text-xs tabular-nums text-fg-muted">{row.number}</span>
+              <span className="grid min-w-0 flex-1 gap-1 text-start [overflow-wrap:anywhere] lg:grid-cols-2 lg:items-center">
+                <span className="flex items-center gap-2 text-xs text-fg-muted">
+                  {row.logo && (
+                    <Artwork
+                      alt=""
+                      icon={false}
+                      className="size-8 shrink-0"
+                      imgClassName="object-contain"
+                      src={"/ether/api/livetv/channels/" + encodeURIComponent(row.id) + "/logo"}
+                    />
+                  )}
+                  {row.name}
+                </span>
+                <span className="flex items-center gap-2">
+                  {row.nextLogo?.startsWith("/ether/api/livetv/tidy/logo/") && (
+                    <Artwork
+                      alt=""
+                      icon={false}
+                      className="size-8 shrink-0"
+                      imgClassName="object-contain"
+                      src={row.nextLogo}
+                    />
+                  )}
+                  <span>
+                    {row.nextName}
+                    {row.hidden && (
+                      <span className="block text-xs text-fg-muted">{t("Hidden")}</span>
+                    )}
+                  </span>
+                </span>
+              </span>
+            </label>
+          ))
+        )}
+      </div>
+      <div className="sticky bottom-0 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface p-3">
+        <strong>{label(request.restore)}</strong>
+        {selectable && page && (
+          <span aria-live="polite">
+            {tn(page.total - exclude.size, "{count} selected", "{count} selected")}
+          </span>
+        )}
+        {page && (cursor.offset > 0 || page.total > rows.length) && (
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={saving || !cursor.offset}
+              onClick={() => move(cursor.back.at(-1) ?? 0)}
+            >
+              {t("Previous")}
+            </Button>
+            <span>
+              {cursor.offset + 1}–{cursor.offset + rows.length} / {page.total}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={saving || !rows.length || cursor.offset + rows.length >= page.total}
+              onClick={() => move(cursor.offset + rows.length)}
+            >
+              {t("Next")}
+            </Button>
+          </>
+        )}
+        <Button className="ms-auto" variant="ghost" size="sm" disabled={saving} onClick={onCancel}>
+          {t("Cancel")}
+        </Button>
+        {error ? (
+          <Button
+            size="sm"
+            onClick={() => {
+              setExclude(new Set());
+              setError("");
+              setCursor({ offset: 0, back: [] });
+            }}
+          >
+            {t("Refresh preview")}
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            disabled={saving || disabled || !page?.revision}
+            onClick={() => void apply()}
+          >
+            {t("Apply")}
+          </Button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function ChannelExceptions({
+  channel,
+  dirty,
+  onSaved,
+}: {
+  channel: Channel;
+  dirty?: boolean;
+  onSaved: () => void;
+}) {
+  const [request, setRequest] = useState<Request>();
+  const state = channel.tidy;
+  if (!state) return null;
+  if (request)
+    return (
+      <TidyPreview
+        request={request}
+        disabled={dirty}
+        onCancel={() => setRequest(undefined)}
+        onSaved={() => {
+          setRequest(undefined);
+          onSaved();
+        }}
+      />
+    );
+  return (
+    <div className="text-xs text-fg-muted [overflow-wrap:anywhere]">
+      {channel.providerName && (
+        <span>
+          {t("Original")} · {channel.providerName}
+        </span>
+      )}
+      {(state.keepOriginal || state.heading || state.cleanLogo || state.cleanName) && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="text-primary"
+          disabled={dirty}
+          onClick={() =>
+            setRequest({ action: "clean", restore: !state.keepOriginal, channelIds: [channel.id] })
+          }
+        >
+          {state.keepOriginal ? t("Clean up") : t("Restore")}
+        </Button>
+      )}
+    </div>
+  );
+}

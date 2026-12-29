@@ -1,3 +1,4 @@
+import { ChannelExceptions } from "./ChannelTidy";
 import { ConsoleAvatar } from "../../components/ConsoleImage";
 import { ProgrammingEditor } from "./ProgrammingEditor";
 import { programmeArtwork } from "./model";
@@ -185,6 +186,7 @@ function useChannelPicture(channelId: string): ChannelUsage | undefined {
 }
 
 export function ChannelStudio({
+  onTidySaved,
   draft,
   onChange,
   isNew,
@@ -199,6 +201,7 @@ export function ChannelStudio({
   onDelete,
   onMapGuide,
 }: {
+  onTidySaved?: () => void;
   draft: StudioDraft;
   onChange: (d: StudioDraft) => void;
   isNew: boolean;
@@ -442,6 +445,14 @@ export function ChannelStudio({
                       : t("No listings for this channel yet. Map a guide channel on the Guide tab.")
                     : t("Live stream")}
               </p>
+            )}
+            {!virtual && !isNew && onTidySaved && (
+              <ChannelExceptions
+                key={c.id}
+                channel={c}
+                dirty={dirty}
+                onSaved={onTidySaved}
+              />
             )}
             {picture?.pictureHeight ? (
               <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm text-fg-muted">

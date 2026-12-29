@@ -69,6 +69,8 @@ type UpstreamHealth struct {
 	// TS picture recovery uses the ring-only threshold because pace-ahead
 	// measures media handed off, even if the decoder cannot turn it into pictures.
 	pictureStallAfter time.Duration
+	// normalCadence is known only for a tap with no raised stall limit.
+	normalCadence bool
 	// copyCadence is the steady recent video keyframe gap (TS sliding window)
 	// or longest segment in the current provider window (HLS).
 	copyCadence time.Duration

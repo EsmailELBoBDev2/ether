@@ -3034,6 +3034,7 @@ func (t *upstreamTap) healthForLocked(g *inputGrant, now time.Time, decision tap
 		h.Kind = "ts"
 		h.StallAfter = decision.threshold
 		h.pictureStallAfter = decision.pictureThreshold
+		h.normalCadence = t.stallAfter <= tapStallAfter && decision.pictureThreshold == tapStallAfter+tapWatchInterval
 		h.bufferedEOFReconnect = !t.closed && !liveSocket && t.eofReconnect && decision.minDepth >= standbyReserveFloor
 		h.EdgePTS = t.ts.maxPTS
 		h.copyCadence = t.ts.cadence()

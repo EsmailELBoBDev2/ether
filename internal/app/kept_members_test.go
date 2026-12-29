@@ -42,7 +42,7 @@ func TestRunningLiveTVKnowsTheOtherServersInAnOutage(t *testing.T) {
 			a.noteMembers([]cluster.Node{other}, tc.read, true)
 			a.placeRound.Store(nil)
 			if tc.forAll {
-				a.placeRound.Store(&placeRound{asked: time.Now(), since: down})
+				a.placeRound.Store(&placeRound{asked: down.Add(time.Millisecond), since: down}) // some clocks tick slowly
 			}
 			ctx := t.Context()
 			if tc.running {

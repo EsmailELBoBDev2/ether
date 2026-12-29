@@ -134,6 +134,27 @@ func (e *AccountRefusedError) Error() string { return e.Err.Error() }
 
 func (e *AccountRefusedError) Unwrap() []error { return []error{e.Err, core.ErrSourceAuth} }
 
+// refusalCode is the status or document code that turned the account
+// away, from whichever refusal shape carries it, else 0.
+func refusalCode(err error) int {
+	var rest *accountRestError
+	if errors.As(err, &rest) {
+		return rest.code
+	}
+	var refused *AccountRefusedError
+	if errors.As(err, &refused) {
+		return refused.Code
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		if ae.HTTPStatus != 0 {
+			return ae.HTTPStatus
+		}
+		return ae.Code
+	}
+	return 0
+}
+
 type partialRefusedKey struct{}
 
 type partialRefused struct {

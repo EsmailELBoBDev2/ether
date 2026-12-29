@@ -2,6 +2,7 @@ package newznab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +43,21 @@ func TestForbiddenIndexerRestsWithoutWrongKeyLabel(t *testing.T) {
 	}
 	if got := c.Health(ctx); got != "refused" {
 		t.Fatalf("Health = %q, want \"refused\"", got)
+	}
+}
+
+func TestForbiddenClassifiesAsRefusedNotAuthFailed(t *testing.T) {
+	for name, err := range map[string]error{
+		"http 403":    &APIError{Code: 403, HTTPStatus: 403},
+		"backend 403": &AccountRefusedError{Code: 403, Err: errors.New("forbidden")},
+		"resting 403": &accountRestError{code: 403},
+	} {
+		if got := classifyIndexerError(err); got != "refused" {
+			t.Errorf("%s: classify = %q, want refused", name, got)
+		}
+	}
+	if got := classifyIndexerError(&APIError{Code: 101, DocumentCode: 101}); got != "auth_failed" {
+		t.Errorf("suspended: classify = %q, want auth_failed", got)
 	}
 }
 

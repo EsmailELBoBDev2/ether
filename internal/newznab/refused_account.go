@@ -129,6 +129,7 @@ func apiFunction(ctx context.Context) string {
 type accountRestError struct {
 	name  string
 	until time.Time
+	code  int // what began the rest; a 403 is never reported as a wrong key
 }
 
 func (e *accountRestError) Error() string {
@@ -276,7 +277,7 @@ func (c *Client) accountRest(ctx context.Context, send bool) error {
 	now := c.now()
 	_, _, caps := capsRequest(ctx)
 	if now.Before(rest.until) || caps || keepFlight(ctx) {
-		return &searchGapError{until: later(rest.until, now), err: &accountRestError{name: c.Name(), until: rest.until}}
+		return &searchGapError{until: later(rest.until, now), err: &accountRestError{name: c.Name(), until: rest.until, code: rest.code}}
 	}
 	if !send {
 		return nil
@@ -295,7 +296,7 @@ WHERE indexer_id=? AND function=? AND endpoint=? AND (retry_at_ns<=? OR retry_at
 				if rest, _ = r.restLocked(function); rest == nil {
 					return nil
 				} else if now.Before(rest.until) {
-					return &searchGapError{until: rest.until, err: &accountRestError{name: c.Name(), until: rest.until}}
+					return &searchGapError{until: rest.until, err: &accountRestError{name: c.Name(), until: rest.until, code: rest.code}}
 				}
 			} else {
 				rest.stored = until.UnixNano()

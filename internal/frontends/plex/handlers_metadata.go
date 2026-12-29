@@ -212,6 +212,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		s.handleHubItems(w, r)
 		return
 	}
+	detailStarted := time.Now()
 	startDetailPageWait(pr)
 	// Validate before any catalogue lookup or playback warm-up: these flags
 	// have a boolean integer grammar even when their work is asynchronous.
@@ -527,6 +528,13 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				detailCtx = frontend.WithColdDetailUntil(detailCtx, first.until)
+			}
+			// Some third-party players choose direct play from this response
+			// alone. Join the metadata probe before projecting a single title.
+			if warmDetail && r.Method == http.MethodGet && !pr.HasPage && !pr.excludeMedia && pr.playIntentVersionKey != t.Key &&
+				thirdPartyDetailClient(pr) && !s.detailBurst(pr, t.Key) && s.playableTitle(ctx, pr.User, t) {
+				pr.detailWaitUntil = detailStarted.Add(detailProbeBudget)
+				_ = s.probeDetailTracks(reqCtx, pr, t)
 			}
 			md = s.detail(detailCtx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), includeRelated, includeExtras, q.Get("extraTypes"))
 			if pageHandled && !pr.playbackMetadata && !s.isExpKindKey(t.Key) &&
@@ -1214,6 +1222,22 @@ const detailWarmWaitBudget = 1500 * time.Millisecond
 // the same total bound.
 const detailVariantReserve = 500 * time.Millisecond
 
+const detailProbeBudget = 4 * time.Second
+
+func thirdPartyDetailClient(pr *Request) bool {
+	// Plezy repeatedly opens detail while browsing. Its separate Play
+	// request already waits for the selected source (#618).
+	if pr == nil || pr.User == nil || pr.Capability || libraryToolClient(pr) || plezyClient(pr) {
+		return false
+	}
+	product := strings.TrimSpace(pr.wireIdentity().Product)
+	switch strings.ToLower(product) {
+	case "", "plex", "plexamp", "plex media player":
+		return false
+	}
+	return !officialPlexProduct(product)
+}
+
 // Apple TV can refresh detail metadata and obtains the admitted source's
 // tracks again on Play. Keep speculative preparation behind its browse
 // pages; share a short allowance across the probe and version discovery.
@@ -1224,7 +1248,7 @@ func startDetailPageWait(pr *Request) {
 		// Android builds its subtitle picker from this response; a cold
 		// probe needs the measured four-second allowance. Persisted probes
 		// return before any wait in warmDetail.
-		pr.detailWaitUntil = time.Now().Add(4 * time.Second)
+		pr.detailWaitUntil = time.Now().Add(detailProbeBudget)
 	} else if webTrackPickerClient(pr) {
 		pr.detailWaitUntil = time.Now().Add(detailWarmWaitBudget + detailVariantReserve)
 	} else if pr != nil && (strings.EqualFold(pr.Platform, "tvOS") || strings.EqualFold(pr.Product, "Plex for Apple TV")) {

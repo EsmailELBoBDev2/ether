@@ -582,7 +582,7 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 	}
 	// An incomplete imported index is never read: what it would return
 	// depends on how far its backfill has come. The fallbacks below read
-	// every imported channel instead, and programmes wait for the index.
+	// every imported channel instead.
 	if !out.Partial {
 		if err := collectChannelIDs(cq, match); err != nil {
 			return out, err
@@ -640,7 +640,9 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		}
 		return re
 	}
-	if !out.Partial {
+	// Airings are indexed as they are stored, independently of channel
+	// backfill. Only the legacy programme table needs that backfill.
+	if form.lean || !out.Partial {
 		// What the words of an airing are costs PostgreSQL half a millisecond, and
 		// "the" is in nearly every description: that took 13 seconds. Apps that search
 		// with every letter send it on the way to a title. The films, shows and channels
@@ -822,7 +824,7 @@ func consoleProgrammeIdentity(p Programme, programme dvr.Programme, slot string)
 // First use asks for preparation and returns immediately; never walk a large
 // lineup in a search request. Backfill yields between small write transactions.
 //
-// Whether a search reads the imported guide's index is decided by the
+// Whether a search reads the imported channel index is decided by the
 // index's recorded state alone (livetv_search_state.ready), read once: a
 // complete index is used from the first request, and an incomplete one (a
 // restored or upgraded guide whose backfill has not finished) is not read

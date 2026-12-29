@@ -99,7 +99,7 @@ func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byt
 		}
 		kind := (rest[4] >> 1) & 63
 		if kind < 32 {
-			if kind == 21 {
+			if kind == 21 || kind >= 16 && kind <= 18 {
 				cra = true
 			} else if kind != 19 && kind != 20 {
 				return nil

@@ -60,7 +60,7 @@ func repeatTS(seg *ownedSegment, dur time.Duration) (*slateClip, string) {
 			pps = true
 		case 19, 20:
 			idr = true
-		case 21:
+		case 16, 17, 18, 21:
 			cra = true
 		default:
 			if (es[i+3]>>1)&63 < 32 {
@@ -228,7 +228,7 @@ func (t *ownedTimeline) holdAtLookLocked(now time.Time) {
 }
 
 func (t *ownedTimeline) resumeCRALocked(seg *ownedSegment) {
-	if t.heldPicture == nil || t.heldPicture.repeat == nil || seg.key.method != "" || seg.ext != t.heldPicture.ext {
+	if t.heldPicture == nil || seg.key.method != "" || seg.ext != t.heldPicture.ext {
 		return
 	}
 	var data []byte

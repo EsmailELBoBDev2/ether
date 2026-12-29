@@ -15,7 +15,10 @@ import (
 
 // Use several open GOPs from one encoder so the second cut really starts
 // with a CRA and the returning cut has its own following pictures.
-func TestHoldOpenGOP(t *testing.T) {
+func TestHoldOpenGOP(t *testing.T)       { testHoldOpenGOP(t, false) }
+func TestHoldAcrossTwoGaps(t *testing.T) { testHoldOpenGOP(t, true) }
+
+func testHoldOpenGOP(t *testing.T, twoGaps bool) {
 	_, ff := steadyBridgeTestManager(t)
 	for _, format := range []string{"mpegts", "fmp4"} {
 		for _, profile := range []string{"single", "slices", "main10"} {
@@ -71,17 +74,24 @@ func TestHoldOpenGOP(t *testing.T) {
 					if name == "cut5" {
 						k := bytes.Index(piece, []byte{36, 1})
 						if k < 0 || k+3 >= len(piece) || piece[k+2]&64 != 0 {
-							t.Fatal("return did not clear discard flag")
+							t.Error("return did not clear discard flag")
 						}
 					}
 					media = append(media, piece...)
 					now = now.Add(2 * time.Second)
 				}
-				for i := range 5 {
+				cuts := 5
+				if twoGaps && profile != "main10" {
+					cuts = 1
+				} // The opening picture is IDR, the return is CRA.
+				for i := range cuts {
 					add(fmt.Sprint("cut", i))
 				}
 				head := bytes.Clone(media)
-				const repeats = 91
+				repeats := 91
+				if twoGaps {
+					repeats = 3
+				}
 				// The last group ends near 250. Repeating for 180 s crosses
 				// the eight-bit picture order wrap.
 				source := tl.window[len(tl.window)-1]
@@ -110,7 +120,7 @@ func TestHoldOpenGOP(t *testing.T) {
 					}
 					out, err := mediaproc.CommandContext(t.Context(), time.Minute, ff, "-v", "error", "-xerror", "-i", file, "-map", "0:v:0", "-fps_mode", "passthrough", "-f", "framecrc", "-").CombinedOutput()
 					if err != nil || bytes.Contains(out, []byte("Duplicate")) {
-						t.Fatalf("%s %v: %.400s", name, err, out)
+						t.Fatalf("%s %v: %.400s", name, err, out[max(0, len(out)-400):])
 					}
 					var hashes []string
 					for _, line := range strings.Split(string(out), "\n") {
@@ -135,9 +145,30 @@ func TestHoldOpenGOP(t *testing.T) {
 					}
 				}
 				add("cut5")
+				if twoGaps {
+					// Exactly one real piece before the provider goes quiet again.
+					tl.noteInputFailure()
+					for i := 1; i <= repeats; i++ {
+						now = tl.lastAt.Add(tl.nextDueLocked())
+						tl.tickLocked(now)
+						if tl.slating != i {
+							t.Fatalf("second gap missing hold %d", i)
+						}
+						media = append(media, tl.window[len(tl.window)-1].data...)
+					}
+				}
 				add("cut6")
 				before := decode("before", head)
 				all := decode("all", media)
+				if twoGaps {
+					// The first group ends at the last picture before its leading
+					// pictures. Each return discards leading pictures only.
+					if len(all) < len(before)+2*repeats+97 || len(all) > len(before)+2*repeats+100 {
+						t.Fatalf("unexpected picture count %d after two holds, %d before", len(all), len(before))
+					}
+					t.Logf("%d before and %d shown after two holds", len(before), len(all))
+					return
+				}
 				if len(before) < 245 || len(all) != len(before)+repeats+100 {
 					t.Fatalf("before %d holds %d total %d, wanted 100 back", len(before), len(held), len(all))
 				}

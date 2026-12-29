@@ -98,11 +98,6 @@ func pictureAway(dec transcode.Decoder) time.Duration {
 func (d *providerBroadcastDecoder) awayLeave() time.Duration {
 	d.planner.mu.Lock()
 	defer d.planner.mu.Unlock()
-	// A second radio-like input may deliver sound indefinitely. Wait
-	// for sustained pictures before leaving for this reason again.
-	if d.planner.awaitPictures {
-		return time.Duration(1<<63 - 1)
-	}
 	if d.planner.leftAway && time.Duration(d.aired.Load())*d.frame < pictureAwayAgain {
 		return pictureAwayAgain
 	}
@@ -116,8 +111,14 @@ func (d *providerBroadcastDecoder) pictureLeft() bool {
 	if away == 0 {
 		d.stayedAway = false
 	} else if away >= d.awayLeave() && !d.stayedAway {
-		if len(d.planner.s.orderedSourceCandidates(d.planner.channel, d.sourceID)) > 0 {
-			return true
+		// Give each input a turn, then keep the sound instead of cycling.
+		candidates := d.planner.s.orderedSourceCandidates(d.planner.channel, d.sourceID)
+		d.planner.mu.Lock()
+		defer d.planner.mu.Unlock()
+		for _, src := range candidates {
+			if !d.planner.awayTried[src.ID] {
+				return true
+			}
 		}
 		d.stayedAway = true
 	}

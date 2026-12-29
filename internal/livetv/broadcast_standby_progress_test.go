@@ -112,7 +112,7 @@ func TestStandbyProgress(t *testing.T) {
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
+	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
 		t.Run(kind, func(t *testing.T) {
 			var times []time.Duration
 			info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", FrameRate: 2, Width: 64, Height: 36}}}
@@ -166,7 +166,7 @@ func TestStandbyProgress(t *testing.T) {
 				var switched, opened time.Duration
 				var chosen string
 				p := &providerBroadcastPlanner{s: s, channel: Channel{ID: "channel", StreamSources: []StreamSource{primary, a, b}}, ladder: newSteadyLadder(), format: transcode.RawFormat{Width: 640, Height: 360, FPSNum: 25, FPSDen: 1, Channels: 2, SampleRate: 48000, PixelFormat: "yuv420p"}, attempt: &steadyAttempt{src: primary, link: &steadyLink{ss: ss}, decoder: dec}}
-				if kind == "recording" || burst != 0 || kind == "503" || kind == "recovered" {
+				if kind == "recording" || burst != 0 || (kind == "503" || kind == "HLS busy") || kind == "recovered" {
 					s.o.DB = owner.o.DB
 					p.channel.SourceID = "account"
 					for i := range p.channel.StreamSources {
@@ -184,7 +184,7 @@ func TestStandbyProgress(t *testing.T) {
 						defer release()
 					}
 				}
-				if kind == "503" {
+				if kind == "503" || kind == "HLS busy" {
 					p.channel.StreamSources[2].AuthSourceID = ""
 					p.channel.SourceID = ""
 					s.o.HTTPClient = &http.Client{Transport: lifecycleTransport(func(r *http.Request) (*http.Response, error) {
@@ -199,7 +199,7 @@ func TestStandbyProgress(t *testing.T) {
 				if kind == "no backup" {
 					p.channel.StreamSources = p.channel.StreamSources[:1]
 				}
-				if kind == "sole slow" || delay > 0 {
+				if kind == "sole slow" || kind == "HLS busy" || delay > 0 {
 					p.channel.StreamSources = p.channel.StreamSources[:2]
 				}
 				p.retry = func() { switched = time.Since(start); chosen = p.ladder.next }
@@ -223,7 +223,7 @@ func TestStandbyProgress(t *testing.T) {
 					d := &standbyFirstFrame{delay: time.Duration(delay) * time.Second}
 					if id == "a" || kind == "all silent" || kind == "all failed" {
 						switch kind {
-						case "503":
+						case "503", "HLS busy":
 							fetch, stop := context.WithCancel(ctx)
 							defer stop()
 							grant.admitting.Store(true)
@@ -275,6 +275,24 @@ func TestStandbyProgress(t *testing.T) {
 					synctest.Wait()
 					if chosen != "" || len(asks) != 0 {
 						t.Errorf("startup burst %ds: switched %q, extra opens %v", burst, chosen, asks)
+					}
+					return
+				}
+				if kind == "HLS busy" {
+					l := &hlsList{target: 2 * time.Second, advancedAt: start, fetchedAt: start, stalled: true}
+					hls := &hlsInput{g: x.reader.g, lists: map[string]*hlsList{"primary": l}}
+					h, due := hls.healthLocked(start)
+					hls.g.snap.Store(&healthSnap{h: h, due: due})
+					for range 200 {
+						time.Sleep(40 * time.Millisecond)
+						dec.decodedAt.Store(time.Now().UnixNano())
+						dec.realPairs.Add(1)
+					}
+					time.Sleep(2 * time.Second)
+					synctest.Wait()
+					t.Logf("busy backup chosen at %v", switched)
+					if chosen != "a" || switched < 8400*time.Millisecond || switched > 9*time.Second {
+						t.Error("left buffered HLS while pictures still playing or failed to leave it")
 					}
 					return
 				}
@@ -464,13 +482,17 @@ func TestStandbyCoveredBursts(t *testing.T) {
 }
 
 func TestStandbyRepeatedLoss(t *testing.T) {
-	for _, kind := range []string{"one pair", "short recovery", "sound only", "both slow", "both recover", "HLS slow", "radio5", "radio10", "held only", "list2", "list4", "list6"} {
+	for _, kind := range []string{"one pair", "short recovery", "sound only", "both slow", "both recover", "HLS slow", "radio5", "radio10", "three radio", "three good", "three again", "held only", "list2", "list4", "list6"} {
 		t.Run(kind, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				s := &Service{ctx: ctx, o: Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler)}, inputRelay: inputRelay{host: "unused.test", grants: make(map[[32]byte]*inputGrant), bySess: make(map[*session]*inputGrant)}}
 				s.history.s = s
 				src := []StreamSource{{ID: "p", URL: "http://provider.test/p.ts", Enabled: true}, {ID: "b", URL: "http://provider.test/b.ts", Enabled: true}}
+				three := strings.HasPrefix(kind, "three")
+				if three {
+					src = append(src, StreamSource{ID: "c", URL: "http://provider.test/c.ts", Enabled: true, Priority: 2})
+				}
 				p := &providerBroadcastPlanner{s: s, channel: Channel{ID: "channel", StreamSources: src}, ladder: newSteadyLadder(), format: transcode.RawFormat{Width: 640, Height: 360, FPSNum: 25, FPSDen: 1, Channels: 2, SampleRate: 48000, PixelFormat: "yuv420p"}}
 				opens, changes := 0, 0
 				delay := map[string]time.Duration{"one pair": 2 * time.Second, "short recovery": 3 * time.Second, "sound only": 6 * time.Second, "list2": 2 * time.Second, "list4": 4 * time.Second, "list6": 6 * time.Second}[kind]
@@ -479,6 +501,10 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 					return &standbyFirstFrame{delay: delay}, nil
 				}}
 				radio := map[string]int{"radio5": 5, "radio10": 10, "held only": 10, "sound only": 10}[kind]
+				if three {
+					radio = 10
+				}
+				var selected []string
 				var tap *standbyTransport
 				var list *hlsList
 				var playlist *hlsInput
@@ -499,11 +525,11 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 						list = &hlsList{target: 2 * time.Second}
 						playlist = &hlsInput{g: tap.reader.g, lists: map[string]*hlsList{"primary": list}}
 					}
-					dec = &providerBroadcastDecoder{planner: p, sourceID: src[changes%2].ID, frame: 40 * time.Millisecond, decoder: &input, passed: true, ready: func() {}}
+					dec = &providerBroadcastDecoder{planner: p, sourceID: src[changes%len(src)].ID, frame: 40 * time.Millisecond, decoder: &input, passed: true, ready: func() {}}
 					dec.decodedAt.Store(time.Now().UnixNano())
 					p.firstAired = true
 					p.stalledAttempt = nil
-					p.attempt = &steadyAttempt{src: src[changes%2], link: &steadyLink{ss: ss}, decoder: dec}
+					p.attempt = &steadyAttempt{src: src[changes%len(src)], link: &steadyLink{ss: ss}, decoder: dec}
 				}
 				attach()
 				var first time.Duration
@@ -562,6 +588,9 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 						if kind == "sound only" {
 							input.held = changes == 0
 						}
+						if three && kind != "three radio" {
+							input.held = changes < 2 || kind == "three again" && changes == 2 && tick >= 4000
+						}
 						input.away = 0
 						if input.held {
 							g := &tap.gen
@@ -578,6 +607,13 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 								}
 								if dec.pictureLeft() {
 									p.failed(errPictureAway)
+									if three {
+										selected = append(selected, p.ladder.next)
+										t.Logf("next %q at %v", p.ladder.next, time.Since(start))
+										if p.ladder.next != src[(changes+1)%len(src)].ID {
+											t.Fatal("wrong backup")
+										}
+									}
 									opens++
 									adopt()
 									continue
@@ -607,6 +643,16 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 				// minutes). Allow one chance to reach a healthy backup.
 				t.Logf("%d opens, %d switches, first %v", opens, changes, first)
 				if radio > 0 {
+					if three {
+						want := "bc"
+						if kind == "three again" {
+							want = "bcp"
+						}
+						if strings.Join(selected, "") != want || changes != len(want) || opens != changes {
+							t.Errorf("expected %s once each", want)
+						}
+						return
+					}
 					if changes > 1 || opens > 1 {
 						t.Error("repeated a picture-only failover")
 					}

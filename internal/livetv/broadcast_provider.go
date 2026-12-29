@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -47,9 +48,9 @@ type providerBroadcastPlanner struct {
 	stalledAttempt  *steadyAttempt
 	leftFor         string // the backup a silent input was left for, until it shows a picture
 	leftAt          time.Time
-	backAt          time.Time // when it was left again for the input before it
-	awaitPictures   bool      // already left for sound alone, no steady pictures since
-	leftAway        bool      // a source was left because it sent sound without a picture
+	backAt          time.Time       // when it was left again for the input before it
+	awayTried       map[string]bool // left for sound alone since the last steady pictures
+	leftAway        bool            // a source was left because it sent sound without a picture
 	standby         *steadyStandby
 	lastOpened      StreamSource
 	pendingStandby  bool
@@ -425,7 +426,12 @@ func (p *providerBroadcastPlanner) failed(err error) time.Time {
 	}
 	failover = failover || tapped && steadyFailover(err) || errors.Is(err, errSteadyChangeStorm) || errors.Is(err, errPictureAway)
 	if errors.Is(err, errPictureAway) {
-		p.leftAway, p.awaitPictures = true, true
+		p.leftAway = true
+		if p.awayTried == nil {
+			p.awayTried = make(map[string]bool)
+		}
+		p.awayTried[a.src.ID] = true
+		candidates = slices.DeleteFunc(candidates, func(src StreamSource) bool { return p.awayTried[src.ID] })
 	}
 	if (errors.Is(err, errSteadyFirstFrame) || errors.Is(err, errDecoderStalled)) && a.decoder.oldForItsWholeTime(now) {
 		if p.clockAnew == nil {
@@ -454,7 +460,7 @@ func (p *providerBroadcastPlanner) failed(err error) time.Time {
 		// buffered has aired. Rejoin at the live edge rather than re-decode it.
 		p.ladder.liveEdge = true
 	}
-	if sb := p.standby; sb != nil && !changed && sb.src.ID != a.src.ID && sb.ready() {
+	if sb := p.standby; sb != nil && !changed && sb.src.ID != a.src.ID && sb.ready() && (!errors.Is(err, errPictureAway) || !p.awayTried[sb.src.ID]) {
 		// Hot standby: the backup is already decoding at its live edge.
 		p.ladder.next, p.ladder.liveEdge = sb.src.ID, false
 		at = now

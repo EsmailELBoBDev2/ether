@@ -344,7 +344,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			if !racing && beside == a && (round.finished || sb != nil && sb.src.ID == backup.ID && !sb.more) {
 				// Asking again beside it changes nothing. One that stays silent
 				// is left for the backup, with the decoder that waits for it.
-				if healthy && h.Stalled && h.DataAge > standbyGone && p.leaveFor(a, backup) {
+				if healthy && h.Stalled && h.DataAge > standbyGone && (h.Kind != "hls" || waiting || lost) && p.leaveFor(a, backup) {
 					left = a.src.ID
 				}
 				continue
@@ -363,7 +363,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			switchedSlow = false
 			p.mu.Lock()
 			if p.attempt == a {
-				p.awaitPictures = false
+				p.awayTried = nil
 			}
 			p.mu.Unlock()
 		}

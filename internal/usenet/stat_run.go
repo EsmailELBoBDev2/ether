@@ -171,13 +171,10 @@ type poolPass struct {
 	claimed map[string]bool
 }
 
-type statGrantKey struct{}
-
 // statWork is one batch handed to a worker.
 type statWork struct {
 	ids     []string
 	started time.Time
-	granted time.Time     // latest grant before login, zero for a borrowed connection
 	hedge   bool          // a re-send of one of a straggler's unanswered ids
 	waited  time.Duration // (re-send) how long the straggler had been out
 	since   time.Time     // (re-send) when the straggler was sent
@@ -296,10 +293,7 @@ func (r *statRun) listen(w *statWork) {
 			// Waiting for ordinary work or a login costs no response
 			// time. Taking the slots another silent check gave back
 			// must not restart the same silence for the next waiter.
-			// A login already holding a slot at the handoff did not
-			// inherit one, even if it finished after the handoff.
-			at := yielded.Load()
-			if at <= w.started.UnixNano() || (!w.granted.IsZero() && at > w.granted.UnixNano()) {
+			if yielded.Load() <= w.started.UnixNano() {
 				r.heard.Store(time.Now().UnixNano())
 			}
 		}
@@ -307,8 +301,7 @@ func (r *statRun) listen(w *statWork) {
 			before.Asked()
 		}
 	}
-	ctx := context.WithValue(r.ctx, statGrantKey{}, &w.granted)
-	w.ctx, w.cancel = context.WithCancel(core.WithSourceProgress(ctx, &progress))
+	w.ctx, w.cancel = context.WithCancel(core.WithSourceProgress(r.ctx, &progress))
 }
 
 // ended notes that the batch no longer waits for an answer.

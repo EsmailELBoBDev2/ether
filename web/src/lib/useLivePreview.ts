@@ -14,15 +14,42 @@ type HlsLike = {
   currentLevel?: number;
 };
 
+// Stop even when the tune finishes after unmount. Share the pending stop across
+// channel changes, but let the next Live TV attempt retry a failed DELETE.
+function releasePreview(
+  tune: Promise<{ id: string }>,
+  stopSession: (id: string) => Promise<unknown>,
+  retryStop: boolean,
+) {
+  const release = async () => {
+    const session = await tune.catch(() => undefined);
+    if (session) await stopSession(session.id);
+  };
+  let pending: Promise<void> | undefined;
+  const stop = () => {
+    pending ??= release().catch((error) => {
+      if (retryStop) {
+        pending = undefined;
+        throw error;
+      }
+    });
+    return pending;
+  };
+  void stop().catch(() => {}); // There may be no mounted player to receive the result.
+  return stop;
+}
+
 export function useLivePreview<S extends { id: string; playlist: string }>(
   play: (hevc: boolean, hevc10: boolean) => Promise<S>,
   stopSession: (id: string) => Promise<unknown>,
   initialLiveManifestSize: number,
   playlistPrefix = "",
   handleError?: (error: unknown, fail: (message: string) => void) => void,
+  previewStop?: React.RefObject<(() => Promise<void>) | null>,
 ) {
   const video = useRef<HTMLVideoElement>(null);
-  const stopped = useRef<Promise<unknown>>(Promise.resolve());
+  const localStop = useRef<(() => Promise<void>) | null>(null);
+  const stopped = previewStop ?? localStop;
   const [phase, setPhase] = useState<Phase>("tuning");
   const [error, setError] = useState("");
   const [session, setSession] = useState<S | null>(null);
@@ -32,7 +59,7 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
 
   useEffect(() => {
     let hls: HlsLike | null = null;
-    const previousStop = stopped.current;
+    const previousStop = stopped.current?.();
     let tune: Promise<S> | undefined;
     let live = true;
     setPhase("tuning");
@@ -53,9 +80,26 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
       setPhase("error");
     };
     (async () => {
+      // An earlier POST may still be waiting for a session ID. Keep its cleanup
+      // running after the visible wait expires, without opening a second line.
+      let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
-        await previousStop;
-        if (!live) return;
+        if (previewStop && previousStop) {
+          await Promise.race([
+            previousStop,
+            new Promise<never>((_, reject) => {
+              deadline = setTimeout(reject, 10_000);
+            }),
+          ]);
+        } else await previousStop;
+      } catch {
+        fail(t("The request could not be completed. Try again."));
+        return;
+      } finally {
+        clearTimeout(deadline);
+      }
+      if (!live) return;
+      try {
         const hevc =
           typeof MediaSource !== "undefined" &&
           MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L153.B0"');
@@ -148,13 +192,19 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
       live = false;
       hls?.destroy();
       resetMedia();
-      stopped.current = (async () => {
-        await previousStop;
-        const s = await tune;
-        if (s) await stopSession(s.id);
-      })().catch(() => undefined);
+      if (!tune) return; // Still waiting for an earlier stop. Leave it in place.
+      stopped.current = releasePreview(tune, stopSession, !!previewStop);
     };
-  }, [play, stopSession, initialLiveManifestSize, playlistPrefix, handleError, attempt]);
+  }, [
+    play,
+    stopSession,
+    initialLiveManifestSize,
+    playlistPrefix,
+    handleError,
+    attempt,
+    stopped,
+    previewStop,
+  ]);
 
   // Stop the stream when the tab is closed, not only when React unmounts.
   useEffect(() => {

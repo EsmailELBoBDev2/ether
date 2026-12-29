@@ -4,7 +4,7 @@ import type { PersonalRecipe, ChannelLook, ClockSlot } from "./onair/model";
 import type { LiveApp } from "./ChannelApps";
 import { compareChannelNumber, compareParsedChannelNumber, parseChannelNumber } from "./reorder";
 import { getLocale, localized, t, tn } from "../../i18n";
-import { apiFetch } from "../../lib/api";
+import { ApiError, apiFetch } from "../../lib/api";
 import { unit } from "../../lib/format";
 
 export type Item = {
@@ -884,8 +884,18 @@ export const tv = {
       `/livetv/channels/${enc(id)}/play?${new URLSearchParams({ ...(viewer ? { viewer } : {}), ...(hevc ? { hevc: "1" } : {}), ...(hevc10 ? { hevc10: "1" } : {}) })}`,
       { method: "POST", body: JSON.stringify(pin ?? {}) },
     ),
-  stopPreview: (session: string) =>
-    apiFetch(`/livetv/sessions/${enc(session)}`, { method: "DELETE" }),
+  stopPreview: async (session: string) => {
+    try {
+      await apiFetch(`/livetv/sessions/${enc(session)}`, {
+        method: "DELETE",
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch (error) {
+      // A previous DELETE may have succeeded even if its reply was lost.
+      if (error instanceof ApiError && error.status === 404 && error.code === "livetv") return;
+      throw error;
+    }
+  },
   policies: (signal?: AbortSignal) => apiFetch<LiveTVPolicy[]>("/livetv/policies", { signal }),
   /** Allow or deny viewers on one channel by editing their policies. */
   setChannelViewers: (id: string, change: { allow: number[]; deny: number[] }) =>

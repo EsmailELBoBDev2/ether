@@ -1489,6 +1489,13 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		admissionStarted := time.Now()
 		priorStatus := retry.previousStatus(src.ID)
 		if (priorStatus == http.StatusOK || priorStatus == 509) && s.inputRelay.taps.inUse(providerSourceID(c, src)) > 0 {
+			// A line taken during the wait says nothing about other inputs.
+			if len(candidates) > 1 || len(resting) > 0 {
+				if len(failures) == 0 {
+					last = retry.why
+				}
+				continue
+			}
 			return retry.why
 		}
 		if retry.after > 0 && (admissionStarted.After(retry.until) || s.inputRelay.taps.queued(providerSourceID(c, src), admissionStarted) > 0) {

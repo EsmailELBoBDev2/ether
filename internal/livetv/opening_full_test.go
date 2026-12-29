@@ -21,13 +21,25 @@ func TestFullAccountAtPress(t *testing.T) {
 	}{
 		{"text persists", 1, 5, false}, {"text clears", 1, 3, true}, {"text then 503", 1, 4, true},
 		{"text persists", 2, 1, false}, {"509", 2, 1, false},
+		{"509 once", 1, 2, true},
 		{"509", 0, 3, false}, {"509", 1, 3, false},
 	} {
-		for _, busy := range []bool{false, true} {
+		for _, viewer := range []string{"free", "busy", "xtream", "m3u"} {
+			busy := viewer == "busy"
+			player := core.ClientCaps{ClientID: "new"}
+			switch viewer {
+			case "m3u":
+				player.Protocol = "m3u"
+			case "xtream":
+				player.Protocol = "xtream"
+			}
+			if player.Protocol != "" && (tc.limit != 1 || tc.name != "text clears" && tc.name != "509 once" && tc.name != "text persists") {
+				continue
+			}
 			if busy && tc.limit == 0 || !busy && tc.limit == 2 {
 				continue
 			}
-			t.Run(fmt.Sprintf("%s/limit%d/busy%v", tc.name, tc.limit, busy), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/limit%d/%s", tc.name, tc.limit, viewer), func(t *testing.T) {
 				t.Parallel()
 				var mu sync.Mutex
 				var start time.Time
@@ -40,7 +52,7 @@ func TestFullAccountAtPress(t *testing.T) {
 						n := len(asks)
 						mu.Unlock()
 						switch {
-						case tc.name == "509":
+						case tc.name == "509" || tc.name == "509 once" && n == 1:
 							w.WriteHeader(509)
 							return
 						case tc.name == "text persists" || tc.name == "text clears" && d < 3*time.Second || tc.name == "text then 503" && n == 1:
@@ -97,10 +109,13 @@ func TestFullAccountAtPress(t *testing.T) {
 				mu.Lock()
 				start = time.Now()
 				mu.Unlock()
-				r, err := s.Tune(ctx, a, cs[0].ID, core.ClientCaps{ClientID: "new"})
+				r, err := s.Tune(ctx, a, cs[0].ID, player)
 				mu.Lock()
 				t.Logf("tune=%v asks=%v err=%+v", time.Since(start), asks, err)
 				want := tc.want
+				if player.Protocol != "" && tc.name == "text persists" {
+					want = 3
+				}
 				if busy && tc.limit == 1 {
 					want = 0
 				}

@@ -647,19 +647,31 @@ func (r openingRetry) previousStatus(input string) int {
 // press changes failed, so the original press leaves the next turn to it.
 func (s *Service) retryDropped(ctx context.Context, ss *session, start func() error, err error) error {
 	d := &s.inputRelay.door
+	link := opensByLink(ss.caps)
+	until := ss.tuneStartedAt.Add(12 * time.Second)
+	if link {
+		until = ss.tuneStartedAt.Add(linkWaits)
+	}
 	retried := false
 	for after := 1; after < openingBurst; after++ {
+		if link && after >= 3 {
+			return err
+		}
 		var tune *TuneError
 		if !errors.As(err, &tune) || ctx.Err() != nil {
 			return err
 		}
-		retry := openingRetry{after: after, why: tune, until: ss.tuneStartedAt.Add(12 * time.Second)}
+		retry := openingRetry{after: after, why: tune, until: until}
 		at := ss.tuneStartedAt.Add(time.Duration(after) * openingGap)
 		if len(tune.Inputs) == 1 && tune.Inputs[0].retryAfter > retry.after {
 			continue
 		}
 		d.mu.Lock()
 		for _, f := range tune.Inputs {
+			// A link player waits only for an external line to clear.
+			if link && f.UpstreamStatus != http.StatusOK && f.UpstreamStatus != 509 {
+				continue
+			}
 			if f.retryAfter != retry.after || after == 4 && f.UpstreamStatus != http.StatusOK {
 				continue
 			}
@@ -675,7 +687,6 @@ func (s *Service) retryDropped(ctx context.Context, ss *session, start func() er
 			}
 		}
 		d.mu.Unlock()
-		until := retry.until
 		if len(retry.inputs) == 0 || at.After(until) {
 			return err
 		}
@@ -731,7 +742,7 @@ func (s *Service) startWhenOpen(ctx context.Context, ss *session, start func() e
 		at := askAgainAt(err)
 		var advanced *advancedStart
 		early = early || errors.As(err, &advanced)
-		if !early && at.IsZero() && err != nil && !opensByLink(ss.caps) && !ss.ephemeral {
+		if !early && at.IsZero() && err != nil && !ss.ephemeral {
 			return s.retryDropped(ctx, ss, start, err)
 		}
 		if at.IsZero() || ctx.Err() != nil {

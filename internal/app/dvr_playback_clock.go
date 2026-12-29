@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,18 +16,19 @@ import (
 )
 
 const (
-	recordingClockProbe  = "?clock=auto"
-	recordingClockHeader = "X-Ether-Recording-Clock"
+	recordingClockProbe       = "?clock=auto"
+	recordingClockHeader      = "X-Ether-Recording-Clock"
+	recordingClockScanVersion = 1
 )
 
-var recordingClockSlots = make(chan struct{}, 2)
+var recordingClockSlots = make(chan struct{}, 1)
 
 func recordingClockVersion(info os.FileInfo) string {
-	return fmt.Sprintf("%d-%d", info.Size(), info.ModTime().UnixNano())
+	return fmt.Sprintf("%d-%d-%d", recordingClockScanVersion, info.Size(), info.ModTime().UnixNano())
 }
 
 func knownRecordingClock(rec dvr.Recording, info os.FileInfo) *dvr.RecordingClock {
-	if c := rec.ClockRepair; rec.Gaps > 0 && c != nil && c.Size == info.Size() && c.MTime == info.ModTime().UnixNano() {
+	if c := rec.ClockRepair; rec.Gaps > 0 && c != nil && c.ScanVersion == recordingClockScanVersion && c.Size == info.Size() && c.MTime == info.ModTime().UnixNano() {
 		return c
 	}
 	return nil
@@ -40,8 +42,17 @@ func (l *dvrLibrary) playbackClock(ctx context.Context, rec dvr.Recording, info 
 		return known
 	}
 	result := l.clocks.DoChan(rec.ID+"/"+recordingClockVersion(info), func() (any, error) {
-		recordingClockSlots <- struct{}{}
-		defer func() { <-recordingClockSlots }()
+		scan, done, ok := l.a.background.Enter(context.Background())
+		if !ok {
+			return nil, context.Canceled
+		}
+		defer done()
+		select {
+		case recordingClockSlots <- struct{}{}:
+			defer func() { <-recordingClockSlots }()
+		case <-scan.Done():
+			return nil, scan.Err()
+		}
 		file, current, err := openDVRPlaybackFile(l.a.liveTVDVRSettings().Dir, rec.Path)
 		if err != nil {
 			return nil, err
@@ -50,15 +61,21 @@ func (l *dvrLibrary) playbackClock(ctx context.Context, rec dvr.Recording, info 
 		if !os.SameFile(info, current) || recordingClockVersion(info) != recordingClockVersion(current) {
 			return nil, nil
 		}
-		spans, err := livetv.FindDVRClockSpans(file, info.Size(), time.Duration(rec.DurationMS)*time.Millisecond)
-		if err != nil {
+		probe := &recordingClockReader{ctx: scan, file: file}
+		spans, err := livetv.FindDVRClockSpans(probe, info.Size(), time.Duration(rec.DurationMS)*time.Millisecond, rec.Gaps)
+		unclear := errors.Is(err, livetv.ErrUnclearDVRClock)
+		if err != nil && !unclear {
+			return nil, err
+		}
+		if err := scan.Err(); err != nil {
 			return nil, err
 		}
 		if current, err = file.Stat(); err != nil || recordingClockVersion(info) != recordingClockVersion(current) {
 			return nil, err
 		}
-		clock := &dvr.RecordingClock{Size: info.Size(), MTime: info.ModTime().UnixNano(), Spans: spans}
-		write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		clock := &dvr.RecordingClock{Size: info.Size(), MTime: info.ModTime().UnixNano(),
+			ScanVersion: recordingClockScanVersion, Unclear: unclear, Spans: spans}
+		write, cancel := context.WithTimeout(scan, time.Second)
 		defer cancel()
 		return clock, l.store.SaveRecordingClock(write, rec, *clock)
 	})
@@ -70,6 +87,31 @@ func (l *dvrLibrary) playbackClock(ctx context.Context, rec dvr.Recording, info 
 	case <-ctx.Done():
 	}
 	return nil
+}
+
+// A single scan reads at most 752 KiB every 35 ms, even from cache.
+type recordingClockReader struct {
+	ctx  context.Context
+	file io.ReaderAt
+	next time.Time
+}
+
+func (r *recordingClockReader) ReadAt(p []byte, off int64) (int, error) {
+	if wait := time.Until(r.next); wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-r.ctx.Done():
+			return 0, r.ctx.Err()
+		}
+	}
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := r.file.ReadAt(p, off)
+	r.next = time.Now().Add(35 * time.Millisecond)
+	return n, err
 }
 
 type dvrClockByteSource struct {

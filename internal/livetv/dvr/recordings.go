@@ -40,11 +40,13 @@ type Recording struct {
 }
 
 // RecordingClock describes timestamp offsets in a finished TS file. An
-// empty Spans slice records that a file was checked and needs no offsets.
+// empty Spans slice with Unclear false records a successful check.
 type RecordingClock struct {
-	Size  int64           `json:"size"`
-	MTime int64           `json:"mtime"`
-	Spans []RecordingSpan `json:"spans,omitempty"`
+	Size        int64           `json:"size"`
+	MTime       int64           `json:"mtime"`
+	ScanVersion int             `json:"scanVersion,omitempty"`
+	Unclear     bool            `json:"unclear,omitempty"`
+	Spans       []RecordingSpan `json:"spans,omitempty"`
 }
 
 type RecordingSpan struct {

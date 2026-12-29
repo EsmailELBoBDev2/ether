@@ -1,9 +1,11 @@
 package livetv
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
@@ -15,28 +17,36 @@ const (
 	dvrClockReadLimit = 64
 )
 
-var errUnclearDVRClock = errors.New("could not verify the recording's clock")
+// ErrUnclearDVRClock means the available samples could not account for the
+// recording's saved media duration. The original timestamps should be served.
+var ErrUnclearDVRClock = errors.New("could not verify the recording's clock")
 
 type dvrClockPoint struct {
 	at, pat, dts, frame int64
 	key                 bool
 }
 
-type dvrClockScan struct {
-	file    io.ReaderAt
-	size    int64
-	ticks   int64
-	reads   int
-	delta   int64
-	elapsed int64
-	spans   []dvr.RecordingSpan
+type dvrClockInterval struct {
+	first, last dvrClockPoint
+	surprise    float64
 }
 
-// FindDVRClockSpans samples the file, then examines the neighbourhood of a
-// jump until a PAT followed by a new picture confirms the join.
-func FindDVRClockSpans(file io.ReaderAt, size int64, duration time.Duration) ([]dvr.RecordingSpan, error) {
+type dvrClockScan struct {
+	file      io.ReaderAt
+	size      int64
+	ticks     int64
+	reads     int
+	elapsed   int64
+	spans     []dvr.RecordingSpan
+	intervals []dvrClockInterval
+}
+
+// FindDVRClockSpans measures the timestamp length against the duration of
+// written media. It narrows suspect intervals until any missing or extra time
+// is accounted for by confirmed joins, within a fixed I/O budget.
+func FindDVRClockSpans(file io.ReaderAt, size int64, duration time.Duration, gaps int) ([]dvr.RecordingSpan, error) {
 	if size < 5*tsPacket || size%tsPacket != 0 || duration <= 0 {
-		return nil, nil
+		return nil, ErrUnclearDVRClock
 	}
 	s := dvrClockScan{file: file, size: size, ticks: duration.Microseconds() * 90 / 1000}
 	count := min(dvrClockProbes, int(1+(size-1)/dvrClockProbeSize))
@@ -46,9 +56,6 @@ func FindDVRClockSpans(file io.ReaderAt, size int64, duration time.Duration) ([]
 		off := max(0, size-dvrClockProbeSize) * int64(i) / int64(max(1, count-1))
 		off -= off % tsPacket
 		points, err := s.sample(off)
-		if errors.Is(err, errUnclearDVRClock) || err == nil && len(points) == 0 {
-			return nil, nil
-		}
 		if err != nil {
 			return nil, err
 		}
@@ -60,64 +67,101 @@ func FindDVRClockSpans(file io.ReaderAt, size int64, duration time.Duration) ([]
 			if point.at <= previous.at {
 				continue
 			}
-			if err := s.check(previous, point, previous.at >= off); err != nil {
-				if errors.Is(err, errUnclearDVRClock) {
-					return nil, nil
-				}
+			if err := s.measure(previous, point, previous.at >= off); err != nil {
 				return nil, err
 			}
 			previous = point
 		}
 	}
-	elapsed := s.elapsed + previous.frame
-	if math.Abs(float64(elapsed-s.ticks)) > float64(max(2*90000, s.ticks/50)) {
-		return nil, nil
+	if !havePoint || previous.frame == 0 {
+		return nil, ErrUnclearDVRClock
+	}
+	s.elapsed += previous.frame
+	// The sum of playlist segment lengths has some rounding and may end
+	// slightly before or after the last picture. That allowance is in seconds,
+	// regardless of the length of the file.
+	const slop = 3 * 90000
+	for s.elapsed < s.ticks-slop || s.elapsed > s.ticks+slop {
+		if len(s.intervals) == 0 {
+			return nil, ErrUnclearDVRClock
+		}
+		if err := s.refine(); err != nil {
+			return nil, err
+		}
+	}
+	// The recorder can count an interruption even when its source's clock
+	// carries on. The number of interruptions alone never establishes a join.
+	if len(s.spans) > gaps {
+		return nil, ErrUnclearDVRClock
+	}
+	slices.SortFunc(s.spans, func(a, b dvr.RecordingSpan) int { return cmp.Compare(a.Offset, b.Offset) })
+	var offset int64
+	for i := range s.spans {
+		offset += s.spans[i].Delta
+		s.spans[i].Delta = offset
 	}
 	return s.spans, nil
 }
 
-func (s *dvrClockScan) check(a, b dvrClockPoint, adjacent bool) error {
+func (s *dvrClockScan) measure(a, b dvrClockPoint, adjacent bool) error {
 	gap := tsClockDistance(b.dts, a.dts)
-	expected := float64(b.at-a.at) * float64(s.ticks) / float64(s.size)
-	if float64(gap) >= expected/4-45000 && float64(gap) <= 3*expected+45000 {
-		s.elapsed += gap
-		return nil
-	}
 	if !adjacent {
-		off := max(0, a.at+(b.at-a.at-dvrClockProbeSize)/2)
-		off -= off % tsPacket
-		points, err := s.sample(off)
-		if err != nil {
+		// Byte rate only orders the search. It is never evidence of a join.
+		expected := float64(b.at-a.at) * float64(s.ticks) / float64(s.size)
+		s.intervals = append(s.intervals, dvrClockInterval{a, b, math.Abs(float64(gap) - expected)})
+	} else if gap < -45000 || gap > max(45000, 3*a.frame) {
+		// In a contiguous sample, a PAT followed by a key picture establishes
+		// exactly where the new clock starts.
+		if b.pat <= a.at || !b.key || a.frame == 0 || len(s.spans) == dvrClockReadLimit {
+			return ErrUnclearDVRClock
+		}
+		s.spans = append(s.spans, dvr.RecordingSpan{Offset: b.pat, Delta: tsClockDistance(a.dts+a.frame, b.dts)})
+		gap = a.frame
+	}
+	s.elapsed += gap
+	return nil
+}
+
+func (s *dvrClockScan) refine() error {
+	best := 0
+	for i := 1; i < len(s.intervals); i++ {
+		if s.intervals[i].surprise > s.intervals[best].surprise {
+			best = i
+		}
+	}
+	a, b := s.intervals[best].first, s.intervals[best].last
+	s.intervals[best] = s.intervals[len(s.intervals)-1]
+	s.intervals = s.intervals[:len(s.intervals)-1]
+	off := max(0, a.at+(b.at-a.at-dvrClockProbeSize)/2)
+	off -= off % tsPacket
+	points, err := s.sample(off)
+	if err != nil {
+		return err
+	}
+	s.elapsed -= tsClockDistance(b.dts, a.dts)
+	last := a
+	for _, point := range points {
+		if point.at <= a.at || point.at >= b.at {
+			continue
+		}
+		if err := s.measure(last, point, last.at >= off); err != nil {
 			return err
 		}
-		last := a
-		for _, point := range points {
-			if point.at <= a.at || point.at >= b.at {
-				continue
-			}
-			if err := s.check(last, point, last.at >= off); err != nil {
-				return err
-			}
-			last = point
-		}
-		covered := last.at >= off && b.at < off+dvrClockProbeSize
-		if last == a && !covered {
-			return errUnclearDVRClock
-		}
-		return s.check(last, b, covered)
+		last = point
 	}
-	if b.pat <= a.at || !b.key || a.frame == 0 || len(s.spans) == dvrClockReadLimit {
-		return errUnclearDVRClock
+	covered := last.at >= off && b.at < off+dvrClockProbeSize
+	if last == a && !covered {
+		// There is no finer measurement here. Keep its raw clock distance
+		// in the total but leave this interval out of the queue.
+		s.elapsed += tsClockDistance(b.dts, a.dts)
+		return nil
 	}
-	s.elapsed += a.frame
-	s.delta += tsClockDistance(a.dts+a.frame, b.dts)
-	s.spans = append(s.spans, dvr.RecordingSpan{Offset: b.pat, Delta: s.delta})
-	return nil
+	return s.measure(last, b, covered)
 }
 
 func (s *dvrClockScan) sample(off int64) ([]dvrClockPoint, error) {
 	if s.reads == dvrClockReadLimit {
-		return nil, errUnclearDVRClock
+		return nil, ErrUnclearDVRClock
 	}
 	s.reads++
 	data := make([]byte, min(dvrClockProbeSize, s.size-off))
@@ -125,7 +169,7 @@ func (s *dvrClockScan) sample(off int64) ([]dvrClockPoint, error) {
 		return nil, err
 	}
 	if !isTS(data) {
-		return nil, errUnclearDVRClock
+		return nil, ErrUnclearDVRClock
 	}
 	pmt, video := -1, -1
 	var points []dvrClockPoint
@@ -133,7 +177,7 @@ func (s *dvrClockScan) sample(off int64) ([]dvrClockPoint, error) {
 	for at := 0; at+tsPacket <= len(data); at += tsPacket {
 		p := data[at : at+tsPacket]
 		if p[0] != 0x47 {
-			return nil, errUnclearDVRClock
+			return nil, ErrUnclearDVRClock
 		}
 		if p[1]&0x40 == 0 {
 			continue
@@ -144,7 +188,7 @@ func (s *dvrClockScan) sample(off int64) ([]dvrClockPoint, error) {
 		case pid == 0 && len(payload) > 0:
 			if next := ownedParsePAT(payload); next >= 0 {
 				if pmt >= 0 && pmt != next {
-					return nil, errUnclearDVRClock
+					return nil, ErrUnclearDVRClock
 				}
 				pmt, pat = next, off+int64(at)
 			}
@@ -168,6 +212,9 @@ func (s *dvrClockScan) sample(off int64) ([]dvrClockPoint, error) {
 			points = append(points, dvrClockPoint{at: off + int64(at), pat: pat,
 				dts: dts, frame: frame, key: p[3]&0x20 != 0 && p[4] > 0 && p[5]&0x40 != 0})
 		}
+	}
+	if len(points) == 0 {
+		return nil, ErrUnclearDVRClock
 	}
 	return points, nil
 }

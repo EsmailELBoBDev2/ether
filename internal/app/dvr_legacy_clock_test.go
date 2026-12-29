@@ -248,7 +248,7 @@ func TestDVRLegacyRecordingSlowClockKeepsFirstRangesOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock := &dvr.RecordingClock{Size: info.Size(), MTime: info.ModTime().UnixNano(),
-		Spans: []dvr.RecordingSpan{{Offset: 188, Delta: 90000}}}
+		ScanVersion: recordingClockScanVersion, Spans: []dvr.RecordingSpan{{Offset: 188, Delta: 90000}}}
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
@@ -278,5 +278,71 @@ func TestDVRLegacyRecordingSlowClockKeepsFirstRangesOriginal(t *testing.T) {
 	a.servePlacedRecording(w, r, rec.ID)
 	if w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), body[188:401]) {
 		t.Fatal("a later range from the first play no longer read original bytes")
+	}
+}
+
+func TestDVRLegacyRecordingCachesUnclearClockByVersion(t *testing.T) {
+	a := setupTestAppOwner(t)
+	root := a.liveTVDVRSettings().Dir
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l := a.liveDVRLibrary
+	ctx := t.Context()
+	save := func(id string) (dvr.Recording, os.FileInfo) {
+		t.Helper()
+		path := filepath.Join(root, id+".ts")
+		if err := os.WriteFile(path, []byte("truncated recording"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := dvr.Recording{ID: id, JobID: id, Path: path, UserID: 1, Status: dvr.JobPartial,
+			Gaps: 1, SizeBytes: info.Size(), DurationMS: 4000}
+		if err := l.store.SaveRecording(ctx, &rec); err != nil {
+			t.Fatal(err)
+		}
+		return rec, info
+	}
+	rec, info := save("unclear")
+	old := dvr.RecordingClock{Size: info.Size(), MTime: info.ModTime().UnixNano()}
+	if err := l.store.SaveRecordingClock(ctx, rec, old); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := l.store.Recording(ctx, rec.ID)
+	if err != nil || knownRecordingClock(rec, info) != nil {
+		t.Fatalf("old unchecked clock accepted: %+v, %v", rec.ClockRepair, err)
+	}
+	clock := l.playbackClock(ctx, rec, info)
+	if clock == nil || !clock.Unclear || len(clock.Spans) != 0 {
+		t.Fatalf("unclear clock: %+v", clock)
+	}
+	rec, err = l.store.Recording(ctx, rec.ID)
+	if err != nil || knownRecordingClock(rec, info) == nil || !rec.ClockRepair.Unclear {
+		t.Fatalf("unclear result was not stored: %+v, %v", rec.ClockRepair, err)
+	}
+	rec, info = save("unreadable")
+	if err := os.Remove(rec.Path); err != nil {
+		t.Fatal(err)
+	}
+	if clock := l.playbackClock(ctx, rec, info); clock != nil {
+		t.Fatalf("file read failure produced a clock result: %+v", clock)
+	}
+	rec, err = l.store.Recording(ctx, rec.ID)
+	if err != nil || rec.ClockRepair != nil {
+		t.Fatalf("file read failure changed the recording's clock: %+v, %v", rec.ClockRepair, err)
+	}
+	rec, info = save("shutdown")
+	if work := a.background.Stop(); work != nil {
+		<-work
+	}
+	if clock := l.playbackClock(ctx, rec, info); clock != nil {
+		t.Fatalf("shutdown cached a clock result: %+v", clock)
+	}
+	rec, err = l.store.Recording(ctx, rec.ID)
+	if err != nil || rec.ClockRepair != nil {
+		t.Fatalf("shutdown changed the recording's clock: %+v, %v", rec.ClockRepair, err)
 	}
 }

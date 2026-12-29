@@ -1846,10 +1846,10 @@ func cpuToneMap(f features) (string, bool) {
 		return "libplacebo=tonemapping=hable:color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", true
 	}
 	if f.hasFilter("tonemapx") {
-		return "tonemapx=tonemap=hable:desat=0:t=bt709:m=bt709:p=bt709:format=yuv420p", true
+		return processorTone, true
 	}
 	if f.canOpenCLToneMap() {
-		return "format=p010le,hwupload,tonemap_opencl=tonemap=hable:desat=0:format=nv12,hwdownload,format=nv12", true
+		return "format=p010le,hwupload," + openCLTone(f.openCLPeak, false) + ",hwdownload,format=nv12", true
 	}
 	return "", false
 }
@@ -2103,7 +2103,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 				w, h = v.Width, v.Height
 			}
 			if w > 0 && h > 0 {
-				input, filters, upload := vaapiToneGraph(method, vaapiDevice(s.Accel), w, h, decodeOK && !v.Interlaced, pic.tenBit, softwareOut)
+				input, filters, upload := vaapiToneGraph(s.Features.openCLPeak, method, vaapiDevice(s.Accel), w, h, decodeOK && !v.Interlaced, pic.tenBit, softwareOut)
 				if v.Interlaced {
 					if decodeOK {
 						input = append(input, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName)
@@ -2225,7 +2225,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 			if dv5 && s.Features.hasFilter("tonemapx") {
 				// Jellyfin's DV-aware mapper consumes 10-bit 4:2:0 and uses
 				// the decoder's RPU side data for IPT reshaping.
-				chain = append(chain, "format=yuv420p10le", "tonemapx=tonemap=hable:desat=0:t=bt709:m=bt709:p=bt709:format=yuv420p:apply_dovi=1")
+				chain = append(chain, "format=yuv420p10le", processorTone+":apply_dovi=1")
 			} else if !dv5 && !pic.tenBit && s.Features.hasFilter("tonemapx") {
 				// Jellyfin's SIMD 10-bit YUV tone-mapper avoids single-threaded
 				// float32 RGB conversion on CPU filter paths (such as Windows QSV
@@ -2234,7 +2234,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 					chain = size(chain)
 					preScaled = true
 				}
-				chain = append(chain, "format=yuv420p10le", "tonemapx=tonemap=hable:desat=0:t=bt709:m=bt709:p=bt709:format=yuv420p")
+				chain = append(chain, "format=yuv420p10le", processorTone)
 			} else if !dv5 {
 				if filt, ok := cpuToneMap(s.Features); ok {
 					if strings.Contains(filt, "tonemap_opencl") {

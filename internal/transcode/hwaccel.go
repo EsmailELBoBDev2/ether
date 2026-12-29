@@ -32,6 +32,7 @@ const DefaultVAAPIDevice = "/dev/dri/renderD128"
 
 // features is what the ffmpeg build offers: encoders, hwaccels, filters.
 type features struct {
+	openCLPeak          bool // this build exposes both peak and brightest-channel mode
 	openCL              *openCLProbe
 	softwareToneMapOnly bool
 	noToneScale         bool // the card could not make an HDR picture smaller for the processor
@@ -199,6 +200,16 @@ func probeFeatures(ctx context.Context, r Runner, ffmpeg string, probeVideo, pro
 		// Optional probing cannot make a formerly usable build fail startup.
 		if help, helpErr := run("-h", "filter=scale_vt"); helpErr == nil {
 			f.scaleVTFormat = filterHasOption(help, "format")
+		}
+	}
+	if probeHardware && f.hasFilter("tonemap_opencl") {
+		if help, err := run("-h", "filter=tonemap_opencl"); err == nil && filterHasOption(help, "tonemap_mode") && filterHasOption(help, "peak") {
+			for _, line := range strings.Split(string(help), "\n") {
+				if fields := strings.Fields(line); len(fields) > 1 && fields[0] == "max" && fields[1] == "0" {
+					f.openCLPeak = true
+					break
+				}
+			}
 		}
 	}
 	if probeHardware && f.hasFilter("vpp_qsv") {

@@ -248,7 +248,7 @@ func vaapiVulkanDirectCandidate(f features, hw core.HWAccel) bool {
 		f.hasFilter("hwmap") && f.hasFilter("scale_vaapi") && f.drmGraphics(hw).Vendor == "intel"
 }
 
-func vaapiToneGraph(method vaapiToneMethod, device string, w, h int, decode, tenBit, softwareOut bool) (input, chain []string, upload string) {
+func vaapiToneGraph(peak bool, method vaapiToneMethod, device string, w, h int, decode, tenBit, softwareOut bool) (input, chain []string, upload string) {
 	if method == vaapiToneVulkanDirect && (!decode || softwareOut) {
 		// Preserve the copied graph for software decode and filters that need
 		// a software canvas, including the first retry after decoder failure.
@@ -284,7 +284,7 @@ func vaapiToneGraph(method vaapiToneMethod, device string, w, h int, decode, ten
 		chain = append(chain, vaapiScale(w, h, "p010le"), "tonemap_vaapi=format="+pixel+":t=bt709:m=bt709:p=bt709")
 	case vaapiToneOpenCL:
 		chain = append(chain, vaapiScale(w, h, "p010le"), "hwmap=derive_device=opencl",
-			"tonemap_opencl=tonemap=hable:desat=0:format=nv12:t=bt709:m=bt709:p=bt709",
+			openCLTone(peak, true),
 			"hwmap=derive_device=vaapi:reverse=1:extra_hw_frames=16", "format=vaapi")
 	case vaapiToneVulkan, vaapiToneVulkanVPP:
 		if method == vaapiToneVulkanVPP {
@@ -362,7 +362,7 @@ func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw co
 			return likely // no sample to check it with
 		}
 		ok, reason := cache.requestWithLegacy(capKey, legacy, func(ctx context.Context) (bool, string) {
-			method, why := probeVAAPIToneMap(ctx, d, hw, ffprobe, dir, key, candidates)
+			method, why := probeVAAPIToneMap(ctx, d, f, hw, ffprobe, dir, key, candidates)
 			if method == "" {
 				return false, why
 			}
@@ -380,6 +380,9 @@ func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw co
 
 func vaapiToneVariant(f features, hw core.HWAccel, key vaapiToneKey, candidates []vaapiToneMethod) string {
 	variant := fmt.Sprintf("%t:%t:%v", key.tenBit, key.full, candidates)
+	if slices.Contains(candidates, vaapiToneOpenCL) {
+		variant += openCLToneVariant(f.openCLPeak)
+	}
 	if f.drmGraphics(hw).main10Unsafe() {
 		variant += ":software-upload"
 	}
@@ -406,7 +409,7 @@ func vaapiToneCandidates(f features, hw core.HWAccel, key vaapiToneKey) []vaapiT
 	return candidates
 }
 
-func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffprobe, dir string, key vaapiToneKey, candidates []vaapiToneMethod) (vaapiToneMethod, string) {
+func probeVAAPIToneMap(ctx context.Context, d hwDetector, f features, hw core.HWAccel, ffprobe, dir string, key vaapiToneKey, candidates []vaapiToneMethod) (vaapiToneMethod, string) {
 	if d.vaapiVulkan.unavailable() && !slices.ContainsFunc(candidates, func(method vaapiToneMethod) bool {
 		return !method.usesVulkan()
 	}) {
@@ -447,7 +450,7 @@ func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffpro
 		// Qualify the upload path used when the AMD Main10 decode guard
 		// requires software decoding for the actual source.
 		decode := !amdVAAPIMain10Unsafe(vaapiDevice(hw))
-		input, chain, _ := vaapiToneGraph(method, vaapiDevice(hw), pic.w, pic.h, decode, key.tenBit, false)
+		input, chain, _ := vaapiToneGraph(f.openCLPeak, method, vaapiDevice(hw), pic.w, pic.h, decode, key.tenBit, false)
 		args = append(append([]string{}, prefix...), input...)
 		args = append(args, "-i", sample, "-vf", strings.Join(chain, ","), "-an")
 		args = append(args, encode...)

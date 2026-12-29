@@ -88,6 +88,7 @@ type cachedHardwareFeatures struct {
 	X265DolbyVision, JellyfinClock, InputThreadQueue      bool
 	ProbeDetail                                           string
 	OpenCL                                                *bool
+	OpenCLPeak                                            *bool
 }
 
 func saveHardwareFeatures(f features) cachedHardwareFeatures {
@@ -97,6 +98,9 @@ func saveHardwareFeatures(f features) cachedHardwareFeatures {
 		FiltersProbed: f.filtersProbed, CUDAP010: f.cudaP010ToneMap, ScaleVTFormat: f.scaleVTFormat, VPPQSVToneMap: f.vppQSVTonemap,
 		X265DolbyVision: f.x265DolbyVisionOption, JellyfinClock: f.jellyfinSegmentClock, InputThreadQueue: f.inputThreadQueue,
 		ProbeDetail: f.probeDetail, DRM: f.drm, SoftwareToneMapOnly: f.softwareToneMapOnly,
+	}
+	if f.hasFilter("tonemap_opencl") {
+		s.OpenCLPeak = &f.openCLPeak
 	}
 	if f.openCL != nil && f.openCL.ready.Load() {
 		ok := !f.openCL.unavailable.Load()
@@ -113,6 +117,7 @@ func (s cachedHardwareFeatures) restore() features {
 		x265DolbyVisionOption: s.X265DolbyVision, jellyfinSegmentClock: s.JellyfinClock, inputThreadQueue: s.InputThreadQueue,
 		probeDetail: s.ProbeDetail, drm: s.DRM, softwareToneMapOnly: s.SoftwareToneMapOnly,
 	}
+	f.openCLPeak = s.OpenCLPeak != nil && *s.OpenCLPeak
 	if s.OpenCL != nil {
 		f.openCL = &openCLProbe{}
 		f.openCL.once.Do(func() { f.openCL.unavailable.Store(!*s.OpenCL) })
@@ -213,6 +218,13 @@ func (m *Manager) restoreHardware(path *hardwareState, cfg config.Transcode, f f
 	st.reason, st.configuredEncoderFamily = record.Reason, record.Family
 	st.videoEncoderUnavailable = record.Unavailable && !cfg.VideoEncodeBlocked()
 	st.alternatives, st.unsettled = states[1:], record.Unsettled || !record.CheckedRefusals && graphics
+	// Keep the old graph available immediately. The existing idle
+	// worker checks option support once for this FFmpeg build.
+	for _, device := range record.Devices {
+		if graphics && device.Features.Filters["tonemap_opencl"] && device.Features.OpenCLPeak == nil {
+			st.unsettled = true
+		}
+	}
 	if graphics && (record.OpenChecks || !record.CheckedRefusals) {
 		// Never reuse probe answers across process starts.
 		st.encoderAnswers = map[string]string{}

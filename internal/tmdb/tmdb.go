@@ -49,7 +49,7 @@ type HTTPError struct {
 	TMDBCode  int
 	StatusMsg string
 	Body      string
-	keyWait   bool // a long 429 already pauses this key independently of the breaker
+	keyWait   bool // work deferred by a key pause, including the 429 that started it
 }
 
 // IsInvalidPage identifies TMDB error 22. Some proxies return the message
@@ -69,7 +69,8 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("tmdb: HTTP %d: %s", e.StatusCode, e.Body)
 }
 func (e *HTTPError) Is(target error) bool {
-	return target == core.ErrNotFound && e.StatusCode == http.StatusNotFound
+	return target == core.ErrNotFound && e.StatusCode == http.StatusNotFound ||
+		target == ErrUnavailable && e.keyWait
 }
 
 // IsBearerKey reports whether key looks like a v4 read-access token (JWT)

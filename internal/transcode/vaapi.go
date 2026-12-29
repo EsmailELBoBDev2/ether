@@ -492,33 +492,55 @@ func vaapiHDRMetadata(source string) string {
 	return ":hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400"
 }
 
-// radeonToneLimit applies the encoder's existing software thread budget
-// only when the HDR step runs on the processor. A mapped GPU path and
-// an HDR screen that needs no conversion keep their chosen picture.
-func (m *Manager) radeonToneLimit(hw *hardwareState, info core.MediaInfo, d core.Decision) int {
-	if !d.ToneMap || !d.EncodesVideo(info) || hw.hw.Name != AccelVAAPI || hw.feat.drmGraphics(hw.hw).Vendor != "amd" || enhancementSelected(d) {
+// processorHDRLimit uses the existing software thread budget only for
+// routes doing substantial HDR work on the host. Recent progress on the
+// same conversion route takes precedence. Never run a trial at Play.
+func (m *Manager) processorHDRLimit(hw *hardwareState, info core.MediaInfo, d core.Decision) int {
+	v := info.Video()
+	if v == nil || !d.ToneMap || !d.EncodesVideo(info) || enhancementSelected(d) {
 		return 0
 	}
-	v := info.Video()
-	if v == nil {
+	switch hw.hw.Name {
+	case AccelNone, AccelQSV:
+	case AccelVAAPI:
+		if hw.feat.drmGraphics(hw.hw).Vendor != "amd" {
+			return 0
+		}
+	default:
 		return 0
 	}
 	spec := runSpec{Info: info, Decision: d, Accel: hw.hw, Features: hw.feat}
 	m.guardDecode(&spec, "")
 	plan := planVideo(spec, v)
-	if plan.err != nil || hardwareToneGraph(plan) || !strings.Contains(plan.graph, "tonemapx=") {
+	if plan.err != nil {
 		return 0
 	}
-	w, h := decisionOutputSize(v, d)
+	switch hw.hw.Name {
+	case AccelQSV:
+		// UHD software decode and scale before upload on older Intel.
+		if hasHardwareDecode(plan.inputArgs) || !strings.Contains(plan.graph, "tonemap_opencl=") && !strings.Contains(plan.graph, "tonemapx=") {
+			return 0
+		}
+	case AccelVAAPI:
+		if hardwareToneGraph(plan) || !strings.Contains(plan.graph, "tonemapx=") {
+			return 0
+		}
+	}
 	threads := runtime.GOMAXPROCS(0)
-	if threads >= softwareThreadBudget(w, h, math.MaxInt) {
-		return 0
+	limit := 0
+	for {
+		w, h := decisionOutputSize(v, spec.Decision)
+		speed := m.measuredEncodeSpeed(spec, continuationCommand(spec))
+		if speed >= ladderWithdrawalSpeed || speed == 0 && (h <= 720 || threads >= softwareThreadBudget(w, h, math.MaxInt)) {
+			return limit
+		}
+		// Check every lower rung for evidence before applying the
+		// thread estimate, including an already successful 1440p.
+		next := nextEncodeHeight(h)
+		if next == 0 || limit > 0 && next >= limit {
+			return limit
+		}
+		limit = next
+		spec = lowerEncodeSpec(spec, next, lowerQualityForSpeed)
 	}
-	if threads < softwareThreadBudget(1920, 1080, math.MaxInt) && h > 720 {
-		return 720
-	}
-	if h > 1080 {
-		return 1080
-	}
-	return 0
 }

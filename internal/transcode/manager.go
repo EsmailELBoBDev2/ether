@@ -1420,11 +1420,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if ValidCopyTimeline(req) {
 		adapt.FastStart, adapt.Governor, adapt.Ladder = false, false, false
 	}
-	// A VOD playlist may be read only once. Size processor tone
-	// mapping before publishing either the base or any alternatives.
+	// A VOD playlist may be read only once. Size processor-heavy
+	// HDR conversions before publishing either the base or any alternatives.
 	autoTone := !req.LiveInput && !req.ArchiveInput && !req.QualityPinned && req.Resume == nil && req.RecoveryStart == nil
 	if autoTone {
-		toneLimit := m.radeonToneLimit(hw, req.Info, d)
+		toneLimit := m.processorHDRLimit(hw, req.Info, d)
 		if toneLimit > 0 {
 			d = lowerEncodeDecision(runSpec{Info: req.Info, Decision: d}, toneLimit, lowerQualityForSpeed)
 		}
@@ -1499,7 +1499,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	if autoTone && len(rungs) > 1 {
 		kept := slices.DeleteFunc(rungs[1:], func(r rung) bool {
-			return m.radeonToneLimit(hw, req.Info, r.decision) > 0
+			return m.processorHDRLimit(hw, req.Info, r.decision) > 0
 		})
 		rungs = rungs[:1+len(kept)]
 	}

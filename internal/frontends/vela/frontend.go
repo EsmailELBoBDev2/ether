@@ -284,6 +284,7 @@ type replay struct {
 	expires time.Time
 }
 type instance struct {
+	listeners        liveListeners
 	detailBursts     frontend.DetailBurstTracker
 	searchTurns      frontend.SearchTurnTable
 	typeAhead        typeAheadState
@@ -1572,6 +1573,9 @@ func (i *instance) capabilitiesForLive(live bool) object {
 		}
 	}
 	if live {
+		if _, ok := i.host.LiveTV.(frontend.LiveReminderService); ok {
+			caps["features"].(object)["liveReminders"] = f(true)
+		}
 		caps["features"].(object)["liveLineupBatch"] = object{"available": true, "maxLimit": maxCompactLiveChannels}
 	}
 	if _, ok := i.liveGuideWindowReader(); ok {

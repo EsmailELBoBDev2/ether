@@ -74,6 +74,13 @@ func (a *App) buildLiveTV() error {
 		}
 	}, VODSourceChanged: a.onIPTVVODSourceChanged, BreakPoints: &markers.BreakStore{DB: a.db}, GuideAI: a.llm, Reels: a.onairReelSnapshot, Graphics: a.onair, InputUser: a.liveTVInputUser, StyleScreens: a.onair.StyleScreens, AudioTrack: a.liveTVAudioTrack, PersonalChanged: func(viewer int64) {
 		a.frontends.notifyLiveLineup(viewer)
+	}, RemindersChanged: func(viewer int64) {
+		if a.frontends != nil && a.frontends.registry != nil {
+			inst, _ := a.frontends.registry.Instance("vela")
+			if obs, ok := inst.(interface{ NotifyLiveLineupChanged(int64) }); ok {
+				obs.NotifyLiveLineupChanged(viewer)
+			}
+		}
 	}, Picker: a.personalize, Watchlist: a.watchlist, State: a.state, Users: a.users, Logger: a.log.With("component", "livetv"), Events: a.eventBus, GuideProvider: &guide.Client{DB: a.db, HTTPClient: egress.Client(egress.CapDirect, 20*time.Second), Token: func() string { return a.cfg.Read().Plex.Token }}, Now: a.fixtureClock(), Showcase: parityShowcase(), DB: a.db, Sealer: a.cfg, Catalog: a.catalog, ImageURL: imageURL, Collections: a.collections, Playback: a.playback, Transcoder: tc, Availability: avail, CheckAvailability: func(ctx context.Context, key core.RatingKey) (bool, bool) {
 		if a.resolver == nil {
 			return false, false

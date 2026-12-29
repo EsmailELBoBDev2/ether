@@ -566,10 +566,11 @@ type Options struct {
 	Users      interface {
 		Users(context.Context) ([]core.User, error)
 	}
-	PersonalChanged func(int64)
-	Graphics        core.ChannelGraphics
-	GuideProvider   guideprovider.Provider
-	ImageURL        core.ImageURLFunc
+	PersonalChanged  func(int64)
+	RemindersChanged func(int64)
+	Graphics         core.ChannelGraphics
+	GuideProvider    guideprovider.Provider
+	ImageURL         core.ImageURLFunc
 
 	ConfirmAdmission func(context.Context, *core.User, bool, time.Time) (*core.User, error)
 	// CurrentPlay is the viewer as of now, for something that runs already.

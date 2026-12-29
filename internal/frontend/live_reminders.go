@@ -24,7 +24,7 @@ type ReminderRequest struct {
 type ReminderResult struct {
 	Code, ChannelID string
 	Revision        int64
-	Now             time.Time
+	Now, Next       time.Time
 	Preferences     LiveReminderPreferences
 	ProgrammeIDs    []string
 	Mark            ReminderMark

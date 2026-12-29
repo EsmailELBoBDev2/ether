@@ -83,6 +83,7 @@ type Service struct {
 	lifetimeDone           chan struct{}
 	lifetimeWake           chan struct{}
 	hasChannels            atomic.Bool
+	hasReminders           atomic.Bool
 	lineupBus              atomic.Pointer[clusterbus.Invalidator] // tells other nodes the lineup changed (SetBus)
 	lifecycleMu            sync.Mutex
 	running                bool
@@ -323,6 +324,7 @@ func New(o Options) (*Service, error) {
 		close(s.guideCleanupDone) // PostgreSQL keeps no old guides
 	}
 	s.tidyActive.Store(active)
+	s.resetReminders(context.Background())
 	s.hasChannels.Store(exists)
 	s.ReconcileEnabled()
 	go func() {
@@ -3689,6 +3691,11 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		return src, err
 	}
 	guideFinished = true
+	if s.hasReminders.Load() {
+		if err := s.followReminders(ctx, src.ID); err != nil {
+			s.logger().Warn("refresh reminders", "error", err)
+		}
+	}
 	lineupChanged = lineupChanged || autoChanged
 	s.channelsSaved(autoInvalidated, false)
 	if progress != nil {

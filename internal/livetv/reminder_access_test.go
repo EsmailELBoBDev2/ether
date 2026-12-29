@@ -36,13 +36,13 @@ func TestReminderAccess(t *testing.T) {
 		t.Fatal(m, err)
 	}
 	m.Uncertain = true
-	if _, err = s.reminderChannel(ctx, u, m); err != nil {
+	if _, err = s.reminderChannel(ctx, u, &m); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.SavePolicy(ctx, Policy{UserID: u.ID, Disabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.reminderChannel(ctx, u, m); err == nil {
+	if _, err = s.reminderChannel(ctx, u, &m); err == nil {
 		t.Fatal("revoked access retained")
 	}
 	if _, err = s.newReminder(ctx, u, "missing"); !errors.Is(err, core.ErrNotFound) {

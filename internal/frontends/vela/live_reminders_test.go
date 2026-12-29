@@ -6,12 +6,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 )
 
 type reminderFake struct {
+	next time.Time
 	liveRecorderFake
 	q     frontend.ReminderRequest
 	calls int
@@ -20,7 +22,7 @@ type reminderFake struct {
 func (f *reminderFake) LiveReminders(_ context.Context, v *frontend.Viewer, q frontend.ReminderRequest) (frontend.ReminderResult, error) {
 	f.q = q
 	f.calls++
-	out := frontend.ReminderResult{Revision: 1}
+	out := frontend.ReminderResult{Revision: 1, Next: f.next}
 	if q.Action == "answer" {
 		out.Code = "reminder_stale"
 	}
@@ -73,8 +75,68 @@ func TestReminderWords(t *testing.T) {
 		t.Fatal(got)
 	}
 	item := frontend.ReminderItem{Uncertain: true, Title: "replacement"}
-	snap := reminderSnapshot(frontend.ReminderResult{Items: []frontend.ReminderItem{item}}, 3)
+	snap := reminderSnapshot(frontend.ReminderResult{Items: []frontend.ReminderItem{item, {}}}, 3)
+	if snap["items"].([]frontend.ReminderItem)[1].Title != "Votre programme" {
+		t.Fatal("unverified guide titles must use the safe label")
+	}
 	if got := snap["items"].([]frontend.ReminderItem)[0].Title; got != "Votre programme" {
 		t.Fatal(got)
+	}
+}
+
+func TestReminderStream(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	f := &reminderFake{}
+	i := &instance{ctx: ctx, host: frontend.Host{Identity: identityFake{}, Experience: frontendtest.Experience{}, LiveTV: f}}
+	r := httptest.NewRequest("GET", "/events?reminders=1", nil)
+	r.Header.Set("Authorization", "Bearer token")
+	r.Header.Set("X-Vela-Device-Id", "tv")
+	w := httptest.NewRecorder()
+	i.appearanceEvents(w, r)
+	if !strings.Contains(w.Body.String(), "\n\nevent: reminder\ndata: ") || !strings.Contains(w.Body.String(), `"items":[]`) || f.q.Device != "tv" || f.q.Action != "snapshot" {
+		t.Fatal(w.Body.String())
+	}
+}
+
+func TestReminderSharedDeadline(t *testing.T) {
+	now := time.Unix(100, 0)
+	f := &reminderFake{}
+	i := &instance{host: frontend.Host{Now: func() time.Time { return now }, Identity: identityFake{}, Experience: frontendtest.Experience{}, LiveTV: f}}
+	if feature, ok := i.capabilitiesForLive(true)["features"].(object)["liveReminders"].(object); !ok || feature["available"] != true {
+		t.Fatal(feature)
+	}
+	r := httptest.NewRequest("GET", "/events?reminders=1", nil)
+	r.Header.Set("Authorization", "Bearer token")
+	r.Header.Set("X-Vela-Device-Id", "tv")
+	a, closeA := i.listenReminders(r, 1)
+	b, closeB := i.listenReminders(r, 1)
+	send := func(want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		if err := a(w, w); err != nil {
+			t.Fatal(err)
+		}
+		if err := b(w, w); err != nil {
+			t.Fatal(err)
+		}
+		if f.calls != want {
+			t.Fatal(f.calls, want)
+		}
+	}
+	f.next = now.Add(time.Minute)
+	send(2)
+	i.NotifyLiveLineupChanged(2)
+	send(2)
+	now = f.next
+	f.next = time.Time{}
+	send(4)
+	i.NotifyLiveLineupChanged(1)
+	i.NotifyLiveLineupChanged(1)
+	send(6)
+	closeA()
+	closeB()
+	if len(i.listeners.viewers) > 0 {
+		t.Fatal("leaked listener")
 	}
 }

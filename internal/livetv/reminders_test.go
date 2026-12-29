@@ -182,3 +182,29 @@ func TestReminderResponseDeadline(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestReminderPartialReplacement(t *testing.T) {
+	var now atomic.Int64
+	now.Store(guideTestNow.UnixMilli())
+	s, u, p := reminderFixture(t, &now)
+	ctx := t.Context()
+	m, err := s.newReminder(ctx, u, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Emulate a replaced guide row before the import has completed.
+	m.Original.Title = "Previous listing"
+	m.Mode, m.Device = "switch", "tv"
+	state, err := readReminders(ctx, s.o.DB, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = state.commit(ctx, s.o.DB, u.ID, nil, m); err != nil {
+		t.Fatal(err)
+	}
+	now.Store(p.Start.Add(-time.Minute).UnixMilli())
+	out, err := s.Reminders(ctx, u, frontend.ReminderRequest{Action: "answer", ID: m.ID, Revision: 1, Answer: "watch", Device: "tv"})
+	if err != nil || out.Code != "reminder_stale" || len(out.Items) != 1 || out.Items[0].Mode != "ask" || !out.Items[0].Uncertain {
+		t.Fatal(out, err)
+	}
+}

@@ -19,6 +19,7 @@ func (s *Service) Reminders(ctx context.Context, u *core.User, q frontend.Remind
 		if err != nil {
 			return frontend.ReminderResult{}, err
 		}
+		before := state.revision
 		now := s.o.Now().UTC()
 		var expired []string
 		for id, m := range state.marks {
@@ -36,6 +37,9 @@ func (s *Service) Reminders(ctx context.Context, u *core.User, q frontend.Remind
 			}
 		}
 		result, err := s.applyReminder(ctx, u, q, &state, now)
+		if state.revision != before {
+			s.changedReminders(u.ID)
+		}
 		if err == errReminderConflict {
 			continue
 		}
@@ -103,6 +107,13 @@ func (s *Service) applyReminder(ctx context.Context, u *core.User, q frontend.Re
 	}
 	lead := time.Duration(state.preferences.LeadMinutes) * time.Minute
 	for _, m := range state.marks {
+		next := m.Start.Add(-lead)
+		if !next.After(now) {
+			next = m.expires()
+		}
+		if out.Next.IsZero() || next.Before(out.Next) {
+			out.Next = next
+		}
 		if q.Action == "list" {
 			if !m.Start.Before(q.Until) || !m.End.After(q.From) {
 				continue
@@ -110,12 +121,18 @@ func (s *Service) applyReminder(ctx context.Context, u *core.User, q frontend.Re
 		} else if now.Before(m.Start.Add(-lead)) {
 			continue
 		}
-		c, err := s.reminderChannel(ctx, u, m)
+		c, err := s.reminderChannel(ctx, u, &m)
 		if errors.Is(err, core.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return out, err
+		}
+		if m.Uncertain != state.marks[m.ID].Uncertain {
+			if err := state.commit(ctx, db, u.ID, nil, m); err != nil {
+				return out, err
+			}
+			return out, errReminderConflict
 		}
 		if q.Action == "list" {
 			out.ProgrammeIDs = append(out.ProgrammeIDs, m.ProgrammeID)

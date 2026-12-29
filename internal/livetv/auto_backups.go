@@ -624,6 +624,17 @@ func resolutionDistance(targetStep int, targetKnown bool, candStep int, candKnow
 	return d * 2, pref
 }
 
+// A demoted input may never get another open to clear its failure.
+// Age the comparison only, leaving the evidence and retry timer intact.
+const sourceOpenMemory = 24 * time.Hour
+
+func rankedOpenHistory(h SourceHistory, now time.Time) SourceHistory {
+	if !h.LastErrorAt.IsZero() && now.Sub(h.LastErrorAt) > sourceOpenMemory && !now.Before(h.RetryAfter) {
+		h.Failures, h.OpenFailures = 0, 0
+	}
+	return h
+}
+
 // autoBackupHistory combines evidence recorded on target's backup input with
 // evidence recorded on the duplicate channel's own primary input, without
 // taking locks or touching the database.
@@ -631,7 +642,9 @@ func (s *Service) autoBackupHistory(targetID string, src StreamSource) SourceHis
 	if s == nil {
 		return SourceHistory{}
 	}
+	now := s.clockNow()
 	out, hasTarget := s.sourceHistory(targetID, src)
+	out = rankedOpenHistory(out, now)
 	if src.AutoFrom == "" {
 		return out
 	}
@@ -643,7 +656,7 @@ func (s *Service) autoBackupHistory(targetID string, src StreamSource) SourceHis
 		AddonInputID(src.AutoFrom, 0),
 	} {
 		if h, ok := s.sourceHistory(src.AutoFrom, StreamSource{ID: candID, URL: src.URL}); ok {
-			donorHist = h
+			donorHist = rankedOpenHistory(h, now)
 			hasDonor = true
 			break
 		}

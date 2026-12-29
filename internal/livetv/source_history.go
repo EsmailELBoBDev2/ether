@@ -486,6 +486,10 @@ func (h *sourceHistoryStore) seedHealth() {
 		}
 		st := StreamSourceStatus{ID: e.SourceID, Failures: e.Failures, LastPlayed: e.LastPlayed, LastChecked: e.Updated}
 		if e.Failures > 0 {
+			// An unrelated history update must not renew an old refusal.
+			if !e.LastErrorAt.IsZero() {
+				st.LastChecked = e.LastErrorAt
+			}
 			st.LastError = "source unavailable"
 			if e.LastError == "timeout" {
 				st.LastError = "source timed out"

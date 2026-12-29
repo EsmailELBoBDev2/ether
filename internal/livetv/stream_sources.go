@@ -552,6 +552,12 @@ func (s *Service) orderedSourceCandidates(c Channel, exclude ...string) []Stream
 			}
 		case "retry_ready":
 			band = 3
+			if !c.OwnerStreamSources && s.o.Now().Sub(st.LastChecked) > sourceOpenMemory && !s.sourceStopped(c.ID, src) {
+				band = 1
+				if src.AutoFrom != "" {
+					band = 2
+				}
+			}
 		case "cooling_down":
 			band = 4
 		}

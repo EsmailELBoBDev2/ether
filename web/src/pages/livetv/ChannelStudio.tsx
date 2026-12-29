@@ -222,6 +222,7 @@ export function ChannelStudio({
   const virtual = c.kind === "virtual";
   const picture = useChannelPicture(!isNew && virtual && c.enabled ? c.id : "");
   const [tab, setTab] = useState(virtual ? "programming" : "stream");
+  const previewStop = useRef<(() => Promise<void>) | null>(null);
   const [watching, setWatching] = useState(false);
   const [selectedElement, setSelectedElement] = useState<
     (TimelineElement & { timezone: string }) | null
@@ -345,6 +346,7 @@ export function ChannelStudio({
     <div className="@container min-w-0 pb-10">
       {watching && c.id ? (
         <LivePreview
+          previewStop={previewStop}
           channel={c}
           viewer={c.personal ? viewer : undefined}
           onClose={() => setWatching(false)}

@@ -303,31 +303,6 @@ export function fieldGroupsFromServed(schema: ServedSchema): FieldGroup[] {
 }
 
 /**
- * One served settings schema by descriptor id, localised for rendering.
- * groups is undefined until the registry answers; pages keep their drafts
- * mounted and show a loading state meanwhile (see ConfigSection).
- */
-export function useSettingsSchema(id: string): {
-  groups: FieldGroup[] | undefined;
-  meta: SettingsSchemaMeta | undefined;
-  loading: boolean;
-  error: Error | null;
-} {
-  const { locale } = useLocale();
-  const { descriptors, loading, error } = useRegistry<SettingsSchemaMeta>("settingsSchema");
-  const found = descriptors.find((d) => d.id === id);
-  const meta = found?.meta;
-  const groups = useMemo(
-    () => (meta ? fieldGroupsFromServed(meta.schema) : undefined),
-    // textOf reads the active catalogue; locale is the dependency that
-    // changes when the language does.
-
-    [meta, locale],
-  );
-  return { groups, meta, loading, error };
-}
-
-/**
  * Several served schemas concatenated in the given order, for pages that
  * edit one config section through more than one served form. groups is
  * undefined until every named schema has arrived.

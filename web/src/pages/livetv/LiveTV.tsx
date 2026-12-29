@@ -200,6 +200,8 @@ export default function LiveTV() {
   const [channelSort, setChannelSort] = useState<ChannelSort>("number");
   const [inspected, setInspected] = useState<InspectedProgramme | null>(null);
   const [inspectOpen, setInspectOpen] = useState(false);
+  // A new channel remounts the player. Keep the previous stop until its line is free.
+  const previewStop = useRef<(() => Promise<void>) | null>(null);
   const [previewChannel, setPreviewChannel] = useState<Channel | null>(null);
   const [describing, setDescribing] = useState(false);
   const [pinLock, setPINLock] = useState(false);
@@ -1476,6 +1478,7 @@ export default function LiveTV() {
       {previewChannel ? (
         <LivePreview
           key={previewChannel.id}
+          previewStop={previewStop}
           channel={previewChannel}
           onClose={() => setPreviewChannel(null)}
         />

@@ -44,7 +44,7 @@ import type {
 import {
   environmentLockNote,
   SchemaField,
-  useSettingsSchema,
+  useSettingsSchemas,
   type FieldDef,
 } from "../settings/SchemaForm";
 import { PluginSourceCards, SourceCard, debridFix } from "./cards";
@@ -853,7 +853,7 @@ function DebridSettings({
     };
   }, [debrid]);
   const { draft, setDraft, dirty, reset } = useDraft<Obj>(saved);
-  const debridSchema = useSettingsSchema("debrid");
+  const debridSchema = useSettingsSchemas(["debrid"]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);

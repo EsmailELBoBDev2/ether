@@ -4,7 +4,7 @@ import type { PersonalRecipe, ChannelLook, ClockSlot } from "./onair/model";
 import type { LiveApp } from "./ChannelApps";
 import { compareChannelNumber, compareParsedChannelNumber, parseChannelNumber } from "./reorder";
 import { getLocale, localized, t, tn } from "../../i18n";
-import { apiFetch } from "../../lib/api";
+import { ApiError, apiFetch } from "../../lib/api";
 import { unit } from "../../lib/format";
 
 export type Item = {
@@ -189,30 +189,6 @@ export function inOwnerGroup(channel: ChannelSummary, groupId: string): boolean 
   return channel.ownerGroupIds?.includes(groupId) ?? false;
 }
 
-export type ChannelCounts = {
-  all: number;
-  live: number;
-  favorites: number;
-  virtual: number;
-  iptv: number;
-  off: number;
-  missing: number;
-};
-export type ChannelGroup = {
-  key: string;
-  sourceId?: string;
-  kind: "virtual" | "iptv";
-  count: number;
-  start: number;
-};
-export type ChannelPage = {
-  channels: Channel[];
-  total: number;
-  counts: ChannelCounts;
-  groups: ChannelGroup[];
-  coverage: Record<string, boolean>;
-  nextNumber: string;
-};
 /** A provider group reference inside one of the owner's groups. */
 export type ProviderGroupRef = {
   sourceId: string;
@@ -795,7 +771,6 @@ export type LiveUsage = {
     gapSeconds: number;
   }[];
 };
-export const CHANNELS_PER_PAGE = 200;
 
 // Diff the two editor drafts, never a freshly refreshed channel. An import
 // may already have changed the channel when the save reaches the server.
@@ -825,29 +800,6 @@ export const tv = {
     apiFetch<PlexLineup[]>(
       `/livetv/plex-guide/lineups?country=${enc(country)}&postalCode=${enc(postalCode)}`,
     ),
-  channels: (signal?: AbortSignal) => apiFetch<Channel[]>("/livetv/channels", { signal }),
-  channelPage: (
-    q: {
-      offset?: number;
-      limit?: number;
-      q?: string;
-      filter?: string;
-      source?: string;
-      group?: string;
-      sort?: string;
-    },
-    signal?: AbortSignal,
-  ) => {
-    const p = new URLSearchParams();
-    p.set("offset", String(q.offset ?? 0));
-    p.set("limit", String(q.limit ?? CHANNELS_PER_PAGE));
-    if (q.q?.trim()) p.set("q", q.q.trim());
-    if (q.filter) p.set("filter", q.filter);
-    if (q.source) p.set("source", q.source);
-    if (q.group) p.set("group", q.group);
-    if (q.sort) p.set("sort", q.sort);
-    return apiFetch<ChannelPage>(`/livetv/channels/page?${p}`, { signal });
-  },
   channel: (id: string, signal?: AbortSignal) =>
     apiFetch<Channel>(`/livetv/channels/${enc(id)}`, { signal }),
   channelSummaries: (signal?: AbortSignal) =>
@@ -932,8 +884,18 @@ export const tv = {
       `/livetv/channels/${enc(id)}/play?${new URLSearchParams({ ...(viewer ? { viewer } : {}), ...(hevc ? { hevc: "1" } : {}), ...(hevc10 ? { hevc10: "1" } : {}) })}`,
       { method: "POST", body: JSON.stringify(pin ?? {}) },
     ),
-  stopPreview: (session: string) =>
-    apiFetch(`/livetv/sessions/${enc(session)}`, { method: "DELETE" }),
+  stopPreview: async (session: string) => {
+    try {
+      await apiFetch(`/livetv/sessions/${enc(session)}`, {
+        method: "DELETE",
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch (error) {
+      // A previous DELETE may have succeeded even if its reply was lost.
+      if (error instanceof ApiError && error.status === 404 && error.code === "livetv") return;
+      throw error;
+    }
+  },
   policies: (signal?: AbortSignal) => apiFetch<LiveTVPolicy[]>("/livetv/policies", { signal }),
   /** Allow or deny viewers on one channel by editing their policies. */
   setChannelViewers: (id: string, change: { allow: number[]; deny: number[] }) =>
@@ -1187,13 +1149,6 @@ export function duration(ms: number): string {
   const r = m % 60;
   return h ? (r ? `${unit(h, "hour")} ${unit(r, "minute")}` : unit(h, "hour")) : unit(r, "minute");
 }
-/** UTC block minutes rendered in the owner's local time. */
-export function localBlockTime(utcMinutes: number): string {
-  const d = new Date();
-  d.setUTCHours(0, 0, 0, 0);
-  d.setUTCMinutes(utcMinutes);
-  return clock(d);
-}
 
 // ---- channel helpers ------------------------------------------------------------------
 
@@ -1260,58 +1215,6 @@ export function nextNumber(channels: Pick<Channel, "number">[]): string {
 export function programmingMode(c: Channel): "movies" | "collection" | "genre" | "mix" {
   if (c.sources?.length) return "mix";
   return c.collection ? "collection" : c.filter ? "genre" : "movies";
-}
-
-/** The playout the owner sees. Order and shuffle stay on the original engine until a newer mode is chosen. */
-export function playoutValue(mode: string | undefined, shuffle: boolean): string {
-  if (mode === "random" || mode === "marathon" || mode === "newest") return mode;
-  return shuffle ? "shuffle" : "order";
-}
-
-export function playoutPatch(value: string): { mode?: string; shuffle: boolean } {
-  if (value === "shuffle") return { mode: undefined, shuffle: true };
-  if (value === "order") return { mode: undefined, shuffle: false };
-  return { mode: value, shuffle: false };
-}
-
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-/** Move UTC minute-of-day blocks onto today's offset in `timeZone`, splitting any block that crosses local midnight. */
-export function blocksInZone(blocks: Block[], timeZone: string): Block[] {
-  const probe = new Date();
-  probe.setSeconds(0, 0);
-  const utcMidnight = Date.UTC(probe.getUTCFullYear(), probe.getUTCMonth(), probe.getUTCDate());
-  const out: Block[] = [];
-  for (const block of blocks) {
-    const startAt = utcMidnight + block.start * MINUTE;
-    const endAt = utcMidnight + block.end * MINUTE;
-    const start = zonedMinutes(startAt, timeZone);
-    const end = zonedMinutes(endAt, timeZone);
-    const span = block.end - block.start;
-    if (end.day === start.day || span <= 0) {
-      const endMin = end.day === start.day ? end.minute : 1440;
-      out.push({ ...block, start: start.minute, end: Math.max(start.minute + 30, endMin) });
-      continue;
-    }
-    out.push({ ...block, start: start.minute, end: 1440 });
-    if (end.minute > 0) out.push({ ...block, start: 0, end: end.minute });
-  }
-  return out;
-}
-
-function zonedMinutes(ms: number, timeZone: string): { day: number; minute: number } {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).formatToParts(new Date(ms));
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-  const hour = Number(get("hour"));
-  const minute = Number(get("minute"));
-  const day = WEEKDAYS.indexOf(get("weekday"));
-  return { day: day < 0 ? 0 : day, minute: (hour % 24) * 60 + minute };
 }
 
 export function loopLength(items: Item[]): number {

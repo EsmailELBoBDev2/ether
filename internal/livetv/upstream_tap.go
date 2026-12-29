@@ -543,10 +543,21 @@ func (r *tapRegistry) acquire(key, source string, limit int, g *inputGrant) (t *
 const retiringTapWait = 3 * time.Second
 
 func (r *tapRegistry) acquireOrManifest(key, source string, limit int, g *inputGrant, cached func() *cachedManifest) (t *upstreamTap, cm *cachedManifest, created bool, err error) {
-	deadline := time.Now().Add(retiringTapWait)
+	return r.acquireFor(context.Background(), false, key, source, limit, g, cached)
+}
+
+var errTapRecovering = errors.New("live input has stopped sending")
+
+func (r *tapRegistry) acquireFor(ctx context.Context, only bool, key, source string, limit int, g *inputGrant, cached func() *cachedManifest) (t *upstreamTap, cm *cachedManifest, created bool, err error) {
+	started := time.Now()
 	for {
 		var retiring <-chan struct{}
 		t, cm, created, retiring, err = r.tryAcquireOrManifest(key, source, limit, g, cached)
+		wait := retiringTapWait
+		if err == errTapRecovering && only {
+			wait = iptvStartMax
+		}
+		deadline := started.Add(wait)
 		if retiring == nil || !time.Now().Before(deadline) {
 			return t, cm, created, err
 		}
@@ -558,6 +569,12 @@ func (r *tapRegistry) acquireOrManifest(key, source string, limit int, g *inputG
 		select {
 		case <-retiring:
 		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			if err == errTapRecovering && ctx.Err() == context.DeadlineExceeded {
+				return nil, nil, false, err
+			}
+			return nil, nil, false, ctx.Err()
 		case <-ctxDone:
 		}
 		timer.Stop()
@@ -580,7 +597,7 @@ func (r *tapRegistry) tryAcquireOrManifest(key, source string, limit int, g *inp
 		available := !t.closed && !t.failed && len(t.refs) != 0
 		if available {
 			t.refs[g] = struct{}{}
-		} else if t.failed && !t.closed && t.reopening != nil {
+		} else if t.failed && !t.closed {
 			// Keep the line for existing readers. Only the local retry
 			// sleep can be shortened, never an open or provider pacing.
 			if t.wake != nil {
@@ -588,8 +605,11 @@ func (r *tapRegistry) tryAcquireOrManifest(key, source string, limit int, g *inp
 				t.wake = nil
 			}
 			done := t.reopening
+			if done == nil {
+				done = t.closedDone
+			}
 			t.mu.Unlock()
-			return nil, nil, false, done, ErrProviderBusy
+			return nil, nil, false, done, errTapRecovering
 		}
 		t.mu.Unlock()
 		if available {
@@ -1625,12 +1645,16 @@ func (s *Service) serveTapped(w http.ResponseWriter, r *http.Request, g *inputGr
 		var cm *cachedManifest
 		var created bool
 		var err error
-		t, cm, created, err = s.inputRelay.taps.acquireOrManifest(g.rootTapKey(raw, headers, mediaHeaders), source, limit, g, func() *cachedManifest {
+		t, cm, created, err = s.inputRelay.taps.acquireFor(r.Context(), false, g.rootTapKey(raw, headers, mediaHeaders), source, limit, g, func() *cachedManifest {
 			return g.consumeManifest(raw)
 		})
 		if err != nil {
 			if errors.Is(err, ErrProviderBusy) && limit > 0 {
 				s.emitProviderLimitReached(source, limit, limit, g.histChannel)
+			}
+			if err == errTapRecovering {
+				http.Error(w, "channel is not sending", http.StatusServiceUnavailable)
+				return true
 			}
 			w.Header().Set(tapBusyHeader, "1")
 			http.Error(w, "provider connections in use", http.StatusServiceUnavailable)
@@ -3192,7 +3216,7 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 	}
 	source, limit := s.tapSource(ctx, g)
 	_, headers, mediaHeaders := g.requestScope()
-	t, cm, created, err := r.taps.acquireOrManifest(g.rootTapKey(raw, headers, mediaHeaders), source, limit, g, func() *cachedManifest {
+	t, cm, created, err := r.taps.acquireFor(ctx, len(ss.info.Channel.StreamSources) <= 1, g.rootTapKey(raw, headers, mediaHeaders), source, limit, g, func() *cachedManifest {
 		return g.peekManifest(raw)
 	})
 	if err != nil {

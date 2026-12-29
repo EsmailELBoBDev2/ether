@@ -389,3 +389,95 @@ func TestFailedFilesOfOneAttemptAreSettledOnce(t *testing.T) {
 		})
 	}
 }
+
+// The play is over once OpenSubtitles has failed, before the next provider is asked.
+// interrupt also cancels the worker, as a stop does and a pause doesn't.
+func (f *refusingService) endAfterFailedFile(svc *Service, interrupt bool) error {
+	ctx, cancel := context.WithCancel(f.t.Context())
+	defer cancel()
+	p, asked := automaticFixture(), f.downloads.Load()
+	return svc.RunAutomatic(ctx, f.budget, AutomaticTarget{
+		Current: func(context.Context) (AutomaticPlayback, error) {
+			if f.downloads.Load() == asked {
+				return p, nil
+			}
+			if interrupt {
+				cancel()
+			}
+			return AutomaticPlayback{}, core.ErrSourceChanged
+		},
+		Attach: func(context.Context, AutomaticPlayback, core.StreamInfo) error {
+			f.t.Error("attached a file")
+			return nil
+		},
+	})
+}
+
+// A play that ends between two files is settled by the file that failed, like an
+// attempt in which none worked: the title is tried again after the same rest.
+func TestPlayEndedAfterAFailedFileIsSettledByIt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer func(*refusingService, http.ResponseWriter)
+		status string
+		spent  int64
+		rest   time.Duration
+	}{
+		{"unavailable", status(503), "quota", 0, 6 * time.Hour},
+		{"limit of the day", usedUp, "quota", 0, 20 * time.Hour},
+		{"broken line", broken, "error", 1, 24 * time.Hour},
+	} {
+		for _, interrupt := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: ", paused", true: ", stopped"}[interrupt], func(t *testing.T) {
+				f, next := newRefusingService(t, tc.answer), &fallbackProvider{lang: "de"}
+				svc := f.service()
+				svc.RegisterPluginProvider(next)
+				if err := f.endAfterFailedFile(svc, interrupt); !errors.Is(err, core.ErrSourceChanged) || f.downloads.Load() != 1 || next.downloads != 0 {
+					t.Fatalf("%d requests, %d from the next provider, err %v", f.downloads.Load(), next.downloads, err)
+				}
+				alone := newRefusingService(t, tc.answer)
+				alone.open(alone.service(), episode.Key)
+				row := f.row()
+				if row != alone.row() || row.status != tc.status || row.spent != tc.spent || !row.retry.Equal(f.now.Add(tc.rest)) {
+					t.Fatalf("row %+v, of the lone failure %+v", row, alone.row())
+				}
+				works := link
+				f.answer.Store(&works)
+				f.now = f.now.Add(tc.rest - time.Minute)
+				f.open(svc, episode.Key)
+				if f.downloads.Load() != 1 || next.downloads != 0 || f.attached != 0 {
+					t.Fatalf("asked during the rest: %d requests, %d from the next provider", f.downloads.Load(), next.downloads)
+				}
+				f.now = f.now.Add(time.Minute)
+				f.open(svc, episode.Key)
+				if f.downloads.Load() != 2 || f.attached != 1 {
+					t.Fatalf("%d requests, %d attached after the rest", f.downloads.Load(), f.attached)
+				}
+			})
+		}
+	}
+}
+
+// The file is stored, but the play ended before it could be attached. The title keeps
+// that download, and its next play takes the file from the disk.
+func TestPlayEndedAfterAStoredFileKeepsTheDownload(t *testing.T) {
+	f := newRefusingService(t, link)
+	svc, p := f.service(), automaticFixture()
+	err := svc.RunAutomatic(t.Context(), f.budget, AutomaticTarget{
+		Current: func(context.Context) (AutomaticPlayback, error) { return p, nil },
+		Attach:  func(context.Context, AutomaticPlayback, core.StreamInfo) error { return core.ErrSourceChanged },
+	})
+	if row := f.row(); !errors.Is(err, core.ErrSourceChanged) || row.status != "cached" || row.spent != 1 {
+		t.Fatalf("row %+v, err %v", row, err)
+	}
+	f.open(svc, episode.Key)
+	if f.downloads.Load() != 1 || f.attached != 1 {
+		t.Fatalf("%d requests, %d attached", f.downloads.Load(), f.attached)
+	}
+	// Without the file, on another server, the download still counts.
+	f.now = f.now.Add(365 * 24 * time.Hour)
+	f.open(f.service(), episode.Key)
+	if f.downloads.Load() != 1 {
+		t.Fatalf("%d requests", f.downloads.Load())
+	}
+}

@@ -214,3 +214,66 @@ func TestLockedAutomaticSubtitlesGetOneMoreTry(t *testing.T) {
 		})
 	}
 }
+
+// Plays that ended after a failed file left rows that are cancelled and spent. They get
+// one more try once their rest is over. Joining two viewers leaves such rows too, and
+// there one of them may have got a file: those stay closed.
+func TestCancelledAutomaticSubtitlesGetOneMoreTry(t *testing.T) {
+	const viewer, other = 1, 2
+	for _, tc := range []struct {
+		name   string
+		joined string // the status of the other viewer's row, "none" without one
+		from   int64  // the viewer who is joined into the first, or 0
+		want   int32
+	}{
+		{"never joined", "", 0, 1},
+		{"joined with a viewer who got a file", "attached", other, 0},
+		{"joined with a viewer without a row", "none", other, 1},
+		{"moved from another viewer", "none", viewer, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRefusingService(t, broken)
+			row := func(viewer int64, status string) {
+				if _, err := f.budget.db.ExecContext(t.Context(), `INSERT INTO subtitles_auto_attempts(viewer_id,rating_key,language,token,retry_at,spent,status,failures) VALUES(?,?,'de','old',?,1,?,?)`,
+					viewer, int64(episode.Key), f.now.Add(24*time.Hour).UnixMilli(), status, automaticUnknownOutcome); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row(viewer, "cancelled")
+			if tc.joined == "attached" {
+				row(other, tc.joined)
+			}
+			join := func(from, into int64) {
+				tx, err := f.budget.db.BeginTx(t.Context(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				if err := mergeAutomaticBudget(t.Context(), tx, from, into); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tc.from {
+			case other:
+				join(other, viewer)
+			case viewer:
+				// There and back: the row is a joined one, whoever has it.
+				join(viewer, other)
+				join(other, viewer)
+			}
+			for hour := range 7 * 24 {
+				f.open(f.service(), episode.Key)
+				if (f.downloads.Load() != 0) != (hour >= 24 && tc.want != 0) {
+					t.Fatalf("%d requests after %d hours", f.downloads.Load(), hour)
+				}
+				f.now = f.now.Add(time.Hour)
+			}
+			if f.downloads.Load() != tc.want {
+				t.Fatalf("%d requests, want %d", f.downloads.Load(), tc.want)
+			}
+		})
+	}
+}

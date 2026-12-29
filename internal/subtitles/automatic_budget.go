@@ -75,8 +75,15 @@ const (
 // the time given twice. A row spent by a version without the column has no
 // failures; its retry_at is six hours after its start, and then it gets its one more
 // request: most of them were refused, and the row doesn't say which.
+//
+// So does a row that 0.4.2 or 0.4.3-beta.1 left cancelled and spent when a play ended
+// after a failed file: it has its worker's token and a counted request, and no player
+// got a file. If one was stored all the same, the release finds it before it asks here.
+// Joining two viewers empties the token, and one of them may have got a file: such a
+// row stays closed.
 func automaticBlocked(t string) string {
-	return strings.ReplaceAll(`(t.spent=0 AND t.retry_at>? OR t.spent=1 AND NOT (t.status IN ('error','quota','reserved')
+	return strings.ReplaceAll(`(t.spent=0 AND t.retry_at>? OR t.spent=1 AND NOT ((t.status IN ('error','quota','reserved')
+ OR t.status='cancelled' AND t.token<>'' AND t.failures<>0)
  AND t.failures%100<20 AND t.failures%10<3 AND t.retry_at<=?))`, "t.", t+".")
 }
 

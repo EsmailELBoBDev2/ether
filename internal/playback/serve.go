@@ -960,9 +960,6 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	}
 	encoderRange, _ := ctx.Value(encoderRangeKey{}).(bool)
 	indexedPreview, _ := ctx.Value(indexedPreviewReadKey{}).(bool)
-	if !background && !indexedPreview && !core.IsSubtitleRead(ctx) {
-		ctx = m.withUsenetPlaybackDemand(ctx, g, encoderRange)
-	}
 	copyOnlyViews, _ := ctx.Value(copyOnlyViewsKey{}).(bool)
 	meter := !background && !core.IsPlaybackProbe(ctx)
 	if meter && !g.sess.caps.NoPlaybackTelemetry {
@@ -980,6 +977,9 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	ctx, cancelRead := context.WithCancelCause(ctx)
 	cancel := func() { cancelRead(nil) }
 	defer cancel()
+	if !background && !indexedPreview && !core.IsSubtitleRead(ctx) {
+		ctx = m.withUsenetPlaybackDemand(ctx, g, encoderRange, off, cancelRead)
+	}
 	var interrupt context.CancelCauseFunc
 	if meter && !encoderRange {
 		interrupt = cancelRead

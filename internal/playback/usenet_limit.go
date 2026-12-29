@@ -174,7 +174,7 @@ func (m *Manager) playsElsewhere(s *session) bool {
 
 // withUsenetPlaybackDemand tags actual viewer and encoder reads. It uses
 // source bitrate at real time until the encoder reports a faster input pace.
-func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, encoder bool) context.Context {
+func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, encoder bool, off int64, interrupt context.CancelCauseFunc) context.Context {
 	if !g.tracksUsenetReads() || g.sess.current() != g || g.sess.caps.Download || core.IsPlaybackProbe(ctx) {
 		return ctx
 	}
@@ -185,6 +185,28 @@ func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, e
 			}
 		},
 		Elsewhere: func() bool { return m.playsElsewhere(g.sess) },
+	}
+	if !encoder && g.ctx != nil {
+		// A listed torrent may be missing at the service. Keep the live
+		// read and its original deadline while trying the other copy.
+		// A successful switch retires g and wakes this range immediately.
+		var once sync.Once
+		demand.Elsewhere = func() bool {
+			if ctx.Err() != nil || g.sess.current() != g {
+				return true
+			}
+			if m.playsElsewhere(g.sess) {
+				once.Do(func() {
+					stop := context.AfterFunc(g.ctx, func() { interrupt(errRetired) })
+					context.AfterFunc(ctx, func() { stop() })
+					m.startDownFailover(g.sess, g, g.directFailureTime(off), failoverOpts{
+						reason: "news server unavailable", hardStall: true, strictDirect: true, quietFailure: true,
+						stillNeeded: func() bool { return ctx.Err() == nil && g.sess.current() == g },
+					})
+				})
+			}
+			return false
+		}
 	}
 	if encoder && m.deps.HLSLookup != nil {
 		demand.EncoderSpeed = func() float64 {

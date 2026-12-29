@@ -100,6 +100,7 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		opening   bool
 		reported  bool
 		converted bool          // an encoder reads the film, not the player
+		openAfter time.Duration // how long the alternate takes to open
 		lacks     bool          // the service doesn't have the other copy
 		torrent   bool          // another copy, not on the news server
 		whole     bool          // the response has all its bytes
@@ -117,6 +118,7 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		{name: "converted with a torrent", converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "converted opening with a torrent", opening: true, converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "with a torrent", out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
+		{name: "with a torrent that opens later", out: 35 * time.Second, torrent: true, openAfter: 4 * time.Second, after: 4 * time.Second, by: 8 * time.Second, plays: "other"},
 		{name: "with a torrent the service lacks", out: 35 * time.Second, torrent: true, lacks: true, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "connections that stay silent", out: 35 * time.Second, quiet: true, after: 8 * time.Second, by: 12 * time.Second, plays: "news"},
 	} {
@@ -175,7 +177,12 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 				if tc.torrent {
 					h.resolver.candidates[1].Protocol = core.ProtocolTorrent
 				}
-				h.m.deps.FetchNZB = func(_ context.Context, r core.Release) ([]byte, error) {
+				h.m.deps.FetchNZB = func(ctx context.Context, r core.Release) ([]byte, error) {
+					if tc.openAfter > 0 && r.ID == "other" {
+						if err := sleepWithin(ctx, nil, tc.openAfter); err != nil {
+							return nil, err
+						}
+					}
 					if tc.lacks && r.ID == "other" {
 						return nil, core.ErrNotAvailable
 					}

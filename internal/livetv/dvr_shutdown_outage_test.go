@@ -154,7 +154,7 @@ func testDVRCommittedBatchReplyLost(t *testing.T, takeOver bool) {
 	}
 	ctx := t.Context()
 	var drop atomic.Bool
-	wire, proxy := newDVRDatabaseWire(t, rawURL, &drop)
+	wire, proxy := newDVRDatabaseWire(t, rawURL, dvrReplyFault{armed: &drop})
 	db, err := store.OpenTestPostgres(ctx, proxy)
 	if err != nil {
 		t.Fatal(err)

@@ -22,17 +22,22 @@ import (
 )
 
 type dvrDatabaseWire struct {
-	listener   net.Listener
-	host       string
-	mu         sync.Mutex
-	mode       string
-	active     map[net.Conn]bool
-	changed    chan struct{}
-	workers    sync.WaitGroup
-	dropCommit *atomic.Bool
+	listener  net.Listener
+	host      string
+	mu        sync.Mutex
+	mode      string
+	active    map[net.Conn]bool
+	changed   chan struct{}
+	workers   sync.WaitGroup
+	dropReply *dvrReplyFault
 }
 
-func newDVRDatabaseWire(t *testing.T, rawURL string, dropCommit ...*atomic.Bool) (*dvrDatabaseWire, string) {
+type dvrReplyFault struct {
+	armed  *atomic.Bool
+	notice string
+}
+
+func newDVRDatabaseWire(t *testing.T, rawURL string, faults ...dvrReplyFault) (*dvrDatabaseWire, string) {
 	t.Helper()
 	address, err := url.Parse(rawURL)
 	if err != nil {
@@ -43,8 +48,8 @@ func newDVRDatabaseWire(t *testing.T, rawURL string, dropCommit ...*atomic.Bool)
 		t.Fatal(err)
 	}
 	wire := &dvrDatabaseWire{listener: ln, host: address.Host, active: map[net.Conn]bool{}, changed: make(chan struct{})}
-	if len(dropCommit) != 0 {
-		wire.dropCommit = dropCommit[0]
+	if len(faults) != 0 {
+		wire.dropReply = &faults[0]
 		query := address.Query()
 		query.Set("sslmode", "disable")
 		address.RawQuery = query.Encode()
@@ -116,24 +121,47 @@ func (w *dvrDatabaseWire) serve(conn net.Conn) {
 }
 
 func (w *dvrDatabaseWire) copyReplies(client, server net.Conn) {
-	if w.dropCommit == nil {
+	if w.dropReply == nil {
 		_, _ = io.Copy(client, server)
 		return
 	}
 	// The backend sends CommandComplete only after processing COMMIT.
 	// Drop that reply without resending the client's command.
 	var header [5]byte
+	var suppress bool
 	for {
 		if _, err := io.ReadFull(server, header[:]); err != nil {
 			return
 		}
 		size := int(binary.BigEndian.Uint32(header[1:])) - 4
-		if header[0] == 'C' && size == len("COMMIT\x00") {
+		if suppress {
+			if _, err := io.CopyN(io.Discard, server, int64(size)); err != nil || header[0] == 'Z' {
+				return
+			}
+			continue
+		}
+		if header[0] == 'N' && w.dropReply.notice != "" {
+			body := make([]byte, size)
+			if _, err := io.ReadFull(server, body); err != nil {
+				return
+			}
+			if strings.Contains(string(body), w.dropReply.notice) && w.dropReply.armed.Swap(false) {
+				// Hide this statement's result but consume it through
+				// ReadyForQuery so its implicit transaction commits.
+				suppress = true
+				continue
+			}
+			if _, err := client.Write(append(header[:], body...)); err != nil {
+				return
+			}
+			continue
+		}
+		if header[0] == 'C' && size == len("COMMIT\x00") && w.dropReply.notice == "" {
 			var body [len("COMMIT\x00")]byte
 			if _, err := io.ReadFull(server, body[:]); err != nil {
 				return
 			}
-			if string(body[:]) == "COMMIT\x00" && w.dropCommit.Swap(false) {
+			if string(body[:]) == "COMMIT\x00" && w.dropReply.armed.Swap(false) {
 				return
 			}
 			if _, err := client.Write(append(header[:], body[:]...)); err != nil {

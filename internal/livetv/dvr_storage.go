@@ -212,8 +212,10 @@ func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64, check dvr
 					sp = d.diskSpace(set, sp.Used-rec.SizeBytes)
 					continue
 				}
-				if errors.Is(err, errDVRStorageBusy) {
-					return sp, err
+				if errors.Is(err, errDVRStorageBusy) || dvrDatabaseError(err) {
+					// The deletion may already have committed. Start the
+					// next pass with a fresh folder count.
+					return sp, errDVRStorageBusy
 				}
 				if errors.Is(err, core.ErrNotFound) || errors.Is(err, errDVRFileUnavailableHere) {
 					_, err := d.store.Recording(ctx, rec.ID)
@@ -480,8 +482,11 @@ func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule
 			}
 		}
 		if err := d.removeRecordingChecked(ctx, dir, rec, "its rule no longer keeps it", false, &policy, check); err != nil {
-			if errors.Is(err, errDVRStorageBusy) {
-				return false, err
+			if errors.Is(err, errDVRStorageBusy) || dvrDatabaseError(err) {
+				if rule.Keep.Mode == dvr.KeepUntilWatched {
+					d.watchedCursor[rule.ID] = cursor
+				}
+				return false, errDVRStorageBusy
 			}
 			if ctx.Err() != nil {
 				return false, ctx.Err()

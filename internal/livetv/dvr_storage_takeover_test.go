@@ -581,3 +581,82 @@ func TestDVRRecordNowWhileCleanupLeaseIsHeld(t *testing.T) {
 		})
 	}
 }
+
+func TestDVRLostRemovalAcknowledgementKeepsSecondOldRecording(t *testing.T) {
+	rawURL := os.Getenv(store.TestPostgresEnv)
+	if rawURL == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	mockDVRFreeSpace(t)
+	ctx := t.Context()
+	var armed atomic.Bool
+	_, proxy := newDVRDatabaseWire(t, rawURL, dvrReplyFault{armed: &armed, notice: "fixture removal acknowledgement"})
+	db, err := store.OpenTestPostgres(ctx, proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	peer := dvrOutagePeerPool(t, db, rawURL)
+	dir, now := t.TempDir(), time.Now()
+	s := testService(t, Options{DB: db, Clustered: func() bool { return true },
+		DVR: func() DVRSettings { return DVRSettings{Dir: dir, MaxBytes: 100, Placed: true} }})
+	for i, id := range []string{"older-x", "older-y", "protected"} {
+		rec := dvr.Recording{ID: id, Path: filepath.Join(dir, id+".ts"), JobID: id, UserID: 1,
+			Status: dvr.JobCompleted, SizeBytes: 10, Created: now.Add(time.Duration(i-3) * time.Hour)}
+		if id == "protected" {
+			rec.Protect = true
+			rec.SizeBytes = 84
+		}
+		if err := os.WriteFile(rec.Path, make([]byte, rec.SizeBytes), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.recorder.store.SaveRecording(ctx, &rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = peer.ExecContext(ctx, `
+CREATE FUNCTION dvr_test_acknowledges_x() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE 'fixture removal acknowledgement';
+  RETURN OLD;
+END; $$;
+CREATE TRIGGER dvr_test_acknowledges_x AFTER DELETE ON livetv_dvr_removals
+FOR EACH ROW WHEN (OLD.id = 'older-x') EXECUTE FUNCTION dvr_test_acknowledges_x();`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, check, err := s.recorder.tryStorageCleanup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(unlock)
+	defer release()
+	armed.Store(true)
+	_, err = s.recorder.cleanStorageHeld(ctx, 0, check)
+	if !errors.Is(err, errDVRStorageBusy) || armed.Load() {
+		t.Errorf("cleanup did not yield after the lost acknowledgement: %v, fault still armed %v", err, armed.Load())
+	}
+	if err := check.beforeDelete(ctx); err != nil {
+		t.Errorf("the separate cleanup lease was lost too: %v", err)
+	}
+	var pending int
+	if err := peer.QueryRowContext(ctx, "SELECT count(*) FROM livetv_dvr_removals WHERE id='older-x'").Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("the acknowledgement did not commit: %d pending, %v", pending, err)
+	}
+	release()
+	if err := s.recorder.sweepStorage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "older-x.ts")); !os.IsNotExist(err) {
+		t.Errorf("the first film was not removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "older-y.ts")); err != nil {
+		t.Errorf("the second film was removed: %v", err)
+	}
+	if _, err := s.recorder.store.Recording(ctx, "older-y"); err != nil {
+		t.Errorf("the second film's row was removed: %v", err)
+	}
+	if count, err := s.recorder.store.RecordingFolderBytes(ctx); err != nil || count != 94 {
+		t.Errorf("folder after the next pass: %d, %v", count, err)
+	}
+}

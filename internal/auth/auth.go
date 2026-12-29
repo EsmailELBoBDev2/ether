@@ -333,7 +333,13 @@ func (v PlexTVValidator) HasServer(ctx context.Context, token string, accountID,
 	if v.ClaimedOwner() != ownerID {
 		return false, core.ErrUnauthorized
 	}
+	if len(resources) == 0 {
+		return false, errors.New("plextv: empty resources response")
+	}
 	for _, resource := range resources {
+		if strings.TrimSpace(resource.ClientIdentifier) == "" || strings.TrimSpace(resource.Provides) == "" {
+			return false, errors.New("plextv: incomplete resource")
+		}
 		if !strings.EqualFold(resource.ClientIdentifier, v.MachineID) || !resource.ProvidesServer() {
 			continue
 		}
@@ -1251,7 +1257,13 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		s.mu.Unlock()
 		return validation{}, core.ErrUnauthorized
 	}
-	if revoked {
+	var recheck bool
+	if revoked && !ownerRead && owner != 0 {
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=? AND plex_id=? AND origin='validated' AND owner_enabled=1 AND plex_shared=0 AND plex_recheck=1)`, localID, acct.ID).Scan(&recheck); err != nil {
+			return validation{}, err
+		}
+	}
+	if revoked && !recheck {
 		s.rejectNotShared(h, acct.ID)
 		return validation{plexID: acct.ID, notShared: true}, core.ErrUnauthorized
 	}
@@ -1281,6 +1293,25 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		synced := current != nil && current.Active && current.Origin == originFriend
 		inactive := current != nil && !current.Active
 		s.mu.RUnlock()
+		if inactive && recheck && err == nil && currentID == localID {
+			// Compare again in the write in case the owner acted during HasServer.
+			result, e := s.db.ExecContext(ctx, `UPDATE auth_users SET active=?,plex_shared=?,plex_recheck=0 WHERE id=? AND plex_id=? AND origin='validated' AND owner_enabled=1 AND active=0 AND plex_shared=0 AND plex_recheck=1 AND EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)`, store.BoolInt(ok), store.BoolInt(ok), localID, acct.ID, owner)
+			if e != nil {
+				return validation{}, e
+			}
+			n, e := result.RowsAffected()
+			if e != nil {
+				return validation{}, e
+			}
+			if n == 1 && ok {
+				if e := s.reload(ctx); e != nil {
+					return validation{}, e
+				}
+				s.notify("")
+				localID = currentID
+				break
+			}
+		}
 		if inactive {
 			s.rejectNotShared(h, acct.ID)
 			return validation{plexID: acct.ID, notShared: true}, core.ErrUnauthorized
@@ -1902,7 +1933,13 @@ RETURNING id, title`),
 	return uid, nil
 }
 
+// A legacy resources error and a real share loss left identical rows.
+// Only a fresh proof for the same owner can reactivate one of these rows.
+// Mark them once on upgrade so later revocations remain authoritative.
+const markLegacyPlexRechecks = `UPDATE auth_users SET plex_recheck=1 WHERE origin='validated' AND active=0 AND plex_shared=0 AND owner_enabled=1 AND is_owner=0 AND plex_id IS NOT NULL`
+
 func init() {
+	store.Register("auth", 20, `ALTER TABLE auth_users ADD COLUMN plex_recheck INTEGER NOT NULL DEFAULT 0;`+markLegacyPlexRechecks)
 	// Share absence evidence across restarts and cluster nodes. A later
 	// positive observation on any node cancels the pending removal.
 	store.Register("auth", 19, `ALTER TABLE auth_users ADD COLUMN plex_missing_since BIGINT;
@@ -2036,7 +2073,7 @@ func (s *Service) syncFriends(ctx context.Context, friends []plextv.Friend, obse
 			}
 			if err := tx.QueryRowContext(ctx, InsertAccountSQL(`plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at, plex_home_pin`, `?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'friend', ?, ?, ?, ?`, `ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`
 	is_home=excluded.is_home, restricted=excluded.restricted,
- plex_missing_since=NULL, plex_missing_owner=NULL,
+ plex_missing_since=NULL, plex_missing_owner=NULL, plex_recheck=0,
 	plex_shared=CASE WHEN auth_users.is_owner=1 THEN 1 ELSE excluded.active END,
  active=CASE WHEN auth_users.is_owner=1 THEN 1 WHEN auth_users.owner_enabled=1 THEN excluded.active ELSE 0 END,
 	origin=CASE WHEN auth_users.origin='owner' THEN auth_users.origin ELSE 'friend' END,

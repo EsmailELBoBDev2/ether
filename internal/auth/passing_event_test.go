@@ -142,3 +142,45 @@ func TestObservedFriendRemovalNeedsConfirmation(t *testing.T) {
 	observe(alice, bob)
 	check(false)
 }
+
+func TestLegacyPlexRecheckRequiresProofAndOwnerConsent(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		enabled, shared bool
+	}{
+		{"restored", true, true}, {"removed", true, false}, {"paused", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, v, _ := setup(t)
+			ctx := t.Context()
+			u, err := s.Authenticate(ctx, "home-user")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.enabled {
+				if err := s.SetOwnerEnabled(ctx, u.ID, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.db.Exec("UPDATE auth_users SET active=0,plex_shared=0 WHERE id=?", u.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(markLegacyPlexRechecks); err != nil {
+				t.Fatal(err)
+			}
+			v.access["home-user"] = tc.shared
+			restarted, err := New(ctx, s.db, Options{Validator: v})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := restarted.Authenticate(ctx, "home-user")
+			if tc.enabled && tc.shared {
+				if err != nil || got.ID != u.ID {
+					t.Fatalf("recheck failed: %v", err)
+				}
+			} else if err == nil {
+				t.Fatal("reactivated without current share and owner consent")
+			}
+		})
+	}
+}

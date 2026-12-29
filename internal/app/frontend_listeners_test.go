@@ -302,7 +302,7 @@ func TestFrontendBusyDedicatedPortKeepsMainPath(t *testing.T) {
 				t.Errorf("start with main path available: %v", err)
 			}
 			st := m.status(t.Context(), id)
-			if !st.Mounted || len(st.Addresses) != 0 || !strings.Contains(st.Error, "address already in use") {
+			if !st.Mounted || len(st.Addresses) != 0 || !strings.Contains(st.Error, "dedicated port "+address+": ") {
 				t.Errorf("status with occupied port: %+v", st)
 			}
 			w := httptest.NewRecorder()
@@ -424,7 +424,7 @@ func TestFrontendPortRecoveryKeepsARequestOnTheMainPort(t *testing.T) {
 	waitRetry(15 * time.Second)
 	retry <- struct{}{}
 	waitRetry(30 * time.Second)
-	if st := m.status(ctx, "jellyfin"); !st.Mounted || !strings.Contains(st.Error, "address already in use") {
+	if st := m.status(ctx, "jellyfin"); !st.Mounted || !strings.Contains(st.Error, "dedicated port "+address+": ") {
 		t.Fatalf("status after a retry while the port is occupied: %+v", st)
 	}
 	m.mu.Lock()

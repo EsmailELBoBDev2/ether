@@ -375,7 +375,12 @@ func TestPlayingAtAPlace(t *testing.T) {
 		}
 		src.mu.Lock()
 		defer src.mu.Unlock()
-		return slices.MaxFunc(src.cursors, func(a, b *cursor) int { return a.used.Compare(b.used) })
+		// By the place, not by the time: a coarse clock gives two reads the same one.
+		at := slices.IndexFunc(src.cursors, func(c *cursor) bool { return c.next == int64(from+parts)*part })
+		if at < 0 {
+			t.Fatalf("no reader ends at article %d", from+parts)
+		}
+		return src.cursors[at]
 	}
 	expect := func(when string, c *cursor, want bool) {
 		t.Helper()

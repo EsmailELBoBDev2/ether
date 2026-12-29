@@ -41,8 +41,17 @@ func TestProviderPictureReturn(t *testing.T) {
 			t.Fatal("did not shrink")
 		}
 		h.runner.mu.Lock()
-		r.encoder.(*stepEncoder).speed = 1.5
+		r.encoder.(*stepEncoder).speed = 1.0
 		h.runner.mu.Unlock()
+		time.Sleep(3*time.Minute + 30*time.Second)
+		r.queue.mu.Lock()
+		r.queue.frames = append(r.queue.frames, make([]broadcastQueuedFrame, 20)...)
+		r.queue.mu.Unlock()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		r.queue.mu.Lock()
+		r.queue.frames = r.queue.frames[:len(r.queue.frames)-20]
+		r.queue.mu.Unlock()
 		time.Sleep(4 * time.Minute)
 		synctest.Wait()
 		b.mu.Lock()
@@ -62,7 +71,7 @@ func TestProviderPictureReturn(t *testing.T) {
 		// must not send the viewer back through the same interruption.
 		load()
 		h.runner.mu.Lock()
-		r.encoder.(*stepEncoder).speed = 1.5
+		r.encoder.(*stepEncoder).speed = 1.0
 		tries := h.runner.tries
 		h.runner.mu.Unlock()
 		time.Sleep(time.Hour)

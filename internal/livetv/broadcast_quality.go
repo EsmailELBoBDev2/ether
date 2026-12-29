@@ -625,12 +625,10 @@ func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pic
 	busy := r.busy
 	returnReady := false
 	if !b.shared() && busy && !r.health.providerReturnTried {
-		// The live input limits measured throughput. Use the height ratio
-		// as an estimate for a single trial after sustained spare capacity.
-		current := min(cmp.Or(r.now.height, b.format.Height), b.format.Height)
-		target := min(cmp.Or(r.own.height, b.format.Height), b.format.Height)
-		room := current > 0 && sample.speed >= 1.1 && sample.speed*float64(current) >= float64(target)
-		if yielding || down || !room {
+		// A live feed caps measured speed at about 1x. Only a trial
+		// can show whether the original size will now hold.
+		late := sample.segment > 0 && sample.lag > sample.segment/2
+		if yielding || down || late || growing || repeated || sample.repeating || sample.speed > 0 && sample.speed < .98 {
 			r.health.providerRoomSince = time.Time{}
 		} else if r.health.providerRoomSince.IsZero() {
 			r.health.providerRoomSince = now

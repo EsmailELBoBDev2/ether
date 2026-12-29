@@ -13,6 +13,11 @@ import (
 // answers that are remembered.
 const maxPageWeighs = 128
 
+// searchWatcher tells when the search for a title that runs at this moment has ended.
+type searchWatcher interface {
+	SearchEnd(*core.Title) <-chan struct{}
+}
+
 // pageWeigh is the question whether Auto still takes the copy that a title page
 // shows, which is the one played last.
 type pageWeigh struct {
@@ -138,15 +143,20 @@ func (m *Manager) weighPlayed(ctx context.Context, id identity, user *core.User,
 	}
 	if leads && res != nil {
 		stays()
-		// The page's own search may name a better copy.
-		if end := searched(title); end != nil {
+		// The page's own search may name a better copy. Without one to wait for, another
+		// search may be running, or has ended since the comparison.
+		end := searched(title)
+		if running, ok := m.deps.Resolver.(searchWatcher); ok && end == nil {
+			end = running.SearchEnd(title)
+		}
+		if end != nil {
 			select {
 			case <-end:
-				res, leads = weigh()
 			case <-ctx.Done():
 				return res.Release.ID
 			}
 		}
+		res, leads = weigh()
 	}
 	if res == nil || ctx.Err() != nil {
 		return ""
@@ -154,21 +164,29 @@ func (m *Manager) weighPlayed(ctx context.Context, id identity, user *core.User,
 	if leads {
 		return res.Release.ID
 	}
-	// The page may be preparing the copy played last at this moment.
-	m.mu.Lock()
-	preparing := m.warm[id]
-	m.mu.Unlock()
-	if preparing != nil && preparing.finished != nil {
-		select {
-		case <-preparing.finished:
-		case <-ctx.Done():
+	answer := make(chan bool, 1)
+	for {
+		// The page may be preparing the copy played last at this moment.
+		m.mu.Lock()
+		preparing := m.warm[id]
+		m.mu.Unlock()
+		if preparing != nil && preparing.finished != nil {
+			select {
+			case <-preparing.finished:
+			case <-ctx.Done():
+				return ""
+			}
+		}
+		if m.prewarm(m.ctx, user, id.key, caps, core.PrewarmOptions{Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true,
+			Reweigh: func(kept bool) { answer <- kept }}, true, false, nil) == core.PrewarmScheduled {
+			break
+		}
+		m.mu.Lock()
+		begun := m.warm[id]
+		m.mu.Unlock()
+		if begun == nil || begun == preparing {
 			return ""
 		}
-	}
-	answer := make(chan bool, 1)
-	if m.prewarm(m.ctx, user, id.key, caps, core.PrewarmOptions{Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true,
-		Reweigh: func(kept bool) { answer <- kept }}, true, false, nil) != core.PrewarmScheduled {
-		return ""
 	}
 	select {
 	case kept := <-answer:

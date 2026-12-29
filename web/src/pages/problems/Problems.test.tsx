@@ -131,7 +131,11 @@ describe("Problems", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: `Select ${TV}` }));
     fireEvent.click(boxes[1]!);
     expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "Resolve (2)" }, WAIT));
+    // Resolve is in the floating bar, so it stays in view however far the list is scrolled.
+    const bar = await screen.findByRole("region", { name: "Problems" }, WAIT);
+    expect(bar.parentElement).toHaveClass("fixed");
+    expect(within(bar).getByRole("status")).toHaveTextContent("2 selected");
+    fireEvent.click(within(bar).getByRole("button", { name: "Resolve (2)" }));
     await waitFor(
       () =>
         expect(confirmDialog).toHaveBeenCalledWith(

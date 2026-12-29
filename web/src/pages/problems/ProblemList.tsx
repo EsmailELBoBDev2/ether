@@ -13,6 +13,7 @@ import {
 import { ArrowDown, ArrowUp, CheckCircle2, History, Search, SlidersHorizontal } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { BulkBar } from "../../components/BulkBar";
 import { Drawer } from "../../components/Drawer";
 import { PagedTable, type PagedTableSort } from "../../components/PagedTable";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -243,31 +244,6 @@ export function ProblemList({
       onChange={() => setSelection(allSelected ? new Set() : new Set(rows.map((p) => p.id)))}
     />
   );
-  const selectedActions = selected.length ? (
-    <>
-      <Button
-        type="button"
-        size="sm"
-        className={cn("shrink-0", isPhone && "h-10")}
-        disabled={resolving}
-        onClick={() => void resolveSelected()}
-      >
-        <CheckCircle2 size={14} aria-hidden />
-        {`${t("Resolve")} (${formatNumber(selected.length)})`}
-      </Button>
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        className={cn("shrink-0", isPhone && "h-10")}
-        disabled={resolving}
-        onClick={() => setSelection(new Set())}
-      >
-        {t("Clear selection")}
-      </Button>
-    </>
-  ) : null;
-
   return (
     <section aria-label={STATUS_LABEL[status]} className="space-y-3">
       {isPhone ? (
@@ -303,13 +279,10 @@ export function ProblemList({
             </Button>
           </div>
           {selectable && rows.length ? (
-            <div className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1">
-              <label className="mr-auto flex min-h-10 cursor-pointer items-center gap-3 ps-3.5 text-sm text-fg-muted">
-                {selectAllBox}
-                {t("Select all")}
-              </label>
-              {selectedActions}
-            </div>
+            <label className="flex min-h-10 cursor-pointer items-center gap-3 ps-3.5 text-sm text-fg-muted">
+              {selectAllBox}
+              {t("Select all")}
+            </label>
           ) : null}
           <Drawer
             open={filterOpen}
@@ -411,7 +384,6 @@ export function ProblemList({
               aria-label={t("Search problems")}
             />
           </div>
-          {selectedActions}
           <div className="w-full sm:ml-auto sm:w-auto">
             <SearchSelect
               {...searchSelectLabels()}
@@ -601,6 +573,28 @@ export function ProblemList({
           ) : null}
         </div>
       )}
+      {selected.length ? (
+        <>
+          {/* Room to scroll the last row clear of the floating bar. */}
+          <div className="h-16" aria-hidden />
+          <BulkBar
+            count={selected.length}
+            busy={resolving}
+            label={t("Problems")}
+            onClear={() => setSelection(new Set())}
+          >
+            <Button
+              type="button"
+              size="sm"
+              disabled={resolving}
+              onClick={() => void resolveSelected()}
+            >
+              <CheckCircle2 size={14} aria-hidden />
+              {`${t("Resolve")} (${formatNumber(selected.length)})`}
+            </Button>
+          </BulkBar>
+        </>
+      ) : null}
       <ProblemDrawer
         id={openId}
         onClose={() => setOpenId(null)}

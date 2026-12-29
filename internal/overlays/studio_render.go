@@ -1161,6 +1161,12 @@ func (s *Service) paintStudioInterior(ctx context.Context, dst *image.RGBA, elem
 			paintClearlogo(target, logoBytes, cfg.LogoSize, logoBottomReserve, scale, stacked)
 			return nil
 		})
+		if wide != nil && wide.logo != nil && !wide.set.LogoTop && wide.set.LogoAnchor != "top-left" {
+			ratings := cfg.Canvas.objectPlacement("ratings")
+			if !ratings.Hidden && ratings.X == nil && ratings.Y == nil && (ratings.Scale == 0 || ratings.Scale == 1) {
+				layers[len(layers)-1].wideLogo = wide
+			}
+		}
 	}
 
 	if cfg.hasCreditsLayer() && (isPreview || cfg.showsCreditsLayer()) {

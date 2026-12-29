@@ -480,6 +480,7 @@ func canvasDataURL(mime string, data []byte) string {
 }
 
 type studioLayer struct {
+	wideLogo          *wideLook
 	safeArea          image.Rectangle
 	id                string
 	kind              string
@@ -603,6 +604,8 @@ func paintStudioLayers(ctx context.Context, dst *image.RGBA, design *CanvasDesig
 		placedY := natY
 		if p.Y != nil {
 			placedY = *p.Y
+		} else if layer.wideLogo != nil && (p.X != nil || layerScale != 1) {
+			placedY = layer.wideLogo.automaticLogoY(bounds, placedX, layerScale)
 		}
 		if safe := layer.safeArea; !safe.Empty() {
 			safeArea = &canvasLayerArea{

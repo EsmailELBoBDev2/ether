@@ -1763,7 +1763,17 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 	}
 	movieMatches := func(f File) bool { return len(features) <= 1 || movieFileMatches(f.Path, target) }
 
-	if target != nil && (target.FileIndex != nil || target.ExactFile != "") {
+	picked := target != nil && (target.FileIndex != nil || target.ExactFile != "")
+	if picked && target.AddonFile != nil && target.FileIndex != nil && target.ExactFile == "" {
+		if i, ok := onlyNamedFile(files, *target.AddonFile); ok && explicitVideo[i] &&
+			movieMatches(files[i]) && !contradictsBroadcastFile(files[i].Path, target) {
+			return files[i], nil
+		}
+		// A number that lands on no video was counted in another order.
+		i := *target.FileIndex
+		picked = i >= 0 && i < len(files) && explicitVideo[i]
+	}
+	if picked {
 		if target.FileIndex != nil {
 			i := *target.FileIndex
 			if i < 0 || i >= len(files) {
@@ -2006,6 +2016,26 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 	return File{}, fmt.Errorf("debrid: no file for S%02dE%02d in torrent (%s): %w", target.Season, target.Episode, torrentFileSummary(files), core.ErrWrongContent)
 }
 
+// onlyNamedFile finds the one file whose basename is the source's file name,
+// with or without its video extension.
+func onlyNamedFile(files []File, name string) (int, bool) {
+	stem := func(p string) string {
+		p = path.Base(strings.ReplaceAll(p, "\\", "/"))
+		if isVideo(p) {
+			p = strings.TrimSuffix(p, path.Ext(p))
+		}
+		return p
+	}
+	found, count := 0, 0
+	for i, f := range files {
+		if name != "" && strings.EqualFold(stem(f.Path), stem(name)) {
+			found = i
+			count++
+		}
+	}
+	return found, count == 1
+}
+
 // sourceNamedFile accepts a unique basename hint only after the normal identity
 // checks. Numbered files still go through the regular selector so the hint
 // cannot override episode, absolute, season, or cour numbering.
@@ -2013,22 +2043,12 @@ func sourceNamedFile(files []File, target *core.ReleaseTarget) (File, bool) {
 	if target == nil || target.Episode <= 0 || target.FileName == "" {
 		return File{}, false
 	}
-	basename := func(p string) string {
-		p = path.Base(strings.ReplaceAll(p, "\\", "/"))
-		if isVideo(p) {
-			p = strings.TrimSuffix(p, path.Ext(p))
-		}
-		return p
+	i, ok := onlyNamedFile(files, target.FileName)
+	if !ok {
+		return File{}, false
 	}
-	var match File
-	count := 0
-	for _, f := range files {
-		if strings.EqualFold(basename(f.Path), basename(target.FileName)) {
-			match = f
-			count++
-		}
-	}
-	if count != 1 || !fileCourMatchesTarget(match.Path, target) || !fileIdentityMatches(match, target) {
+	match := files[i]
+	if !fileCourMatchesTarget(match.Path, target) || !fileIdentityMatches(match, target) {
 		return File{}, false
 	}
 	var peers []File

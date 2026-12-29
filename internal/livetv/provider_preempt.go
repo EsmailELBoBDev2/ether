@@ -38,7 +38,7 @@ func (s *Service) withProviderCapacity(ctx context.Context, c Channel, src Strea
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if ctx.Value(dvrTuneKey{}) != nil {
+	if wakingLive(ctx) || ctx.Value(dvrTuneKey{}) != nil {
 		return err
 	}
 	entry, lookupErr := s.sourceEntry(ctx, account)
@@ -87,7 +87,9 @@ func (s *Service) awaitFreeSource(ctx context.Context, c Channel, srcs []StreamS
 	admit = func(ctx context.Context, i int) error {
 		return s.tryProviderAfterDVRWindow(ctx, providerSourceID(c, srcs[i]), func(ctx context.Context) error { return try(ctx, i) })
 	}
-	if ctx.Value(dvrTuneKey{}) != nil {
+	// Wakes cannot advertise a waiting viewer. The idle sweep uses that
+	// signal to release polling plays for an ordinary press.
+	if wakingLive(ctx) || ctx.Value(dvrTuneKey{}) != nil {
 		return -1, busy
 	}
 	type account struct {

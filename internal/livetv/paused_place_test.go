@@ -429,6 +429,16 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 				converted = "converted ts"
 			}
 			piece(paused, 0, converted)
+			if mode == "copy preferred" {
+				// The converted play already crossed a handoff before it
+				// went silent. Copy must begin at the next discontinuity.
+				index.run(h.tag, 3, h.now.Add(6*time.Second), 3, 720)
+				before := list()
+				if number, ok := effectiveDiscontinuity(before, 3); !ok || number != 1 {
+					t.Fatalf("converted handoff did not publish discontinuity 1: %s", before)
+				}
+				piece(paused, 3, converted)
+			}
 			for second := 10; second <= 300; second += 10 {
 				elapsed.Store(int64(time.Duration(second) * time.Second))
 				if watching != nil {
@@ -474,7 +484,7 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 			}
 			if mode == "copy preferred" {
 				piece(paused, 0, "direct fallback")
-				checkResumePlaylist(t, list(), 3, 0, true, "")
+				checkResumePlaylist(t, list(), 6, 1, true, "")
 				tl := paused.owned.tl
 				tl.mu.Lock()
 				moved := *tl.window[0]
@@ -483,11 +493,11 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 				moved.disc = false
 				tl.window, tl.nextSeq = []*ownedSegment{&moved}, moved.seq+1
 				tl.mu.Unlock()
-				checkResumePlaylist(t, list(), 4, 1, false, "")
+				checkResumePlaylist(t, list(), 7, 2, false, "")
 				elapsed.Add(int64(31 * time.Second))
 				s.expireSessions()
-				checkResumePlaylist(t, list(), 5, 1, true, "")
-				if !strings.Contains(list(), "relay/5.ts") {
+				checkResumePlaylist(t, list(), 8, 2, true, "")
+				if !strings.Contains(list(), "relay/8.ts") {
 					t.Fatal("second resume did not publish copied TS")
 				}
 				return
@@ -561,16 +571,141 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 
 func checkResumePlaylist(t *testing.T, body string, seq, discontinuity int, tag bool, init string) {
 	t.Helper()
+	number, found := effectiveDiscontinuity(body, seq)
+	want := discontinuity
+	if tag {
+		want++
+	}
 	if !strings.Contains(body, fmt.Sprintf("#EXT-X-MEDIA-SEQUENCE:%d\n", seq)) ||
 		!strings.Contains(body, fmt.Sprintf("#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", discontinuity)) ||
-		strings.Contains(body, "#EXT-X-DISCONTINUITY\n") != tag || !strings.Contains(body, init) {
+		(tag && !strings.Contains(body, "#EXT-X-DISCONTINUITY\n")) || !strings.Contains(body, init) ||
+		!found || number != want {
 		t.Fatalf("bad resumed playlist at %d, discontinuity sequence %d + tag %t: %s", seq, discontinuity, tag, body)
 	}
+}
+
+func effectiveDiscontinuity(body string, seq int) (int, bool) {
+	var number, count int
+	for line := range strings.Lines(body) {
+		line = strings.TrimSpace(line)
+		if first, ok := strings.CutPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"); ok {
+			number, _ = strconv.Atoi(first)
+		} else if start, ok := strings.CutPrefix(line, "#EXT-X-DISCONTINUITY-SEQUENCE:"); ok {
+			count, _ = strconv.Atoi(start)
+		} else if line == "#EXT-X-DISCONTINUITY" {
+			count++
+		} else if line != "" && !strings.HasPrefix(line, "#") {
+			if number == seq {
+				return count, true
+			}
+			number++
+		}
+	}
+	return 0, false
 }
 
 type pauseBroadcastTranscoder struct{ fakeTranscoder }
 
 var _ transcode.ContinuousRunner = (*pauseBroadcastTranscoder)(nil)
+
+func TestWakingLivePlayDoesNotQueueAgainstPollingViewer(t *testing.T) {
+	var elapsed atomic.Int64
+	var admissions atomic.Int32
+	start := time.Now()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a.m3u8", "/b.m3u8":
+			base := strings.TrimSuffix(r.URL.Path, ".m3u8")
+			fmt.Fprintf(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n%s.ts\n#EXTINF:2,\n%s-next.ts\n", base, base)
+		case "/a.ts", "/b.ts", "/a-next.ts", "/b-next.ts":
+			w.Header().Set("Content-Type", "video/mp2t")
+			fmt.Fprint(w, r.URL.Path)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+	s := testService(t, Options{HTTPClient: up.Client(), Now: func() time.Time { return start.Add(time.Duration(elapsed.Load())) },
+		ConfirmAdmission: func(_ context.Context, u *core.User, _ bool, _ time.Time) (*core.User, error) {
+			admissions.Add(1)
+			return u, nil
+		},
+	})
+	const account = "limited"
+	if _, err := s.ImportSource(t.Context(), Source{ID: account, Name: "One line", MaxConnections: 1, SlotWaitSeconds: 10,
+		Playlist: "#EXTM3U\n#EXTINF:-1,A\n" + up.URL + "/a.m3u8\n#EXTINF:-1,B\n" + up.URL + "/b.m3u8\n"}); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := s.Channels(t.Context())
+	if err != nil || len(channels) != 2 {
+		t.Fatalf("channels = %d, %v", len(channels), err)
+	}
+	u := &core.User{ID: 1, IsOwner: true}
+	list := func(ctx context.Context, id string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		s.ServePlaylist(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/index.m3u8", nil), id, u)
+		return w
+	}
+	media := func(id string, n int) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		s.ServeRelaySegment(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/relay/%d.ts", n), nil), id, n, u)
+		return w
+	}
+	tune := func(c Channel) string {
+		t.Helper()
+		info, err := s.Tune(t.Context(), u, c.ID, core.ClientCaps{ClientID: c.ID, Protocol: "xtream"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := media(info.ID, 0); w.Code != http.StatusOK {
+			t.Fatalf("%s did not produce media: %d %q", c.Name, w.Code, w.Body.String())
+		}
+		return info.ID
+	}
+	a := tune(channels[0])
+	elapsed.Add(int64(31 * time.Second))
+	s.expireSessions()
+	s.mu.Lock()
+	retained := s.sessions[a] != nil && s.sessions[a].parked()
+	s.mu.Unlock()
+	if !retained {
+		t.Fatal("first play did not park")
+	}
+	b := tune(channels[1])
+	for range 15 {
+		elapsed.Add(int64(4 * time.Second))
+		if w := list(t.Context(), b); w.Code != http.StatusOK {
+			t.Fatalf("polling viewer lost its list: %d", w.Code)
+		}
+		s.expireSessions()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	result := make(chan *httptest.ResponseRecorder, 1)
+	before := admissions.Load()
+	go func() { result <- list(ctx, a) }()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		s.expireSessions()
+		select {
+		case w := <-result:
+			if w.Code < 400 {
+				t.Errorf("wake got the only occupied line: %d", w.Code)
+			}
+			if n := admissions.Load() - before; n != 1 {
+				t.Errorf("wake made %d admission attempts, want 1", n)
+			}
+			if piece := media(b, 1); piece.Code != http.StatusOK || !strings.HasSuffix(piece.Body.String(), "-next.ts") {
+				t.Fatalf("polling viewer lost its line: %d %q", piece.Code, piece.Body.String())
+			}
+			return
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("wake did not answer")
+		}
+	}
+}
 
 func TestParkedAddressDoesNotSpendAnotherPresssEnding(t *testing.T) {
 	for _, n := range []need{{account: "provider"}, {encoder: true}, {}} {

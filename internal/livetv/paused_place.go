@@ -190,7 +190,7 @@ func (s *Service) parkViewerLocked(ss *session, keep *parkedLive) func() {
 			s.releasePausedPlace(ss)
 		}
 		if broadcast != nil {
-			keep.next = ss.delivery.releaseForPause()
+			keep.next, keep.disc = ss.delivery.releaseForPause()
 			broadcast.close()
 			if !broadcast.broadcast.providerBacked && broadcast.registry != nil {
 				broadcast.registry.discardCold(broadcast.broadcast)
@@ -277,18 +277,18 @@ func (s *Service) ResumeStoppedLive(ctx context.Context, id string, u *core.User
 }
 
 // releaseForPause drops the finished media of a silent viewer. The next
-// encoder keeps the public numbering moving forward.
-func (t *broadcastTimeline) releaseForPause() int64 {
+// output keeps both counters moving forward, including if it plays Direct.
+func (t *broadcastTimeline) releaseForPause() (next, discontinuity int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	var next int64
 	if tail := t.currentLocked(); tail != nil {
 		next = tail.last + tail.shift + 1
+		discontinuity = int64(tail.number)
 	}
 	for len(t.spans) > 0 {
 		t.dropLocked()
 	}
-	return next
+	return next, discontinuity
 }
 
 func (t *broadcastTimeline) numberAfterPause(next int64) int64 {

@@ -88,8 +88,14 @@ func (s *Server) logReason(pr *Request, err error) string {
 	if message != msgVideoTranscodingOff {
 		return message
 	}
-	if pr != nil && frontend.VideoTranscodingOffMessage(s.policy(), pr.User) == frontend.MsgViewerVideoTranscodingOff {
-		return "This device needs video conversion, which is turned off for this viewer."
+	if pr != nil {
+		reason := frontend.VideoTranscodingOffMessage(s.policy(), pr.User)
+		if reason == frontend.MsgViewerVideoTranscodingOff {
+			return "This device needs video conversion, which is turned off for this viewer."
+		}
+		if reason != frontend.MsgVideoTranscodingOff {
+			return reason
+		}
 	}
 	return "This device needs video conversion, which is turned off on this server."
 }
@@ -3322,6 +3328,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 			!frontend.IsAutoVersionSelector(entry.requested.variantRelease),
 		SegmentDuration: segmentDuration,
 		Continuous:      segmentDuration > 0 || rokuCopyNeedsContinuousHLS(startPR, dec),
+	}
+	if i := entry.subtitle; i >= 0 && i < len(entry.info.Streams) {
+		hlsRequest.SelectedSubtitle = &entry.info.Streams[i].Index
 	}
 	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, hlsRequest)
 	if err != nil && playbackAdmissionInterrupted(w, r, ctx) {

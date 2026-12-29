@@ -119,10 +119,11 @@ func (a *App) runBudgets(ctx context.Context) {
 	for {
 		nodes, err := a.cluster.Nodes(ctx)
 		if err == nil {
-			// Source specialists also need encoder availability when choosing
-			// a release. Refresh even when the budget weights did not change.
+			// Release selection and server admission need the same pool even
+			// when budget weights have not changed.
 			self := a.cluster.Self()
-			if self.Caps.Roles.Has(config.RoleSource) && !self.Caps.Roles.FullServer() {
+			roles := self.Caps.Roles
+			if !roles.FullServer() && (roles.Has(config.RoleSource) || roles.Has(config.RoleServer)) {
 				a.clusterVideo.Store(slices.ContainsFunc(nodes, func(n cluster.Node) bool {
 					return n.Live && n.InternalAddress != "" && n.Caps.VideoTranscoding != "off" &&
 						n.Caps.Roles.Validate() == nil && a.privateEligibleNode(n, self.ID, config.RoleTranscode) == nil

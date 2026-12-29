@@ -51,6 +51,7 @@ type detailWarm struct {
 	item     frontend.RatingKey
 	version  string
 	release  string
+	played   bool // watched to the end
 	pageOnly bool // a page without a warm-up, such as a season's
 }
 
@@ -71,11 +72,6 @@ type detailWarmKey struct{}
 // noteDetailPage records that the page being rendered is key's own.
 func noteDetailPage(r *http.Request, key frontend.RatingKey) {
 	noteWarm(r, detailWarm{item: key, pageOnly: true})
-}
-
-// noteDetailWarm records that the page being rendered warmed key.
-func noteDetailWarm(r *http.Request, key frontend.RatingKey) {
-	noteWarm(r, detailWarm{item: key})
 }
 
 // noteVersionWarm records that the version item page being rendered started

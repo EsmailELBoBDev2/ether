@@ -141,8 +141,8 @@ func (b *Broker) rememberedPlayCaps(ctx context.Context, viewer int64, protocol 
 	return caps, true
 }
 
-// WarmDetail implements frontend.DetailWarmer. Jellyfin can warm from
-// inferred caps when a detail request explicitly asks for media sources.
+// WarmDetail implements frontend.DetailWarmer. Jellyfin and Emby can use
+// inferred caps when a title page needs tracks.
 // A declaration is preferred when the device's network locality still matches.
 //
 // With Intent.ExactVersion, Version is the scoped handle of a non-Auto version
@@ -167,7 +167,7 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 		return false
 	}
 	declared, ok := b.rememberedPlayCaps(ctx, v.ID, req.Protocol, req.Device.ID)
-	if req.Intent.DeclaredCaps || (!ok && req.Protocol == "jellyfin" && req.Intent.ReadTracks) {
+	if req.Intent.DeclaredCaps || !ok && req.Intent.ReadTracks && (req.Protocol == "jellyfin" || req.Protocol == "emby" && !exact) {
 		declared, ok = req.Caps, true
 	}
 	if !ok || declared.Remote != req.Caps.Remote {

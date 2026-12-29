@@ -50,7 +50,7 @@ func TestPageListsTheTracksThatPlayOpens(t *testing.T) {
 			x.audio = map[string][]string{all[better].ID: tc.audio[better], all[lesser].ID: tc.audio[lesser]}
 			start := func(known []core.Release, position time.Duration) {
 				x.idx.setSearchResult(known, nil)
-				x.later += time.Hour
+				x.later.Add(int64(time.Hour))
 				x.restart(t)
 				x.f.state.set(ownerUser.ID, core.WatchStatus{Key: x.title.Key, ViewCount: 1, ViewOffset: position})
 			}

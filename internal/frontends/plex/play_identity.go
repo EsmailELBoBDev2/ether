@@ -35,7 +35,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 const (
@@ -530,7 +529,7 @@ func (p *playIdentities) issueStreams(k playIdentityKey, mediaID int64, out []mo
 	}
 	role := func(i int) string {
 		if pos := src[i]; out[i].StreamType == 2 && pos >= 0 && pos < len(info.Streams) {
-			return trackmatch.AudioRole(info.Streams[pos])
+			return frontend.AudioTrackRole(info.Streams[pos])
 		}
 		return ""
 	}

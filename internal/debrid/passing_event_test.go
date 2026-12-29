@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestPassingOffcloudIPBlockDoesNotCondemnPack(t *testing.T) {
@@ -32,6 +33,70 @@ func TestPassingOffcloudIPBlockDoesNotCondemnPack(t *testing.T) {
 	})
 	if !asked {
 		t.Fatalf("six days later provider not asked: %v", err)
+	}
+}
+
+// A blocked verdict an older release stored for Offcloud carries no
+// evidence (a generic "blocked" could have been an IP block): it is let
+// go and the provider is asked again, instead of refusing the hash for
+// the rest of its seven days.
+func TestPassingStoredOffcloudBlockedAnswerIsLetGo(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	now := time.Unix(1_700_000_000, 0)
+	hash := "0123456789012345678901234567890123456789"
+	if _, err := db.ExecContext(ctx, `INSERT INTO debrid_answers (account, info_hash, file_key, verdict, torrent_id, files, expires_at, retry_after) VALUES (?, ?, '', ?, '', 'null', ?, 0)`,
+		"acct", hash, answerBlockedHash, now.Add(6*24*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	p := &accountPacer{identity: "acct", kind: config.DebridOffcloud, now: func() time.Time { return now }, answers: &answerStore{db: db}}
+	asked := false
+	_, _ = p.acquireLocked(ctx, AcquireRequest{InfoHash: hash, CachedOnly: true}, func() time.Time { return now },
+		func(context.Context, AcquireRequest) (*Acquired, error) {
+			asked = true
+			return nil, context.Canceled
+		})
+	if !asked {
+		t.Fatal("stored blocked verdict answered without asking the provider")
+	}
+	// Fresh explicit evidence is remembered in memory, not written back
+	// as a new unattributed stored row for the next reader to inherit.
+	other := "1123456789012345678901234567890123456789"
+	p.writeAnswer(ctx, answerKey{hash: other}, learnedAnswer{verdict: answerBlockedHash}, now)
+	var rows int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM debrid_answers WHERE info_hash=?`, other).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("offcloud blocked answers stored again: %d rows, %v", rows, err)
+	}
+	if got := p.answer(ctx, answerKey{hash: other}, now); got.verdict != answerBlockedHash {
+		t.Fatalf("fresh explicit block not remembered in memory: %q", got.verdict)
+	}
+}
+
+// Real-Debrid traffic exhaustion and IP refusal are not a rejected key:
+// neither may read "key was rejected", nor pause the account as an auth
+// failure.
+func TestPassingRealDebridTrafficAndIPAreNotAuthFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+	}{
+		{"traffic_exhausted", 22},
+		{"ip_not_allowed", 20},
+		{"fair_usage_limit", 36},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := (&realDebrid{}).classify(403, rdError{Error: tc.name, ErrorCode: tc.code})
+			if errors.Is(err, ErrAuth) {
+				t.Fatalf("%s classified as auth failure: %v", tc.name, err)
+			}
+			e := &entry{}
+			e.cfg.Store(&config.DebridProvider{ID: "realdebrid"})
+			now := time.Unix(1000, 0)
+			e.observe(now, err)
+			if got := e.blocked(now.Add(14 * time.Minute)); got != nil {
+				t.Fatalf("%s still pausing the account at 14m: %v", tc.name, got)
+			}
+		})
 	}
 }
 

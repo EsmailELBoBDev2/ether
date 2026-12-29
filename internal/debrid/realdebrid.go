@@ -169,6 +169,14 @@ func (p *realDebrid) classify(status int, e rdError) error {
 	if msg == "" {
 		msg = http.StatusText(status)
 	}
+	// Traffic used up, a fair-usage limit or a refused IP address are not
+	// evidence that the key was rejected, whatever code carries them:
+	// back off like other rate limits and keep the provider's own words.
+	if name := strings.ToLower(e.Error); strings.Contains(name, "traffic") ||
+		strings.Contains(name, "fair") && strings.Contains(name, "usage") ||
+		strings.Contains(name, "ip") && (strings.Contains(name, "allowed") || strings.Contains(name, "blocked") || strings.Contains(name, "address")) {
+		return fmt.Errorf("real-debrid: %s: %w", msg, ErrRateLimited)
+	}
 	switch e.ErrorCode {
 	// Codes from the Real-Debrid API documentation.
 	case 8, 9, 10, 11, 12, 13, 14, 15, 20, 22, 23, 36:

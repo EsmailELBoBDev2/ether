@@ -470,6 +470,12 @@ func (p *debridge) Account(ctx context.Context) (Account, error) {
 	}
 	p.mu.Lock()
 	p.noUpstream = false
+	if reply.ByteCap != nil && reply.LimitUsed < 1 {
+		// Authoritative newer account data contradicts the remembered
+		// quota refusal (a plan change or a corrected allowance), so the
+		// hold to the month's end is withdrawn, as noUpstream is above.
+		p.quotaUntil = time.Time{}
+	}
 	p.mu.Unlock()
 	return a, nil
 }

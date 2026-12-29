@@ -1095,14 +1095,39 @@ func retryAfter(v string) time.Duration {
 	return d
 }
 
-// statusError maps an unexpected HTTP status to a classified error.
+// authWording reports whether a provider message is evidence about the
+// credential or account itself, as opposed to the release that was asked
+// for. Only such evidence may pause the whole account.
+func authWording(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, phrase := range []string{
+		"token", "api key", "apikey", "api-key", "invalid key", "bad key",
+		"unauthorized", "unauthorised", "not authorized", "not authorised",
+		"log in", "logged in", "login", "credential", "premium", "subscription",
+		"account disabled", "account locked", "account expired", "user disabled",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// statusError maps an unexpected HTTP status to a classified error. A
+// bare 403 says the provider refused this request; without wording about
+// the credential or account it is a non-answer about the release, never
+// proof that the key was rejected, so it must not pause the account.
 func statusError(kind string, status int, msg string) error {
 	if msg == "" {
 		msg = http.StatusText(status)
 	}
 	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+	case status == http.StatusUnauthorized:
 		return fmt.Errorf("%s: %s: %w", kind, msg, ErrAuth)
+	case status == http.StatusForbidden && authWording(msg):
+		return fmt.Errorf("%s: %s: %w", kind, msg, ErrAuth)
+	case status == http.StatusForbidden:
+		return fmt.Errorf("%s: %s: %w", kind, msg, ErrTransient)
 	case status == http.StatusNotFound || status == http.StatusGone:
 		return fmt.Errorf("%s: %s: %w", kind, msg, ErrGone)
 	case status == http.StatusUnavailableForLegalReasons:

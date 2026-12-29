@@ -1299,6 +1299,20 @@ func (t *Thumbnails) writePreview(path string, frames []BIFFrame) error {
 	return t.trimPreviewCache()
 }
 
+// Existing staging files belong to an earlier worker. The store has not
+// started writing yet, so its published BIFs can be left in place.
+func removePreviewStagingFiles(dir string) {
+	if dir == "" {
+		return
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".preview-") && entry.Type().IsRegular() {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
+}
+
 func (t *Thumbnails) trimPreviewCache() error {
 	entries, err := os.ReadDir(t.cacheDir)
 	if err != nil {

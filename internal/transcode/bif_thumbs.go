@@ -204,6 +204,7 @@ func NewThumbnails(o ThumbOptions) *Thumbnails {
 	if o.RetryBackoff <= 0 {
 		o.RetryBackoff = 2 * time.Minute
 	}
+	removePreviewStagingFiles(o.CacheDir)
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Thumbnails{
 		disabled: o.Disabled, demand: o.OnDemand, cacheDir: o.CacheDir, waitForPlayback: o.WaitForPlayback, converting: o.Converting, pointed: make(chan struct{}, 1), previewInput: o.PreviewInput, indexedPreviewInput: o.IndexedPreviewInput, hardware: o.Hardware, storedPreview: o.StoredPreview,

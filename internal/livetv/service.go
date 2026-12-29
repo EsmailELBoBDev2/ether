@@ -817,20 +817,17 @@ func (s *Service) warmProgrammes() {
 func (s *Service) expireSessions() {
 	now := s.o.Now()
 	s.mu.Lock()
-	var stale, paused []*session
+	var stale []*session
+	var release []func()
 	for id, ss := range s.sessions {
 		// A bounded startup or programme preparation may hold the session
 		// lock across I/O. Never let it block monitoring or other viewers.
 		if !ss.mu.TryLock() {
 			continue
 		}
-		expired := s.sessionLivenessLocked(ss, now).Expired
-		if expired && s.pausedLocked(ss, now) && !s.providerWanted(ss.providerAccountLocked()) {
-			expired = false
-			if !ss.paused.yielded.Swap(true) && ss.reserved {
-				ss.reserved = false
-				paused = append(paused, ss)
-			}
+		expired, letGo := s.idleViewerLocked(ss, now, s.sessionLivenessLocked(ss, now).Expired)
+		if letGo != nil {
+			release = append(release, letGo)
 		}
 		ss.mu.Unlock()
 		if expired {
@@ -839,10 +836,8 @@ func (s *Service) expireSessions() {
 		}
 	}
 	s.mu.Unlock()
-	if limiter, ok := s.o.Playback.(channelLimiter); ok {
-		for _, ss := range paused {
-			ss.endGroup(limiter)
-		}
+	for _, letGo := range release {
+		letGo()
 	}
 	for _, ss := range stale {
 		s.sessionLog(ss).Info("live session expired", "reason", "liveness")
@@ -851,7 +846,7 @@ func (s *Service) expireSessions() {
 			s.o.SessionExpired(ss.info.ID)
 		}
 	}
-	if len(stale) > 0 {
+	if len(stale)+len(release) > 0 {
 		s.notifySessionsChanged()
 	}
 }

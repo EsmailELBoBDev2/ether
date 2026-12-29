@@ -1173,7 +1173,7 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 		ss.mu.Unlock()
 		return nil, core.ErrNotAvailable
 	}
-	if ss.owned != nil {
+	if ss.owned != nil && ss.paused.parked.Load() == nil {
 		if failure := ss.owned.tl.relayFailure(); failure != nil {
 			ss.cancelWork()
 			ss.closed = true
@@ -1190,7 +1190,8 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 // mayGoOn decides whether a viewer may go on with what they watch.
 func (s *Service) mayGoOn(ctx context.Context, ss *session, u *core.User) (viewing, error) {
 	ss.mu.Lock()
-	shared := ss.broadcast != nil
+	parked := ss.paused.parked.Load()
+	shared := ss.broadcast != nil || parked != nil && parked.broadcast
 	ephemeral := ss.ephemeral
 	allowCheck := ss.allowCheck
 	ss.mu.Unlock()
@@ -1223,30 +1224,39 @@ func (s *Service) beginDelivery(r *http.Request, id string, u *core.User, media 
 	playing := ss.mediaStarted
 	ss.mu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.sessions[id] != ss {
+		s.mu.Unlock()
 		return nil, nil, core.ErrNotFound
 	}
 	if r.Method == http.MethodHead {
+		s.mu.Unlock()
 		return ss, func() {}, nil
 	}
 	heard := s.clockNow()
 	ss.heard.Store(&heard)
 	ss.askedFrom(r.Context())
 	ss.signs.left.Store(0) // it reads on in pieces what it read in one
+	parked := ss.paused.parked.Load()
 	if playing && !media {
 		// Once there is a picture, a playlist keeps the place only until
 		// somebody else needs it (pausedPlace).
 		ss.paused.asked.Store(s.clockNow().UnixNano())
-		return ss, func() {}, nil
 	}
 	ss.lastDeliveryStart.Store(s.clockNow().UnixNano())
 	ss.pendingDeliveries.Add(1)
-	return ss, func() {
+	s.mu.Unlock()
+	done := func() {
 		heard := s.clockNow()
 		ss.heard.Store(&heard)
 		ss.pendingDeliveries.Add(-1)
-	}, nil
+	}
+	if parked != nil && (media || !parked.polling || r.URL.Query().Get("offset") != "") {
+		if err := s.resumePaused(r.Context(), ss, parked); err != nil {
+			done()
+			return nil, nil, err
+		}
+	}
+	return ss, done, nil
 }
 
 // Media consumption renews the lease and records playback evidence.
@@ -1317,6 +1327,7 @@ func (ss *session) askedSince() time.Time {
 func (s *Service) writeManifest(w http.ResponseWriter, r *http.Request, ss *session, body string) {
 	if r.Method != http.MethodHead {
 		if n, err := io.WriteString(w, body); err == nil && n == len(body) && n > 0 {
+			ss.noteManifest(body)
 			s.renewManifestLease(r, ss)
 		}
 	}
@@ -1378,7 +1389,9 @@ func (s *Service) Sessions(ctx context.Context, u *core.User) []SessionInfo {
 	s.mu.Lock()
 	var ids []string
 	for id := range s.sessions {
-		ids = append(ids, id)
+		if s.sessions[id].paused.parked.Load() == nil {
+			ids = append(ids, id)
+		}
 	}
 	s.mu.Unlock()
 	out := []SessionInfo{}
@@ -1511,7 +1524,15 @@ func (s *Service) ServePlaylist(w http.ResponseWriter, r *http.Request, id strin
 	ss.consumed = true
 	shared := ss.broadcast != nil
 	archive := ss.catchUp
+	parked := ss.paused.parked.Load()
+	frozen := ss.paused.manifest
 	ss.mu.Unlock()
+	if parked != nil && parked.polling {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		w.Header().Set("Cache-Control", "no-store")
+		s.writeManifest(w, r, ss, frozen)
+		return
+	}
 	if archive != nil {
 		observed := &manifestDelivery{ResponseWriter: w}
 		s.serveCatchUp(observed, r, ss, archive, nil)
@@ -1864,6 +1885,7 @@ func (s *Service) awaitOwnedStart(ctx context.Context, ss *session) error {
 func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss *session) {
 	ss.mu.Lock()
 	lease := ss.owned
+	shift, disc := ss.paused.shift, ss.paused.discShift
 	ss.mu.Unlock()
 	if lease == nil {
 		writeStreamError(w, core.ErrNotFound)
@@ -1878,7 +1900,7 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 		return
 	}
 	body, window := lease.tl.renderSnapshot(func(seq int64, ext string) string {
-		return withAuth(prefix+"relay/"+strconv.FormatInt(seq, 10)+"."+ext, ss.streamGrant)
+		return withAuth(prefix+"relay/"+strconv.FormatInt(seq+shift, 10)+"."+ext, ss.streamGrant)
 	}, func(name string) string {
 		return withAuth(prefix+"resource/"+name, ss.streamGrant)
 	}, ss.caps.Protocol == "vela")
@@ -1887,11 +1909,8 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 	}
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodHead {
-		if n, err := w.Write(body); err == nil && n == len(body) && n > 0 {
-			s.renewManifestLease(r, ss)
-		}
-	}
+	manifest := shiftPlaylistNumber(string(body), "#EXT-X-MEDIA-SEQUENCE:", shift)
+	s.writeManifest(w, r, ss, shiftPlaylistNumber(manifest, "#EXT-X-DISCONTINUITY-SEQUENCE:", disc))
 }
 
 // passthroughToRelay moves a passthrough session whose provider variants
@@ -1965,12 +1984,70 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 	shared := ss.broadcast != nil
 	fmp4 := broadcastUsesFMP4(ss.caps)
 	lease := ss.owned
+	shift, resumeCut := ss.paused.shift, ss.paused.resumeCut
+	previous, hasPrevious := ss.paused.previous[int64(n)]
 	archive := ss.catchUp
 	ss.mu.Unlock()
 	if archive != nil {
 		s.serveCatchUp(w, r, ss, archive, &n)
 		return
 	}
+	if n >= 0 && int64(n) < resumeCut && !hasPrevious {
+		if shared {
+			if span, seg, ok := ss.delivery.find(int64(n)); ok {
+				if !s.broadcastSegmentAllowed(r.Context(), ss, seg) {
+					writeStreamError(w, core.ErrUnauthorized)
+					return
+				}
+				observed := s.observeRequestedMedia(w, r, ss)
+				defer observed.done()
+				if fmp4 {
+					span.index.ServeFMP4(observed, r, seg.Seq)
+				} else {
+					span.index.ServeTS(observed, r, seg.Seq)
+				}
+				if r.Method != http.MethodHead && observed.status < 300 && observed.bytes > 0 && !observed.writeFailed {
+					ss.noteFetched(int64(n))
+					s.touchMedia(ss)
+				}
+				return
+			}
+			s.followOutput(ss, nil)
+			if end, _, ok := ss.delivery.end(); ok {
+				pieces := ss.delivery.window(time.Time{}, end)
+				for _, piece := range pieces {
+					if piece.Seq < resumeCut {
+						continue
+					}
+					ext := "ts"
+					if fmp4 {
+						ext = "m4s"
+					}
+					ss.redirectLivePiece(w, r, piece.Seq, ext)
+					return
+				}
+			}
+		} else if lease != nil {
+			lease.tl.mu.Lock()
+			if len(lease.tl.window) > 0 {
+				first := lease.tl.window[0]
+				seq, ext := first.seq+shift, first.ext
+				lease.tl.mu.Unlock()
+				ss.redirectLivePiece(w, r, seq, ext)
+				return
+			}
+			lease.tl.mu.Unlock()
+		}
+		writeStreamError(w, core.ErrNotAvailable)
+		return
+	}
+	receipt := &manifestDelivery{ResponseWriter: w}
+	w = receipt
+	defer func() {
+		if n >= 0 && r.Method != http.MethodHead && receipt.delivered() {
+			ss.noteFetched(int64(n))
+		}
+	}()
 	if shared {
 		if n == transcode.InitSegment {
 			s.serveBroadcastInit(w, r, ss, r.URL.Path)
@@ -1991,10 +2068,13 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 		writeStreamError(w, core.ErrNotFound)
 		return
 	}
-	seg, paced, err := lease.tl.segment(r.Context(), int64(n))
-	if err != nil {
-		writeStreamError(w, err)
-		return
+	seg, paced := &previous, false
+	if !hasPrevious {
+		seg, paced, err = lease.tl.segment(r.Context(), int64(n)-shift)
+		if err != nil {
+			writeStreamError(w, err)
+			return
+		}
 	}
 	if r.Method != http.MethodHead {
 		s.touchMedia(ss)
@@ -2026,6 +2106,9 @@ const longestTune = 2 * time.Minute
 // sessionLivenessLocked evaluates ss under the shared core liveness rule.
 // Caller holds ss.mu.
 func (s *Service) sessionLivenessLocked(ss *session, now time.Time) core.SessionLiveness {
+	if !ss.closed && ss.paused.parked.Load() != nil {
+		return core.SessionLiveness{State: core.SessionLivenessIdle}
+	}
 	started := ss.info.StartedAt
 	if started.IsZero() {
 		started = ss.last
@@ -2075,7 +2158,9 @@ func (s *Service) ViewingSessions() []*core.PlaySession {
 	s.mu.Lock()
 	list := make([]*session, 0, len(s.sessions))
 	for _, ss := range s.sessions {
-		list = append(list, ss)
+		if ss.paused.parked.Load() == nil {
+			list = append(list, ss)
+		}
 	}
 	s.mu.Unlock()
 	now := s.o.Now()

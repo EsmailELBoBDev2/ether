@@ -273,7 +273,7 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 	var err error
 	if hls {
 		index, err = lease.output()
-		if err != nil {
+		if err != nil && ss.paused.parked.Load() == nil {
 			// What the viewer already has stays listed while the channel restarts.
 			s.ensureBroadcastRejoin(ss, lease)
 			index = nil

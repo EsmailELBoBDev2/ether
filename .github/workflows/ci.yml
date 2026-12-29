@@ -6,7 +6,7 @@ on:
     # A tag needs push CI on its exact commit, and every release commit
     # carries release-notes/*.md, so release notes still run CI.
     # Not release/X.Y.Z: zizmor takes such a name for a workflow that publishes.
-    branches: [main, beta, 'stable/**']
+    branches: [main, beta, 'stable/**', 'try/**']
     paths-ignore:
       - 'README.md'
       - 'CONTRIBUTING.md'
@@ -186,7 +186,7 @@ jobs:
   beta-preflight:
     name: Build and functional smoke
     needs: changes
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/beta' || startsWith(github.ref, 'refs/heads/stable/')) && needs.changes.outputs.code == 'true'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/beta' || startsWith(github.ref, 'refs/heads/stable/') || startsWith(github.ref, 'refs/heads/try/')) && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

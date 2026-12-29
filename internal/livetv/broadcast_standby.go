@@ -197,7 +197,9 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 					if now.Before(rest.next) || !round.failed && now.Before(rest.lostUntil) {
 						return false
 					}
-					return p.standbyRoom(ctx, src, sb, rest.plugin)
+					// A plugin may return a different input next time. An old
+					// match alone must never cost the opening decoder its place.
+					return p.standbyRoom(ctx, src, sb, providerInputRef{})
 				}) {
 					limit = steadyFirstFrameRejoin
 				} else {
@@ -583,6 +585,7 @@ type standbyRound struct {
 type standbyRests map[string]standbyRest
 type standbyRest struct {
 	plugin    providerInputRef
+	renewAt   time.Time
 	lostUntil time.Time
 	tries     int
 	next      time.Time
@@ -592,6 +595,26 @@ func (r standbyRests) lost(id string, now time.Time) {
 	v := r[id]
 	v.lostUntil = now.Add(time.Minute)
 	r[id] = v
+}
+
+// A plugin can rotate an address without announcing an expiry. A live
+// grant for this same channel input is a reason to resolve again. Never
+// reuse its address or bypass the ordinary admission check.
+func (p *providerBroadcastPlanner) pluginRefresh(src StreamSource, rest standbyRest) bool {
+	if !rest.renewAt.IsZero() && !p.s.o.Now().Before(rest.renewAt) {
+		return true
+	}
+	if !isPluginStreamURL(src.URL) && !isPluginStreamURL(src.streamOpenURL) {
+		return false
+	}
+	account := providerSourceID(p.channel, src)
+	found := false
+	p.s.inputRelay.health.Range(func(_, value any) bool {
+		g := value.(*inputGrant)
+		found = g.histChannel == p.channel.ID && g.histSrc.ID == src.ID && g.source == account && !g.finite && g.ctx.Err() == nil
+		return !found
+	})
+	return found
 }
 
 func (round *standbyRound) retryAt(at time.Time) {
@@ -675,7 +698,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 			round.retryAt(refusal.next)
 			continue
 		}
-		if (retrying || refusal.tries > 0) && !p.standbyRoom(ctx, src, nil, refusal.plugin) {
+		if (retrying || refusal.tries > 0) && !p.standbyRoom(ctx, src, nil, refusal.plugin) && !p.pluginRefresh(src, refusal) {
 			round.retryAt(time.Now().Add(3 * time.Second))
 			continue
 		}
@@ -693,7 +716,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 				}
 				var busy *busyPluginInput
 				if errors.As(err, &busy) {
-					refusal.plugin = busy.ref
+					refusal.plugin, refusal.renewAt = busy.ref, busy.renewAt
 				}
 				refusal.next = time.Now().Add(delay)
 				delete(round.tried, src.ID)

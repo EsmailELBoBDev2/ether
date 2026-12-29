@@ -902,7 +902,8 @@ func (p *providerBroadcastPlanner) manifestForLocked(raw string) *cachedManifest
 // place. A standby can then notice another viewer sharing that input.
 type busyPluginInput struct {
 	error
-	ref providerInputRef
+	ref     providerInputRef
+	renewAt time.Time
 }
 
 func (e *busyPluginInput) Unwrap() error { return e.error }
@@ -985,7 +986,7 @@ func (s *Service) linkSteadySourceWithState(ctx context.Context, c Channel, src 
 	}
 	if err != nil {
 		if errors.Is(err, ErrProviderBusy) && isPluginStreamURL(src.streamOpenURL) {
-			return nil, &busyPluginInput{err, providerInputRef{account, providerInputKey(resolved, headers, grant.Headers)}}
+			return nil, &busyPluginInput{err, providerInputRef{account, providerInputKey(resolved, headers, grant.Headers)}, src.streamRenewAt}
 		}
 		return nil, err
 	}

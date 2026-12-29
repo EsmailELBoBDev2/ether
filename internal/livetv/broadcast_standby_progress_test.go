@@ -113,7 +113,7 @@ func TestStandbyProgress(t *testing.T) {
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "shared holder", "both held", "joins later", "plugin joins", "plugin full", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
+	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "shared holder", "both held", "joins later", "plugin joins", "plugin full", "plugin expires", "plugin rotates", "plugin stale", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
 		t.Run(kind, func(t *testing.T) {
 			var times []time.Duration
 			info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", FrameRate: 2, Width: 64, Height: 36}}}
@@ -168,10 +168,13 @@ func TestStandbyProgress(t *testing.T) {
 				var chosen string
 				p := &providerBroadcastPlanner{s: s, channel: Channel{ID: "channel", StreamSources: []StreamSource{primary, a, b}}, ladder: newSteadyLadder(), format: transcode.RawFormat{Width: 640, Height: 360, FPSNum: 25, FPSDen: 1, Channels: 2, SampleRate: 48000, PixelFormat: "yuv420p"}, attempt: &steadyAttempt{src: primary, link: &steadyLink{ss: ss}, decoder: dec}}
 				var tries []time.Time
-				pluginLine := kind == "plugin joins" || kind == "plugin full"
+				pluginLine := kind == "plugin joins" || kind == "plugin full" || kind == "plugin expires" || kind == "plugin rotates"
+				stale := kind == "plugin stale"
 				pluginHeaders := http.Header{"X-Stream": {"stable"}}
-				if pluginLine || kind == "plugin busy" {
-					if pluginLine {
+				if stale || pluginLine || kind == "plugin busy" {
+					if stale {
+						p.channel.StreamSources[1].URL = "plugin://p/backup"
+					} else if pluginLine {
 						p.channel.StreamSources[2].URL = "plugin://p/backup"
 					} else {
 						p.channel.StreamSources = p.channel.StreamSources[:2]
@@ -183,6 +186,16 @@ func TestStandbyProgress(t *testing.T) {
 					})
 					s.SetStreamOpener(func(context.Context, Channel, StreamSource) (OpenedStream, error) {
 						tries = append(tries, time.Now())
+						if len(tries) == 1 && (kind == "plugin expires" || kind == "plugin rotates" || stale) {
+							answer := OpenedStream{URL: a.URL, Headers: pluginHeaders}
+							if kind == "plugin expires" {
+								answer.ExpiresAt = time.Now().Add(5 * time.Second)
+							}
+							return answer, nil
+						}
+						if stale {
+							return OpenedStream{URL: b.URL, Headers: pluginHeaders}, nil
+						}
 						if pluginLine {
 							return OpenedStream{URL: b.URL, Headers: pluginHeaders}, nil
 						}
@@ -214,13 +227,13 @@ func TestStandbyProgress(t *testing.T) {
 						return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
 					})}
 				}
-				checkLine := pluginLine || kind == "busy last" || kind == "frees later" || kind == "earlier busy" || kind == "shared slot" || kind == "shared holder" || kind == "both held" || kind == "joins later"
+				checkLine := stale || pluginLine || kind == "busy last" || kind == "frees later" || kind == "earlier busy" || kind == "shared slot" || kind == "shared holder" || kind == "both held" || kind == "joins later"
 				var free func()
 				if checkLine {
-					if kind != "earlier busy" {
+					if !stale && kind != "earlier busy" {
 						p.channel.StreamSources[2].AuthSourceID = "account"
 					}
-					if kind == "both held" || kind == "shared slot" || kind == "shared holder" || kind == "earlier busy" {
+					if stale || kind == "both held" || kind == "shared slot" || kind == "shared holder" || kind == "earlier busy" {
 						p.channel.StreamSources[1].AuthSourceID = "account"
 					}
 					s.o.DB = owner.o.DB
@@ -288,6 +301,9 @@ func TestStandbyProgress(t *testing.T) {
 					opened = time.Since(start)
 					t.Logf("opening %q at %v", id, time.Since(start))
 					d := &standbyFirstFrame{delay: time.Duration(delay) * time.Second}
+					if stale && id == "b" {
+						d.delay = 6 * time.Second
+					}
 					if kind == "earlier busy" && id == "b" {
 						d.delay = time.Hour
 					}
@@ -364,20 +380,34 @@ func TestStandbyProgress(t *testing.T) {
 						ticks = 30000
 					}
 					for tick := 0; tick < ticks; tick++ {
-						if tick == 250 && (kind == "joins later" || pluginLine) {
+						if tick == 250 && (stale || kind == "joins later" || pluginLine && kind != "plugin expires") || tick == 413 && kind == "plugin expires" {
 							var headers http.Header
-							if kind == "plugin joins" {
+							if stale || pluginLine && kind != "plugin full" {
 								headers = pluginHeaders
 							}
 
 							free()
-							drop, err := s.acquireProviderInput(ctx, "account", providerInputKey(b.URL, headers, b.Headers), 1)
-							if err != nil {
-								t.Fatal(err)
+							if kind == "plugin rotates" {
+								other := &session{ctx: ctx, info: SessionInfo{ID: "other", Channel: p.channel}, inputSource: p.channel.StreamSources[1]}
+								grant := p.channel.StreamSources[1]
+								grant.streamOpenURL, grant.URL = grant.URL, b.URL
+								if err := s.grantSteadyInput(other, grant, headers); err != nil {
+									t.Fatal(err)
+								}
+								defer s.revokeInput(other)
+							} else {
+								raw := b.URL
+								if stale {
+									raw = a.URL
+								}
+								drop, err := s.acquireProviderInput(ctx, "account", providerInputKey(raw, headers, b.Headers), 1)
+								if err != nil {
+									t.Fatal(err)
+								}
+								defer drop()
 							}
-							defer drop()
 						}
-						if tick == 400 && kind != "shared holder" && kind != "both held" || kind == "earlier busy" && tick == 300 {
+						if tick == 400 && kind != "plugin expires" && kind != "shared holder" && kind != "both held" || kind == "earlier busy" && tick == 300 {
 							free()
 						}
 						if tick%200 == 0 {
@@ -394,9 +424,19 @@ func TestStandbyProgress(t *testing.T) {
 					}
 					synctest.Wait()
 					t.Logf("switched %q at %v asks %v", chosen, switched, asks)
+					if stale {
+						if chosen != "b" || switched > 12*time.Second || len(tries) != 1 {
+							t.Errorf("discarded usable backup, %d plugin calls", len(tries))
+						}
+						return
+					}
 					if pluginLine {
 						t.Logf("plugin calls in ten minutes: %d", len(tries))
-						if kind == "plugin joins" && (len(tries) != 2 || chosen != "b" || switched > 11*time.Second) {
+						maxCalls, deadline := 2, 11*time.Second
+						if kind == "plugin expires" {
+							maxCalls, deadline = 3, 22*time.Second
+						}
+						if kind != "plugin full" && (len(tries) > maxCalls || len(tries) < 2 || chosen != "b" || switched > deadline) {
 							t.Error("missed shareable plugin input")
 						}
 						if kind == "plugin full" && (len(tries) != 1 || chosen != "") {

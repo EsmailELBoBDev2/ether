@@ -60,11 +60,11 @@ func TestSlowHDRFilmOpeningWithoutHardware(t *testing.T) {
 			req.Protocol, req.LazyStart = proto, true
 			req.Decision.MaxHeight, req.Decision.ToneMap, req.Decision.Container = 2160, true, ContainerFMP4
 			s := startSession(t, m, req)
-			if got := s.rungs[0].height; got != 1080 {
+			if got := s.rungs[0].height; got != 720 {
 				t.Errorf("four threads, software HDR: published %dp", got)
 			}
 			for _, r := range s.rungs {
-				if r.height > 1080 || !r.decision.ToneMap {
+				if r.height > 720 || !r.decision.ToneMap {
 					t.Errorf("unusable rung %+v", r)
 				}
 			}
@@ -122,7 +122,7 @@ func TestHDRFilmUsesRecentPlayback(t *testing.T) {
 	record(spec, 1.4, 0)
 	check(0)
 	record(spec, 1.4, 2*speedSampleTTL)
-	check(1080)
+	check(720)
 	record(lowerEncodeSpec(spec, 1440, lowerQualityForSpeed), 1.2, 0)
 	check(1440)
 	record(lowerEncodeSpec(spec, 1440, lowerQualityForSpeed), .8, 0)

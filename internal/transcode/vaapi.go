@@ -534,7 +534,16 @@ func (m *Manager) processorHDRLimit(hw *hardwareState, info core.MediaInfo, d co
 	for {
 		w, h := decisionOutputSize(v, spec.Decision)
 		speed := m.measuredEncodeSpeed(spec, continuationCommand(spec))
-		if speed >= ladderWithdrawalSpeed || speed == 0 && (h <= 720 || threads >= softwareThreadBudget(w, h, math.MaxInt)) {
+		need := softwareThreadBudget(w, h, math.MaxInt)
+		if hw.hw.Name == AccelNone && int64(v.Width)*int64(v.Height) > 1920*1080 {
+			// Estimate extra software HDR work from one machine, with more headroom above HD.
+			if int64(w)*int64(h) > 1920*1080 {
+				need *= 2
+			} else {
+				need += need / 2
+			}
+		}
+		if speed >= ladderWithdrawalSpeed || speed == 0 && (h <= 720 || threads >= need) {
 			return limit
 		}
 		// Check every lower rung for evidence before applying the

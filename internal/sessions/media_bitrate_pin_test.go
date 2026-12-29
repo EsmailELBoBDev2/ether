@@ -94,12 +94,14 @@ func TestMediaBrowserBitrateOpeningSize(t *testing.T) {
 		name                               string
 		threads, kbps, width, height, want int
 	}{
-		{"Off", 4, 80000, 0, 0, 1080},
-		{"Off UHD profile", 4, 80000, 3840, 2160, 1080},
-		{"Off low budget", 4, 8000, 0, 0, 1080},
+		{"Off", 4, 80000, 0, 0, 720},
+		{"Off UHD profile", 4, 80000, 3840, 2160, 720},
+		{"Off low budget", 4, 8000, 0, 0, 720},
 		{"Off weak", 2, 8000, 0, 0, 720},
-		{"fast", 8, 80000, 0, 0, 2160},
-		{"fast low budget", 8, 8000, 0, 0, 1080},
+		{"eight", 8, 80000, 0, 0, 1080},
+		{"twelve", 12, 80000, 0, 0, 1080},
+		{"fast", 16, 80000, 0, 0, 2160},
+		{"fast low budget", 16, 8000, 0, 0, 1080},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(tc.threads))

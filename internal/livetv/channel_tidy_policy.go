@@ -29,11 +29,12 @@ func init() {
 	store.Register("livetv_cleanup", 1, `CREATE TABLE livetv_cleanup_rules(id INTEGER PRIMARY KEY,data TEXT NOT NULL);`)
 }
 
-// One selection shares its exclusions across newly enabled groups. Store
-// the two lists once, never their Cartesian product.
+// Exclusions follow the selected rules, even when a station joins later.
+// Preserve only memberships that already covered the row at review time.
 type tidyExceptions struct {
-	Groups []tidyGroup `json:"groups"`
-	IDs    []string    `json:"ids"`
+	Prior  map[string][]tidyGroup `json:"prior,omitempty"`
+	Groups []tidyGroup            `json:"groups"`
+	IDs    []string               `json:"ids"`
 }
 type tidyPolicy struct {
 	Exceptions []tidyExceptions `json:"exceptions,omitempty"`
@@ -107,7 +108,13 @@ func (p *tidyPolicy) change(r tidyRequest) {
 			}
 			for i := range p.Exceptions {
 				x := &p.Exceptions[i]
-				x.IDs = slices.DeleteFunc(x.IDs, func(id string) bool { return ids[id] })
+				x.IDs = slices.DeleteFunc(x.IDs, func(id string) bool {
+					if ids[id] {
+						delete(x.Prior, id)
+						return true
+					}
+					return false
+				})
 			}
 			p.Exceptions = slices.DeleteFunc(p.Exceptions, func(x tidyExceptions) bool { return len(x.IDs) == 0 })
 		}
@@ -132,23 +139,16 @@ func (p *tidyPolicy) change(r tidyRequest) {
 		for i := range p.Exceptions {
 			x := &p.Exceptions[i]
 			x.Groups = slices.DeleteFunc(x.Groups, func(g tidyGroup) bool { return chosen[g] })
-		}
-		p.Exceptions = slices.DeleteFunc(p.Exceptions, func(x tidyExceptions) bool { return len(x.Groups) == 0 })
-	} else if len(r.Exclude) > 0 {
-		existing := map[tidyGroup]bool{}
-		for _, g := range *list {
-			existing[g] = true
-		}
-		var added []tidyGroup
-		for _, g := range r.Groups {
-			if !existing[g] {
-				added = append(added, g)
-				existing[g] = true
+			for id, groups := range x.Prior {
+				remain := slices.DeleteFunc(groups, func(g tidyGroup) bool { return chosen[g] })
+				if len(remain) == 0 {
+					delete(x.Prior, id)
+				} else {
+					x.Prior[id] = remain
+				}
 			}
 		}
-		if len(added) > 0 {
-			p.Exceptions = append(p.Exceptions, tidyExceptions{Groups: added, IDs: r.Exclude})
-		}
+		p.Exceptions = slices.DeleteFunc(p.Exceptions, func(x tidyExceptions) bool { return len(x.Groups) == 0 })
 	}
 	*list = slices.DeleteFunc(slices.Clone(*list), func(g tidyGroup) bool { return chosen[g] })
 	if scope.All == r.Restore {
@@ -162,12 +162,11 @@ func (p *tidyPolicy) change(r tidyRequest) {
 }
 
 type tidyMatcher struct {
-	providerSkip map[tidyGroup]map[string]bool
-	ownerSkip    map[*compiledOwnerGroup]map[string]bool
-	skipped      map[string]bool
-	all          bool
-	providers    map[tidyGroup]bool
-	owners       []*compiledOwnerGroup
+	ownerKeys map[*compiledOwnerGroup]tidyGroup
+	skipped   map[string][]tidySkip
+	all       bool
+	providers map[tidyGroup]bool
+	owners    []*compiledOwnerGroup
 }
 
 func compileTidyScope(scope tidyScope, owners map[string]*compiledOwnerGroup) tidyMatcher {
@@ -180,6 +179,10 @@ func compileTidyScope(scope tidyScope, owners map[string]*compiledOwnerGroup) ti
 		if g.OwnerGroupID != "" {
 			if owner := owners[g.OwnerGroupID]; owner != nil {
 				m.owners = append(m.owners, owner)
+				if m.ownerKeys == nil {
+					m.ownerKeys = map[*compiledOwnerGroup]tidyGroup{}
+				}
+				m.ownerKeys[owner] = g
 			}
 		} else {
 			if m.providers == nil {
@@ -190,40 +193,74 @@ func compileTidyScope(scope tidyScope, owners map[string]*compiledOwnerGroup) ti
 	}
 	return m
 }
-func (m *tidyMatcher) exceptions(batches []tidyExceptions, owners map[string]*compiledOwnerGroup) {
+
+type tidySkip struct {
+	groups map[tidyGroup]bool
+	prior  []tidyGroup
+}
+
+func (m *tidyMatcher) exceptions(batches []tidyExceptions) {
 	if len(batches) == 0 {
 		return
 	}
-	m.providerSkip = map[tidyGroup]map[string]bool{}
-	m.ownerSkip = map[*compiledOwnerGroup]map[string]bool{}
-	m.skipped = map[string]bool{}
+	m.skipped = map[string][]tidySkip{}
 	for _, batch := range batches {
-		skip := make(map[string]bool, len(batch.IDs))
-		for _, id := range batch.IDs {
-			skip[id] = true
-			m.skipped[id] = true
-		}
+		groups := make(map[tidyGroup]bool, len(batch.Groups))
 		for _, g := range batch.Groups {
-			if g.OwnerGroupID != "" {
-				m.ownerSkip[owners[g.OwnerGroupID]] = skip
-			} else {
-				m.providerSkip[g] = skip
+			groups[g] = true
+		}
+		for _, id := range batch.IDs {
+			m.skipped[id] = append(m.skipped[id], tidySkip{groups, batch.Prior[id]})
+		}
+	}
+}
+func (m tidyMatcher) excluded(id string, key tidyGroup) bool {
+	for _, x := range m.skipped[id] {
+		if x.groups[key] && !slices.Contains(x.prior, key) {
+			return true
+		}
+	}
+	return false
+}
+func (m tidyMatcher) memberships(t channelRuleTarget) []tidyGroup {
+	var out []tidyGroup
+	key := tidyGroup{SourceID: t.SourceID, Group: t.Group}
+	if m.providers[key] && !m.excluded(t.ID, key) {
+		out = append(out, key)
+	}
+	for _, g := range m.owners {
+		k := m.ownerKeys[g]
+		if g.matchesTarget(t) && !m.excluded(t.ID, k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// Distinguish a dormant exception from an excluded current member.
+func (m tidyMatcher) decision(t channelRuleTarget) (selected, covered bool) {
+	key := tidyGroup{SourceID: t.SourceID, Group: t.Group}
+	if m.providers[key] {
+		covered = true
+		if !m.excluded(t.ID, key) {
+			return !m.all, !m.all
+		}
+	}
+	for _, g := range m.owners {
+		if g.matchesTarget(t) {
+			covered = true
+			if !m.excluded(t.ID, m.ownerKeys[g]) {
+				return !m.all, !m.all
 			}
 		}
 	}
+	return m.all, m.all || covered
 }
 func (m tidyMatcher) matches(t channelRuleTarget) bool {
-	key := tidyGroup{SourceID: t.SourceID, Group: t.Group}
-	if m.providers[key] && !m.providerSkip[key][t.ID] {
-		return !m.all
-	}
-	for _, g := range m.owners {
-		if !m.ownerSkip[g][t.ID] && g.matchesTarget(t) {
-			return !m.all
-		}
-	}
-	return m.all
+	selected, _ := m.decision(t)
+	return selected
 }
+
 func (s *Service) tidyOwners(ctx context.Context, scopes ...tidyScope) (map[string]*compiledOwnerGroup, error) {
 	wanted := map[string]bool{}
 	for _, scope := range scopes {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -67,6 +68,14 @@ func (s *Service) tidyRoutes(r chi.Router) {
 	r.Post("/tidy/apply", handle(true))
 }
 
+func exclusionDigest(ids []string) string {
+	h := sha256.New()
+	if len(ids) > 0 {
+		_ = json.NewEncoder(h).Encode(ids)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func tidyGeneration(ctx context.Context, q store.Querier) (int64, error) {
 	var gen int64
 	err := q.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&gen)
@@ -96,20 +105,8 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	if err != nil {
 		return result, false, err
 	}
-	// A checkbox edits the reviewed proposal. Validate every page of the
-	// previous selection before issuing a revision for the new selection.
-	if r.PreviousExclude != nil {
-		if save {
-			return result, false, ErrChannelChanged
-		}
-		previous := r
-		previous.Exclude = *r.PreviousExclude
-		previous.PreviousExclude = nil
-		if _, retry, err := s.reviewLabels(ctx, previous, false); err != nil || retry {
-			return result, retry, err
-		}
-		r.Revision = ""
-		r.PreviousExclude = nil
+	if r.PreviousExclude != nil && save {
+		return result, false, ErrChannelChanged
 	}
 	p, err := readTidyPolicy(ctx, s.o.DB)
 	if err != nil {
@@ -130,43 +127,39 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		}
 	}
 	match := compileTidyScope(selected, owners)
-	ids := map[string]bool{}
-	if p.Keep == nil {
-		p.Keep = map[string]bool{}
+	// Keep the inputs common to every page and checkbox separate from the
+	// chosen exclusions and the resulting names. Bind the rule being replaced
+	// even when overlapping memberships leave every visible value unchanged.
+	base := sha256.New()
+	inputs := json.NewEncoder(base)
+	if err := inputs.Encode(p); err != nil {
+		return result, false, err
 	}
+	ids := map[string]bool{}
 	for _, id := range r.ChannelIDs {
 		ids[id] = true
-		if r.Restore {
-			p.Keep[id] = true
-		} else {
-			delete(p.Keep, id)
+	}
+	var prior tidyMatcher
+	if len(ids) > 0 || len(r.Exclude) > 0 {
+		active, err := s.compileTidy(ctx, p, nil, s.o.Now())
+		if err != nil {
+			return result, false, err
+		}
+		prior = active.clean
+	}
+	if len(ids) > 0 {
+		if p.Keep == nil {
+			p.Keep = map[string]bool{}
+		}
+		for id := range ids {
+			if r.Restore {
+				p.Keep[id] = true
+			} else {
+				delete(p.Keep, id)
+			}
 		}
 	}
-	// An unchecked row stays under its existing rules. Reserve the raw
-	// spelling only for a channel that would be newly enrolled.
-	if len(r.Exclude) != 0 {
-		if r.Restore || len(ids) != 0 {
-			return result, false, ErrChannelChanged
-		}
-		excluded := map[string]bool{}
-		for _, id := range r.Exclude {
-			excluded[id] = true
-		}
-		for i := range list {
-			c := &list[i]
-			if !excluded[c.ID] || c.Kind != "iptv" || c.SourceID == "" || c.MergedInto != "" {
-				continue
-			}
-			target := targetFromSummary(*c)
-			if !match.matches(target) {
-				continue
-			}
-			delete(excluded, c.ID)
-		}
-		if len(excluded) > 0 {
-			return result, false, ErrChannelChanged
-		}
-	}
+	change := r
 	if r.All && !r.Restore {
 		groups, err := s.OwnerGroups(ctx)
 		if err != nil {
@@ -185,10 +178,38 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 				add = append(add, key)
 			}
 		}
-		p.change(tidyRequest{Groups: add, Exclude: r.Exclude})
-	} else {
-		p.change(r)
+		change.All = false
+		change.Groups = add
 	}
+	if len(r.Exclude) > 0 {
+		if r.Restore || len(ids) > 0 {
+			return result, false, ErrChannelChanged
+		}
+		x := tidyExceptions{Groups: change.Groups, IDs: r.Exclude, Prior: map[string][]tidyGroup{}}
+		excluded := map[string]bool{}
+		for _, id := range r.Exclude {
+			excluded[id] = true
+		}
+		for i := range list {
+			c := &list[i]
+			if !excluded[c.ID] || c.Kind != "iptv" || c.SourceID == "" || c.MergedInto != "" {
+				continue
+			}
+			target := targetFromSummary(*c)
+			if !match.matches(target) {
+				continue
+			}
+			if groups := prior.memberships(target); len(groups) > 0 {
+				x.Prior[c.ID] = groups
+			}
+			delete(excluded, c.ID)
+		}
+		if len(excluded) > 0 {
+			return result, false, ErrChannelChanged
+		}
+		p.Exceptions = append(p.Exceptions, x)
+	}
+	p.change(change)
 	var idx *channelLogoIndex
 	if len(p.Clean.Groups) > 0 {
 		idx = s.reviewLogoIndex(ctx)
@@ -199,13 +220,14 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	}
 	hash := sha256.New()
 	enc := json.NewEncoder(hash)
-	scope := r
-	scope.Offset, scope.Limit, scope.Revision = 0, 0, ""
-	// Bind All to the actual groups reviewed, even if their members overlap.
-	if r.All && !r.Restore {
-		scope.Groups = p.Clean.Groups
+	// Two previews can show the same names but preserve different exclusions.
+	if err := enc.Encode(p); err != nil {
+		return result, false, err
 	}
-	if err := enc.Encode(scope); err != nil {
+	scope := change
+	scope.Offset, scope.Limit, scope.Revision = 0, 0, ""
+	scope.Exclude, scope.PreviousExclude = nil, nil
+	if err := inputs.Encode(scope); err != nil {
 		return result, false, err
 	}
 	if r.Limit == 0 {
@@ -219,6 +241,16 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		}
 		direct := ids[c.ID] || match.matches(targetFromSummary(*c))
 		raw := rawSummary(*c)
+		if ids[c.ID] {
+			if _, covered := prior.decision(targetFromSummary(raw)); !covered {
+				return result, false, ErrChannelChanged
+			}
+		}
+		if direct {
+			if err := inputs.Encode([]any{c.ID, c.Number, c.Name, c.Logo, c.Group, c.SourceID, raw.Name, raw.Logo, c.ownerLabel, c.customLogo, c.GuideID, c.GuideSourceID, c.Tidy}); err != nil {
+				return result, false, err
+			}
+		}
 		after := next.show(Channel{ID: c.ID, Name: raw.Name, Logo: raw.Logo})
 		flags := tidyFlags(after)
 		changed := c.Name != after.Name || c.Logo != after.Logo || (c.Tidy != nil && c.Tidy.Heading) != flags.Heading
@@ -252,8 +284,15 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	if len(ids) > 0 && result.Selected != len(ids) || result.Selected == 0 && !r.Restore {
 		return result, false, core.ErrNotFound
 	}
-	result.Revision = hex.EncodeToString(hash.Sum(nil))
-	if r.Revision != "" && result.Revision != r.Revision {
+	// An edit verifies the same underlying review and previous selection,
+	// then returns the new output digest without projecting the old list again.
+	prefix := hex.EncodeToString(base.Sum(nil)) + "."
+	result.Revision = prefix + exclusionDigest(r.Exclude) + "." + hex.EncodeToString(hash.Sum(nil))
+	if r.PreviousExclude != nil {
+		if !strings.HasPrefix(r.Revision, prefix+exclusionDigest(*r.PreviousExclude)+".") || len(r.Revision) != len(result.Revision) {
+			return result, false, ErrChannelChanged
+		}
+	} else if r.Revision != "" && result.Revision != r.Revision {
 		return result, false, ErrChannelChanged
 	}
 	if !save {

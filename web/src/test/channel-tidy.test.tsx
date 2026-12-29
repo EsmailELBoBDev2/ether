@@ -182,8 +182,33 @@ it("checks the prior revision on a second-page exclusion and shows related rows 
   fireEvent.click(screen.getByText("Next"));
   fireEvent.click(await screen.findByText("Other"));
   await screen.findByRole("alert");
+  expect(preview.mock.calls[2]?.[1]).toBe(1);
   expect(preview.mock.calls[2]?.slice(3)).toEqual(["v1", new Set(["two"]), []]);
   expect(apply).not.toHaveBeenCalled();
+});
+
+it("keeps the current page and its history when an exclusion is accepted", async () => {
+  const last = {
+    ...page,
+    total: 2,
+    rows: [{ ...sample, id: "two", nextName: "Other" }],
+  };
+  const preview = vi
+    .spyOn(tidy, "preview")
+    .mockResolvedValueOnce({ ...page, total: 2 })
+    .mockResolvedValueOnce(last)
+    .mockResolvedValueOnce({ ...last, revision: "v2" })
+    .mockResolvedValueOnce({ ...page, total: 2, revision: "v2" });
+  render(
+    <TidyPreview request={{ action: "clean", all: true }} onSaved={vi.fn()} onCancel={vi.fn()} />,
+  );
+  fireEvent.click(await screen.findByText("Next"));
+  fireEvent.click(await screen.findByText("Other"));
+  await waitFor(() => expect(screen.getByText("Previous")).toBeEnabled());
+  expect(preview.mock.calls.map((args) => args[1])).toEqual([0, 1, 1]);
+  fireEvent.click(screen.getByText("Previous"));
+  await screen.findByText("Harbor");
+  expect(preview.mock.calls[3]?.[3]).toBe("v2");
 });
 
 it("restores headings and protects unsaved edits", async () => {

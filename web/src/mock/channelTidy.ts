@@ -74,9 +74,20 @@ export function createTidyMock() {
     for (const group of scope.groups ?? []) {
       if (!enabled(group)) pending.delete(groupKey(group));
     }
+    const excluded = new Set(input.exclude);
     for (const group of next.groups ?? []) {
-      if (!previous(group) && input.exclude?.length)
-        pending.set(groupKey(group), new Set(input.exclude));
+      if (!match(group) || !excluded.size) continue;
+      const key = groupKey(group);
+      const skip = new Set(skipped.get(key));
+      for (const c of channels) {
+        if (!excluded.has(c.id)) continue;
+        const member =
+          "ownerGroupId" in group
+            ? owners(c).includes(group.ownerGroupId)
+            : c.sourceId === group.sourceId && (c.group ?? "") === group.group;
+        if (!previous(group) || !member) skip.add(c.id);
+      }
+      pending.set(key, skip);
     }
     const rows: Proposal[] = [];
     const edits = new Map<string, () => void>();
@@ -89,12 +100,14 @@ export function createTidyMock() {
       ];
       const single = "channelIds" in input;
       if (single ? !input.channelIds.includes(c.id) : !membership.some(match)) continue;
+      if (single && !membership.some(enabled))
+        return { status: 409, body: { error: { message: "Preview changed" } } };
       const state = { ...c.tidy };
       const active = single
         ? !input.restore
         : !manual.has(c.id) &&
           membership.some((g) => enabled(g) && !pending.get(groupKey(g))?.has(c.id));
-      state.keepOriginal = manual.has(c.id) || (!active && membership.some(enabled));
+      state.keepOriginal = membership.some(enabled) && (manual.has(c.id) || !active);
       let name = c.name;
       if (!c.providerName || state.cleanName) {
         state.heading = active && raw === "=== Weekend ===";

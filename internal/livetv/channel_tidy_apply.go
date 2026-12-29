@@ -23,7 +23,7 @@ func (s *Service) compileTidy(ctx context.Context, p tidyPolicy, idx *channelLog
 		return nil, err
 	}
 	matcher := compileTidyScope(p.Clean, owners)
-	matcher.exceptions(p.Exceptions, owners)
+	matcher.exceptions(p.Exceptions)
 	return &tidyPlan{clean: matcher, index: idx, now: now, keep: p.Keep}, nil
 }
 
@@ -121,10 +121,11 @@ func rawSummary(c ChannelSummary) ChannelSummary {
 // Every surface including preview uses this decision. Membership and
 // collision checks take raw input. Hand edits reserve their own spelling.
 func (p *tidyPlan) presentation(c ChannelSummary, l channelLabel, g *labelGroup, guide string) *ChannelTidy {
-	if p.keep[c.ID] || (p.clean.skipped[c.ID] && !p.clean.matches(targetFromSummary(c))) {
+	selected, covered := p.clean.decision(targetFromSummary(c))
+	if covered && (p.keep[c.ID] || !selected) {
 		return &ChannelTidy{KeepOriginal: true}
 	}
-	if !p.clean.matches(targetFromSummary(c)) {
+	if !selected {
 		return nil
 	}
 	var t ChannelTidy
@@ -221,9 +222,9 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 		active := false
 		for _, i := range positions {
 			c := rawSummary(list[i])
-			selected := p.clean.matches(targetFromSummary(c))
+			selected, covered := p.clean.decision(targetFromSummary(c))
 			active = active || selected
-			kept := p.keep[c.ID] || (!selected && p.clean.skipped[c.ID])
+			kept := covered && (p.keep[c.ID] || !selected)
 			e.stamp += labelStamp(c, selected, kept, logoFor(c))
 			if kept {
 				lookup.byID[c.ID] = &ChannelTidy{KeepOriginal: true}

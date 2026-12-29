@@ -151,6 +151,12 @@ export function TidyPreview({
           fail({ status: 409 });
           return;
         }
+        // A collision can disappear and take the last page with it.
+        if (cursor.offset > 0 && result.total <= cursor.offset && cursor.previousExclude) {
+          const back = cursor.back.filter((offset) => offset < result.total);
+          setCursor({ offset: back.at(-1) ?? 0, back: back.slice(0, -1), revision: result.revision });
+          return;
+        }
         setPage(result);
         if (keepPosition.current) {
           keepPosition.current = false;
@@ -226,11 +232,11 @@ export function TidyPreview({
                   disabled={saving || !page?.revision}
                   onChange={() => {
                     if (!page?.revision) return;
-                    keepPosition.current = cursor.offset === 0;
+                    keepPosition.current = true;
                     setPage({ ...page, revision: "" });
                     setCursor({
-                      offset: 0,
-                      back: [],
+                      offset: cursor.offset,
+                      back: cursor.back,
                       revision: page.revision,
                       previousExclude: [...exclude],
                     });

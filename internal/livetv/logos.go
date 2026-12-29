@@ -85,23 +85,33 @@ func (s *Service) reviewLogoIndex(ctx context.Context) *channelLogoIndex {
 	if raw == "" {
 		return nil
 	}
+	digest := sha256.Sum256([]byte(raw))
+	fallback := func() *channelLogoIndex {
+		// A transient outage must not clear another rule's working artwork.
+		if last := s.tidyArt.Load(); last != nil && last.config == digest {
+			return last
+		}
+		return nil
+	}
 	cache := s.o.ReviewCache
 	if cache == nil {
-		return s.loadLogoIndex(ctx, raw)
+		if idx := s.loadLogoIndex(ctx, raw); idx != nil {
+			return idx
+		}
+		return fallback()
 	}
 	s.reviewLogoMu.Lock()
 	defer s.reviewLogoMu.Unlock()
 	key := ramcache.Key{Kind: ramcache.LiveLogoIndex, ID: fmt.Sprintf("%p", s)}
-	digest := sha256.Sum256([]byte(raw))
 	if hit, ok := cache.Get(key).(*channelLogoIndex); ok && hit.config == digest && time.Now().Before(hit.until) {
 		return hit
 	}
 	idx := s.loadLogoIndex(ctx, raw)
 	if idx == nil {
-		return nil
+		return fallback()
 	}
 	const ttl = 5 * time.Minute
-	idx.config, idx.until = digest, time.Now().Add(ttl)
+	idx.until = time.Now().Add(ttl)
 	cache.Put(key, idx, idx.cost)
 	if cache.Has(key) {
 		// Capture only the deadline, never pin an evicted map in a timer.
@@ -129,7 +139,7 @@ func (s *Service) loadLogoIndex(ctx context.Context, raw string) *channelLogoInd
 	if json.Unmarshal(data, &entries) != nil {
 		return nil
 	}
-	idx := &channelLogoIndex{entries: make(map[string]channelLogoEntry), revision: fmt.Sprintf("%x", sha256.Sum256(data))}
+	idx := &channelLogoIndex{config: sha256.Sum256([]byte(raw)), entries: make(map[string]channelLogoEntry), revision: fmt.Sprintf("%x", sha256.Sum256(data))}
 	for _, entry := range entries {
 		name := entry.Name
 		if name == "" {

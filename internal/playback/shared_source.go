@@ -116,7 +116,7 @@ func (s *sharedSource) stopFetching() {
 }
 
 func stopMediaSourceFetching(src core.MediaSource) {
-	if provider, ok := src.(interface{ StopFetching() }); ok {
+	if provider, ok := src.(core.ProviderFetchStopper); ok {
 		provider.StopFetching()
 	}
 }

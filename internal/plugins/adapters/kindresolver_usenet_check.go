@@ -441,6 +441,12 @@ type usenetObservedSource struct {
 	record func(error)
 }
 
+func (s *usenetObservedSource) StopFetching() {
+	if src, ok := s.MediaSource.(core.ProviderFetchStopper); ok {
+		src.StopFetching()
+	}
+}
+
 func (s *usenetObservedSource) ReadAt(p []byte, off int64) (int, error) {
 	n, err := s.MediaSource.ReadAt(p, off)
 	if err != nil {

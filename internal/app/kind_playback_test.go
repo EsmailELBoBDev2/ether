@@ -16,9 +16,11 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/kindstream"
 	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/segcache"
 )
 
 type fakeDebridKindSource struct {
@@ -527,5 +529,110 @@ func TestKindSourceKeepsHeldReads(t *testing.T) {
 	plain := wrapKindMediaSource(media, "other").(core.HeldReaderAt)
 	if n, err := plain.ReadHeldAtContext(t.Context(), buf, 4); plain.HeldFrom(0, 10) != 0 || n != 0 || !errors.Is(err, core.ErrNotAvailable) {
 		t.Fatalf("a source that cannot say what is here: %d, %v", n, err)
+	}
+}
+
+type stalledKindSourceCache struct {
+	*segcache.Cache
+	part            int
+	once            sync.Once
+	entered, resume chan struct{}
+}
+
+func (c *stalledKindSourceCache) GetContext(ctx context.Context, id string, part int) ([]byte, bool) {
+	if part == c.part {
+		c.once.Do(func() {
+			close(c.entered)
+			<-c.resume
+		})
+	}
+	return c.Cache.GetContext(ctx, id, part)
+}
+
+func TestStopEndsWrappedDebridFetchingWhileCacheReadIsStalled(t *testing.T) {
+	const block = 64 << 10
+	const cachedPart = 8
+	const releaseID = "held-playback-fixture"
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	data := make([]byte, 16*block)
+	var requests atomic.Int64
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.ServeContent(w, r, "fixture.mkv", time.Time{}, bytes.NewReader(data))
+	}))
+	t.Cleanup(cdn.Close)
+	cache, err := segcache.Open(t.TempDir(), 1<<30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	service := debrid.NewService(config.Debrid{ReadAheadChunks: -1}, debrid.Options{})
+	t.Cleanup(service.Close)
+	p := debrid.Payload{Kind: debrid.KindHTTP, Key: "fixture", ReleaseID: releaseID,
+		Link: cdn.URL + "/fixture.mkv", URL: cdn.URL + "/fixture.mkv", Origin: cdn.URL,
+		Path: "fixture.mkv", Size: int64(len(data))}
+	options := debrid.EngineOptions{HTTPClient: cdn.Client(), Cache: cache, BlockSize: block, HedgeDelay: -1}
+	warm := debrid.NewEngine(service, options)
+	err = warm.Prefetch(ctx, releaseID, p.Encode(), cachedPart*block, block)
+	if closeErr := warm.Close(); err != nil || closeErr != nil || !cache.Has(releaseID, cachedPart) || requests.Load() == 0 {
+		t.Fatalf("the fixture did not warm the cache through the CDN: %v, %v", err, closeErr)
+	}
+
+	disk := &stalledKindSourceCache{Cache: cache, part: cachedPart, entered: make(chan struct{}), resume: make(chan struct{})}
+	options.Cache = disk
+	engine := debrid.NewEngine(service, options)
+	t.Cleanup(func() { _ = engine.Close() })
+	m := newTicketTestPlayback(t, "mkv")
+	ps, err := m.PrepareKind(ctx, &core.User{ID: 1}, core.KindInput{
+		Title: &core.Title{Key: core.PluginKey(1), Type: core.TypeMovie, Title: "Fixture"},
+		Open: func(ctx context.Context) (core.MediaSource, error) {
+			src, err := engine.Open(ctx, releaseID, p.Encode())
+			if err != nil {
+				return nil, err
+			}
+			return wrapKindMediaSource(&frontend.KindMedia{ReaderAt: src, Closer: src, MediaSource: src, Size: src.Size()}, releaseID), nil
+		},
+	}, core.ClientCaps{ClientID: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, _, release, ok := m.SourceReader(ps.ID)
+	if !ok {
+		t.Fatal("no session source")
+	}
+	defer release()
+	prefetch := src.(core.PrefetchReaderAt)
+	heldDone := make(chan struct{})
+	go func() {
+		defer close(heldDone)
+		_, _ = prefetch.ReadAtPrefetchContext(ctx, make([]byte, 1), cachedPart*block)
+	}()
+	defer func() {
+		close(disk.resume)
+		<-heldDone
+	}()
+	select {
+	case <-disk.entered:
+	case <-ctx.Done():
+		t.Fatal("cache read did not stall")
+	}
+
+	before := requests.Load()
+	stopped := make(chan struct{})
+	go func() {
+		m.Stop(ps.ID)
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatal("playback stop waited for the stalled cache read")
+	}
+	if n, err := prefetch.ReadAtPrefetchContext(ctx, make([]byte, 1), 14*block); n != 0 || err == nil {
+		t.Errorf("provider read after stop = %d bytes, %v", n, err)
+	}
+	if got := requests.Load() - before; got != 0 {
+		t.Errorf("%d requests reached the CDN after the viewer stopped", got)
 	}
 }

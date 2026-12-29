@@ -60,11 +60,26 @@ func (c *Cache) roomLocked(limit int64) int64 {
 	} else {
 		limit = highWatermark(limit) - 1
 	}
+	return max(0, limit-c.accountedBytesLocked())
+}
+
+// WithinLocalBudget reports whether the local cache is within its configured
+// share. A lowered budget can leave pinned bytes in place until playback ends.
+func (c *Cache) WithinLocalBudget() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.shared != nil || c.budget <= 0 {
+		return true
+	}
+	return c.indexed.Load() && (c.files == nil || c.filesKnown) && c.accountedBytesLocked() <= c.budget
+}
+
+func (c *Cache) accountedBytesLocked() int64 {
 	used := c.used + c.segmentReserved + c.roomUnlinkBytes
 	if c.files != nil {
 		// Conservative against the segment volume floor when whole files
 		// live on a separate disk. Both still count against the budget.
 		used += c.fileAccounted
 	}
-	return max(0, limit-used)
+	return used
 }

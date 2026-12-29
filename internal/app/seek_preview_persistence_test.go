@@ -134,3 +134,116 @@ func TestRequestedPreviewsSurviveAheadSettings(t *testing.T) {
 		check("all previews disabled", 8, limit, legacy, false)
 	})
 }
+
+func TestAheadDoesNotSaveWhileMediaIsPinnedOverShare(t *testing.T) {
+	const limit = 100 << 20
+	dir := t.TempDir()
+	cfg, err := config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setAhead := func(enabled bool) {
+		t.Helper()
+		if err := cfg.Update(func(c *config.Config) error {
+			c.Cache.BudgetBytes = limit
+			c.Transcode.SeekPreviews = true
+			c.Transcode.SeekPreviewsAhead = enabled
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setAhead(false)
+	cache, err := segcache.Open(filepath.Join(dir, "media"), limit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+	if err := cache.Account(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Pin("kept", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if err := cache.Put("kept", i, make([]byte, limit/2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var frame bytes.Buffer
+	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 320, 180)), nil); err != nil {
+		t.Fatal(err)
+	}
+	playback := newTicketTestPlayback(t, "mkv")
+	synctest.Test(t, func(t *testing.T) {
+		c := cfg.Read()
+		a := &App{cfg: cfg, cache: cache, playback: playback, previewDisk: newSeekPreviewDisk(dir, c)}
+		ahead := a.previewsAhead(c)
+		ahead.WatchPlayback = nil
+		ahead.MayWork = func(*core.StreamInfo) bool { return true }
+		ahead.HeldParts = func(string) int { return 1 }
+		ahead.Held = func(string) (func(time.Duration) bool, bool) {
+			return func(at time.Duration) bool { return at == 0 }, false
+		}
+		input := func(_ context.Context, input string) (string, func(), error) {
+			return input, func() {}, nil
+		}
+		ahead.HeldInput = func(ctx context.Context, name string, _ time.Duration) (string, func(), error) {
+			return input(ctx, name)
+		}
+		thumbs := transcode.NewThumbnails(transcode.ThumbOptions{
+			FFmpeg: "fixture", OnDemand: true, Runner: pictureRunner{frame.Bytes()},
+			PreviewDisk: a.previewDisk, Ahead: ahead, PreviewInput: input,
+		})
+		defer thumbs.Close()
+		a.previewThumbnails = thumbs
+		setAhead(true)
+		a.setCacheBudgets(cfg.Read().EffectiveCache())
+		if used, budget := cache.SegmentUsage(); used != limit || budget != limit-limit/50 {
+			t.Fatalf("media used %d of %d bytes after enabling previews ahead", used, budget)
+		}
+		src := core.TrickplaySource{ReleaseID: "ahead", InputURL: "http://127.0.0.1/fixture", Info: core.MediaInfo{
+			Duration: time.Minute, KeyframesSource: core.KeyframeIndexMKVCues,
+			Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 320, Height: 180}},
+		}}
+		thumbs.EnsureTrickplay(t.Context(), src)
+		synctest.Wait()
+		if sheet, ok := thumbs.TrickplaySheetSnapshot(src.ReleaseID, time.Minute, 0, 1); !ok || sheet.Fallback {
+			t.Fatal("the ahead worker did not make the in-memory frame")
+		}
+		thumbs.LeaveTrickplayAhead(src.ReleaseID)
+		synctest.Wait()
+		previews := func() int {
+			t.Helper()
+			files, err := filepath.Glob(filepath.Join(dir, "seek-previews-v1", "*.bif"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(files)
+		}
+		if got := previews(); got != 0 {
+			t.Errorf("%d ahead previews were saved while the media share was over budget", got)
+		}
+		src.ReleaseID, src.InputURL, src.LocalLifetime = "hover", "/fixture.mkv", t.Context()
+		src.Request = &core.TrickplayRequest{Start: 10 * time.Second, Slots: 1, Pointed: true}
+		thumbs.RequestTrickplay(t.Context(), src)
+		synctest.Wait()
+		if got := previews(); got != 1 {
+			t.Errorf("%d files after the requested preview, want 1", got)
+		}
+		if err := cache.Unpin("kept", "owner"); err != nil {
+			t.Fatal(err)
+		}
+		if used, budget := cache.SegmentUsage(); used > budget {
+			t.Fatalf("media stayed over budget after unpinning: %d of %d bytes", used, budget)
+		}
+		src.ReleaseID, src.InputURL, src.LocalLifetime, src.Request = "drained", "http://127.0.0.1/fixture", nil, nil
+		thumbs.EnsureTrickplay(t.Context(), src)
+		synctest.Wait()
+		thumbs.LeaveTrickplayAhead(src.ReleaseID)
+		synctest.Wait()
+		if got := previews(); got != 2 {
+			t.Errorf("%d files after the media drained, want the requested and ahead previews", got)
+		}
+	})
+}

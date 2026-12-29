@@ -139,6 +139,10 @@ type DurablePrefetcher interface {
 	DurablePrefetch(context.Context, string, []byte, int64, int64) error
 }
 
+// ProviderFetchStopper ends upstream work when playback retires a source.
+// It returns without waiting for local readers or closing their files.
+type ProviderFetchStopper interface{ StopFetching() }
+
 // HeldReaderAt reads what is already on this server, in memory or in the disk
 // cache. Neither method ever sends a request to the source's service, and
 // bytes that are still on their way do not count. A read leaves no trace in the

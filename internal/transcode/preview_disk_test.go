@@ -22,7 +22,7 @@ func TestPreviewReplacementChargesOldAndStagingFiles(t *testing.T) {
 	if err := os.WriteFile(path, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.writePreview(path, []BIFFrame{{JPEG: bytes.Repeat([]byte{2}, 512)}}); err != nil {
+	if err := store.writePreview(path, []BIFFrame{{JPEG: bytes.Repeat([]byte{2}, 512)}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(path)
@@ -56,7 +56,7 @@ func TestPreviewDiskShrinkDuringStagingWrite(t *testing.T) {
 	})
 	go func() {
 		defer close(finished)
-		writeErr = disk.store(path, 1024, func(w io.Writer) error {
+		writeErr = disk.store(t.Context(), path, 1024, nil, func(w io.Writer) error {
 			if _, err := w.Write(make([]byte, 256)); err != nil {
 				return err
 			}
@@ -79,7 +79,7 @@ func TestPreviewDiskShrinkDuringStagingWrite(t *testing.T) {
 	if disk.Budget() != 128 {
 		t.Fatalf("disk limit = %d during staging, want 128", disk.Budget())
 	}
-	if err := disk.store(filepath.Join(disk.dir, "other.bif"), 64, func(io.Writer) error {
+	if err := disk.store(t.Context(), filepath.Join(disk.dir, "other.bif"), 64, nil, func(io.Writer) error {
 		t.Error("another stage was admitted while an over-budget stage was open")
 		return nil
 	}); err != nil {
@@ -118,11 +118,11 @@ func TestPreviewDiskUndeletableFilesStillCount(t *testing.T) {
 				_, err := w.Write(make([]byte, 200))
 				return err
 			}
-			if err := disk.store(path, 200, write); err != nil || wrote {
+			if err := disk.store(t.Context(), path, 200, nil, write); err != nil || wrote {
 				t.Fatalf("an undeletable preview was credited as removed: wrote=%v, %v", wrote, err)
 			}
 			disk.remove = os.Remove
-			if err := disk.store(path, 200, write); err != nil || !wrote {
+			if err := disk.store(t.Context(), path, 200, nil, write); err != nil || !wrote {
 				t.Fatalf("write did not resume after cleanup became possible: wrote=%v, %v", wrote, err)
 			}
 			if _, err := os.Stat(old); !os.IsNotExist(err) {
@@ -149,12 +149,12 @@ func TestPreviewDiskDoesNotUnlinkAnOpenFile(t *testing.T) {
 		_, err := w.Write(make([]byte, 200))
 		return err
 	}
-	err := disk.store(path, 200, write)
+	err := disk.store(t.Context(), path, 200, nil, write)
 	closeRead()
 	if err != nil || wrote {
 		t.Fatalf("an open preview was credited as removed: wrote=%v, %v", wrote, err)
 	}
-	if err := disk.store(path, 200, write); err != nil || !wrote {
+	if err := disk.store(t.Context(), path, 200, nil, write); err != nil || !wrote {
 		t.Fatalf("write did not resume after the reader left: wrote=%v, %v", wrote, err)
 	}
 }
@@ -180,7 +180,7 @@ func TestPreviewDiskLeavesTheDataVolumeReserve(t *testing.T) {
 			return total, row.free, nil
 		}
 		wrote := false
-		err := disk.store(filepath.Join(disk.dir, "new.bif"), size, func(w io.Writer) error {
+		err := disk.store(t.Context(), filepath.Join(disk.dir, "new.bif"), size, nil, func(w io.Writer) error {
 			wrote = true
 			_, err := w.Write(make([]byte, size))
 			return err
@@ -211,6 +211,54 @@ func TestPreviewDiskRetriesTrimWhenReaderReleases(t *testing.T) {
 		synctest.Wait()
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("trim did not resume when the reader left: %v", err)
+		}
+	})
+}
+
+func TestPreviewDiskWaitsForRetriedTrim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		disk := testPreviewDisk(t, 800)
+		old := filepath.Join(disk.dir, "old.bif")
+		if err := os.WriteFile(old, make([]byte, 700), 0600); err != nil {
+			t.Fatal(err)
+		}
+		release, ok := disk.beginRead(old)
+		if !ok {
+			t.Fatal("reader was refused")
+		}
+		trimming, resume := make(chan struct{}), make(chan struct{})
+		disk.remove = func(path string) error {
+			if path == old {
+				close(trimming)
+				<-resume
+			}
+			return os.Remove(path)
+		}
+		disk.SetBudget(600)
+		disk.Trim()
+		release()
+		<-trimming
+		path := filepath.Join(disk.dir, "new.bif")
+		done := make(chan error, 1)
+		go func() {
+			done <- disk.store(t.Context(), path, 200, nil, func(w io.Writer) error {
+				_, err := w.Write(make([]byte, 200))
+				return err
+			})
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			close(resume)
+			t.Fatal("save returned before the trim released the disk")
+		default:
+			close(resume)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("requested preview was lost: %v", err)
 		}
 	})
 }

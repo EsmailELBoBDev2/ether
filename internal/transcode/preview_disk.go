@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"errors"
 	"io"
 	"math"
@@ -37,6 +38,7 @@ type PreviewDisk struct {
 
 	mu        sync.Mutex
 	changing  bool
+	trimDone  chan struct{}
 	trimAgain bool
 	readers   map[string]previewDiskReaders
 	replacing string
@@ -83,18 +85,35 @@ func (p *PreviewDisk) Trim() {
 		return
 	}
 	p.changing = true
+	p.trimDone = make(chan struct{})
 	p.mu.Unlock()
 	p.finishChange()
 }
 
-func (p *PreviewDisk) beginWrite() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.changing || p.limit.Load() == 0 {
-		return false
+// A trim can be waited out. A concurrent save still owns the staging place.
+func (p *PreviewDisk) beginWrite(ctx context.Context) bool {
+	for {
+		p.mu.Lock()
+		if p.limit.Load() == 0 {
+			p.mu.Unlock()
+			return false
+		}
+		if !p.changing {
+			p.changing = true
+			p.mu.Unlock()
+			return true
+		}
+		done := p.trimDone
+		p.mu.Unlock()
+		if done == nil || ctx.Err() != nil {
+			return false
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return false
+		}
 	}
-	p.changing = true
-	return true
 }
 
 // If the cap changed during trimming, the mutator takes another pass. It
@@ -110,6 +129,10 @@ func (p *PreviewDisk) finishChange() {
 		done := limit == p.limit.Load() && !p.trimAgain
 		if done {
 			p.changing = false
+			if p.trimDone != nil {
+				close(p.trimDone)
+				p.trimDone = nil
+			}
 		}
 		p.mu.Unlock()
 		if done {
@@ -143,7 +166,10 @@ func (p *PreviewDisk) endRead(path string) {
 	startTrim := reader.retryTrim && !p.changing
 	if reader.retryTrim {
 		p.trimAgain = true
+	}
+	if startTrim {
 		p.changing = true
+		p.trimDone = make(chan struct{})
 	}
 	p.mu.Unlock()
 	if startTrim {
@@ -225,12 +251,12 @@ func (p *PreviewDisk) hasDiskRoom(size int64) bool {
 	return err == nil && volume > 0 && size <= free-segcache.MinFreeBytes(volume)-previewDiskHeadroom
 }
 
-func (p *PreviewDisk) store(path string, size int64, write func(io.Writer) error) error {
-	if !p.beginWrite() {
+func (p *PreviewDisk) store(ctx context.Context, path string, size int64, maySave func() bool, write func(io.Writer) error) error {
+	if !p.beginWrite(ctx) {
 		return nil
 	}
 	defer p.finishChange()
-	if size > p.limit.Load() {
+	if size > p.limit.Load() || maySave != nil && !maySave() {
 		return nil
 	}
 	if err := os.MkdirAll(p.dir, 0700); err != nil {
@@ -244,7 +270,7 @@ func (p *PreviewDisk) store(path string, size int64, write func(io.Writer) error
 		return err
 	}
 	needed := resident + size
-	if needed > p.limit.Load() {
+	if needed > p.limit.Load() || maySave != nil && !maySave() {
 		return nil
 	}
 	file, err := os.CreateTemp(p.dir, ".preview-*")
@@ -252,7 +278,7 @@ func (p *PreviewDisk) store(path string, size int64, write func(io.Writer) error
 		return err
 	}
 	defer p.remove(file.Name())
-	stage := previewStage{disk: p, file: file, needed: needed, remaining: size}
+	stage := previewStage{disk: p, file: file, needed: needed, remaining: size, maySave: maySave}
 	err = write(&stage)
 	closeErr := file.Close()
 	if errors.Is(err, errPreviewDiskFull) {
@@ -264,7 +290,7 @@ func (p *PreviewDisk) store(path string, size int64, write func(io.Writer) error
 	if closeErr != nil {
 		return closeErr
 	}
-	if needed > p.limit.Load() {
+	if needed > p.limit.Load() || maySave != nil && !maySave() {
 		return nil
 	}
 	_, err = p.replace(path, false, func() error { return os.Rename(file.Name(), path) })
@@ -276,10 +302,11 @@ type previewStage struct {
 	file      *os.File
 	needed    int64
 	remaining int64
+	maySave   func() bool
 }
 
 func (w *previewStage) Write(p []byte) (int, error) {
-	if int64(len(p)) > w.remaining || w.needed > w.disk.limit.Load() {
+	if int64(len(p)) > w.remaining || w.needed > w.disk.limit.Load() || w.maySave != nil && !w.maySave() {
 		return 0, errPreviewDiskFull
 	}
 	n, err := w.file.Write(p)

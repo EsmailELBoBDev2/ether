@@ -566,3 +566,80 @@ func TestHTTPSourceOriginNamesService(t *testing.T) {
 		}
 	}
 }
+
+type stalledDebridReadCache struct {
+	*memCache
+	part            int
+	once            sync.Once
+	entered, resume chan struct{}
+}
+
+func (c *stalledDebridReadCache) Get(id string, part int) ([]byte, bool) {
+	if part == c.part {
+		c.once.Do(func() {
+			close(c.entered)
+			<-c.resume
+		})
+	}
+	return c.memCache.Get(id, part)
+}
+
+func TestStopFetchingCancelsDebridReadAheadWhileCacheReadIsStalled(t *testing.T) {
+	r := newEngineRig(t, 128*testBlock, -1)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	disk := &stalledDebridReadCache{memCache: r.cache, entered: make(chan struct{}), resume: make(chan struct{})}
+	e := newFixtureEngine(r.svc, EngineOptions{Cache: disk, BlockSize: testBlock, HedgeDelay: -1, Logger: r.svc.log})
+	defer e.Close()
+	src, err := e.Open(ctx, r.rel.ID, r.pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	s := src.(*httpSource)
+	f := s.f
+	if err := r.cache.Put(f.id, f.segment(0), append(f.tag[:8:8], r.media.data[:testBlock]...)); err != nil {
+		t.Fatal(err)
+	}
+	heldDone := make(chan struct{})
+	go func() {
+		defer close(heldDone)
+		_, _ = s.ReadAtPrefetchContext(ctx, make([]byte, 1), 0)
+	}()
+	defer func() {
+		close(disk.resume)
+		<-heldDone
+	}()
+	select {
+	case <-disk.entered:
+	case <-ctx.Done():
+		t.Fatal("cache read did not stall")
+	}
+
+	// A read-ahead run that was scheduled but could not dispatch yet.
+	epoch := s.raCtx
+	before := r.media.requests.Load()
+	if stoppable, ok := src.(interface{ StopFetching() }); ok {
+		stoppable.StopFetching()
+	}
+	fl, _ := f.startRun(epoch, 96, 1, fetchReadAhead, false)
+	if fl == nil {
+		t.Fatal("test read-ahead block was already cached")
+	}
+	select {
+	case <-fl.done:
+	case <-ctx.Done():
+		t.Fatal("queued read-ahead did not settle")
+	}
+	if got := r.media.requests.Load() - before; got != 0 {
+		t.Errorf("%d provider requests after StopFetching", got)
+	}
+	if s.ctx.Err() == nil {
+		t.Error("the stopped source can still schedule new provider work")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		t.Error("the source was closed under its cache reader")
+	}
+}

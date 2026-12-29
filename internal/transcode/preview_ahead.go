@@ -36,6 +36,8 @@ type PreviewAhead struct {
 	// now. It is asked before anything is looked at, and again and again while
 	// a frame is in work.
 	MayWork func(video *core.StreamInfo) bool
+	// MaySave can skip persistence without preventing frame extraction.
+	MaySave func() bool
 	// WatchPlayback cancels an ahead frame as soon as a play starts.
 	WatchPlayback func(context.Context) (context.Context, context.CancelFunc)
 	// HeldParts is a cheap number that changes when more of a title gets here.
@@ -295,7 +297,7 @@ func (t *Thumbnails) saveAheadLocked(key string, entry *thumbEntry) {
 	toneMapped := entry.ahead.toneMapped
 	t.ahead.key = key // pushed out now, it would come back from the old file
 	t.mu.Unlock()
-	t.persistEntry(key, entry, toneMapped)
+	t.persistEntry(key, entry, toneMapped, t.ahead.MaySave)
 	t.mu.Lock()
 	t.ahead.key = ""
 }

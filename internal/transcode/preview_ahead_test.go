@@ -832,7 +832,9 @@ func TestAheadFramesAreNotLost(t *testing.T) {
 		r.made("lost with their file", 0, 20, 10)
 	})
 	t.Run("made again in the same play when they could not be saved", func(t *testing.T) {
-		inAheadBubble(t, func(o *ThumbOptions) { o.CacheDir = "" }, func(t *testing.T, r *aheadRig) {
+		inAheadBubble(t, func(o *ThumbOptions) {
+			o.PreviewDisk = NewPreviewDisk(o.CacheDir, 0, 0)
+		}, func(t *testing.T, r *aheadRig) {
 			r.arrive(0, 10)
 			r.report(r.source("film", time.Minute), 0)
 			r.through()

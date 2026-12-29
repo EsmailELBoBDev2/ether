@@ -1295,11 +1295,11 @@ func (t *Thumbnails) persistPreview(key string, toneMapped bool) {
 	t.mu.Lock()
 	entry := t.entries[key]
 	t.mu.Unlock()
-	t.persistEntry(key, entry, toneMapped)
+	t.persistEntry(key, entry, toneMapped, nil)
 }
 
-func (t *Thumbnails) persistEntry(key string, entry *thumbEntry, toneMapped bool) {
-	if t.cacheDir == "" {
+func (t *Thumbnails) persistEntry(key string, entry *thumbEntry, toneMapped bool, maySave func() bool) {
+	if t.cacheDir == "" || maySave != nil && !maySave() {
 		return
 	}
 	// The last one to write has the latest frames.
@@ -1316,12 +1316,12 @@ func (t *Thumbnails) persistEntry(key string, entry *thumbEntry, toneMapped bool
 	if len(frames) == 0 {
 		return
 	}
-	if err := t.writePreview(t.previewFile(key, toneMapped), frames); err != nil {
+	if err := t.writePreview(t.previewFile(key, toneMapped), frames, maySave); err != nil {
 		t.log.Warn("save seek preview cache", "err", err)
 	}
 }
 
-func (t *Thumbnails) writePreview(path string, frames []BIFFrame) error {
+func (t *Thumbnails) writePreview(path string, frames []BIFFrame, maySave func() bool) error {
 	// The file budget includes the BIF header and index. Keep coarse
 	// coverage first, then fill the remaining space with fine cells.
 	slices.SortFunc(frames, func(a, b BIFFrame) int {
@@ -1351,7 +1351,7 @@ func (t *Thumbnails) writePreview(path string, frames []BIFFrame) error {
 	if len(kept) == 0 {
 		return nil
 	}
-	return t.previewDisk.store(path, budget-remaining, func(w io.Writer) error {
+	return t.previewDisk.store(t.ctx, path, budget-remaining, maySave, func(w io.Writer) error {
 		return WriteBIF(w, kept)
 	})
 }

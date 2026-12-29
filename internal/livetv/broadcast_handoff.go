@@ -59,13 +59,6 @@ func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *cor
 	if input == "" {
 		return nil, core.ErrNotAvailable
 	}
-	// Passthrough has no relay probe. Check its current source before
-	// joining an existing video output as well as when linking a new one.
-	if known == nil {
-		if info := s.cachedProbe(ss); info != nil && info.AudioOnly() {
-			return nil, core.ErrNotAvailable
-		}
-	}
 	key := broadcastKey{channelID: c.ID}
 	if position.valid {
 		// An existing broadcast has its own clock and may be behind the

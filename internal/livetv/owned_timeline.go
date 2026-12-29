@@ -441,6 +441,14 @@ func (t *ownedTimeline) tsOnly() bool {
 	return t.mapRes == "" || strings.HasPrefix(t.mapRes, "slate-")
 }
 
+// The probe cache only holds video. For radio use the program map
+// already read from the published transport stream.
+func (t *ownedTimeline) audioOnly() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.format.known && t.format.video == "" && len(t.format.audio) > 0
+}
+
 // onSlate reports that the reconnect screen stands, for want of media.
 func (t *ownedTimeline) onSlate() bool {
 	t.mu.Lock()

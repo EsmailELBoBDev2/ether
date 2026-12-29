@@ -382,3 +382,38 @@ func TestOwnedCopyHandoffPacesHolds(t *testing.T) {
 		t.Fatal("handoff did not publish the replacement's first media after the hold")
 	}
 }
+
+func TestRadioFormatChangesStayOnPassthrough(t *testing.T) {
+	now := time.Unix(1000, 0)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tl := newOwnedTimeline("radio", log, func() time.Time { return now }, 0, nil)
+	if tl.audioOnly() {
+		t.Fatal("unknown format treated as radio")
+	}
+	tl.expectStart(1, 2*time.Second)
+	p := &passthroughProducer{tl: tl, log: log, viewer: func() *session {
+		t.Error("asked for a viewer to hand radio off to Steady")
+		return nil
+	}}
+	in := newHLSIngest(tl, &steadyOrigin{}, log, 0, 2)
+	for i, channels := range []byte{2, 1, 2} {
+		// A TS program carrying just AAC, changing channel layout without
+		// discontinuity tags on two successive cuts.
+		data := append(makeSyntheticPAT(100), makeSyntheticPMT(100, 0, 257)...)
+		pts := int64(i) * 180000
+		pes := append(pesHeader(0xc0, pts, pts), 0xff, 0xf1, 0x4c, channels<<6, 1, 0x1f, 0xfc, 0)
+		data = append(data, makeSyntheticTSPacket(257, true, false, pes)...)
+		cut := playlistSegment{uri: strconv.Itoa(i) + ".ts", dur: 2 * time.Second}
+		in.prefetched = map[string][]byte{segmentKey(cut): data}
+		seg, err := in.fetch(t.Context(), cut, cut.dur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tl.ingest(seg)
+		p.watchChurn(t.Context())
+		now = now.Add(cut.dur)
+	}
+	if p.seenSplices != 2 {
+		t.Fatalf("observed %d format changes, want two", p.seenSplices)
+	}
+}

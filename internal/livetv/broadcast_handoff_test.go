@@ -51,22 +51,13 @@ func TestSteadyHandoffDeclinesAudioOnly(t *testing.T) {
 	if p.churn(now) || !p.churn(now.Add(time.Minute)) {
 		t.Fatal("expected the second stall to trigger a hand-off")
 	}
-	check := func(known *core.MediaInfo) {
-		t.Helper()
-		feed, err := s.steadyHandoff(t.Context(), direct, known)
-		if feed != nil {
-			feed.Close()
-		}
-		if !errors.Is(err, core.ErrNotAvailable) || feed != nil {
-			t.Errorf("audio-only hand-off got feed=%t err=%v", feed != nil, err)
-		}
+	feed, err := s.steadyHandoff(t.Context(), direct, &p.info)
+	if feed != nil {
+		feed.Close()
 	}
-	check(&p.info)
-	// A passthrough producer passes nil and relies on the linked input's probe.
-	s.probeMu.Lock()
-	s.storeProbeLocked(direct.inputURL, p.info)
-	s.probeMu.Unlock()
-	check(nil)
+	if !errors.Is(err, core.ErrNotAvailable) || feed != nil {
+		t.Errorf("audio-only hand-off got feed=%t err=%v", feed != nil, err)
+	}
 }
 
 // A direct session handed off to Steady shares its provider connection: on a

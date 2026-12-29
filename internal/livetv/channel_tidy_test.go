@@ -473,11 +473,12 @@ func TestTidyForegroundTurn(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	s := testService(t, Options{DB: db})
-	labels := make([]string, 96)
-	for i := range labels {
-		labels[i] = fmt.Sprintf("a%d=UK| Willow %d HD", i, i)
+	var playlist strings.Builder
+	playlist.WriteString("#EXTM3U\n")
+	for i := range 96 {
+		fmt.Fprintf(&playlist, "#EXTINF:-1 tvg-id=\"a%d\",UK| Willow %d HD\nhttps://owner.invalid/live/%d.m3u8\n", i, i, i)
 	}
-	if _, err = s.ImportSource(ctx, Source{ID: "shore", Name: "Shore", Playlist: m3uFixture(labels...)}); err != nil {
+	if _, err = s.ImportSource(ctx, Source{ID: "shore", Name: "Shore", Playlist: playlist.String()}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = db.ExecContext(ctx, "CREATE TABLE foreground_history(id INTEGER PRIMARY KEY)"); err != nil {

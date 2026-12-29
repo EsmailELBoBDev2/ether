@@ -305,7 +305,7 @@ export const entries: Record<string, Explain> = {
       "Keeps watched marks, resume positions and ratings in step with this viewer's own Plex account.",
     ),
     what: msg(
-      "Keeps this viewer's watched marks and ratings in step with their own Plex account, the state Plex Web shows. Resume positions are not synced. Only titles Ether has matched to a Plex identity sync; nothing is matched by name. The owner's account is never used for a viewer.",
+      "Keeps this viewer's watched marks and ratings in step with their own Plex account, the state Plex Web shows. Resume positions for movies and episodes sync in the direction you choose. Only titles Ether has matched to a Plex identity sync; nothing is matched by name. The owner's account is never used for a viewer.",
     ),
     avoidWhen: msg("The viewer has no Plex account."),
     related: [

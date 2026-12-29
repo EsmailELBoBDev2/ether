@@ -167,3 +167,65 @@ func TestDirectFileAliasServesBytes(t *testing.T) {
 		t.Fatalf("status=%d body=%q path=%s", w.Code, w.Body.String(), path)
 	}
 }
+
+type runningFileSessions struct {
+	embeddedSessions
+	ask func(id string, item frontend.RatingKey, version string) (string, bool)
+}
+
+func (s runningFileSessions) RunningFile(_ context.Context, _ frontend.SessionAccess, id string, item frontend.RatingKey, version string) (string, bool) {
+	return s.ask(id, item, version)
+}
+
+// A piece of an original file that is on already goes to the address that serves
+// it. Neither the title nor the list of plays is asked for again, so a database
+// that doesn't answer keeps nobody waiting there.
+func TestARunningFileAsksForNothingAgain(t *testing.T) {
+	const (
+		id      = "0f8fad5bd9cb469fa16570867728950e"
+		dashed  = "0f8fad5b-d9cb-469f-a165-70867728950e"
+		version = "82b0c3fc-7616-46da-8528-fc26ec5cb4ab"
+	)
+	item := ids.RatingKeyGUID(5)
+	for _, tc := range []struct {
+		name, query, session, version string
+		front                         frontend.Frontend
+	}{
+		{"jellyfin", "static=true&playSessionId=" + dashed + "&mediaSourceId=" + item, id, "", Jellyfin{MachineID: "test"}},
+		{"jellyfin version", "Static=true&PlaySessionId=" + id + "&MediaSourceId=" + version, id, version, Jellyfin{MachineID: "test"}},
+		{"emby", "Static=true&PlaySessionId=" + id, id, "", Emby{MachineID: "test"}},
+	} {
+		served := ""
+		sessions := runningFileSessions{embeddedSessions: frontendtest.Sessions{
+			SessionsFunc: func(context.Context, frontend.SessionAccess) ([]frontend.Session, error) {
+				t.Errorf("%s: asked for the list of plays", tc.name)
+				return nil, context.DeadlineExceeded
+			},
+			ServeMediaFunc: func(w http.ResponseWriter, r *http.Request) {
+				served = r.URL.Path
+				w.WriteHeader(http.StatusPartialContent)
+			},
+		}, ask: func(id string, item frontend.RatingKey, version string) (string, bool) {
+			if id != tc.session || item != 5 || version != tc.version {
+				t.Errorf("%s: asked for play %q of %d in version %q", tc.name, id, item, version)
+			}
+			return "/sessions/media/" + id + "/grant/file", true
+		}}
+		inst, err := tc.front.Mount(context.Background(), frontend.Host{
+			Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 1}, nil }},
+			Sessions: sessions,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "/Videos/"+item+"/stream?"+tc.query, nil)
+		r.Header.Set("Authorization", `MediaBrowser Token="account-secret", DeviceId="device"`)
+		r.Header.Set("Range", "bytes=0-3")
+		w := httptest.NewRecorder()
+		inst.Handler().ServeHTTP(w, r)
+		if w.Code != http.StatusPartialContent || served != "/sessions/media/"+id+"/grant/file" {
+			t.Errorf("%s: status %d from %q: %s", tc.name, w.Code, served, w.Body.String())
+		}
+		_ = inst.Close(context.Background())
+	}
+}

@@ -1,11 +1,14 @@
 package sessions
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/mediacheck"
 )
 
@@ -44,6 +47,12 @@ func (b *Broker) Piece(r *http.Request) (*mediacheck.Play, string) {
 		name, _, _ := strings.Cut(strings.ToLower(tail), "/")
 		q := r.URL.Query()
 		id, grant = q.Get("PlaySessionId"), q.Get("MediaGrant")
+		if named := route.Query(q, "PlaySessionId"); id == "" && len(named) == 1 {
+			id = named[0] // apps spell the name in their own way
+		}
+		if protocol != "emby" && len(id) == 36 && strings.Count(id, "-") == 4 {
+			id = strings.ToLower(strings.ReplaceAll(id, "-", ""))
+		}
 		if name == "stream" || strings.HasPrefix(name, "stream.") {
 			credential = authhdr.MediaBrowserToken(r)
 		} else if name != "hls1" && name != "main.m3u8" && name != "master.m3u8" {
@@ -93,4 +102,25 @@ func (b *Broker) Piece(r *http.Request) (*mediacheck.Play, string) {
 		s.piecePlay, s.piece = s.playID, new(mediacheck.Play)
 	}
 	return s.piece, credential
+}
+
+// RunningFile is the address of the original file that a running play of this
+// viewer and device reads on this server. A piece of it needs no other look for
+// its session: whether the viewer may still watch is asked where it is served.
+func (b *Broker) RunningFile(ctx context.Context, a frontend.SessionAccess, id string, item core.RatingKey, version string) (string, bool) {
+	if !mediacheck.Marked(ctx) || a.Viewer == nil || a.Device.ID == "" || b.isKindKey(item) {
+		return "", false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[id]
+	if s == nil || s.live || s.distributed || s.playID == "" || s.format != frontend.StreamDirect {
+		return "", false
+	}
+	p := s.public
+	if p.StaticRead || p.Protocol != a.Protocol || p.ViewerID != a.Viewer.ID || p.Device.ID != a.Device.ID || p.Item != item ||
+		!strings.HasPrefix(p.MediaPath, "/sessions/media/") || !strings.HasSuffix(p.MediaPath, "/file") {
+		return "", false
+	}
+	return p.MediaPath, s.matchesMediaSource(version, false)
 }

@@ -411,6 +411,9 @@ func (p *pool) getFor(ctx context.Context, prio core.Priority, body *bodyFlight,
 			finishColdWait = core.BeginUsenetConnect(ctx)
 		}
 		err := p.sem.Acquire(ctx, prio)
+		if grant, _ := ctx.Value(statGrantKey{}).(*time.Time); err == nil && grant != nil {
+			*grant = time.Now()
+		}
 		if finishColdWait != nil {
 			finishColdWait()
 		}

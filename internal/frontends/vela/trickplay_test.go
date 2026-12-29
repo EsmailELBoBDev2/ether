@@ -223,17 +223,20 @@ func TestVelaTrickplayPlanAndSheetRoute(t *testing.T) {
 	keyCold := core.MovieKey(101)
 	keyUnknownDur := core.MovieKey(102)
 	keyReady := core.MovieKey(103)
+	keyWide := core.MovieKey(104)
 
 	pb := &tpBrokerPlaybackFake{
 		durations: map[core.RatingKey]time.Duration{
 			keyCold:       25 * time.Second,
 			keyUnknownDur: 0,
 			keyReady:      25 * time.Second,
+			keyWide:       110 * time.Second,
 		},
 		releases: map[core.RatingKey]string{
 			keyCold:       "rel-cold",
 			keyUnknownDur: "rel-nodur",
 			keyReady:      "rel-ready",
+			keyWide:       "rel-wide",
 		},
 	}
 
@@ -553,6 +556,53 @@ func TestVelaTrickplayPlanAndSheetRoute(t *testing.T) {
 	if res304New := getSheet("tok-1", "dev-1", sheetURL, etag2); res304New.Code != http.StatusNotModified || res304New.Header().Get("X-Ether-Trickplay-Fallback") != "false" {
 		t.Fatalf("new ETag conditional status=%d fb=%q", res304New.Code, res304New.Header().Get("X-Ether-Trickplay-Fallback"))
 	}
+
+	t.Run("a frame in sheet B preserves the tag for sheet A", func(t *testing.T) {
+		const duration = 110 * time.Second
+		key := core.TrickplayCacheKey(&core.PlaySession{Key: keyWide, Resolution: &core.Resolution{Release: core.Release{ID: "rel-wide"}}})
+		thumbs.SetTrickplayFallback(key, fallbackJPG)
+		w, plan := callJSON("tok-1", "dev-wide", "POST", "/vela/v0/playback", object{
+			"titleId": ids.RatingKeyGUID(keyWide),
+			"client":  clientPayload("dev-wide"),
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("playback plan: %d %s", w.Code, w.Body.String())
+		}
+		url := func(sheet int) string {
+			return fmt.Sprintf("/vela/v0/sessions/%s/trickplay/%d/%d.jpg", plan["sessionId"], thumbW, sheet)
+		}
+		build := func(until time.Duration) {
+			thumbs.EnsureTrickplay(ctx, core.TrickplaySource{
+				ReleaseID: key, InputURL: "fixture", Info: core.MediaInfo{Duration: duration}, AvailableUntil: until,
+			})
+			for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				state, ok := thumbs.TrickplayState(key, duration)
+				if ok && state.CoverageUntil == until+10*time.Second && !state.Generating {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("coverage after extraction through %v: got %v, generating %v", until, state.CoverageUntil, state.Generating)
+				}
+			}
+		}
+		for _, seconds := range []time.Duration{20, 50, 80, 90} {
+			build(seconds * time.Second)
+		}
+		a, b := getSheet("tok-1", "dev-wide", url(0), ""), getSheet("tok-1", "dev-wide", url(1), "")
+		if a.Code != http.StatusOK || b.Code != http.StatusOK ||
+			a.Header().Get("X-Ether-Trickplay-Fallback") != "false" || b.Header().Get("X-Ether-Trickplay-Fallback") != "true" {
+			t.Fatalf("starting sheets: A %d %v, B %d %v", a.Code, a.Header(), b.Code, b.Header())
+		}
+		build(100 * time.Second)
+		tagA, tagB := a.Header().Get("ETag"), b.Header().Get("ETag")
+		if changed := getSheet("tok-1", "dev-wide", url(0), tagA); changed.Code != http.StatusNotModified || changed.Header().Get("ETag") != tagA {
+			t.Errorf("sheet A changed: %d %v", changed.Code, changed.Header())
+		}
+		if changed := getSheet("tok-1", "dev-wide", url(1), tagB); changed.Code != http.StatusOK ||
+			changed.Header().Get("ETag") == tagB || changed.Header().Get("X-Ether-Trickplay-Fallback") != "false" {
+			t.Errorf("sheet B did not change: %d %v", changed.Code, changed.Header())
+		}
+	})
 
 	// A sheet can be read without asking for what it lacks. It is the same one.
 	sheets := &sheetReads{allSessions: velaInst.host.Sessions}

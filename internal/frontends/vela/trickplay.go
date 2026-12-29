@@ -292,7 +292,7 @@ func (i *instance) trickplaySheet(w http.ResponseWriter, r *http.Request) {
 	inm := r.Header.Values("If-None-Match")
 	var etag string
 	res, err := tp.SessionTrickplaySheet(r.Context(), i.access(r, v), id, width, index, made, slot, func(offer frontend.TrickplayOffer) bool {
-		etag = trickplayETag(id, sourceGen, offer.Revision, offer.Width, index)
+		etag = trickplayETag(id, sourceGen, offer, index)
 		return etagHeaderMatches(inm, etag)
 	})
 	if !made && (err == nil || errors.Is(err, frontend.ErrNotAvailable)) {
@@ -324,7 +324,7 @@ func (i *instance) trickplaySheet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if etag == "" {
-		etag = trickplayETag(id, sourceGen, res.Offer.Revision, res.Offer.Width, index)
+		etag = trickplayETag(id, sourceGen, res.Offer, index)
 	}
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", etag)
@@ -347,8 +347,12 @@ func (i *instance) trickplaySheet(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(res.Body)
 }
 
-func trickplayETag(sessionID string, sourceGen, revision uint64, width, sheet int) string {
-	return fmt.Sprintf(`"trickplay-%s-%d-%d-%d-%d"`, hash(sessionID)[:16], sourceGen, revision, width, sheet)
+func trickplayETag(sessionID string, sourceGen uint64, offer frontend.TrickplayOffer, sheet int) string {
+	fingerprint := offer.SheetFingerprint
+	if fingerprint == "" {
+		fingerprint = strconv.FormatUint(offer.Revision, 10)
+	}
+	return fmt.Sprintf(`"trickplay-%s-%d-%s-%d-%d"`, hash(sessionID)[:16], sourceGen, fingerprint, offer.Width, sheet)
 }
 
 func etagHeaderMatches(values []string, tag string) bool {

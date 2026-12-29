@@ -3,6 +3,9 @@ package sessions
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -477,8 +480,11 @@ func (b *Broker) composeTrickplaySheet(release string, info core.MediaInfo, inte
 		if !ok || (requestedWidth > 0 && offer.Width != requestedWidth) {
 			return frontend.TrickplaySheetResult{}, core.ErrNotFound
 		}
-		if unchanged != nil && unchanged(offer) {
-			return frontend.TrickplaySheetResult{Offer: offer, Fallback: snap.Fallback, NotModified: true}, nil
+		if unchanged != nil {
+			offer.SheetFingerprint = trickplaySheetFingerprint(snap.Cells)
+			if unchanged(offer) {
+				return frontend.TrickplaySheetResult{Offer: offer, Fallback: snap.Fallback, NotModified: true}, nil
+			}
 		}
 		body, err := renderTrickplaySheet(offer, snap.Cells)
 		if err != nil {
@@ -504,14 +510,30 @@ func (b *Broker) composeTrickplaySheet(release string, info core.MediaInfo, inte
 	if !drawn {
 		return frontend.TrickplaySheetResult{}, core.ErrNotFound
 	}
-	if unchanged != nil && unchanged(offer) {
-		return frontend.TrickplaySheetResult{Offer: offer, Fallback: fallback, NotModified: true}, nil
+	if unchanged != nil {
+		offer.SheetFingerprint = trickplaySheetFingerprint(cells)
+		if unchanged(offer) {
+			return frontend.TrickplaySheetResult{Offer: offer, Fallback: fallback, NotModified: true}, nil
+		}
 	}
 	body, err := renderTrickplaySheet(offer, cells)
 	if err != nil {
 		return frontend.TrickplaySheetResult{}, err
 	}
 	return frontend.TrickplaySheetResult{Body: body, Offer: offer, Fallback: fallback}, nil
+}
+
+// The per-title revision announces coverage; only these cells determine
+// whether a cached sheet still represents this response.
+func trickplaySheetFingerprint(cells [][]byte) string {
+	h := sha256.New()
+	var size [8]byte
+	for _, cell := range cells {
+		binary.LittleEndian.PutUint64(size[:], uint64(len(cell)))
+		h.Write(size[:])
+		h.Write(cell)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (b *Broker) sheetTrickplayRequest(width, index int, findroid bool) *core.TrickplayRequest {

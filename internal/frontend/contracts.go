@@ -2009,17 +2009,18 @@ type Event struct {
 // Width and Height are one thumbnail in pixels. Columns and Rows are the
 // grid inside each sheet. Interval is the time between thumbnails.
 type TrickplayOffer struct {
-	Width, Height  int
-	Columns, Rows  int
-	Count          int
-	Interval       time.Duration
-	Bandwidth      int
-	CoverageUntil  time.Duration
-	Slots          []byte // see core.TrickplayState
-	OnDemand       bool   // reading a sheet has its missing thumbnails made
-	Revision       uint64
-	Generating     bool
-	SourceRevision string // internal identity of the offered playback source
+	Width, Height    int
+	Columns, Rows    int
+	Count            int
+	Interval         time.Duration
+	Bandwidth        int
+	CoverageUntil    time.Duration
+	Slots            []byte // see core.TrickplayState
+	OnDemand         bool   // reading a sheet has its missing thumbnails made
+	Revision         uint64
+	Generating       bool
+	SourceRevision   string // internal identity of the offered playback source
+	SheetFingerprint string // internal validator for one sheet’s cells
 	// Failed suppresses a speculative pre-play offer for an active source.
 	// It is only set on an absent offer.
 	Failed bool

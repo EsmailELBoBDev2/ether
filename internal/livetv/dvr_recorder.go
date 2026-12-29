@@ -30,7 +30,10 @@ const (
 	dvrStall = time.Minute
 )
 
-const dvrMediaPrefixSize = 4096
+const (
+	dvrMediaPrefixSize = 4096
+	dvrClockPrecision  = time.Millisecond
+)
 
 var (
 	errDVRMediaUnavailable = errors.New("cannot find the original recording file")
@@ -56,15 +59,16 @@ var dvrCaps = core.ClientCaps{
 // connection limits exactly as for a viewer, and the recorder appends the
 // session's segments to the file within the job's capture window.
 type dvrRecorder struct {
-	d        *dvrRuntime
-	job      dvr.Job
-	lease    dvr.Lease
-	end      time.Time
-	endAsked time.Time // when the guide is asked for the end again
-	realEnd  time.Time // of a programme that turned out shorter than planned
-	userID   int64
-	session  atomic.Pointer[string]
-	waitFor  func(context.Context, time.Duration)
+	d            *dvrRuntime
+	job          dvr.Job
+	lease        dvr.Lease
+	end          time.Time
+	endAsked     time.Time // when the guide is asked for the end again
+	realEnd      time.Time // of a programme that turned out shorter than planned
+	userID       int64
+	session      atomic.Pointer[string]
+	captureUntil atomic.Int64
+	waitFor      func(context.Context, time.Duration)
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc
@@ -523,7 +527,6 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 	sessionID, variant, lastMap := "", "", ""
 	var lastSeq, lastSpan int64
 	haveLast := false
-	const clockPrecision = time.Millisecond
 	lastNew := s.o.Now()
 	failures := 0
 	leaseAt := s.o.Now()
@@ -535,11 +538,27 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 		}
 	}
 	defer closeSession()
-	for ctx.Err() == nil {
+	mediaCtx := ctx
+	var cancelGrace context.CancelFunc
+	defer func() {
+		if cancelGrace != nil {
+			cancelGrace()
+		}
+	}()
+	for mediaCtx.Err() == nil {
 		now := s.o.Now()
 		end := r.windowEnd()
-		if !now.Before(end) {
-			return nil
+		r.captureUntil.Store(end.UnixNano())
+		waitUntil := end
+		ending := !now.Before(end)
+		if ending {
+			waitUntil = end.Add(2 * prog.capture.Target)
+			if sessionID == "" || !prog.capture.End.Before(end) || !now.Before(waitUntil) {
+				return nil
+			}
+			if cancelGrace == nil {
+				mediaCtx, cancelGrace = context.WithTimeout(ctx, waitUntil.Sub(now))
+			}
 		}
 		if now.Sub(leaseAt) >= dvrLeaseFor/4 {
 			if err := s.DVRRecordAccess(ctx, user); errors.Is(err, ErrDVRNotAllowed) {
@@ -594,8 +613,11 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				return dvr.ErrLeaseLost
 			}
 		}
-		pl, err := r.playlist(ctx, user, sessionID, &variant)
+		pl, err := r.playlist(mediaCtx, user, sessionID, &variant)
 		if err != nil {
+			if ending {
+				return nil // keep the existing input, and never retune for the tail
+			}
 			failures++
 			if failures >= 3 || now.Sub(lastNew) > dvrStall {
 				if ctx.Err() == nil {
@@ -624,23 +646,23 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			// replay captured time. Inside a span, allow HLS rounding.
 			head := watermark
 			if sameSpan && seg.n == lastSeq+1 {
-				head = head.Add(-clockPrecision)
+				head = head.Add(-dvrClockPrecision)
 			}
 			if !segEnd.After(watermark) || seg.start.Before(head) {
 				continue
 			}
-			data, err := r.segment(ctx, user, sessionID, seg)
+			data, err := r.segment(mediaCtx, user, sessionID, seg)
 			if err != nil || len(data) == 0 {
 				break
 			}
 			var init []byte
 			if seg.init != "" && (!sameSpan || seg.init != lastMap) {
-				init, err = r.resource(ctx, user, sessionID, seg.init)
+				init, err = r.resource(mediaCtx, user, sessionID, seg.init)
 				if err != nil || len(init) == 0 {
 					break
 				}
 			}
-			if ctx.Err() != nil {
+			if mediaCtx.Err() != nil {
 				return nil
 			}
 			next := *prog
@@ -655,7 +677,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				to = r.job.Programme.End
 			}
 			next.capture.Coverage += max(0, to.Sub(from))
-			if (sameSpan && seg.n > lastSeq+1) || (!watermark.IsZero() && seg.start.Sub(watermark) > clockPrecision) {
+			if (sameSpan && seg.n > lastSeq+1) || (!watermark.IsZero() && seg.start.Sub(watermark) > dvrClockPrecision) {
 				next.gaps++
 			}
 			// Fetch both objects before taking the lease. Checkpoint the
@@ -712,7 +734,13 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			lastSeq, lastSpan, lastMap, haveLast = seg.n, seg.span, seg.init, true
 			lastNew, failures = s.o.Now(), 0
 		}
+		if ending && !prog.capture.End.Before(end) {
+			return nil
+		}
 		if s.o.Now().Sub(lastNew) > dvrStall {
+			if ending {
+				return nil
+			}
 			prog.lastErr = "the stream stalled"
 			if prog.duration > 0 {
 				prog.gaps++
@@ -727,7 +755,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 		if pause > 3*time.Second {
 			pause = 3 * time.Second
 		}
-		r.wait(ctx, pause, end)
+		r.wait(mediaCtx, pause, waitUntil)
 	}
 	return nil
 }
@@ -870,7 +898,7 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 			status, reason = dvr.JobPartial, "the stream dropped and was tuned again"
 		case r.stopRequested() && now.Before(r.programmeEnd().Add(-time.Minute)):
 			status, reason = dvr.JobPartial, "stopped early"
-		case prog.capture.Coverage == 0 || prog.capture.Coverage+prog.capture.Target < r.programmeEnd().Sub(r.job.Programme.Start):
+		case prog.capture.Coverage == 0 || prog.capture.Coverage+prog.capture.Target+dvrClockPrecision < r.programmeEnd().Sub(r.job.Programme.Start):
 			status, reason = dvr.JobPartial, "some of the programme was missed"
 			if prog.lastErr != "" {
 				reason = prog.lastErr

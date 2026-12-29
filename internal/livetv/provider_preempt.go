@@ -19,6 +19,11 @@ func (s *Service) withProviderCapacity(ctx context.Context, c Channel, src Strea
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	account := providerSourceID(c, src)
+	try := admit
+	admit = func(ctx context.Context) error {
+		return s.tryProviderAfterDVRWindow(ctx, account, try)
+	}
 	err := admit(ctx)
 	viewer := ctx.Value(deviceSwitchKey{}) != nil
 	for errors.Is(err, ErrProviderBusy) && ctx.Err() == nil && s.yieldPaused(providerSourceID(c, src), c.ID, viewer) {
@@ -33,7 +38,6 @@ func (s *Service) withProviderCapacity(ctx context.Context, c Channel, src Strea
 	if ctx.Value(dvrTuneKey{}) != nil {
 		return err
 	}
-	account := providerSourceID(c, src)
 	entry, lookupErr := s.sourceEntry(ctx, account)
 	if account != "" {
 		defer s.inputRelay.taps.preferViewer(account)()
@@ -85,6 +89,10 @@ func (s *Service) awaitFreeSource(ctx context.Context, c Channel, srcs []StreamS
 	busy := ErrProviderBusy
 	if ctx.Err() != nil {
 		return -1, ctx.Err()
+	}
+	try := admit
+	admit = func(ctx context.Context, i int) error {
+		return s.tryProviderAfterDVRWindow(ctx, providerSourceID(c, srcs[i]), func(ctx context.Context) error { return try(ctx, i) })
 	}
 	if ctx.Value(dvrTuneKey{}) != nil {
 		return -1, busy

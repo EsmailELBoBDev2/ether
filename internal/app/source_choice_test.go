@@ -1,0 +1,117 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/playback"
+)
+
+type sourceChoiceMedia struct {
+	ticketTestResolver
+	stubKindEngine
+}
+
+func (sourceChoiceMedia) Resolve(_ context.Context, q core.ResolveRequest) (*core.Resolution, error) {
+	if len(q.Exclude) > 0 {
+		return nil, core.ErrNotAvailable
+	}
+	return &core.Resolution{Title: q.Title.Key, Release: core.Release{ID: "movie", Name: "Movie.1080p.HEVC", Protocol: core.ProtocolUsenet, Size: 100000}, NZB: []byte("test")}, nil
+}
+func (sourceChoiceMedia) Open(context.Context, string, []byte) (core.MediaSource, error) {
+	return &fakeUsenetKindSource{releaseID: "movie", data: make([]byte, 100000)}, nil
+}
+
+type sourceMembership struct {
+	*liveMembers
+	stop  context.CancelFunc
+	reads int
+}
+
+func (m *sourceMembership) Nodes(ctx context.Context) ([]cluster.Node, error) {
+	m.reads++
+	defer m.stop() // one real budget pass, then stop polling
+	return m.liveMembers.Nodes(ctx)
+}
+
+func TestSpecialistSourceConversion(t *testing.T) {
+	worker := cluster.Node{ID: "worker", Live: true, ProtocolVersion: 1, InternalAddress: "https://worker.invalid", Caps: cluster.Caps{Roles: config.NodeRoles{config.RoleTranscode}, Transcode: true}}
+	self := cluster.NewSolo(cluster.Local{Identity: cluster.Identity{NodeID: "source"}, Roles: config.NodeRoles{config.RoleSource}}, nil)
+	members := &sourceMembership{liveMembers: &liveMembers{fakeMembers: fakeMembers{Solo: self}}}
+	a := &App{cluster: members, log: quietLog()}
+	tc := sourceProbeOnly{app: a}
+	for _, kind := range []string{"live", "missing", "mixed", "disabled", "draining", "server", "off", "solo"} {
+		t.Run(kind, func(t *testing.T) {
+			n := worker
+			cfg := config.Config{}
+			var tr core.Transcoder = tc
+			switch kind {
+			case "missing":
+				n.Live = false
+			case "disabled":
+				n.Caps.VideoTranscoding = "off"
+			case "draining":
+				n.Draining = true
+			case "server":
+				n.Caps.Roles = nil
+			case "off":
+				cfg.Transcode.VideoTranscoding = "off"
+			case "solo":
+				tr = directOnly{}
+			}
+			members.set(n)
+			if kind == "mixed" {
+				n.ID, n.Draining = "leaving", true
+				members.set(n, worker)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			members.stop, members.reads = cancel, 0
+			a.runBudgets(ctx)
+			for _, protocol := range []string{"jellyfin", "plex", "vela"} {
+				t.Run(protocol, func(t *testing.T) {
+					title := core.Title{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "Movie", Runtime: time.Minute}
+					m, err := playback.New(playback.Deps{
+						Resolver: sourceChoiceMedia{}, Engine: sourceChoiceMedia{},
+						Catalog:    policyTestCatalog{titles: []core.Title{title}},
+						Transcoder: tr, Logger: quietLog(),
+						SelectProfile: func(core.ClientCaps, *core.User, string) core.QualityProfile { return core.QualityProfile{} },
+						NativeProbe: func(context.Context, core.MediaSource) (*core.MediaInfo, error) {
+							return &core.MediaInfo{Container: "mkv", Duration: time.Minute, Size: 100000, Streams: []core.StreamInfo{
+								{Type: "video", Codec: "hevc", Width: 1920, Height: 1080},
+								{Type: "audio", Codec: "aac", Index: 1, Channels: 2},
+							}}, nil
+						},
+					}, cfg, playback.Options{DataDir: t.TempDir()})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer m.Close()
+					caps := core.ClientCaps{Protocol: core.Protocol(protocol), VideoCodecs: []string{"h264"}, Containers: []string{"mp4"}, AudioCodecs: []string{"aac"}}
+					ps, _, err := m.PrepareSurfaceSource(t.Context(), &core.User{ID: 1}, title.Key, caps, "", false)
+					if kind != "live" && kind != "mixed" {
+						if !errors.Is(err, core.ErrVideoTranscodingDisabled) {
+							t.Fatalf("expected conversion refusal, got %v", err)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					d := tr.Decide(ps.Info, caps, core.DecideOptions{DirectPlay: true, DirectStream: true, SubtitleStream: -1, AudioStream: -1})
+					if d.Kind != core.DecisionTranscode || d.VideoCopy {
+						t.Fatalf("decision %+v", d)
+					}
+				})
+			}
+			if members.reads != 1 {
+				t.Fatalf("membership reads including all source choices = %d, want one budget pass", members.reads)
+			}
+		})
+	}
+}

@@ -119,8 +119,17 @@ func (a *App) runBudgets(ctx context.Context) {
 	for {
 		nodes, err := a.cluster.Nodes(ctx)
 		if err == nil {
+			// Source specialists also need encoder availability when choosing
+			// a release. Refresh even when the budget weights did not change.
+			self := a.cluster.Self()
+			if self.Caps.Roles.Has(config.RoleSource) && !self.Caps.Roles.FullServer() {
+				a.clusterVideo.Store(slices.ContainsFunc(nodes, func(n cluster.Node) bool {
+					return n.Live && n.InternalAddress != "" && n.Caps.VideoTranscoding != "off" &&
+						n.Caps.Roles.Validate() == nil && a.privateEligibleNode(n, self.ID, config.RoleTranscode) == nil
+				}))
+			}
 			a.noteEgress(nodes, &lastEgress)
-			m := liveBudgetMembers(nodes, a.cluster.Self())
+			m := liveBudgetMembers(nodes, self)
 			if key := m.key(); key != last {
 				last = key
 				a.log.Info("cluster: dividing account-wide budgets",
@@ -130,6 +139,7 @@ func (a *App) runBudgets(ctx context.Context) {
 				a.applyBudgets(m)
 			}
 		} else if ctx.Err() == nil {
+			a.clusterVideo.Store(false)
 			a.log.Debug("cluster: read members for budgets", "err", err)
 		}
 		select {

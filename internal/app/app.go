@@ -445,6 +445,7 @@ type App struct {
 	qualitySync   *resolver.QualitySyncer
 	transcoder    *transcode.Manager
 	sourceProber  *transcode.SourceProber
+	clusterVideo  atomic.Bool
 	trickplay     *trickplay.Owner
 	load          *sysload.Sampler // machine load for the Overview
 	playback      *playback.Manager

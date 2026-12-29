@@ -1261,7 +1261,7 @@ export function ChannelsWorkspace({
   };
   const selectionBar =
     selectedApp === "all" && (!picked || picked.size > 0) && !review ? (
-      <div className="sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface p-2 text-sm shadow-lg">
+      <div className="sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-surface p-2 text-sm shadow-lg [&>button]:px-2">
         <strong>
           {picked ? tn(picked.size, "{count} selected", "{count} selected") : t("All groups")}
         </strong>

@@ -6,22 +6,14 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// OwnsPlexExecution checks the actual encoder input. A new decision can
-// reuse the public session ID for a different playback source.
+// OwnsPlexExecution follows the ID claim through preflight and playback.
+// A start waiting for the MKV index already owns its input, even though
+// there is no published session yet. A sealed claim is only draining.
 func (m *Manager) OwnsPlexExecution(id, playID string) bool {
-	if playID == "" {
-		return false
-	}
-	hs, _ := m.Session(id)
-	switch s := hs.(type) {
-	case *Session:
-		return s.activitySourceID == playID
-	case *httpSession:
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.req.ActivitySourceID == playID
-	}
-	return false
+	m.mu.Lock()
+	life := m.encoderIDs[id]
+	m.mu.Unlock()
+	return life != nil && playID != "" && life.sourceID == playID && !life.isSealed()
 }
 
 // ActiveMediaSessions snapshots local encoders with recent client media demand.

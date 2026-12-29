@@ -43,6 +43,18 @@ func (m *Manager) PreviewInput(ctx context.Context, input string) (string, func(
 	return m.newPreviewInput(ctx, input, nil)
 }
 
+// PreviewSourceVersion identifies the current source and index without
+// copying the playback snapshot. The URL changes with the source generation,
+// and the counter changes when a late probe or index replaces media info.
+func (m *Manager) PreviewSourceVersion(id string) (string, uint64) {
+	if s := m.lookup(id); s != nil {
+		if g := s.current(); g != nil {
+			return m.urlFor(g), g.previewMediaVersion.Load()
+		}
+	}
+	return "", 0
+}
+
 // LocalPreviewLifetime ties independent file seeks to the open generation.
 func (m *Manager) LocalPreviewLifetime(input string) context.Context {
 	g := m.generationFor(input)

@@ -91,7 +91,8 @@ type generation struct {
 	finishSource         func(error)
 	res                  *core.Resolution
 	info                 core.MediaInfo
-	pluginAudioHeader    bool // prepared from verified audio headers for original-file delivery
+	previewMediaVersion  atomic.Uint64 // changes when an ahead preview’s media snapshot changes
+	pluginAudioHeader    bool          // prepared from verified audio headers for original-file delivery
 	audioFallback        *core.AudioFallbackTracks
 	tmap                 TimeMap
 
@@ -228,6 +229,7 @@ func (g *generation) setIndex(points []IndexPoint, source core.KeyframeIndexSour
 	} else {
 		g.info.KeyframesSource = ""
 	}
+	g.previewMediaVersion.Add(1)
 	g.mu.Unlock()
 }
 
@@ -260,6 +262,7 @@ func (g *generation) publishInfo(info core.MediaInfo, observation core.PlaybackS
 	g.info = info
 	g.observation = observation
 	g.tmap = tmap
+	g.previewMediaVersion.Add(1)
 	g.mu.Unlock()
 }
 

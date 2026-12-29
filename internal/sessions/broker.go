@@ -247,6 +247,7 @@ type brokerSession struct {
 	distributed, restored bool
 	distributedSaved      time.Time
 	trickplay             *trickplay.Holder
+	previewFollow         previewFollow
 	public                frontend.Session
 	grant                 string
 	playID                string

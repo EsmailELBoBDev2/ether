@@ -623,3 +623,69 @@ func TestStreamedFrameRequestsHeld(t *testing.T) {
 		}
 	})
 }
+
+type previewProgressPlayback struct {
+	*fakePlayback
+	input     string
+	revision  uint64
+	snapshots int
+}
+
+func (p *previewProgressPlayback) InputURL(string) string { return p.input }
+func (p *previewProgressPlayback) PreviewSourceVersion(string) (string, uint64) {
+	return p.input, p.revision
+}
+func (p *previewProgressPlayback) Session(id string) (*core.PlaySession, bool) {
+	p.snapshots++
+	return p.fakePlayback.Session(id)
+}
+
+func (m *aheadTrickplay) TrickplayAheadFollowing(key, input string, position time.Duration) bool {
+	if len(m.ensured) == 0 {
+		return false
+	}
+	last := m.ensured[len(m.ensured)-1]
+	return last.ReleaseID == key && last.InputURL == input && last.AvailableUntil == position
+}
+
+func TestRepeatedPreviewProgressDoesNotCopyTheIndex(t *testing.T) {
+	p := &previewProgressPlayback{
+		input: "fixture/first",
+		fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{
+			"play": {ID: "play", Resolution: &core.Resolution{Release: core.Release{ID: "first"}},
+				Info: core.MediaInfo{Duration: time.Hour}},
+		}},
+	}
+	raw := &aheadTrickplay{on: true}
+	owner := trickplay.New(raw)
+	defer owner.Close()
+	s := &brokerSession{public: frontend.Session{ID: "s"}, playID: "play"}
+	b := &Broker{deps: BrokerDeps{Playback: p, Trickplay: owner.Borrow()}, sessions: map[string]*brokerSession{"s": s}}
+	pos := time.Minute
+	report := func(wantCopies, wantReports int) {
+		t.Helper()
+		p.snapshots = 0
+		before := len(raw.ensured)
+		b.followTrickplay(t.Context(), s, pos)
+		if p.snapshots != wantCopies || len(raw.ensured)-before != wantReports {
+			t.Errorf("progress at %v on %s version %d: %d snapshots and %d reports, want %d and %d",
+				pos, p.input, p.revision, p.snapshots, len(raw.ensured)-before, wantCopies, wantReports)
+		}
+	}
+	report(1, 1)
+	for range 3 {
+		report(0, 0)
+	}
+	pos += time.Second
+	report(1, 1)
+	report(0, 0)
+	p.revision++ // late index on the same playback
+	report(1, 1)
+	report(0, 0)
+	p.input = "fixture/second"
+	p.sessions["play"].Resolution = &core.Resolution{Release: core.Release{ID: "second"}}
+	report(1, 1)
+	report(0, 0)
+	raw.ensured = nil // the provider forgot the follow, e.g. after a settings change
+	report(1, 1)
+}

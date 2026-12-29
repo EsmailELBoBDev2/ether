@@ -149,6 +149,21 @@ func (b *Broker) waitForStreamedPreview(ctx context.Context, playID string, src 
 // ensureTrickplay asks the borrowed provider to continue generation for the
 // session's current release while holding its shared job lease.
 func (b *Broker) ensureTrickplay(ctx context.Context, s *brokerSession, until time.Duration, requests ...core.TrickplayRequest) {
+	b.ensureTrickplaySource(ctx, s, until, nil, requests...)
+}
+
+type previewSourceVersioner interface {
+	PreviewSourceVersion(playID string) (input string, version uint64)
+}
+
+type previewFollow struct {
+	input, releaseKey, exactRelease, sourceETag, versionHandle string
+	version                                                    uint64
+	position                                                   time.Duration
+	sourcePinned                                               bool
+}
+
+func (b *Broker) ensureTrickplaySource(ctx context.Context, s *brokerSession, until time.Duration, follow *previewFollow, requests ...core.TrickplayRequest) {
 	if b == nil || b.deps.Trickplay == nil || s == nil || s.live || s.playID == "" || b.deps.Playback == nil {
 		return
 	}
@@ -165,11 +180,21 @@ func (b *Broker) ensureTrickplay(ctx context.Context, s *brokerSession, until ti
 		latest, exists := b.deps.Playback.Session(s.playID)
 		return exists && latest != nil && cacheKey != "" && core.TrickplayCacheKey(latest) == cacheKey && b.deps.Playback.InputURL(s.playID) == input
 	}
-	if cacheKey == "" {
+	if cacheKey == "" || input == "" {
 		return
 	}
-	if input == "" {
-		return
+	if follow != nil {
+		tracked := b.deps.Playback.(previewSourceVersioner)
+		latest, version := tracked.PreviewSourceVersion(s.playID)
+		if latest != input || latest != follow.input || version != follow.version {
+			return
+		}
+		// This URL names the exact, non-local generation. Its cache identity
+		// does not require a new index snapshot for each validity check.
+		currentSource = func() bool {
+			latest, _ := tracked.PreviewSourceVersion(s.playID)
+			return latest == input
+		}
 	}
 	if ps.Info.Duration > core.TrickplayMaxDuration {
 		return
@@ -206,10 +231,21 @@ func (b *Broker) ensureTrickplay(ctx context.Context, s *brokerSession, until ti
 		if !active {
 			return false
 		}
+		if follow != nil {
+			return currentSource()
+		}
 		latest, ok := b.deps.Playback.Session(s.playID)
 		return ok && latest != nil && latest.Resolution != nil && core.TrickplayCacheKey(latest) == cacheKey && latest.Failovers == ps.Failovers && latest.DownFailovers == ps.DownFailovers && b.deps.Playback.InputURL(s.playID) == input
 	})
 	if err == nil {
+		if follow != nil {
+			b.mu.Lock()
+			if !b.closed && b.sessions[s.public.ID] == current && current.trickplay == hold {
+				follow.releaseKey = cacheKey
+				current.previewFollow = *follow
+			}
+			b.mu.Unlock()
+		}
 		b.waitForLocalPreview(ctx, src)
 	} else if b.deps.OnEventError != nil {
 		b.deps.OnEventError(err)
@@ -220,11 +256,37 @@ func (b *Broker) ensureTrickplay(ctx context.Context, s *brokerSession, until ti
 // viewer is. A local file needs none: it answers each seek at once.
 func (b *Broker) followTrickplay(ctx context.Context, s *brokerSession, position time.Duration) {
 	ahead, ok := b.deps.Trickplay.(core.TrickplayAhead)
-	if !ok || !ahead.TrickplayAhead() || s.live || s.playID == "" ||
-		b.localPreviewLifetime(b.deps.Playback.InputURL(s.playID)) != nil {
+	if !ok || !ahead.TrickplayAhead() || s.live || s.playID == "" || b.deps.Playback == nil {
 		return
 	}
-	b.ensureTrickplay(ctx, s, position)
+	versioner, tracked := b.deps.Playback.(previewSourceVersioner)
+	follower, follows := b.deps.Trickplay.(interface {
+		TrickplayAheadFollowing(key, input string, at time.Duration) bool
+	})
+	if !tracked || !follows {
+		if b.localPreviewLifetime(b.deps.Playback.InputURL(s.playID)) == nil {
+			b.ensureTrickplay(ctx, s, position)
+		}
+		return
+	}
+	input, version := versioner.PreviewSourceVersion(s.playID)
+	if input == "" || b.localPreviewLifetime(input) != nil {
+		return
+	}
+	b.mu.Lock()
+	current := b.sessions[s.public.ID]
+	if b.closed || current == nil || current.playID != s.playID {
+		b.mu.Unlock()
+		return
+	}
+	last := current.previewFollow
+	b.mu.Unlock()
+	next := previewFollow{input: input, version: version, position: position, releaseKey: last.releaseKey,
+		exactRelease: s.exactRelease, sourceETag: s.sourceETag, sourcePinned: s.sourcePinned, versionHandle: s.versionHandle}
+	if last == next && follower.TrickplayAheadFollowing(last.releaseKey, input, position) {
+		return
+	}
+	b.ensureTrickplaySource(ctx, s, position, &next)
 }
 
 func (b *Broker) trickplayBindingCurrent(s *brokerSession, ps *core.PlaySession) bool {

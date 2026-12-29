@@ -143,6 +143,15 @@ func (t *Thumbnails) TrickplayAhead() bool {
 	return t.aheadOnLocked()
 }
 
+// TrickplayAheadFollowing reports whether the worker still follows this
+// position. A settings change, end of play or another viewer can replace it.
+func (t *Thumbnails) TrickplayAheadFollowing(key, input string, at time.Duration) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	title := t.ahead.titles[key]
+	return t.aheadOnLocked() && title != nil && !title.left && title.src.InputURL == input && title.position == at
+}
+
 func (t *Thumbnails) aheadOnLocked() bool {
 	return t.demand && !t.disabled && !t.closed && t.ahead.Held != nil && t.ahead.Spacing > 0 && t.ahead.Spacing%t.interval == 0
 }

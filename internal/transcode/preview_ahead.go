@@ -61,6 +61,7 @@ type previewAhead struct {
 	key     string             // the title in work, which stays in memory
 	cancel  context.CancelFunc // ends the frame in work
 	wake    chan struct{}      // something ended or began
+	restore chan struct{}      // at most one speculative disk read, even after cancellation
 }
 
 // aheadTitle is something that plays now.
@@ -99,7 +100,7 @@ type aheadTold struct {
 }
 
 func newPreviewAhead(o PreviewAhead) previewAhead {
-	return previewAhead{PreviewAhead: o, titles: map[string]*aheadTitle{}, parting: map[string]*thumbEntry{}, wake: make(chan struct{}, 1)}
+	return previewAhead{PreviewAhead: o, titles: map[string]*aheadTitle{}, parting: map[string]*thumbEntry{}, wake: make(chan struct{}, 1), restore: make(chan struct{}, 1)}
 }
 
 func (a *previewAhead) wakeLocked() {
@@ -379,19 +380,24 @@ func (t *Thumbnails) aheadFrame(key string) (took time.Duration, ok bool) {
 		return 0, false
 	}
 	defer done()
+	ctx, stop := t.watchAhead(ctx, video)
+	defer stop()
 	toneMapped := keepsHDR(video)
 	t.mu.Lock()
 	restored := t.entries[key].previewRestored
 	t.mu.Unlock()
-	if !restored && !t.restorePreview(key, toneMapped) {
+	if !restored && !t.restorePreviewFrom(ctx, key, toneMapped, false, t.readAheadPreview) {
+		t.mu.Lock()
+		if ctx.Err() == nil && !title.left {
+			title.failed++
+		}
+		t.mu.Unlock()
 		return 0, false
 	}
 	at, ok := pick() // some may have been on disk
 	if !ok || !t.ahead.MayWork(video) {
 		return 0, false
 	}
-	ctx, stop := t.watchAhead(ctx, video)
-	defer stop()
 	if ctx.Err() != nil {
 		return 0, false
 	}
@@ -419,6 +425,35 @@ func (t *Thumbnails) aheadFrame(key string) (took time.Duration, ok bool) {
 	}
 	t.publishAhead(key, title, src.Info, at, frame, toneMapped)
 	return took, true
+}
+
+// A filesystem call can outlive cancellation. Only the optional reader
+// remains in that case, and a later restore cannot start another disk read.
+func (t *Thumbnails) readAheadPreview(ctx context.Context, path string) (*BIF, error) {
+	select {
+	case t.ahead.restore <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	type result struct {
+		bif *BIF
+		err error
+	}
+	finished := make(chan result, 1)
+	go func() {
+		defer func() { <-t.ahead.restore }()
+		bif, err := t.readPreviewContext(ctx, path)
+		if bif != nil && ctx.Err() == nil {
+			_ = os.Chtimes(path, time.Now(), time.Now())
+		}
+		finished <- result{bif, err}
+	}()
+	select {
+	case result := <-finished:
+		return result.bif, result.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // aheadCurrent ends the work for a title whose source is gone, unless another

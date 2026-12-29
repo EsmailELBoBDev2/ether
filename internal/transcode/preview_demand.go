@@ -1060,6 +1060,16 @@ func (t *Thumbnails) previewFile(key string, toneMapped bool) string {
 // restorePreview reports whether it is safe to replace the file. A transient
 // read error leaves the file alone so the next job can attempt the merge.
 func (t *Thumbnails) restorePreview(key string, toneMapped bool) bool {
+	return t.restorePreviewFrom(context.Background(), key, toneMapped, true, func(_ context.Context, path string) (*BIF, error) {
+		bif, err := t.readPreview(path)
+		if bif != nil {
+			_ = os.Chtimes(path, time.Now(), time.Now())
+		}
+		return bif, err
+	})
+}
+
+func (t *Thumbnails) restorePreviewFrom(ctx context.Context, key string, toneMapped, touchRestored bool, read func(context.Context, string) (*BIF, error)) bool {
 	if t.cacheDir == "" {
 		return true
 	}
@@ -1069,23 +1079,33 @@ func (t *Thumbnails) restorePreview(key string, toneMapped bool) bool {
 	t.mu.Unlock()
 	path := t.previewFile(key, toneMapped)
 	if restored {
-		_ = os.Chtimes(path, time.Now(), time.Now())
+		if touchRestored {
+			_ = os.Chtimes(path, time.Now(), time.Now())
+		}
 		return true
 	}
-	bif, err := t.readPreview(path)
+	bif, err := read(ctx, path)
+	if ctx.Err() != nil {
+		return false
+	}
 	if err != nil {
 		t.log.Debug("read seek preview cache", "err", err)
 		return false
 	}
 	if bif != nil {
-		_ = os.Chtimes(path, time.Now(), time.Now())
 		for i := range bif.Len() {
+			if ctx.Err() != nil {
+				return false
+			}
 			t.mergePreviewJPEG(key, bif.Time(i), bif.Frame(i))
 		}
 	}
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
 	entry.previewRestored = true
-	t.mu.Unlock()
 	return true
 }
 
@@ -1199,6 +1219,13 @@ func (t *Thumbnails) StoredTrickplayIndex(src core.TrickplaySource) string {
 }
 
 func (t *Thumbnails) readPreview(path string) (*BIF, error) {
+	return t.readPreviewContext(context.Background(), path)
+}
+
+func (t *Thumbnails) readPreviewContext(ctx context.Context, path string) (*BIF, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -1207,18 +1234,33 @@ func (t *Thumbnails) readPreview(path string) (*BIF, error) {
 		return nil, err
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, t.maxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(previewRestoreReader{ctx, file}, t.maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > t.maxBytes {
 		return nil, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	bif, err := ParseBIF(data)
 	if err != nil {
 		return nil, nil
 	}
 	return bif, nil
+}
+
+type previewRestoreReader struct {
+	context.Context
+	io.Reader
+}
+
+func (r previewRestoreReader) Read(p []byte) (int, error) {
+	if err := r.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
 }
 
 func (t *Thumbnails) persistPreview(key string, toneMapped bool) {

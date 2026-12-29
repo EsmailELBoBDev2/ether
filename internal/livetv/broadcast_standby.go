@@ -155,6 +155,8 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 	var pause time.Duration
 	var lastStress time.Time
 	var switchedSlow bool
+	var lostInput string
+	var restUntil time.Time
 	// Often one login has one place: a backup is refused as long as the silent
 	// input holds it. beside is the input whose backup found no place beside it.
 	var beside *steadyAttempt
@@ -331,6 +333,9 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			}
 			p.mu.Unlock()
 			if retry != nil {
+				if lost {
+					lostInput, restUntil = a.src.ID, now.Add(time.Minute)
+				}
 				if short && !lost {
 					switchedSlow = true
 					supply = standbySupply{}
@@ -352,7 +357,20 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 				// is left for the backup, with the decoder that waits for it.
 				if healthy && h.Stalled && h.DataAge > standbyGone && (h.Kind != "hls" || waiting || lost) && p.leaveFor(a, backup) {
 					left = a.src.ID
+					lostInput, restUntil = a.src.ID, now.Add(time.Minute)
 					continue
+				}
+			}
+			// Two inputs with short recurring gaps should not open each
+			// other on every gap. A real outage needs all alternatives now.
+			resting := lostInput
+			if h.Failed || h.Kind == "ts" && !h.LiveSocket || h.DataAge > standbyGone || sinceDecoded > standbyGone || !now.Before(restUntil) {
+				resting = ""
+			}
+			if round.resting != resting {
+				round.resting = resting
+				if resting == "" {
+					round.finished = false
 				}
 			}
 			if sb == nil && !racing && !round.finished && !now.Before(round.retry) {
@@ -547,6 +565,7 @@ type standbyRound struct {
 	primary   *steadyAttempt
 	tried     map[string]bool
 	lingering string
+	resting   string
 	reason    string
 	finished  bool
 	retry     time.Time
@@ -584,7 +603,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 			round.reason = "no backup"
 		}
 	}
-	candidates := p.s.orderedSourceCandidates(c, primary.ID, left)
+	candidates := p.s.orderedSourceCandidates(c, primary.ID, left, round.resting)
 	eligible := func(src StreamSource) bool {
 		p.mu.Lock()
 		parked := p.ladder.sources[src.ID] != nil && p.ladder.sources[src.ID].parked.After(p.s.o.Now())

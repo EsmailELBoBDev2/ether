@@ -569,7 +569,7 @@ func TestStandbyCoveredBursts(t *testing.T) {
 }
 
 func TestStandbyRepeatedLoss(t *testing.T) {
-	for _, kind := range []string{"one pair", "short recovery", "sound only", "both slow", "both recover", "HLS slow", "radio5", "radio10", "three radio", "three good", "three again", "three alternate", "held only", "list2", "list4", "list6"} {
+	for _, kind := range []string{"one pair", "short recovery", "sound only", "both slow", "both recover", "HLS slow", "HLS choppy", "HLS fails", "radio5", "radio10", "three radio", "three good", "three again", "three alternate", "held only", "list2", "list4", "list6"} {
 		t.Run(kind, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
@@ -608,7 +608,7 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 						tap.send(t, 25)
 					}
 					list, playlist = nil, nil
-					if kind == "HLS slow" || changes == 0 && strings.HasPrefix(kind, "list") {
+					if strings.HasPrefix(kind, "HLS ") || changes == 0 && strings.HasPrefix(kind, "list") {
 						list = &hlsList{target: 2 * time.Second}
 						playlist = &hlsInput{g: tap.reader.g, lists: map[string]*hlsList{"primary": list}}
 					}
@@ -632,6 +632,9 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 				p.retry = func() { change <- struct{}{} }
 				adopt := func() {
 					changes++
+					if kind == "HLS fails" && changes == 2 && time.Since(start) > 11*time.Second {
+						t.Error("waited too long to return to the only working input")
+					}
 					if first == 0 {
 						first = time.Since(start)
 					}
@@ -660,6 +663,10 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 						switch kind {
 						case "list2", "list4", "list6":
 							if tick > 300 {
+								continue
+							}
+						case "HLS choppy", "HLS fails":
+							if tick%200 >= 100 || kind == "HLS fails" && changes == 1 && tick >= 300 {
 								continue
 							}
 						case "one pair":
@@ -727,7 +734,7 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 						}
 					} else if playlist == nil {
 						tap.send(t, 1)
-					} else if list.advancedAt.IsZero() || kind == "HLS slow" && time.Since(list.advancedAt) >= 4*time.Second {
+					} else if list.advancedAt.IsZero() || strings.HasPrefix(kind, "HLS ") && time.Since(list.advancedAt) >= 4*time.Second {
 						list.advancedAt = time.Now()
 						list.fetchedAt = list.advancedAt
 						h, due := playlist.healthLocked(time.Now())
@@ -776,6 +783,19 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 				// Allow one poll to notice the first backup picture.
 				if strings.HasPrefix(kind, "list") && (first < 6400*time.Millisecond || first > max(6500*time.Millisecond, 3250*time.Millisecond+delay+250*time.Millisecond)+20*time.Millisecond) {
 					t.Error("lost playlist head start or switched during delivery")
+				}
+				if kind == "HLS choppy" {
+					// The beta.1 watcher opened 150 times in this trace.
+					if changes == 0 || changes > 10 || opens > 10 {
+						t.Error("repeated changes")
+					}
+					return
+				}
+				if kind == "HLS fails" && changes < 2 {
+					t.Error("ignored a complete stall")
+				}
+				if kind == "HLS fails" {
+					return
 				}
 				if changes != 1 || opens != 1 || first > 15*time.Second {
 					t.Error("expected one prompt takeover")

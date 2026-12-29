@@ -295,7 +295,11 @@ func (b *broadcast) retuneLocked(r *broadcastRendition, want pictureStep, busy b
 	// must explicitly undo the failed height, not retain it.
 	from := r.now
 	from.height = cmp.Or(from.height, b.format.Height)
-	result := encoder.Retune(step(want), step(from))
+	to := step(want)
+	if !b.shared() && want.height == 0 && r.now.height > 0 {
+		to.Work.Height = b.format.Height
+	}
+	result := encoder.Retune(to, step(from))
 	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()
@@ -421,6 +425,8 @@ type pictureHealth struct {
 	epoch                                    uint64
 	speed                                    transcode.LiveEncodeSpeed
 	beforeResize                             float64
+	providerReturnTried                      bool
+	providerRoomSince                        time.Time
 	slowSince, healthySince, settled, raised time.Time
 	wait                                     time.Duration
 	backlog, late                            int
@@ -496,6 +502,7 @@ func (h *pictureHealth) returned(now time.Time) {
 func (h *pictureHealth) refused(now time.Time) { h.healthySince = now }
 
 func (h *pictureHealth) settle(now time.Time) {
+	h.providerRoomSince = time.Time{}
 	h.settled, h.slowSince, h.late, h.healthySince, h.repeats = now.Add(pictureSettle), time.Time{}, 0, now, nil
 }
 
@@ -603,6 +610,7 @@ func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pic
 	if source != r.health.source || epoch != r.health.epoch {
 		r.health.source, r.health.epoch = source, epoch
 		r.health.beforeResize = 0
+		r.health.providerRoomSince = time.Time{}
 		r.health.speed = transcode.LiveEncodeSpeed{}
 		r.health.repeats = nil
 	}
@@ -615,15 +623,32 @@ func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pic
 		return nil, r.busy
 	}
 	busy := r.busy
+	returnReady := false
+	if !b.shared() && busy && !r.health.providerReturnTried {
+		// The live input limits measured throughput. Use the height ratio
+		// as an estimate for a single trial after sustained spare capacity.
+		current := min(cmp.Or(r.now.height, b.format.Height), b.format.Height)
+		target := min(cmp.Or(r.own.height, b.format.Height), b.format.Height)
+		room := current > 0 && sample.speed >= 1.1 && sample.speed*float64(current) >= float64(target)
+		if yielding || down || !room {
+			r.health.providerRoomSince = time.Time{}
+		} else if r.health.providerRoomSince.IsZero() {
+			r.health.providerRoomSince = now
+		} else {
+			returnReady = min(now.Sub(r.health.providerRoomSince), now.Sub(r.health.healthySince)) >= 5*time.Minute
+		}
+	}
 	switch {
 	case down || yielding:
 		busy = true
 	case up && b.shared():
-		// A provider's channel stays lighter for as long as it runs.
+		busy = false
+	case up && returnReady:
+		r.health.providerReturnTried = true
 		busy = false
 	}
 	want := b.wantLocked(r, busy)
-	if !b.shared() && r.busy {
+	if !b.shared() && r.busy && busy {
 		// Only the encoder queue repeats pictures under pressure. Neither
 		// the provider's held picture nor a player's downloads are counted.
 		current := min(cmp.Or(r.now.height, b.format.Height), b.format.Height)

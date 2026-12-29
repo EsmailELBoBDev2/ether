@@ -207,11 +207,16 @@ var (
 	recordedOn              = def("recorded.headline_device", "You recorded a problem on {name}")
 	serverErrorSummary      = defN("server.error.summary", "Ether logged this error {count} time: {message}", "Ether logged this error {count} times: {message}")
 	rateLimitExplanation    = def("indexer.rate_limited.summary", "{name} refused requests because too many arrived too quickly.")
-	rateLimitSummary        = def("source.rate_limit.summary", "{name} asked Ether to slow down. Ether will try this account again at {time}.")
-	throttledSummary        = defN("provider.throttled.summary", "{name} refused requests because too many arrived too quickly, so {count} Play couldn't start.", "{name} refused requests because too many arrived too quickly, so {count} Plays couldn't start.")
-	rejectedSummary         = defN("playback.releases_rejected.summary", "Ether found versions of {name}, but none of them matched, so {count} Play couldn't start.", "Ether found versions of {name}, but none of them matched, so {count} Plays couldn't start.")
-	genericHeadline         = def("generic.headline", "Something needs attention")
-	genericSummary          = def("generic.summary", "Ether noticed something going wrong.")
+	// The provider quota sentences double for an indexer whose limit
+	// is reached (document 500/501): they claim no speed and no day,
+	// and they already exist in every language.
+	allowanceHeadline = def("provider.quota.headline", "{name} ran out of its allowance")
+	allowanceSummary  = def("provider.quota.summary", "Your {name} account has used everything its plan allows for now.")
+	rateLimitSummary  = def("source.rate_limit.summary", "{name} asked Ether to slow down. Ether will try this account again at {time}.")
+	throttledSummary  = defN("provider.throttled.summary", "{name} refused requests because too many arrived too quickly, so {count} Play couldn't start.", "{name} refused requests because too many arrived too quickly, so {count} Plays couldn't start.")
+	rejectedSummary   = defN("playback.releases_rejected.summary", "Ether found versions of {name}, but none of them matched, so {count} Play couldn't start.", "Ether found versions of {name}, but none of them matched, so {count} Plays couldn't start.")
+	genericHeadline   = def("generic.headline", "Something needs attention")
+	genericSummary    = def("generic.summary", "Ether noticed something going wrong.")
 )
 
 // recordedSummaries say what the owner recorded, by the category they picked.
@@ -481,8 +486,8 @@ var catalog = map[string]spec{
 		fixes:       []fixSpec{link(fixProviderSettings, providerHref)},
 	},
 	TypeProviderQuota: {severity: Warning, quiet: 24 * time.Hour,
-		headline:    fixed(def("provider.quota.headline", "{name} ran out of its allowance")),
-		summary:     fixed(def("provider.quota.summary", "Your {name} account has used everything its plan allows for now.")),
+		headline:    fixed(allowanceHeadline),
+		summary:     fixed(allowanceSummary),
 		alreadyDone: []template{doneOtherProviders},
 		fixes:       []fixSpec{link(fixProviderSettings, providerHref)},
 	},
@@ -932,6 +937,9 @@ func plural(n int, one, many string) string {
 }
 
 func throttleSummary(r *record) text {
+	if code := r.Facts["documentCode"]; code == "500" || code == "501" {
+		return allowanceSummary.with("name", r.Subject.Name)
+	}
 	if r.Status == StatusOpen {
 		if until, err := time.Parse(time.RFC3339Nano, r.Facts[throttleRetryAt]); err == nil {
 			return rateLimitSummary.with("name", r.Subject.Name, "time", throttleRetryTime(until))
@@ -952,6 +960,9 @@ var (
 )
 
 func indexerThrottleHeadline(r *record) text {
+	if code := r.Facts["documentCode"]; code == "500" || code == "501" {
+		return allowanceHeadline.with("name", r.Subject.Name)
+	}
 	headline := throttleHeadline
 	if r.Status == StatusOpen && r.Affected.Plays == 0 {
 		headline = repeatedIndexerThrottleHeadline

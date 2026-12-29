@@ -254,7 +254,8 @@ func TestAProviderThatStaysFullIsAskedAFewTimes(t *testing.T) {
 		status   int
 	}{
 		{"a line closed", 1, true, 1, 1, 3, 503}, {"a line closed, number unknown", 0, true, 1, 1, 4, 503},
-		{"nothing closed", 3, false, 1, 1, 1, 503},
+		// No turn of this rule: three more are the repeats after a dropped input (retryDropped).
+		{"nothing closed", 3, false, 1, 1, 4, 503}, {"nothing closed, refused", 3, false, 1, 1, 1, 403},
 		{"five on one channel", 9, true, 5, 1, 5, 503}, {"five on five", 9, true, 5, 5, 20, 503},
 		// One of them asks at each turn, and "too many streams" goes for all. A ninth is
 		// known: one that was held up asks for a turn that is over.

@@ -520,46 +520,40 @@ func (s *Server) expandURIWith(ctx context.Context, pr *Request, uri string, for
 			}
 			return out, true, nil
 		}
-		if !forQueue {
+		// Observing lets builders omit rows while an index is being built.
+		// Only the ordinary read can supply the queue, including on retries.
+		var deadline time.Time
+		for {
+			epoch := frontend.HomeWorkEpochFor(ctx)
 			out, ok, err := resolveRow(ctx)
 			if err != nil {
 				return nil, err
+			}
+			if forQueue && len(out) == 0 {
+				if deadline.IsZero() {
+					deadline = time.Now().Add(playQueueRowWait)
+				}
+				// Probe with a fresh memo so a cached miss cannot hide pending
+				// work. It may already have settled since the ordinary read.
+				var work frontend.HomeWork
+				if _, _, err := resolveRow(work.Observe(reqmemo.With(reqmemo.Detach(ctx)))); err != nil {
+					return nil, err
+				}
+				if work.Awaited() || frontend.HomeWorkEpoch() != epoch {
+					if !waitHomeWorkSettled(ctx, epoch, deadline) {
+						if ctx.Err() != nil {
+							return nil, ctx.Err()
+						}
+						return nil, frontend.ErrNotAvailable
+					}
+					ctx = reqmemo.With(reqmemo.Detach(ctx))
+					continue
+				}
 			}
 			if !ok {
 				return nil, frontend.ErrNotFound
 			}
 			return out, nil
-		}
-		// A play press on a row that is still being made (right after an
-		// update, its stored generation may no longer be read) waits for
-		// the work already running to settle and then reads the row
-		// anew, instead of answering with an empty queue. A row that is
-		// really empty, and one with titles while more are pending,
-		// answer at once as they always have.
-		deadline := time.Now().Add(playQueueRowWait)
-		for {
-			var work frontend.HomeWork
-			epoch := frontend.HomeWorkEpoch()
-			out, ok, err := resolveRow(work.Observe(ctx))
-			if err != nil {
-				return nil, err
-			}
-			if ok && len(out) > 0 {
-				return out, nil
-			}
-			if !work.Awaited() {
-				if !ok {
-					return nil, frontend.ErrNotFound
-				}
-				return out, nil
-			}
-			if !waitHomeWorkSettled(ctx, epoch, deadline) {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				return nil, frontend.ErrNotAvailable
-			}
-			ctx = reqmemo.With(reqmemo.Detach(ctx))
 		}
 	case reMetadataPath.MatchString(path):
 		m := reMetadataPath.FindStringSubmatch(path)
@@ -722,12 +716,12 @@ func (s *Server) expandURIWith(ctx context.Context, pr *Request, uri string, for
 // the epoch counter; nothing is read again until it moves.
 func waitHomeWorkSettled(ctx context.Context, epoch uint64, deadline time.Time) bool {
 	for {
+		left := time.Until(deadline)
+		if left <= 0 || ctx.Err() != nil {
+			return false
+		}
 		if frontend.HomeWorkEpoch() != epoch {
 			return true
-		}
-		left := time.Until(deadline)
-		if left <= 0 {
-			return false
 		}
 		timer := time.NewTimer(min(left, 100*time.Millisecond))
 		select {

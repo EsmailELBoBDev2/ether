@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -35,6 +36,184 @@ func (r *heldRowRecommender) HomeHubs(ctx context.Context, u *core.User, limit i
 		}
 	}
 	return hubs, err
+}
+
+type rowPressRecommender struct {
+	ownRowRecommender
+	read func(context.Context, []core.Hub) []core.Hub
+}
+
+func (r *rowPressRecommender) HomeHubs(ctx context.Context, u *core.User, limit int) ([]core.Hub, error) {
+	hubs, err := r.ownRowRecommender.HomeHubs(ctx, u, limit)
+	if err != nil {
+		return nil, err
+	}
+	return r.read(ctx, hubs), nil
+}
+
+// rowPressStage is one server with the trending row of one viewer,
+// for pressing play on the row without any stored generation in play.
+func rowPressStage(t *testing.T, rows *rowPressRecommender) (*fixture, []string) {
+	t.Helper()
+	viewer := core.User{ID: 3, PlexID: 3003, Username: "kid", MaxContentRating: "PG", Thumb: "https://plex.tv/users/1/avatar?c=1"}
+	users := map[string]core.User{"viewer": viewer}
+	var changes atomic.Int64
+	rows.changes = &changes
+	f := newFixture(func(d *testServerDeps) {
+		d.DisableEnrichment = true
+		d.Recommender = rows
+		catalog := d.Catalog.(*fakeCatalog)
+		for n := range int64(40) {
+			film := rows.film(viewer.ID, n+1)
+			catalog.titles[film.Key] = film
+		}
+		d.Catalog = batchCatalog{catalog, nil, nil, nil}
+		setDepsAuth(d, &fakeAuth{users: maps.Clone(users)})
+		// Keep this read outside the shared candidate cache, which has
+		// its own observer independent of the play queue.
+		d.HomeCache = nil
+	})
+	t.Cleanup(func() { f.srv.Close() })
+	want := []string{}
+	for n := range int64(40) {
+		if n+1 == 3 {
+			continue
+		}
+		want = append(want, rows.film(viewer.ID, n+1).Key.String())
+	}
+	slices.Sort(want)
+	return f, want
+}
+
+func pressRow(t *testing.T, f *fixture) *httptest.ResponseRecorder {
+	t.Helper()
+	uri := "/hubs/items?identifier=trending.week.movie"
+	return f.request(t, http.MethodPost, "/playQueues?type=video&uri="+url.QueryEscape(uri),
+		map[string]string{"Accept": "application/json", "X-Plex-Token": "viewer", "X-Plex-Version": "9.9"})
+}
+
+// A plugin shelf whose index is still being built plays at once and
+// whole: a page-observed read leaves it out and reports pending (as
+// pluginitems does), the unobserved read is exact, and the resolve
+// whose answer is played is never the observed one.
+func TestPluginShelfRowPlaysAtOnceWholeWhileBuilding(t *testing.T) {
+	base := testServerDeps{}
+	exp := &pluginShelfTestExperience{
+		kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
+		read: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, view, _ string) ([]frontend.Row, error) {
+			row := frontend.Row{ID: "plugin:" + view + ":shelf:featured", Title: "Featured", Items: kindClipItems()}
+			if core.HomePageWorkObserved(ctx) {
+				frontend.ReportHomeWorkPending(ctx)
+				row.Items = nil
+			}
+			return []frontend.Row{row}, nil
+		},
+	}
+	srv := newTestServer(testServerDeps{Experience: exp})
+	defer srv.Close()
+	pr := &Request{User: &ownerUser, Format: model.JSON}
+	ctx := withRequest(t.Context(), pr)
+	start := time.Now()
+	keys, err := srv.expandURIWith(ctx, pr, "/hubs/items?identifier=plugin:9:shelf:featured&contentDirectoryID=9", true,
+		func(_ context.Context, k frontend.RatingKey) ([]frontend.RatingKey, error) {
+			return []frontend.RatingKey{k}, nil
+		})
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("press took %v, want at once", took)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []frontend.RatingKey{}
+	for _, item := range kindClipItems() {
+		want = append(want, item.Key)
+	}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("press got %v, want the whole row %v", keys, want)
+	}
+}
+
+func TestOrdinaryRowPlaysDuringPluginIndexing(t *testing.T) {
+	var observed atomic.Bool
+	f, want := rowPressStage(t, &rowPressRecommender{read: func(ctx context.Context, hubs []core.Hub) []core.Hub {
+		// A Home build can omit the plugin shelf while its index is pending.
+		if core.HomePageWorkObserved(ctx) {
+			observed.Store(true)
+			frontend.ReportHomeWorkPending(ctx)
+			return hubs
+		}
+		return append(hubs, core.Hub{ID: "plugin:9:shelf:featured", Items: kindClipItems()})
+	}})
+	checkRowPress(t, f, want)
+	if observed.Load() {
+		t.Fatal("a playable ordinary row triggered a pending-work probe")
+	}
+}
+
+func TestRowSettlesBetweenPlayAndProbe(t *testing.T) {
+	for _, appearance := range []string{"missing", "empty"} {
+		t.Run(appearance, func(t *testing.T) {
+			var ready atomic.Bool
+			f, want := rowPressStage(t, &rowPressRecommender{read: func(ctx context.Context, hubs []core.Hub) []core.Hub {
+				if ready.Load() {
+					return hubs
+				}
+				if core.HomePageWorkObserved(ctx) {
+					// Publication won the race with the probe. It sees no pending
+					// work, but the first result belongs to an older epoch.
+					ready.Store(true)
+					core.HomeWorkSettled()
+					return hubs
+				}
+				if appearance == "missing" {
+					return nil
+				}
+				hubs[0].Items = nil
+				return hubs
+			}})
+			checkRowPress(t, f, want)
+		})
+	}
+}
+
+func TestSettledHomeRowResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{{"missing", http.StatusNotFound}, {"empty", http.StatusOK}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := rowPressStage(t, &rowPressRecommender{read: func(ctx context.Context, hubs []core.Hub) []core.Hub {
+				if tc.name == "missing" {
+					return nil
+				}
+				hubs[0].Items = nil
+				return hubs
+			}})
+			w := pressRow(t, f)
+			if w.Code != tc.status {
+				t.Fatalf("press got %d, want %d", w.Code, tc.status)
+			}
+			if w.Code == http.StatusOK && len(decodeShelfContainer(t, w.Body.Bytes()).Metadata) != 0 {
+				t.Fatal("empty row supplied items")
+			}
+		})
+	}
+}
+
+func checkRowPress(t *testing.T, f *fixture, want []string) {
+	t.Helper()
+	w := pressRow(t, f)
+	if w.Code != http.StatusOK {
+		t.Fatalf("press = %d %s", w.Code, w.Body.String())
+	}
+	var got []string
+	for _, item := range decodeShelfContainer(t, w.Body.Bytes()).Metadata {
+		got = append(got, item.RatingKey)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("press got %v, want %v", got, want)
+	}
 }
 
 // D17: right after the update, playing or shuffling a whole row from

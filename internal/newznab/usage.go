@@ -563,8 +563,11 @@ func (m *Manager) TestIndexerDetailed(ctx context.Context, cfg config.Indexer, p
 	if err == nil {
 		// The indexer accepts the account again, whatever rest it still has.
 		for _, cl := range m.Clients() {
-			if own := cl.Config(); own.URL == cfg.URL && own.APIKey == cfg.APIKey {
+			if sameSearchAccount(cl.Config(), cfg) {
 				cl.forgetRefusedAccount()
+				if cl.resetBreakers() {
+					cl.reportRecovery(0)
+				}
 			}
 		}
 	}

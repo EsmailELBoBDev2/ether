@@ -515,6 +515,11 @@ var recoveries = map[string]func(p payload) []Recovery{
 		}
 		return []Recovery{{kind, subject.ID, throttleRecoveredText}}
 	},
+	events.EventIndexerEndpointChanged: func(p payload) []Recovery {
+		s := indexerSubject(p)
+		text := s.Name + " connection settings changed"
+		return []Recovery{{TypeIndexerOutage, s.ID, text}, {TypeIndexerFailing, s.ID, text}}
+	},
 	events.EventIndexerServiceRecovered: func(p payload) []Recovery {
 		id := indexerSubject(p).ID
 		text := indexerSubject(p).Name + " is answering again"

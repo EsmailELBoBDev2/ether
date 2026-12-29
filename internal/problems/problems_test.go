@@ -869,3 +869,14 @@ func TestSlowStartCountsOnePlayOnce(t *testing.T) {
 		t.Fatalf("two slow Plays = %+v, err=%v", page, err)
 	}
 }
+
+func TestIndexerChangeRetiresOutage(t *testing.T) {
+	s, c := newTestService(t, Options{})
+	ctx := t.Context()
+	s.HandleEvent(ctx, envelope(t, events.EventIndexerServiceOutage, c.t, events.IndexerServiceOutagePayload{IndexerID: "ix", IndexerName: "Example", ConsecutiveFailures: 3, Error: "timeout"}))
+	s.HandleEvent(ctx, envelope(t, events.EventIndexerEndpointChanged, c.t.Add(time.Minute), events.IndexerEndpointChangedPayload{IndexerID: "ix", IndexerName: "Example"}))
+	page, err := s.List(ctx, Query{Status: StatusResolved})
+	if err != nil || len(page.Items) != 1 || page.Counts.Open != 0 {
+		t.Fatalf("resolved page %+v, err %v", page, err)
+	}
+}

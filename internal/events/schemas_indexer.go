@@ -6,6 +6,7 @@ import "time"
 const (
 	EventIndexerRequestFailed    = "indexer.request.failed"
 	EventIndexerServiceOutage    = "indexer.service.outage"
+	EventIndexerEndpointChanged  = "indexer.endpoint.changed"
 	EventIndexerServiceRecovered = "indexer.service.recovered"
 	EventIndexerBudgetWarning    = "indexer.budget.warning"
 	EventIndexerBudgetExhausted  = "indexer.budget.exhausted"
@@ -31,6 +32,11 @@ type IndexerServiceOutagePayload struct {
 	Kind                string `json:"kind,omitempty" event:"label=Indexer kind;example=newznab"`
 	ConsecutiveFailures int    `json:"consecutiveFailures" event:"label=Consecutive failures;example=3"`
 	Error               string `json:"error" event:"label=Error message;example=connection timed out"`
+}
+
+type IndexerEndpointChangedPayload struct {
+	IndexerID   string `json:"indexerId" event:"label=Indexer ID;example=idx_nzbgeek"`
+	IndexerName string `json:"indexerName" event:"label=Indexer name;example=NZBGeek"`
 }
 
 // IndexerServiceRecoveredPayload is emitted when an indexer recovers from an outage.
@@ -107,6 +113,12 @@ func RegisterIndexerSchemas(r *Registry) {
 		Owner:       OwnerBuiltin,
 		Critical:    true,
 		LegacyNames: []string{"indexer.outage"},
+	})
+	registerMediaSchema[IndexerEndpointChangedPayload](r, EventSchema{
+		Type: EventIndexerEndpointChanged, Version: 1, Domain: "indexer",
+		Label:       "Indexer connection changed",
+		Description: "Emitted when a new address or account replaces the previous connection.",
+		Owner:       OwnerBuiltin,
 	})
 	registerMediaSchema[IndexerServiceRecoveredPayload](r, EventSchema{
 		Type:        EventIndexerServiceRecovered,

@@ -549,12 +549,9 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		baseHeight, baseBitrate = base.height, base.kbps
 	}
 	var attrs []any
-	if admitted != nil {
-		attrs = []any{"allocation", admitted.class}
-		if admitted.link != nil {
-			attrs = append(attrs, "source_open_elapsed", admitted.sourceOpenElapsed,
-				"probe_elapsed", admitted.probeElapsed, "first_picture_elapsed", admitted.pictureElapsed)
-		}
+	if admitted != nil && admitted.link != nil {
+		attrs = append(attrs, "source_open_elapsed", admitted.sourceOpenElapsed,
+			"probe_elapsed", admitted.probeElapsed, "first_picture_elapsed", admitted.pictureElapsed)
 	}
 	startCtx := ctx
 	if c.Kind == "iptv" {

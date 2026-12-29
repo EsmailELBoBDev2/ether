@@ -121,7 +121,6 @@ func steadyShapeFor(info *core.MediaInfo) steadyShape {
 const (
 	steadyRefusedCopy         = "copy"
 	steadyRefusedCapacity     = "capacity"
-	steadyRefusedClean        = "clean-yields-last-slot"
 	steadyRefusedStrain       = "strain"
 	steadyRefusedHDR          = "hdr"
 	steadyRefusedUHD          = "uhd"
@@ -183,7 +182,7 @@ func (s *Service) steadyAllowedFor(ss *session, lesser bool) bool {
 // refusedForNow reports a refusal that says nothing against the source.
 func refusedForNow(code string) bool {
 	switch code {
-	case steadyRefusedCopy, steadyRefusedCapacity, steadyRefusedClean, steadyRefusedStrain:
+	case steadyRefusedCopy, steadyRefusedCapacity, steadyRefusedStrain:
 		return true
 	}
 	return false
@@ -325,7 +324,6 @@ type steadyAdmission struct {
 	shape       steadyShape
 	link        *steadyLink
 	info        *core.MediaInfo
-	class       string                  // allocation class of its source
 	startBudget time.Duration           // post-probe output startup window
 	outage      bool                    // every candidate returned a confirmed source failure
 	grant       *transcode.ChannelGrant // the output's first encoder; nil if the transcoder reserves none
@@ -417,14 +415,7 @@ func (s *Service) admitSteadySeed(ctx context.Context, c Channel, key broadcastK
 		probed.link.close(s)
 		return nil, code, detail, nil
 	}
-	src := StreamSource{}
-	if probed.link != nil {
-		src = probed.link.src
-	} else if len(candidates) > 0 {
-		src = candidates[0]
-	}
-	class, code, detail := s.steadyAllocation(c, src, probed.shape.format)
-	probed.class = class
+	code, detail := s.steadyAllocation(c, probed.shape.format)
 	if code != "" {
 		probed.link.close(s)
 		return nil, code, detail, nil
@@ -745,38 +736,22 @@ func probeCacheKey(ss *session) string {
 	return key
 }
 
-// Allocation classes of a source, from its recorded history.
-const (
-	steadyClassFlaky   = "flaky"
-	steadyClassClean   = "clean"
-	steadyClassUnknown = "unknown"
-)
-
-// steadyAllocation decides whether one more output of format f may start for
-// source src of channel c: when slots are scarce, flaky (and unknown) sources
-// get them, and a clean source, which plays well direct, does not take the
-// last one. Running outputs are never touched. It returns the source's class
-// and a refusal code and detail, or "".
-func (s *Service) steadyAllocation(c Channel, src StreamSource, f transcode.RawFormat) (string, string, string) {
-	class := s.steadyClass(c, src)
+// A free output goes to the channel that needs it now. A later
+// handoff can use only capacity left over by running viewers.
+func (s *Service) steadyAllocation(c Channel, f transcode.RawFormat) (string, string) {
 	if s.broadcasts.steadyStrained() {
-		return class, steadyRefusedStrain, "running channels are falling behind real time"
+		return steadyRefusedStrain, "running channels are falling behind real time"
 	}
 	if s.stabilityPreset(c) == stabilityRockSolid {
-		return class, "", ""
+		return "", ""
 	}
 	if _, ok := s.transcoder().(continuousBudget); !ok {
-		return class, steadyRefusedNoTranscoder, "transcoder runs no continuous outputs"
+		return steadyRefusedNoTranscoder, "transcoder runs no continuous outputs"
 	}
-	budget, hardware := s.continuousBudget()
-	load := s.broadcasts.steadyLoad(hardware)
-	switch allocateSteady(class, load, steadyCost(f, hardware), budget) {
-	case steadyRefusedCapacity:
-		return class, steadyRefusedCapacity, "encode capacity in use (" + formatCores(load) + " of " + formatCores(budget) + " cores)"
-	case steadyRefusedClean:
-		return class, steadyRefusedClean, "a clean source plays direct and leaves the last Steady slot to a flaky one"
+	if fits, load, budget := s.steadyCapacity(f); !fits {
+		return steadyRefusedCapacity, "encode capacity in use (" + formatCores(load) + " of " + formatCores(budget) + " cores)"
 	}
-	return class, "", ""
+	return "", ""
 }
 
 func (s *Service) continuousBudget() (float64, bool) {

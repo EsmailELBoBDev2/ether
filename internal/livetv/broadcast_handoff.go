@@ -68,7 +68,6 @@ func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *cor
 	var admitted *steadyAdmission
 	var format transcode.RawFormat
 	var full int
-	class := ""
 	if running := s.broadcasts.running(key); running != nil {
 		// Joining a running output needs no capacity.
 		format, full = running.format, running.steadyBitrate
@@ -92,8 +91,7 @@ func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *cor
 			return nil, fmt.Errorf("%w: %s", core.ErrNotAvailable, detail)
 		}
 		shape := s.steadyShapeFor(info)
-		var code, detail string
-		class, code, detail = s.steadyAllocation(c, src, shape.format)
+		code, detail := s.steadyAllocation(c, shape.format)
 		if code != "" {
 			link.close(s)
 			return nil, fmt.Errorf("live TV hand-off refused (%s): %s: %w", code, detail, core.ErrStreamLimit)
@@ -109,11 +107,11 @@ func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *cor
 		format, full = shape.format, shape.bitrateKbps
 	}
 	outputHeight, bitrate := steadyRendition(format, full, caps)
-	lease, _, err := s.launchBroadcast(ctx, ss, broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: format, outputHeight: outputHeight, bitrate: bitrate, admitted: admitted, logAttrs: []any{"handoff", true, "allocation", class}})
+	lease, _, err := s.launchBroadcast(ctx, ss, broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: format, outputHeight: outputHeight, bitrate: bitrate, admitted: admitted, logAttrs: []any{"handoff", true}})
 	if err != nil {
 		return nil, err
 	}
-	s.sessionLog(ss).Info("live input handed off to steady", "input", src.ID, "allocation", class)
+	s.sessionLog(ss).Info("live input handed off to steady", "input", src.ID)
 	return &steadyFeed{s: s, ss: ss, lease: lease}, nil
 }
 

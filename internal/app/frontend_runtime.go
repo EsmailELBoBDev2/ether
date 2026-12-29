@@ -85,6 +85,11 @@ type frontendRuntime struct {
 	closed         bool
 }
 
+// pieceWait is how long a piece of a running play waits for a database that
+// hangs. The outage monitor needs seconds to be sure of one, and a piece can be
+// a second long.
+const pieceWait = 500 * time.Millisecond
+
 func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	// The sealer opens app-login passwords for clients that prove them with
 	// a salted hash token (query-credential frontend adapters).
@@ -568,7 +573,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			a.opts.front.dbOutage.Store(a.dbOutage)
 		}
 	}
-	keeper := mediacheck.Keeper{Down: a.dbAvail.Down, Alone: a.liveTVAloneNow, Window: livetv.LoginPlaceFor, Now: time.Now, Reach: func(ctx context.Context) error {
+	keeper := mediacheck.Keeper{Down: a.dbAvail.Down, Alone: a.liveTVAloneNow, Window: livetv.LoginPlaceFor, Patience: pieceWait, Now: time.Now, Reach: func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		return a.db.PingContext(ctx)

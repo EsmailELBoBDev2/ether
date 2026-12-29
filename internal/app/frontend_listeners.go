@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/startup"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/textclip"
@@ -741,6 +742,8 @@ func connectionURLs(address, prefix string, interfaces []net.Addr) []string {
 	return out
 }
 
+type catalogueRevisionQuestion struct{}
+
 func withCatalogueRevision(next http.Handler, prepare func(context.Context) (context.Context, error)) http.Handler {
 	if prepare == nil {
 		return next
@@ -750,7 +753,17 @@ func withCatalogueRevision(next http.Handler, prepare func(context.Context) (con
 			next.ServeHTTP(w, r)
 			return
 		}
-		ctx, err := prepare(r.Context())
+		ctx := r.Context()
+		var err error
+		if mediacheck.Marked(ctx) {
+			// A piece of a running play doesn't stand still for this one either.
+			err = mediacheck.Check(ctx, catalogueRevisionQuestion{}, func(ctx context.Context) error {
+				_, err := prepare(ctx)
+				return err
+			})
+		} else {
+			ctx, err = prepare(ctx)
+		}
 		if err != nil {
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 			return

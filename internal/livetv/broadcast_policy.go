@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -78,6 +79,10 @@ type broadcastViewerPolicy struct {
 	decisions map[*broadcastPolicyTag]bool
 }
 type broadcastPolicyContextKey struct{}
+
+// rulesQuestion is what a piece of a converted channel asks; the text is the session.
+type rulesQuestion string
+
 type broadcastPolicyRequest struct {
 	session *session
 	policy  broadcastViewerPolicy
@@ -105,6 +110,23 @@ func (s *Service) readBroadcastPolicy(ctx context.Context, ss *session, u *core.
 	ss.mu.Unlock()
 	if !watching {
 		return s.loadBroadcastPolicy(ctx, ctx, ss, u, opening)
+	}
+	if mediacheck.Marked(ctx) {
+		rules, err := mediacheck.Ask(ctx, rulesQuestion(ss.info.ID), func(ctx context.Context) (broadcastViewerPolicy, error) {
+			next, err := s.loadBroadcastPolicy(ctx, ctx, ss, u, opening)
+			if err != nil {
+				return broadcastViewerPolicy{}, err
+			}
+			return next.Value(broadcastPolicyContextKey{}).(broadcastPolicyRequest).policy, nil
+		})
+		switch {
+		case ctx.Err() != nil || err != nil && !store.IsTemporary(err):
+			return ctx, err
+		case err != nil || mediacheck.Silent(ctx):
+			return s.lastBroadcastPolicy(ctx, ss, u), nil
+		}
+		_, groups := s.getOwnerGroupCacheState()
+		return broadcastPolicyFor(contextWithOwnerGroupIndex(ctx, groups), ss, u, rules), nil
 	}
 	asked, cancel := s.whileReachable(ctx)
 	next, err := s.loadBroadcastPolicy(ctx, asked, ss, u, opening)

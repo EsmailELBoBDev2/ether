@@ -158,6 +158,12 @@ func (s *Service) AppAvailability(ctx context.Context, u *core.User) (bool, int)
 	return a.visible, a.archiveDays
 }
 
+// AppVisible is the first answer of AppAvailability, and whether it could be read.
+func (s *Service) AppVisible(ctx context.Context, u *core.User) (bool, error) {
+	a, err := s.cachedAppAvailability(ctx, u)
+	return a.visible, err
+}
+
 const homeChannelLimit = 51 // Home snapshot cap of 50 plus continuation probe.
 
 // HomeOnNow rechecks current admission and airings for the bounded selection

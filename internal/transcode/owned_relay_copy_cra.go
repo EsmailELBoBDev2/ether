@@ -219,7 +219,7 @@ func (c *CRASequence) Read(units [][]byte) bool {
 		first := kind < 0
 		if first {
 			kind, tid = k, int(n[1]&7)-1
-			if !c.seen && (kind != 21 || tid != 0 || !c.configure()) || c.seen && kind > 9 {
+			if !c.seen && ((kind != 21 && (kind < 16 || kind > 18)) || tid != 0 || !c.configure()) || c.seen && kind > 9 {
 				return false
 			}
 		} else if k != kind || int(n[1]&7) != tid+1 {
@@ -266,8 +266,17 @@ func (c *CRASequence) Read(units [][]byte) bool {
 
 func (c *CRASequence) Repeat(first [][]byte, number int) [][]byte {
 	out := append([][]byte(nil), first...)
+	// BLA marks a new sequence on return. If this is the only
+	// picture group before the next outage, advance it as a CRA
+	// for the repeats, including the dependent slice segments.
+	for i, n := range out {
+		if k := n[0] >> 1; k >= 16 && k <= 18 {
+			out[i] = bytes.Clone(n)
+			out[i][0] = 21 << 1
+		}
+	}
 	for _, s := range c.slices {
-		n := first[s.index]
+		n := out[s.index]
 		b := rbsp(n[2:])
 		for j := 0; j < c.width; j++ {
 			at := s.pos + j

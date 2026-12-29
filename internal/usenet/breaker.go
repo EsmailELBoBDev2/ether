@@ -2,6 +2,7 @@ package usenet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -17,7 +18,12 @@ const (
 	StateClosed   = "closed"
 )
 
-// breaker is a per-provider circuit breaker. Authentication failures open it
+// A provider that accepted this login before and now refuses it may be full or
+// under repair, whatever it says. So a refusal then only rests new dials, and
+// sockets that are signed in go on. Refused login after login with no socket of
+// ours open, the password counts as wrong (see loginRefused).
+
+// breaker is a per-provider circuit breaker. A wrong password opens it
 // until a single background probe (see pool.authProbe) logs in again; probes
 // run after authMin, doubling per failed probe up to authMax, so a provider
 // whose auth service has a transient outage heals by itself while bad
@@ -35,7 +41,7 @@ const (
 // after the backoff resets it too, but not one after another: a provider whose
 // DATE works and whose BODY does not stays tripped (see answered). The
 // first open of either ladder stays at minBackoff (1s). A successful login
-// alone does not reset either ladder. After a simultaneous-IP refusal,
+// alone does not reset either ladder. After a refused address or login,
 // only a completed recovery probe resets the connect ladder. Commands on
 // existing connections can still reset the command ladder.
 type tripCause uint8
@@ -75,7 +81,7 @@ type breaker struct {
 	connectFailures     int
 	connectUntil        time.Time
 	connectFrom         time.Time // when that rest began, if no connection could be made at all
-	connectIPLocked     bool      // only a fresh recovery probe can clear an IP refusal
+	connectLocked       bool      // only a fresh recovery probe can clear a refused address or login
 	commandFailures     int
 	commandUntil        time.Time
 	answeredAt          time.Time     // a DATE ended the command failures, and no BODY has succeeded since
@@ -91,6 +97,10 @@ type breaker struct {
 	socketDrops         int       // those of them that broke, not only stayed silent
 	silentUntil         time.Time // until when it is asked after the others
 	unanswered          bool      // it was, and no BODY has succeeded since
+
+	loginOK     bool // the provider has accepted this login
+	loginRests  int  // refusals since, one for each rest they began
+	loginsAlone int  // those of them while no socket of ours was open
 
 	authErr   error
 	authFails int       // consecutive failed logins (initial failure + probes)
@@ -255,14 +265,14 @@ func (b *breaker) connectOK(probeID uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.socketFailures, b.socketDrops = 0, 0
-	if (probeID != 0 && b.networkProbe != probeID) || (probeID == 0 && b.connectIPLocked) {
+	if (probeID != 0 && b.networkProbe != probeID) || (probeID == 0 && b.connectLocked) {
 		return
 	}
 	var prevErr string
 	prevState, prevErr = b.reportedLocked()
 	b.connectFailures = 0
 	b.connectUntil = time.Time{}
-	b.connectIPLocked = false
+	b.connectLocked = false
 	b.networkProbe = 0
 	if b.cause == tripConnect {
 		b.cause = tripNone
@@ -375,10 +385,10 @@ func (b *breaker) bodyOK(probeID uint64) {
 	b.commandUntil, b.silentUntil, b.unanswered = time.Time{}, time.Time{}, false
 	b.answeredAt, b.answerWait, b.answerFrom = time.Time{}, 0, time.Time{}
 	b.socketFailures, b.socketDrops = 0, 0
-	if (probeID == 0 && !b.connectIPLocked) || (probeID != 0 && b.networkProbe == probeID) {
+	if (probeID == 0 && !b.connectLocked) || (probeID != 0 && b.networkProbe == probeID) {
 		b.connectFailures = 0
 		b.connectUntil = time.Time{}
-		b.connectIPLocked = false
+		b.connectLocked = false
 		b.networkProbe = 0
 		b.cause = tripNone
 	} else if b.cause == tripCommand {
@@ -524,7 +534,7 @@ func (b *breaker) open(failures *int, until *time.Time, cause tripCause, err err
 	}
 	if underWay {
 		b.lastErr, b.lastAt = err, b.now()
-		b.connectIPLocked = b.connectIPLocked || cause == tripConnect && isIPLimitErr(err)
+		b.connectLocked = b.connectLocked || cause == tripConnect && isIPLimitErr(err)
 		return 0
 	}
 	*failures++
@@ -543,6 +553,9 @@ func (b *breaker) open(failures *int, until *time.Time, cause tripCause, err err
 		d = cappedDouble(d, b.minBackoff, b.maxBackoff)
 	}
 	d = min(d, b.maxBackoff)
+	if cause == tripConnect && errors.Is(err, ErrAuthFailed) {
+		d = b.loginRestLocked()
+	}
 	backoff = d
 	*until = b.now().Add(d)
 	if cause == tripConnect {
@@ -550,7 +563,7 @@ func (b *breaker) open(failures *int, until *time.Time, cause tripCause, err err
 		if isUnreachable(err) {
 			b.connectFrom = b.now()
 		}
-		b.connectIPLocked = b.connectIPLocked || isIPLimitErr(err)
+		b.connectLocked = b.connectLocked || isIPLimitErr(err) || errors.Is(err, ErrAuthFailed)
 	}
 	b.cause = cause
 	b.signalLocked()
@@ -566,6 +579,55 @@ func (b *breaker) answerWrongLocked() {
 	b.answeredAt = time.Time{}
 	b.answerWait = cappedDouble(b.answerWait, answerWaitMin, answerWaitMax)
 	b.answerFrom = b.now().Add(b.answerWait)
+}
+
+const (
+	// A login that was accepted before is tried again after 5 s, doubling up to
+	// authMin. Some providers lock an account for many refused logins.
+	loginRestMin = 5 * time.Second
+	// loginAloneMax refusals in a row without a socket of ours, 10 minutes of rests,
+	// make it a wrong password: the owner may have changed it at the provider.
+	loginAloneMax = 8
+)
+
+// loginAccepted records a login the provider accepted.
+func (b *breaker) loginAccepted() {
+	b.mu.Lock()
+	b.loginOK, b.loginRests, b.loginsAlone = true, 0, 0
+	b.mu.Unlock()
+}
+
+// loginRefused records a refused login. rest is how long new dials wait. wrong reports
+// that it now counts as a wrong password, which stops the provider whole.
+func (b *breaker) loginRefused(probeID uint64, err error) (rest time.Duration, wrong bool) {
+	b.mu.Lock()
+	up := b.hasHealthy != nil && b.hasHealthy()
+	b.loginOK = b.loginOK || up
+	own := probeID != 0 && b.networkProbe == probeID // not one that was under way when the rest began
+	wrong = !b.loginOK || b.authErr != nil || own && !up && b.loginsAlone >= loginAloneMax-1
+	if wrong {
+		b.loginOK = false
+	}
+	b.mu.Unlock()
+	if wrong {
+		return b.authFailureProbe(probeID, err), true
+	}
+	return b.open(&b.connectFailures, &b.connectUntil, tripDial, err, true, probeID, 0), false
+}
+
+// loginRestLocked is the rest a refused login begins.
+func (b *breaker) loginRestLocked() time.Duration {
+	if b.hasHealthy != nil && b.hasHealthy() {
+		b.loginsAlone = 0
+	} else {
+		b.loginsAlone++
+	}
+	b.loginRests++
+	d := loginRestMin
+	for i := 1; i < b.loginRests && d < b.authMin; i++ {
+		d = cappedDouble(d, loginRestMin, b.authMin)
+	}
+	return min(d, b.authMin)
 }
 
 // authFailure disables the provider after a rejected login and returns the
@@ -663,6 +725,7 @@ func (b *breaker) authRecovered() {
 	var prevErr string
 	prevState, prevErr = b.reportedLocked()
 	b.authErr, b.authFails, b.authUntil, b.probing = nil, 0, time.Time{}, false
+	b.loginOK, b.loginRests, b.loginsAlone = true, 0, 0
 	b.signalLocked()
 	if b.commandFailures == 0 && !b.unanswered && b.authErr == nil {
 		b.lastErr = nil

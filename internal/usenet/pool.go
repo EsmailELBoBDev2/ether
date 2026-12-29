@@ -363,6 +363,9 @@ func (p *pool) dialHandshake(ctx context.Context, message string, probe bool, po
 			"greeting", attempt.greeting, "auth", attempt.auth,
 			"total", time.Since(start), "probe", probe)
 	}
+	if err == nil {
+		p.brk.loginAccepted()
+	}
 	return c, err
 }
 
@@ -686,7 +689,11 @@ func (p *pool) accountDialFailure(dialCtx context.Context, err error, probe uint
 		return atLimitError{err: err}
 	case errors.Is(err, ErrAuthFailed):
 		p.errs.Add(1)
-		d := p.brk.authFailureProbe(probe, err)
+		d, wrong := p.brk.loginRefused(probe, err)
+		if !wrong {
+			p.log.Warn("usenet: provider refused a login it accepted before; new connections rest", "outcome", logredact.ErrorKind(err), "retry_in", d)
+			return cmp.Or(p.brk.allow(), err)
+		}
 		p.log.Error("usenet: provider rejected credentials; disabled until a login probe succeeds or its settings change", "outcome", logredact.ErrorKind(err), "retry_in", d)
 	case errors.Is(err, ErrConnectionLimit):
 		if kind := p.refused(err, ticket); kind != refusalFailed {

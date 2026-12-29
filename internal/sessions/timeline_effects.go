@@ -139,9 +139,6 @@ func (b *Broker) applyTimelineEffects(ctx context.Context, s *brokerSession, v *
 	if t.State != "stopped" {
 		b.followTrickplay(ctx, s, t.Position)
 	}
-	if t.State == "playing" && t.Position >= core.StartupSuccessProgress && !t.DecoderError && !t.SourceError {
-		b.noteStartupVideoSuccess(ctx, s)
-	}
 	b.onTimeline(ctx, v, s.public.Item, t)
 }
 

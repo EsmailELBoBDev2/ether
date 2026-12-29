@@ -221,8 +221,6 @@ func (e *feedEvaluation) evaluate(ctx context.Context, t *core.Title, rs []core.
 			pool = append(pool, r, withTarget(r, sreq))
 		}
 		ctx = e.s.withReleaseFactsPage(ctx, pool)
-		history := e.s.slowPlaybackHistory(ctx, t.Key, pool, e.s.now())
-		env.slowPlayback = &history
 	}
 	for i, r := range rs {
 		if err := ctx.Err(); err != nil {

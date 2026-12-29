@@ -35,6 +35,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 const (
@@ -110,6 +111,7 @@ type issuedStream struct {
 	codec     string
 	title     string
 	partial   bool
+	role      string // of an audio track: main, commentary, description
 	channels  int
 	selected  bool
 	external  bool
@@ -485,9 +487,10 @@ func (e *playIdentity) mediaLocked(id int64) *issuedMedia {
 	return im
 }
 
-// Real track IDs keep their language. A full subtitle and a partial
-// subtitle are different choices even when their language and codec match.
-func streamAliasCompatible(old issuedStream, current model.Stream, language string, estimated bool) bool {
+// Real track IDs keep their language and role: a commentary is another choice than
+// the main track. A full subtitle and a partial subtitle are different choices even
+// when their language and codec match.
+func streamAliasCompatible(old issuedStream, current model.Stream, language, role string, estimated bool) bool {
 	if old.typ != current.StreamType || old.external != isExternalStream(current) {
 		return false
 	}
@@ -497,7 +500,7 @@ func streamAliasCompatible(old issuedStream, current model.Stream, language stri
 	if old.estimated || (old.typ != 2 && old.typ != 3) {
 		return true
 	}
-	return !estimated && (old.lang == language || sameLanguage(old.lang, language))
+	return !estimated && old.role == role && (old.lang == language || sameLanguage(old.lang, language))
 }
 
 func partialSubtitleRow(st model.Stream) bool {
@@ -525,6 +528,12 @@ func (p *playIdentities) issueStreams(k playIdentityKey, mediaID int64, out []mo
 		}
 		return out[i].LanguageCode
 	}
+	role := func(i int) string {
+		if pos := src[i]; out[i].StreamType == 2 && pos >= 0 && pos < len(info.Streams) {
+			return trackmatch.AudioRole(info.Streams[pos])
+		}
+		return ""
+	}
 	issued := make(map[int64]int, len(im.streams))
 	for i, is := range im.streams {
 		issued[is.id] = i
@@ -547,7 +556,7 @@ func (p *playIdentities) issueStreams(k playIdentityKey, mediaID int64, out []mo
 		if !ok || a == 0 || used[a] {
 			continue
 		}
-		if j, ok := issued[a]; ok && !streamAliasCompatible(im.streams[j], out[i], language(i), info.Estimated) {
+		if j, ok := issued[a]; ok && !streamAliasCompatible(im.streams[j], out[i], language(i), role(i), info.Estimated) {
 			continue
 		}
 		if j, owned := owner[a]; owned && j != i {
@@ -579,7 +588,7 @@ func (p *playIdentities) issueStreams(k playIdentityKey, mediaID int64, out []mo
 		for i := range out {
 			lang := language(i)
 			if final[i] != 0 || natural[i] == 0 ||
-				!streamAliasCompatible(is, out[i], lang, info.Estimated) {
+				!streamAliasCompatible(is, out[i], lang, role(i), info.Estimated) {
 				continue
 			}
 			score := 1
@@ -627,7 +636,7 @@ func (p *playIdentities) issueStreams(k playIdentityKey, mediaID int64, out []mo
 			delete(im.remap, final[i])
 		}
 		out[i].ID = final[i]
-		rec := issuedStream{id: final[i], typ: out[i].StreamType, lang: language(i), codec: out[i].Codec,
+		rec := issuedStream{id: final[i], typ: out[i].StreamType, lang: language(i), role: role(i), codec: out[i].Codec,
 			title: out[i].Title, partial: out[i].StreamType == 3 && partialSubtitleRow(out[i]),
 			channels: out[i].Channels, selected: streamSelected(out[i]), external: isExternalStream(out[i]),
 			estimated: info.Estimated}

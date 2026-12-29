@@ -177,7 +177,7 @@ func (m *Manager) noteUnansweredStart(ctx context.Context, s *session, err error
 			return // says nothing about the copy
 		}
 	}
-	m.noteTransientAttemptFailure(s.ident.key, s.title, &core.Resolution{Release: core.Release{ID: s.prefer}}, err)
+	m.noteFailedAttempt(ctx, s.ident.key, &core.Resolution{Release: core.Release{ID: s.prefer}}, err)
 }
 
 func (m *Manager) rememberStalledRead(g *generation, read *sourceRead) {

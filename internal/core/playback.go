@@ -535,11 +535,7 @@ type PlaySession struct {
 	PlayedTo time.Duration `json:"playedTo,omitempty"`
 	// OutputWatched is confirmed playhead advance on the current delivery.
 	OutputWatched time.Duration `json:"-"`
-	// OutputConfirmedAt is when this delivery first reached StartupSuccessProgress.
-	OutputConfirmedAt time.Time `json:"-"`
-	Failovers         int       // mid-stream release swaps so far
-	// StartupDeliveryInterrupted records source trouble during the attempt.
-	StartupDeliveryInterrupted bool `json:"-"`
+	Failovers     int           // mid-stream release swaps so far
 	// Origin names where the current release streams from: "Usenet" or the
 	// debrid service, such as "Real-Debrid" (additive).
 	Origin        string `json:"origin,omitempty"`

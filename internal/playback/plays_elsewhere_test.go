@@ -37,9 +37,9 @@ func TestPlaysElsewhere(t *testing.T) {
 			}
 			s := preferenceSession(h)
 			s.alternates, s.tried = tc.alternates, tc.tried
-			h.m.openFailures = nil
+			s.openFailures = nil
 			if tc.rejected {
-				h.m.openFailures = map[core.RatingKey]map[string]bool{s.ident.key: {"torrent": true}}
+				s.openFailures = map[string]bool{"torrent": true}
 			}
 			if got := h.m.playsElsewhere(s); got != tc.want {
 				t.Errorf("another copy to go on with: %v, want %v", got, tc.want)

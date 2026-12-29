@@ -219,7 +219,7 @@ func (i *instance) live(w http.ResponseWriter, r *http.Request, l login, action 
 	_, _ = w.Write([]byte("]"))
 }
 
-func (i *instance) findChannel(r *http.Request, l login, id string) (frontend.LiveChannel, error) {
+func (i *instance) findChannel(r *http.Request, l login, tune bool, id string) (frontend.LiveChannel, error) {
 	n, err := parseCompactID(id)
 	if err != nil {
 		return frontend.LiveChannel{}, frontend.ErrNotFound
@@ -227,6 +227,16 @@ func (i *instance) findChannel(r *http.Request, l login, id string) (frontend.Li
 	ref, err := i.host.IDs.Resolve(r.Context(), "xtream", "channel", n)
 	if err != nil {
 		return frontend.LiveChannel{}, err
+	}
+	if tune {
+		c, err := i.host.LiveTV.AllowedChannel(frontend.WithLiveTuneLookup(r.Context()), l.viewer, ref)
+		if err != nil {
+			return frontend.LiveChannel{}, err
+		}
+		if c.ID != ref {
+			return frontend.LiveChannel{}, frontend.ErrNotFound
+		}
+		return frontend.LiveChannel{ID: c.ID}, nil
 	}
 	var channels []frontend.LiveChannel
 	if selectChannels, ok := i.host.LiveTV.(frontend.LiveChannelSelection); ok {
@@ -268,7 +278,7 @@ func (i *instance) programmeIcon(r *http.Request, l login, p frontend.LiveProgra
 
 func (i *instance) epg(w http.ResponseWriter, r *http.Request, l login, action string) {
 	streamID := r.URL.Query().Get("stream_id")
-	c, err := i.findChannel(r, l, streamID)
+	c, err := i.findChannel(r, l, false, streamID)
 	if err != nil {
 		writeChannelLookupError(w, r, err)
 		return

@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // ChannelEvent identifies one use of a rotating slot. An empty slot has no
@@ -100,10 +102,8 @@ func pinLabel(c Channel) string {
 
 // Only discovery and guide presentation use this filter. DVR planning
 // needs the provider airings even for slots missing from a viewer list.
-type providerAirings struct{}
-
 func (s *Service) eventListed(ctx context.Context, c Channel) bool {
-	return c.Tidy == nil || c.Tidy.Event == nil || ctx.Value(providerAirings{}) != nil || c.Tidy.Event.ListedAt(s.availabilityNow(ctx))
+	return c.Tidy == nil || c.Tidy.Event == nil || frontend.ProviderAirings(ctx) || c.Tidy.Event.ListedAt(s.availabilityNow(ctx))
 }
 
 // A guide label has no airing identity. Fill only uncovered time, before

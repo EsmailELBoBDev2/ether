@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -579,7 +580,7 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 	var channels []Channel
 	var coldChannel bool
 	if err == nil && !policy.Disabled {
-		channels, err = s.AllowedChannels(context.WithValue(ctx, coldChannelKey{}, &coldChannel), u)
+		channels, err = s.AllowedChannels(context.WithValue(frontend.WithProviderAirings(ctx), coldChannelKey{}, &coldChannel), u)
 	}
 	stage("channels_allowed")
 	var visible bool
@@ -587,6 +588,8 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 	if err == nil {
 		visible, offer, err = s.nextOffer(ctx, key.app, u, policy, entry.offer, entry.availability.visible, len(channels) > 0 || len(homeIDs) > 0, coldChannel)
 	}
+	// The app and saved links remain available even with no listed slots.
+	channels = slices.DeleteFunc(channels, func(c Channel) bool { return !s.eventListed(ctx, c) })
 	stage("offer")
 	var liveRows map[string][]homeAiring
 	var liveHistory bool

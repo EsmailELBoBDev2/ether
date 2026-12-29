@@ -2772,7 +2772,7 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 		k := guideKey{guideSource(c), c.GuideID}
 		cursor := from
 		gap := func(end time.Time) {
-			if ctx.Value(providerAirings{}) != nil {
+			if frontend.ProviderAirings(ctx) {
 				return
 			}
 			if p, ok := s.gapLabel(c, cursor, end); ok && (export || s.allowedProgramme(ctx, u, c, &p)) {

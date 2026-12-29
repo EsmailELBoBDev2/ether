@@ -2,13 +2,15 @@ package livetv
 
 import (
 	"context"
-	"github.com/braedonsaunders/ether/internal/core"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 func TestSchedulePreviewVisibilityAndUndo(t *testing.T) {
@@ -176,5 +178,55 @@ func TestEventPresentationLeavesProviderRequestsAlone(t *testing.T) {
 		if counts != baseline || counts[0] == 0 || counts[1] == 0 {
 			t.Fatal(i, counts, baseline)
 		}
+	}
+}
+
+func TestHiddenSlotKeepsPlexAndRecording(t *testing.T) {
+	ctx := core.WithLiveApp(t.Context(), "plex")
+	now := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
+	s := testService(t, Options{Now: func() time.Time { return now }})
+	u := ownerUser()
+	src := Source{ID: "bay", Name: "Bay", Playlist: m3uFixture("a=PPV 01: TBA")}
+	if _, err := s.ImportSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Channels(ctx)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(err)
+	}
+	c := rows[0]
+	at := now.Add(5 * time.Hour)
+	insertRatedCatchUpProgramme(t, s, c, "Winter final", "PG", at, time.Hour)
+	guide := func(ctx context.Context) string {
+		ps, err := s.Frontend().GuideForChannels(ctx, u, at, at.Add(time.Second), []string{c.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ps) == 0 {
+			return ""
+		}
+		return ps[0].ID
+	}
+	before := guide(ctx)
+	if before == "" {
+		t.Fatal("missing fixture")
+	}
+	if _, err := s.tidyChannels(ctx, tidyDraft{tidyPolicy: tidyPolicy{Schedule: []tidyGroup{{SourceID: src.ID, Group: c.Group}}}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WaitForAppAvailability(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if visible, _ := s.AppAvailability(ctx, u); !visible {
+		t.Fatal("hidden slot disabled Plex")
+	}
+	if cs, err := s.AllowedChannels(ctx, u); err != nil || len(cs) != 0 {
+		t.Fatal("discovery", len(cs), err)
+	}
+	if _, err := s.Frontend().AllowedChannel(frontend.WithLiveTuneLookup(ctx), u, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if guide(ctx) != "" || guide(frontend.WithProviderAirings(ctx)) != before {
+		t.Fatal("saved recording lost its airing")
 	}
 }

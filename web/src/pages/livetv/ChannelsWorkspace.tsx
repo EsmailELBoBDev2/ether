@@ -1,3 +1,5 @@
+import { GroupActions, GroupState, TidyPreview, useGroupPolicies } from "./ChannelTidy";
+import { groupKey, type Request as TidyRequest, type TidyGroup } from "./tidy";
 import {
   Badge,
   Button,
@@ -120,6 +122,7 @@ function sameScope(a: ChannelScope, b: ChannelScope): boolean {
 
 export function ChannelsWorkspace({
   channels,
+  onTidySaved,
   sources,
   coverage,
   ownerGroups,
@@ -145,6 +148,7 @@ export function ChannelsWorkspace({
   onReorderSources,
 }: {
   channels: ChannelSummary[] | null;
+  onTidySaved?: () => void;
   sources: Source[];
   coverage: ReadonlyMap<string, Coverage> | null;
   ownerGroups: OwnerGroup[];
@@ -183,6 +187,9 @@ export function ChannelsWorkspace({
   const focusFirstFilter = useCallback((panel: HTMLDivElement | null) => {
     panel?.querySelector("button")?.focus({ preventScroll: true });
   }, []);
+  const rules = useGroupPolicies(channels);
+  const [review, setReview] = useState<TidyRequest>();
+  const [picked, setPicked] = useState<Map<string, TidyGroup> | null>(new Map());
   const [selectedApp, setSelectedApp] = useState<"all" | LiveApp>("all");
   const [statusFilter, setStatusFilter] = useState<ChannelStatusFilter>("all");
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
@@ -301,6 +308,7 @@ export function ChannelsWorkspace({
   }, [compactGroups]);
 
   useEffect(() => {
+    if (selectedApp !== "all") setPicked(new Map());
     if (selectedApp === "all" && (statusFilter === "shown" || statusFilter === "hidden")) {
       setStatusFilter("all");
     }
@@ -424,6 +432,7 @@ export function ChannelsWorkspace({
 
       if (!needle) return true;
       if (`${c.number} ${c.name} ${c.group ?? ""}`.toLowerCase().includes(needle)) return true;
+      if (c.tidy?.cleanName && c.providerName?.toLowerCase().includes(needle)) return true;
       const gs = index.memberGroupsByChannel.get(c.id);
       return gs ? gs.some((g) => g.name.toLowerCase().includes(needle)) : false;
     });
@@ -966,12 +975,14 @@ export function ChannelsWorkspace({
 
   const selectAllMatches = useCallback(() => {
     if (busy) return;
+    setPicked(new Map());
     setCheckedIds(new Set(rows.map((c) => c.id)));
   }, [busy, rows]);
 
   const toggleRowChecked = useCallback(
     (id: string, range = false) => {
       if (busy) return;
+      setPicked(new Map());
       const anchor = selectionAnchor.current;
       selectionAnchor.current = id;
       setCheckedIds((old) => {
@@ -1099,7 +1110,7 @@ export function ChannelsWorkspace({
     [scope, ownerGroups],
   );
 
-  const scopeTitle = useMemo(() => {
+  const browsingTitle = useMemo(() => {
     switch (scope.kind) {
       case "every":
         return t("Every channel");
@@ -1121,6 +1132,26 @@ export function ChannelsWorkspace({
       }
     }
   }, [scope, ownerGroups, sourceNameById, locale]);
+
+  let scopeTitle = browsingTitle;
+  let channelCount: number | undefined = rows.length;
+  if (review) {
+    const groups = review.groups;
+    const group = groups?.length === 1 ? groups[0] : undefined;
+    if (!group) {
+      scopeTitle = groups
+        ? tn(groups.length, "{count} selected", "{count} selected")
+        : t("All groups");
+      channelCount = undefined;
+    } else if ("ownerGroupId" in group) {
+      scopeTitle = ownerGroups.find((g) => g.id === group.ownerGroupId)?.name ?? t("Your groups");
+      channelCount = index.ownerGroupCounts.get(group.ownerGroupId)?.total;
+    } else {
+      const source = sourceNameById.get(group.sourceId) || group.sourceId || "IPTV";
+      scopeTitle = `${source} › ${group.group || t("Ungrouped")}`;
+      channelCount = index.sourceMap.get(group.sourceId)?.groups.get(group.group)?.total;
+    }
+  }
 
   const totalChannels = all.length;
   const rowHeight = isPhone ? 96 : ROW_HEIGHT;
@@ -1238,6 +1269,32 @@ export function ChannelsWorkspace({
     [index.sourceMap, sources],
   );
 
+  const controls = {
+    rules,
+    review: (request: TidyRequest) => {
+      clearSelection();
+      setGroupsOpen(false);
+      setManageGroups(false);
+      setPicked(new Map());
+      setReview(request);
+    },
+  };
+  const selectionBar =
+    selectedApp === "all" && (!picked || picked.size > 0) && !review ? (
+      <div className="sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-surface p-2 text-sm shadow-lg [&>button]:px-2">
+        <strong>
+          {picked ? tn(picked.size, "{count} selected", "{count} selected") : t("All groups")}
+        </strong>
+        <GroupActions
+          {...controls}
+          groups={picked ? [...picked.values()] : null}
+          disabled={busy || groupBusy}
+        />
+        <Button size="sm" variant="ghost" onClick={() => setPicked(new Map())}>
+          {t("Cancel")}
+        </Button>
+      </div>
+    ) : null;
   const renderGroupsTree = (onPickScope?: () => void) => (
     <>
       {/* Every channel */}
@@ -1379,6 +1436,7 @@ export function ChannelsWorkspace({
                 className={cn("min-w-0 flex-1 truncate text-left", active && "font-medium")}
               >
                 {g.name}
+                <GroupState rules={rules} group={{ ownerGroupId: g.id }} />
               </button>
               <span className="hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex">
                 <button
@@ -1454,6 +1512,19 @@ export function ChannelsWorkspace({
         <>
           <div className="mt-3 mb-1 px-2 text-[11px] font-semibold uppercase tracking-wider text-fg-subtle">
             {t("Providers")}
+            {selectedApp === "all" && (
+              <button
+                type="button"
+                className="float-end text-xs font-medium text-primary normal-case"
+                aria-pressed={picked === null}
+                onClick={() => {
+                  clearSelection();
+                  setPicked(null);
+                }}
+              >
+                {t("All groups")}
+              </button>
+            )}
           </div>
           <div className="space-y-1.5">
             {activeSourceEntries.map(([sid, entry]) => {
@@ -1534,6 +1605,9 @@ export function ChannelsWorkspace({
                   ) : null}
                   {[...entry.groups.entries()].map(([gname, gstat]) => {
                     const label = gname || t("Ungrouped");
+                    const group = { sourceId: sid, group: gname };
+                    const key = groupKey(group);
+                    const selected = selectedApp === "all" && (!picked || picked.has(key));
                     const groupActive = sameScope(scope, {
                       kind: "providerGroup",
                       sourceId: sid,
@@ -1544,11 +1618,37 @@ export function ChannelsWorkspace({
                         key={`${sid}\u0000${gname}`}
                         className={cn(
                           "flex items-center gap-2 rounded-lg py-1.5 pr-2 pl-6 transition-colors",
-                          groupActive
+                          groupActive || selected
                             ? "bg-primary-subtle text-primary"
                             : "text-fg hover:bg-surface-hover",
                         )}
                       >
+                        {selectedApp === "all" && sid && (
+                          <Checkbox
+                            aria-label={sname + " · " + label}
+                            checked={selected}
+                            onChange={() => {
+                              clearSelection();
+                              const next: Map<string, TidyGroup> = picked
+                                ? new Map(picked)
+                                : new Map(
+                                    activeSourceEntries
+                                      .filter(([id]) => id)
+                                      .flatMap(([sourceId, entry]) =>
+                                        [...entry.groups.keys()].map(
+                                          (group) =>
+                                            [
+                                              groupKey({ sourceId, group }),
+                                              { sourceId, group },
+                                            ] as const,
+                                        ),
+                                      ),
+                                  );
+                              if (!next.delete(key)) next.set(key, group);
+                              setPicked(next);
+                            }}
+                          />
+                        )}
                         {renderScopeCheckbox(label, gstat, (show) => {
                           if (selectedApp !== "all") {
                             void onSetChannelsApp({
@@ -1572,6 +1672,7 @@ export function ChannelsWorkspace({
                           )}
                         >
                           {label}
+                          <GroupState rules={rules} group={group} />
                         </button>
                         <span className="shrink-0 text-xs tabular-nums text-fg-muted">
                           {renderCount(gstat)}
@@ -1593,6 +1694,7 @@ export function ChannelsWorkspace({
       className={cn("flex min-h-0 flex-1 flex-col bg-bg", !isCompactScroll && "overflow-hidden")}
     >
       <div
+        inert={!!review}
         role="toolbar"
         aria-label={t("Channels")}
         className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2 sm:px-4 lg:flex-nowrap"
@@ -1629,8 +1731,8 @@ export function ChannelsWorkspace({
           </h2>
         )}
         <span className="shrink-0 text-xs tabular-nums text-fg-muted">
-          {tn(rows.length, "{count} channel", "{count} channels")}
-          {statusCounts.disabled > 0 ? (
+          {channelCount != null && tn(channelCount, "{count} channel", "{count} channels")}
+          {!review && statusCounts.disabled > 0 ? (
             <>
               {" · "}
               {tn(statusCounts.disabled, "{count} disabled", "{count} disabled")}
@@ -1826,15 +1928,27 @@ export function ChannelsWorkspace({
             aria-label={t("Channel groups")}
             className="app-scroll flex min-h-0 shrink-0 flex-col overflow-y-auto border-r border-border bg-surface p-2.5 text-sm"
           >
-            {renderGroupsTree()}
+            <div inert={!!review}>{renderGroupsTree()}</div>
+            {!manageGroups && selectionBar}
           </nav>
         )}
 
-        {/* Right virtualised channel list */}
+        {review && (
+          <TidyPreview
+            request={review}
+            onCancel={() => setReview(undefined)}
+            onSaved={() => {
+              setReview(undefined);
+              setPicked(new Map());
+              onTidySaved?.();
+            }}
+          />
+        )}
         <section
           aria-label={t("Channels")}
           className={cn(
             "flex min-h-0 min-w-0 flex-1 flex-col bg-bg",
+            review && "hidden",
             !isCompactScroll && "overflow-hidden",
           )}
         >
@@ -2059,11 +2173,12 @@ export function ChannelsWorkspace({
         >
           <nav aria-label={t("Channel groups")} className="text-sm">
             {renderGroupsTree(() => setGroupsOpen(false))}
+            {!manageGroups && selectionBar}
           </nav>
         </Drawer>
       ) : null}
 
-      {checked.size > 0 ? (
+      {!review && checked.size > 0 ? (
         <ChannelBulkBar
           count={checked.size}
           total={rows.length}
@@ -2106,6 +2221,7 @@ export function ChannelsWorkspace({
       ) : null}
       {manageGroups && onUpdateOwnerGroups ? (
         <ManageOwnerGroupsDrawer
+          tidy={controls}
           groups={ownerGroups}
           busy={groupBusy}
           onClose={() => setManageGroups(false)}

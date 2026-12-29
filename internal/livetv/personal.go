@@ -129,7 +129,7 @@ func (s *Service) viewerGuide(ctx context.Context, c Channel, from, until time.T
 
 // ChannelForViewer resolves channel identity for metadata after guide filtering.
 func (s *Service) ChannelForViewer(ctx context.Context, u *core.User, id string) (Channel, error) {
-	c, err := s.Channel(ctx, id)
+	c, err := s.DisplayChannel(ctx, id)
 	if err != nil {
 		return c, err
 	}

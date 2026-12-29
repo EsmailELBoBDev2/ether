@@ -17,7 +17,7 @@ func velaDirectLivePlayback(ctx context.Context, tuneID string, channel Channel)
 	return &core.VelaLivePlayback{
 		SessionID: identity.SessionID,
 		DeviceID:  identity.DeviceID,
-		Channel:   &core.LiveChannel{ID: channel.ID, Name: channel.Name, Number: channel.Number},
+		Channel:   &core.LiveChannel{ID: channel.ID, Name: channel.displayName(), Number: channel.Number},
 	}
 }
 

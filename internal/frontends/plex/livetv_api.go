@@ -1162,7 +1162,7 @@ func (s *Server) handleLiveTune(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pr := FromContext(r.Context())
-	c, err := s.svc().liveTV.AllowedChannel(r.Context(), pr.User, chi.URLParam(r, "channel"))
+	c, err := s.svc().liveTV.AllowedChannel(frontend.WithLiveTuneLookup(r.Context()), pr.User, chi.URLParam(r, "channel"))
 	if errors.Is(err, frontend.ErrNotFound) {
 		writeHTTPError(w, 404)
 		return

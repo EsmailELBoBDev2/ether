@@ -42,6 +42,9 @@ func (s *Service) mayWatch(ctx context.Context, ss *session, u *core.User) (view
 	}
 	v.groups, _ = ctx.Value(ownerGroupIndexContextKey{}).(*ownerGroupIndex)
 	v.limited = v.policy.needsProgramme(u) || len(v.channel.PINLockedTitles) > 0
+	if u != nil && u.ID == ss.info.UserID && ss.ctx != nil && !ss.isClosed() {
+		ctx = context.WithValue(ctx, playingChannelKey{}, c.ID)
+	}
 	if !s.allowed(context.WithValue(ctx, channelPINKey{}, ss.channelPIN), u, v.channel, v.programme) {
 		return v, core.ErrUnauthorized
 	}
@@ -199,7 +202,7 @@ func (r *runningRules) allowsNow(ctx context.Context, now time.Time) (allowed, s
 			return false, false
 		}
 	}
-	if !r.s.allowedCurrentProgramme(ctx, r.u, r.view.channel, p, r.view.policy, nil, false) {
+	if !r.s.allowedCurrentProgramme(context.WithValue(ctx, playingChannelKey{}, r.view.channel.ID), r.u, r.view.channel, p, r.view.policy, nil, false) {
 		return false, true
 	}
 	if p != nil {

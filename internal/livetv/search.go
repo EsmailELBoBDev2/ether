@@ -716,7 +716,12 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		if !ok {
 			continue
 		}
-		rank, ok := channelSearchRank(c.Name, c.Number, c.GuideID, plainWords, compactQ)
+		rank, ok := channelSearchRank(c.displayName(), c.Number, c.GuideID, plainWords, compactQ)
+		if automaticName(c.Tidy) {
+			if raw, hit := channelSearchRank(c.ProviderName, c.Number, c.GuideID, plainWords, compactQ); hit && (!ok || raw < rank) {
+				rank, ok = raw, true
+			}
+		}
 		if !ok {
 			continue
 		}
@@ -779,7 +784,7 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 			c := allowed[p.ChannelID]
 			if h.s.allowedProgrammeWithLookup(ctx, viewer, c, &p, policyCache.lookup(c)) {
 				if groupAirings {
-					programme := dvrProgramme(p, c.Name)
+					programme := dvrProgramme(p, c.displayName())
 					slot := dvr.AiringKey(programme)
 					identity := consoleProgrammeIdentity(p, programme, slot)
 					if seenSlots[slot] || seenProgrammes[identity] {

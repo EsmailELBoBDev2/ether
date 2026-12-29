@@ -102,6 +102,8 @@ export type Pin = {
   breaks?: ChannelLook;
 };
 export type Channel = {
+  providerName?: string;
+  tidy?: import("./tidy").ChannelTidy;
   pinLocked?: boolean;
   pinLockedTitles?: string[];
   /** Apps that leave this channel out of their lineup; every other app lists it. */
@@ -795,6 +797,19 @@ export type LiveUsage = {
 };
 export const CHANNELS_PER_PAGE = 200;
 
+// Diff the two editor drafts, never a freshly refreshed channel. An import
+// may already have changed the channel when the save reaches the server.
+export function changedChannelFields(before: Channel, after: Channel) {
+  const changes: Record<string, unknown> = {};
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)] as (keyof Channel)[]);
+  for (const key of keys) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) {
+      changes[key] = after[key] ?? null;
+    }
+  }
+  return changes;
+}
+
 export const tv = {
   addDecades: () => apiFetch("/livetv/channels/decades", { method: "POST" }),
   usage: async (signal?: AbortSignal): Promise<LiveUsage> => {
@@ -892,6 +907,8 @@ export const tv = {
       hideApps?: string[];
     },
   ) => apiFetch<{ updated: number }>("/livetv/channels/bulk", json("PATCH", { ids, ...patch })),
+  editChannel: (id: string, fields: Record<string, unknown>) =>
+    apiFetch<Channel>(`/livetv/channels/${enc(id)}`, json("PATCH", fields)),
   saveChannel: (c: Channel) =>
     apiFetch<Channel>(
       `/livetv/channels${c.id ? `/${enc(c.id)}` : ""}`,

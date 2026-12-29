@@ -819,7 +819,7 @@ func (a *App) placedViewingSessions() []*core.PlaySession {
 		return nil
 	}
 	if !a.liveTVRemote() {
-		return a.livetv.ViewingSessions()
+		return a.livetv.DisplayedSessions()
 	}
 	rows, _ := callLiveTVWorker[[]*core.PlaySession](context.Background(), a, "viewing", liveTVWorkRequest{})
 	return rows

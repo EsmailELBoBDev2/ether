@@ -1561,6 +1561,26 @@ type and flags invalid patterns before you save. Matched channels inherit the
 group's **Show in apps** and unrated content-rating settings automatically,
 including channels a provider adds on a later refresh.
 
+### Clean up channel names
+
+In **Live TV › Channels**, select one or more groups under **Providers** or
+**Your groups**. **All groups** selects the groups you have now. New channels
+in those groups follow the rule. New groups wait for you to select them.
+
+Choose **Clean up** to preview changes. **UK| Willow 1 HD** can become
+**Willow 1**. If two channels in the same provider group would have the
+same name, both keep their full names. Your own names and channel numbers
+stay as you set them. Playlist headings stay editable in the console and
+disappear from viewer apps.
+
+Uncheck a channel to keep its provider name in every group. Choose
+**Original** to check it again. **Apply** uses the latest channel list.
+You can still search for the provider name.
+
+**Restore** on a channel keeps its original name. **Restore** on a group
+removes that group from cleanup. Other groups and your individual choices
+stay in effect. **All groups › Restore** clears both.
+
 ### Channel logos from your own network
 
 Ether loads a channel logo from the internet or from the channel's own source.

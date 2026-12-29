@@ -355,6 +355,7 @@ clusterconfig/handler.go Handler GET /settings | read
 episodeorder/http.go Router GET /shows/{show}/groups | read
 episodeorder/http.go Router GET /shows/{show}/release-numbering | read
 episodeorder/http.go Router GET /shows/{show}/users/{user} | read
+livetv/channel_tidy_http.go tidyRoutes GET /tidy | read
 livetv/dvr_http.go dvrRoutes GET /dvr | read
 livetv/dvr_http.go dvrRoutes GET /dvr/jobs | read
 livetv/dvr_http.go dvrRoutes GET /dvr/jobs/{id} | read

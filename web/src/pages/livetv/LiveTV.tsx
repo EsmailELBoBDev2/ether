@@ -68,6 +68,7 @@ import {
   browserTimeZone,
   inOwnerGroup,
   compileOwnerGroupRegExp,
+  changedChannelFields,
   emptyChannel,
   plexLineupName,
   normGroup,
@@ -524,7 +525,10 @@ export default function LiveTV() {
     }
     setSaving(true);
     try {
-      const saved = await tv.saveChannel(body);
+      const saved =
+        body.id && body.kind === "iptv" && body.sourceId && baseline
+          ? await tv.editChannel(body.id, changedChannelFields(compose(JSON.parse(baseline)), body))
+          : await tv.saveChannel(body);
       const viewers = draft.viewers;
       let viewersError: unknown = null;
       if (viewers && saved?.id) {
@@ -562,11 +566,19 @@ export default function LiveTV() {
     }
   };
 
-  const quickSave = async (c: Channel | ChannelSummary, message?: string) => {
+  const quickSave = async (c: Channel | ChannelSummary, message?: string, star = false) => {
     try {
       const stored =
         "items" in c && c.items !== undefined ? (c as Channel) : await tv.channel(c.id);
-      const saved = await tv.saveChannel({ ...stored, ...c, name: stored.name } as Channel);
+      const saved =
+        stored.kind === "iptv" && stored.sourceId
+          ? await tv.editChannel(
+              stored.id,
+              star
+                ? { favorite: c.favorite }
+                : { guideId: c.guideId ?? "", guideSourceId: c.guideSourceId ?? "" },
+            )
+          : await tv.saveChannel({ ...stored, ...c, name: stored.name } as Channel);
       setAllChannels((prev) =>
         prev ? prev.map((row) => (row.id === saved.id ? { ...row, ...saved } : row)) : prev,
       );
@@ -598,6 +610,7 @@ export default function LiveTV() {
         c.favorite
           ? t("{name} unfavourited", { name: c.name })
           : t("{name} favourited", { name: c.name }),
+        true,
       ),
     [],
   );
@@ -1214,6 +1227,7 @@ export default function LiveTV() {
               />
             ) : activeTab === "channels" ? (
               <ChannelsWorkspace
+                onTidySaved={reloadAll}
                 channels={allChannels}
                 sources={sources}
                 coverage={coverage}
@@ -1381,6 +1395,10 @@ export default function LiveTV() {
             <TemplateGallery onPick={(k) => void startNew(k)} />
           ) : draft ? (
             <ChannelStudio
+              onTidySaved={() => {
+                void go({ kind: "guide" });
+                void reloadAll();
+              }}
               draft={draft}
               onChange={setDraft}
               isNew={selection.kind === "new"}

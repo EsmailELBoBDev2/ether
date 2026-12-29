@@ -253,11 +253,11 @@ func (s *Service) dvrScheduleOnce(ctx context.Context, owner *core.User, req dvr
 		if err != nil {
 			return dvr.Job{}, err
 		}
-		p = dvr.Programme{ID: "now-" + randomID()[:12], ChannelID: c.ID, ChannelName: c.Name, Start: now, End: now.Add(time.Duration(req.Minutes) * time.Minute), Title: c.Name}
+		p = dvr.Programme{ID: "now-" + randomID()[:12], ChannelID: c.ID, ChannelName: c.displayName(), Start: now, End: now.Add(time.Duration(req.Minutes) * time.Minute), Title: c.displayName()}
 		if ps, err := s.GuideForChannels(ctx, owner, now, now.Add(time.Minute), []string{c.ID}); err == nil {
 			for _, g := range ps {
 				if g.ChannelID == c.ID && !g.Start.After(now) && g.End.After(now) && g.Item.Title != "" {
-					cur := dvrProgramme(g, c.Name)
+					cur := dvrProgramme(g, c.displayName())
 					cur.ID, cur.Start, cur.End = p.ID, p.Start, p.End
 					p = cur
 					break
@@ -301,7 +301,7 @@ func (s *Service) dvrFindProgramme(ctx context.Context, u *core.User, id string)
 	}
 	for _, p := range ps {
 		if p.ID == id && p.Item.Slate == "" {
-			return dvrProgramme(p, channel.Name), nil
+			return dvrProgramme(p, channel.displayName()), nil
 		}
 	}
 	return dvr.Programme{}, core.ErrNotFound

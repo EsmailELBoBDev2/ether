@@ -3,6 +3,7 @@ package playback
 import (
 	"cmp"
 	"context"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -39,10 +40,35 @@ func (m *Manager) recordDeliveredRelease(ctx context.Context, s *session, g *gen
 	user := s.user
 	s.mu.Unlock()
 	if auto {
-		user = m.effectiveResolveUser(s.stopCtx, user)
-		req.User = &user
-		m.recordAuto(s.stopCtx, req, g.res)
+		m.rememberDeliveredAuto(s, g, req, user)
 	}
+}
+
+// rememberDeliveredAuto notes which file an automatic choice played, for the
+// list of versions. It reads the viewer's languages for that, and the bytes of
+// the picture don't wait for them.
+func (m *Manager) rememberDeliveredAuto(s *session, g *generation, req core.ResolveRequest, user core.User) {
+	observer, ok := m.deps.Resolver.(interface {
+		RecordDeliveredAuto(context.Context, core.ResolveRequest, *core.Resolution)
+	})
+	if !ok {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.wg.Add(1)
+	m.mu.Unlock()
+	go func() {
+		defer m.wg.Done()
+		ctx, cancel := context.WithTimeout(s.stopCtx, 10*time.Second)
+		defer cancel()
+		user = m.effectiveResolveUser(ctx, user)
+		req.User = &user
+		observer.RecordDeliveredAuto(ctx, req, g.res)
+	}()
 }
 
 func (m *Manager) recordVaultPlaybackHealth(g *generation, err error) {

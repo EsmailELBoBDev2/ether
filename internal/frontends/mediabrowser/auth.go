@@ -338,22 +338,26 @@ func (i *instance) userDTO(r *http.Request, v *frontend.Viewer) map[string]any {
 	// Runs before embyUserDTO, which keeps the IntroSkipMode set here, and
 	// after the owner's bitrate cap below, which it never raises.
 	defer i.applyAppSettings(r.Context(), v, policy, configuration)
-	if len(v.AudioLanguages) > 0 {
-		configuration["AudioLanguagePreference"] = v.AudioLanguages[0]
-		configuration["PlayDefaultAudioTrack"] = false
-	}
+	audio := frontend.TrackPreferences{AudioLanguages: v.AudioLanguages}
 	if len(v.SubtitleLanguages) > 0 {
-		configuration["SubtitleLanguagePreference"] = v.SubtitleLanguages[0]
+		configuration["SubtitleLanguagePreference"] = cultureCode(v.SubtitleLanguages[0])
 	}
 	if i.host.TrackPreferences != nil {
 		if prefs, err := i.host.TrackPreferences.Get(r.Context(), v); err == nil {
 			if len(prefs.SubtitleLanguages) > 0 {
-				configuration["SubtitleLanguagePreference"] = prefs.SubtitleLanguages[0]
+				configuration["SubtitleLanguagePreference"] = cultureCode(prefs.SubtitleLanguages[0])
+			}
+			if len(prefs.AudioLanguages) > 0 || prefs.PreferOriginal {
+				audio = prefs
 			}
 			if mode, ok := jellyfinSubtitleMode(prefs.SubtitleMode); ok {
 				configuration["SubtitleMode"] = mode
 			}
 		}
+	}
+	if preference := audioLanguagePreference(i.protocol, audio); preference != "" {
+		configuration["AudioLanguagePreference"] = preference
+		configuration["PlayDefaultAudioTrack"] = false
 	}
 	i.applyOrderedViews(r, v, configuration)
 	liveAccess := i.liveTVEnabled(r.Context(), v)

@@ -131,6 +131,21 @@ html:not([data-theme]) .button-submit:focus {
 	return b.String()
 }
 
+// unusedSettingsCSS hides the Jellyfin Web playback and display settings that
+// change nothing on Ether, which would otherwise reset or be ignored after a
+// save. A saved audio language already outranks the default track, track
+// choices are always remembered, missing episodes are never listed, there is
+// no Chromecast receiver to pick, and conversions do not read the VBR flag.
+const unusedSettingsCSS = `/* Ether: settings with no effect here */
+.checkboxContainer:has(.chkPlayDefaultAudioTrack),
+.checkboxContainer:has(.chkDisableVbrAudioEncoding),
+.checkboxContainer:has(.chkRememberAudioSelections),
+.checkboxContainer:has(.chkRememberSubtitleSelections),
+.checkboxContainer:has(.chkDisplayMissingEpisodes),
+.selectContainer:has(.selectChromecastVersion) {
+  display: none;
+}`
+
 // brandingCSS is the server's custom CSS, which Jellyfin Web loads for every
 // viewer: the chosen theme, then the owner's own CSS, so the owner's rules
 // win. Only Jellyfin Web, which Ether serves, reads it.
@@ -139,7 +154,7 @@ func (i *instance) brandingCSS() string {
 		return ""
 	}
 	cfg := i.host.Config()
-	var parts []string
+	parts := []string{unusedSettingsCSS}
 	if i.host.HostConfig != nil {
 		if css := announcementCSS(frontend.Announcement(i.host.HostConfig())); css != "" {
 			parts = append(parts, css)

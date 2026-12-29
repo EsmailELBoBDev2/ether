@@ -269,13 +269,17 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 			s.log.Info("automatic subtitle nearest release", "viewer", p.Viewer, "key", p.Title.Key, "language", lang, "release", chosen.Release)
 		}
 		current, err := target.Current(ctx)
-		if err != nil {
-			finish("cancelled")
-			return err
+		if err == nil && (!sameAutomaticPlayback(p, current) || !slices.Contains(NeededAutomaticLanguages(current), lang)) {
+			err = core.ErrSourceChanged
 		}
-		if !sameAutomaticPlayback(p, current) || !slices.Contains(NeededAutomaticLanguages(current), lang) {
-			finish("cancelled")
-			return core.ErrSourceChanged
+		if err != nil {
+			// A play that ends after a failed file is settled by that failure.
+			if failed != nil {
+				s.settleAutomaticDownload(ctx, budget, attempt, failed)
+			} else {
+				finish("cancelled")
+			}
+			return err
 		}
 		id := cacheID(p.Title, chosen.languageMatch.actual, chosen.FileID)
 		if !s.cached(id, "srt") || !s.cached(id, "vtt") {
@@ -310,7 +314,11 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 			return err
 		}
 		if err = attach(sidecarStream(0, sel.languageOr(lang), sel)); err != nil {
-			finish("cancelled")
+			if spent {
+				finish("cached") // stored for the release's next play
+			} else {
+				finish("cancelled")
+			}
 			return err
 		}
 		finish("attached")

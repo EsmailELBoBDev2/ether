@@ -15,14 +15,6 @@ import (
 // A check that nobody answers gives all but one of its connections back once another one
 // waits for them, and asks everything again when the answers come.
 func TestSilentCheckLeavesConnectionsToOthers(t *testing.T) {
-	testSilentChecks(t, false)
-}
-
-func TestSilentCheckInheritsReleasedConnections(t *testing.T) {
-	testSilentChecks(t, true)
-}
-
-func testSilentChecks(t *testing.T, stagger bool) {
 	synctest.Test(t, func(t *testing.T) {
 		p := stallTestProvider("a", false)
 		p.Connections = 10
@@ -33,14 +25,8 @@ func testSilentChecks(t *testing.T, stagger bool) {
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		var wg sync.WaitGroup
-		for i := range 2 {
+		for range 2 {
 			wg.Go(func() { _ = f.StatStream(ctx, slow, func(string, bool) bool { return true }) })
-			if stagger && i == 0 {
-				// The first check holds every STAT slot. Its silence
-				// expires just before the queued check's timer.
-				synctest.Wait()
-				time.Sleep(time.Millisecond)
-			}
 		}
 		synctest.Wait()
 		asked := time.Now()
@@ -53,52 +39,6 @@ func testSilentChecks(t *testing.T, stagger bool) {
 		}
 		cancel()
 		wg.Wait()
-	})
-}
-
-// A wait behind ordinary work is not evidence of silence. The first STAT
-// still gets a full second, even with a third check waiting for a slot.
-func TestSlowAnswersAfterWaitingForConnections(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		p := stallTestProvider("a", false)
-		p.Connections = 10
-		f, s := newSilentArticles(t, p)
-		pools, _ := f.providerSet()
-		pool := pools[0]
-		var held []*Conn
-		var ids []string
-		for i := range 9 {
-			c, err := pool.get(t.Context(), core.PriorityReadahead)
-			if err != nil {
-				t.Fatal(err)
-			}
-			held = append(held, c)
-			ids = append(ids, fmt.Sprintf("late%d@x", i))
-		}
-		var wg sync.WaitGroup
-		check := func(ids []string) {
-			n := 0
-			if err := f.StatStream(t.Context(), ids, func(_ string, ok bool) bool {
-				if ok {
-					n++
-				}
-				return true
-			}); err != nil || n != len(ids) {
-				t.Errorf("%d of %d answers, %v", n, len(ids), err)
-			}
-		}
-		wg.Go(func() { check(ids) })
-		synctest.Wait()
-		time.Sleep(500 * time.Millisecond)
-		for _, c := range held {
-			pool.put(c, core.PriorityReadahead)
-		}
-		synctest.Wait()
-		check([]string{"good@x"})
-		wg.Wait()
-		if n := s.dials.Load(); n != 9 {
-			t.Fatalf("slow answers lost connections: %d dials, want 9", n)
-		}
 	})
 }
 

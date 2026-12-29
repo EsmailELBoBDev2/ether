@@ -3496,5 +3496,8 @@ func (t *upstreamTap) report() {
 	}
 	for _, g := range grants {
 		g.noteEvidence(ev)
+		if ev.Media >= time.Second {
+			g.offerSample(t, nil)
+		}
 	}
 }

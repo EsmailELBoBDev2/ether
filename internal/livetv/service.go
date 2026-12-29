@@ -292,6 +292,7 @@ func New(o Options) (*Service, error) {
 	// loading and background work remain gated on channel existence.
 	s.history.s = s
 	s.history.wake = make(chan struct{}, 1)
+	s.history.samples = make(chan channelSample)
 	s.history.pg = store.DialectOf(o.DB) == store.Postgres
 	s.readinessWake = make(chan struct{}, 1)
 	s.readiness = map[string]channelReadiness{}

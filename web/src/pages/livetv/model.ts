@@ -328,6 +328,18 @@ export type SourceAuth = {
   output?: "ts" | "m3u8";
 };
 export type SourceStatus = {
+  sample?: {
+    at: string;
+    width: number;
+    height: number;
+    rate: number;
+    video: string;
+    audio?: string;
+    channels?: number;
+    station?: string;
+    previous?: string;
+    changed?: string;
+  };
   first?: boolean;
   id: string;
   state: "unchecked" | "available" | "cooling_down" | "retry_ready" | "disabled" | string;

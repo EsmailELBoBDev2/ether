@@ -90,6 +90,14 @@ func TestGroupSourceOrder(t *testing.T) {
 	sample(0, 1080, 30, 2, 0)
 	s.history.update(c.ID, c.StreamSources[0], func(h *SourceHistory) { h.TuneFacts.Info.Streams = h.TuneFacts.Info.Streams[:1] })
 	check("smooth")
+	src := c.StreamSources[0]
+	before, _ := s.sourceHistory(c.ID, src)
+	s.history.recordSample(&inputGrant{histChannel: c.ID, histSrc: src}, &playedMedia{At: now.Add(time.Second), Height: 1080, Rate: 30})
+	after, _ := s.sourceHistory(c.ID, src)
+	if after.Played == nil || after.Updated != before.Updated {
+		t.Fatal("sample changed source health")
+	}
+	check("smooth")
 	if err := s.saveOrder(ctx, g, "bad"); err == nil {
 		t.Fatal("accepted unknown order")
 	}

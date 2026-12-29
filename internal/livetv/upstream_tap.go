@@ -405,7 +405,8 @@ type upstreamTap struct {
 	ready      chan struct{} // closed once the first response is known
 	closedDone chan struct{} // closed after the upstream body and registry entry are gone
 	opening    chan struct{} // set under mu while opening the first response
-	reopening  chan struct{} // serial reconnect through the first packet
+	reopening  chan struct{} // failed input recovery through the first packet
+	wake       chan struct{} // one early wake per outage
 	freshFrom  int64         // after a failed stretch new grants must not play the old reserve
 	// Set before ready closes and immutable after.
 	status     int
@@ -577,19 +578,16 @@ func (r *tapRegistry) tryAcquireOrManifest(key, source string, limit int, g *inp
 		available := !t.closed && !t.failed && len(t.refs) != 0
 		if available {
 			t.refs[g] = struct{}{}
-		} else if t.failed && !t.closed && t.body == nil && t.cancel != nil {
-			if done := t.reopening; done != nil {
-				// Headers may already be in. A recording still on this tap
-				// must not lose the accepted connection to a new viewer.
-				t.mu.Unlock()
-				return nil, nil, false, done, ErrProviderBusy
+		} else if t.failed && !t.closed && t.reopening != nil {
+			// Keep the line for existing readers. Only the local retry
+			// sleep can be shortened, never an open or provider pacing.
+			if t.wake != nil {
+				close(t.wake)
+				t.wake = nil
 			}
-			// A new grant would start in the failed input's old reserve.
-			// Stop only a resting pump. It closes the tap even when
-			// other grants still read it.
-			// Readers can drain the ring, and closedDone lets one caller
-			// open the replacement for all of them.
-			t.cancel()
+			done := t.reopening
+			t.mu.Unlock()
+			return nil, nil, false, done, ErrProviderBusy
 		}
 		t.mu.Unlock()
 		if available {
@@ -2812,6 +2810,14 @@ func (s *Service) runTapRace(candCtx context.Context, candCancel context.CancelF
 // pacing, the grant's refusal accounting in relayFetch, and the live
 // restart ceilings (seven consecutive failures, 28 attempts in 30 s).
 func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision tapStallDecision) (io.Reader, error) {
+	defer func() {
+		t.mu.Lock()
+		if t.reopening != nil {
+			close(t.reopening)
+			t.reopening, t.wake = nil, nil
+		}
+		t.mu.Unlock()
+	}()
 	t.mu.Lock()
 	raiseStall := !t.stalled
 	if raiseStall {
@@ -2828,6 +2834,10 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 	if raiseStall {
 		t.emit(InputStalled, cause)
 	}
+	// Advance one local retry. If it fails, carry the skipped portion
+	// into the following delay so repeated joins cannot raise the rate.
+	var advanced time.Duration
+	var woke bool
 	for {
 		t.mu.Lock()
 		if t.closed {
@@ -2864,6 +2874,20 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 				break
 			}
 		}
+		var wake chan struct{}
+		if t.failed {
+			if t.reopening == nil {
+				t.reopening = make(chan struct{})
+				t.freshFrom = t.written
+			}
+			if delay > 0 && !woke {
+				wake = make(chan struct{})
+			} else if delay > 0 && advanced > 0 {
+				delay += advanced
+				advanced = 0
+			}
+			t.wake = wake
+		}
 		t.attempts = append(t.attempts, now)
 		ctx := t.ctx
 		t.mu.Unlock()
@@ -2875,26 +2899,15 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 		}
 		if delay > 0 {
 			select {
+			case <-wake:
+				woke = true
+				advanced = max(0, delay-time.Since(now))
 			case <-time.After(delay):
 			case <-ctx.Done():
 				return nil, io.EOF
 			}
 		}
-		t.mu.Lock()
-		if t.closed || ctx.Err() != nil {
-			t.mu.Unlock()
-			return nil, io.EOF
-		}
-		if t.failed {
-			t.freshFrom = t.written
-		}
-		t.reopening = make(chan struct{})
-		t.mu.Unlock()
 		body, err := s.reopenTap(ctx, t, g, raw)
-		t.mu.Lock()
-		close(t.reopening)
-		t.reopening = nil
-		t.mu.Unlock()
 		if err == nil {
 			if g.log != nil {
 				g.log.Info("live provider reconnected", "reconnects", t.reconnectCount(), "cause", cause,

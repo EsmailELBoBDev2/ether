@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -44,6 +45,7 @@ func TestTwoReadersReplaceFailedTap(t *testing.T) {
 						tap.marks = append(tap.marks, tsMark{off: off, entry: off, key: true, clock: tap.ts.clock})
 					}
 					tap.written = int64(len(tap.ring))
+					tap.ring = append(tap.ring, make([]byte, 2*tsPacket)...)
 					tap.lastData = time.Now()
 				}
 				read := func(tap *upstreamTap, off int64, want int) int64 {
@@ -68,9 +70,21 @@ func TestTwoReadersReplaceFailedTap(t *testing.T) {
 				time.Sleep(20 * time.Second)
 				// The last reconnect failed. The pump is waiting for its next attempt.
 				old.failures = tapFailAfter
+				var opens atomic.Int32
+				var pkt [tsPacket]byte
+				pkt[0] = 0x47
+				s.o.HTTPClient = &http.Client{Transport: lifecycleTransport(func(req *http.Request) (*http.Response, error) {
+					opens.Add(1)
+					time.Sleep(100 * time.Millisecond)
+					return &http.Response{StatusCode: 200, Request: req, Body: io.NopCloser(strings.NewReader(string(pkt[:])))}, nil
+				})}
+				recovered := make(chan error, 1)
 				go func() {
-					_, err := s.reconnectTap(old, "", io.EOF, tapStallDecision{})
-					old.close(err)
+					_, err := s.reconnectTap(old, "http://provider/channel", io.EOF, tapStallDecision{})
+					if err != nil {
+						old.close(err)
+					}
+					recovered <- err
 				}()
 				synctest.Wait()
 				if !old.failed {
@@ -79,49 +93,41 @@ func TestTwoReadersReplaceFailedTap(t *testing.T) {
 				if joined, err := r.canJoinOrOpen("channel", "provider", limit); joined || err != nil {
 					t.Errorf("failed tap offered as live: %v %v", joined, err)
 				}
-				// Neither viewer has released its old grant. Only one may open the
-				// replacement, and the other must wait for that same connection.
-				type result struct {
-					tap     *upstreamTap
-					created bool
-					err     error
-					g       *inputGrant
-				}
-				done := make(chan result, 2)
+				// The recording keeps its grant while the two new readers ask.
 				start := time.Now()
-				for range 2 {
+				done := make(chan *upstreamTap, 2)
+				newGrants := []*inputGrant{grant(), grant()}
+				for _, g := range newGrants {
 					go func() {
-						g := grant()
-						tap, created, err := r.acquire("channel", "provider", limit, g)
-						if created {
-							select {
-							case <-old.closedDone:
-							default:
-								t.Error("overlapping opens")
-							}
-							time.Sleep(100 * time.Millisecond)
-							feed(tap, 36, 37)
-							close(tap.ready)
-						} else if tap != nil && tap != old {
-							<-tap.ready
-						}
-						done <- result{tap, created, err, g}
+						tap, _, _ := r.acquire("channel", "provider", limit, g)
+						done <- tap
 					}()
 				}
-				one, two := <-done, <-done
-				if one.err != nil || two.err != nil || one.tap != two.tap || r.open("provider") != 1 {
-					t.Fatalf("replacement: %v %v, %d open", one.err, two.err, r.open("provider"))
+				synctest.Wait()
+				if limit == 1 {
+					if _, _, err := r.acquire("other", "provider", limit, grant()); !errors.Is(err, ErrProviderBusy) {
+						t.Fatalf("recording lost its line: %v", err)
+					}
 				}
-				read(old, right, 35) // A slower reader can still drain good media.
-				for _, v := range []result{one, two} {
-					v.tap.mu.Lock()
-					off := v.tap.joinLocked(v.g, "")
-					v.tap.mu.Unlock()
-					read(v.tap, read(v.tap, off, 36), 37)
-					r.release(v.g)
+				if err := <-recovered; err != nil {
+					t.Fatalf("recording interrupted: %v", err)
 				}
-				if one.created == two.created || time.Since(start) != 100*time.Millisecond {
-					t.Fatalf("opens %t/%t, waited %v", one.created, two.created, time.Since(start))
+				if <-done != old || <-done != old || opens.Load() != 1 || time.Since(start) != 100*time.Millisecond || r.open("provider") != 1 {
+					t.Fatalf("opens %d, waited %v", opens.Load(), time.Since(start))
+				}
+				read(old, right, 35)
+				old.mu.Lock()
+				for n := 36; n <= 37; n++ {
+					old.marks = append(old.marks, tsMark{off: old.written, entry: old.written, key: true, clock: int64(n-1) * 2 * tsClockHz})
+					pkt[0] = byte(n)
+					old.writeLocked(pkt[:])
+				}
+				old.mu.Unlock()
+				read(old, left, 36)
+				for _, g := range newGrants {
+					off := old.joinLocked(g, "")
+					read(old, read(old, off, 36), 37)
+					r.release(g)
 				}
 				r.release(a)
 				r.release(b)

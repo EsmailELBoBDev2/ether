@@ -18,7 +18,7 @@ func TestFailedChannelOpeningCount(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		for _, limit := range []int{0, 1} {
 			var single [2]int
-			for _, readers := range []int{1, 2, 5} {
+			for _, readers := range []int{1, 2, 5, 10} {
 				t.Run(fmt.Sprintf("refused%t/limit%d/readers%d", refused, limit, readers), func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
 						ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
@@ -70,9 +70,9 @@ func TestFailedChannelOpeningCount(t *testing.T) {
 							old.close(err)
 						}()
 						var wg sync.WaitGroup
-						for range readers {
-							wg.Go(func() {
-								for ctx.Err() == nil {
+						for ctx.Err() == nil {
+							for range readers {
+								wg.Go(func() {
 									g := grant()
 									tap, created, err := r.acquire(raw, "provider", limit, g)
 									if err == nil {
@@ -82,16 +82,19 @@ func TestFailedChannelOpeningCount(t *testing.T) {
 										<-tap.ready
 										r.release(g)
 									}
-									if !sleepCtx(ctx, time.Second) {
-										break
-									}
-								}
-							})
+								})
+							}
+							if !sleepCtx(ctx, time.Second) {
+								break
+							}
 						}
 						wg.Wait()
 						r.release(anchor)
 						synctest.Wait()
 						t.Logf("60s/600s %v", counts)
+						if refused && (counts[0] > 8 || counts[1] > 44) || !refused && (counts[0] > 6 || counts[1] > 25) {
+							t.Errorf("more than beta.1: %v", counts)
+						}
 						if readers == 1 {
 							single = counts
 						} else if single[1] != 0 && counts != single {

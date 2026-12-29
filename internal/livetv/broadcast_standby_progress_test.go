@@ -404,7 +404,7 @@ func TestStandbyProgress(t *testing.T) {
 				if checkLine {
 					l := &hlsList{target: 2 * time.Second}
 					hls := &hlsInput{g: x.reader.g, lists: map[string]*hlsList{"primary": l}}
-					ticks := 800
+					ticks := 1000
 					if pluginLine {
 						ticks = 30000
 					}
@@ -491,8 +491,8 @@ func TestStandbyProgress(t *testing.T) {
 						}
 						return
 					}
-					if (kind == "both held" || kind == "joins later" || kind == "shared slot") && (chosen != "b" || switched > 11*time.Second) || kind == "earlier busy" && (chosen != "a" || switched > 11*time.Second) {
-						t.Error("available alternative missed the four-second cutoff")
+					if (kind == "both held" || kind == "shared slot") && (chosen != "b" || switched > 17*time.Second) || kind == "earlier busy" && (chosen != "a" || switched > 17*time.Second) || kind == "joins later" && (chosen != "b" || switched > 11*time.Second) {
+						t.Error("missed available alternative after the serial hold")
 					}
 					if (kind == "busy last" || kind == "shared holder") && (chosen != "a" || switched > 12*time.Second || asks["a"] != 1 || asks["b"] != 0) {
 						t.Error("busy alternative shortened the usable backup")
@@ -616,7 +616,7 @@ func TestStandbyProgress(t *testing.T) {
 						time.Sleep(200 * time.Millisecond)
 					}
 				} else {
-					time.Sleep(20 * time.Second)
+					time.Sleep(25 * time.Second)
 				}
 				synctest.Wait()
 				t.Logf("switched %q at %v, asks %v", chosen, switched, asks)

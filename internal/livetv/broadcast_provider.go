@@ -843,6 +843,9 @@ func (p *providerBroadcastPlanner) wrap(ctx context.Context, src StreamSource, l
 			return h
 		}
 		if g := p.s.sessionGrant(link.ss); g != nil {
+			// The shared tap may already be stalled when this decoder
+			// joins. Protect its backup before the first watcher tick.
+			g.backupWaiting.Store(hasAccountBackup(c, src))
 			provider = g.provider
 		}
 	}

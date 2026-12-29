@@ -370,6 +370,13 @@ func (s *Service) setInputAdmission(ss *session, admitting bool) {
 	g := s.inputRelay.bySess[ss]
 	s.inputRelay.mu.Unlock()
 	if g != nil {
+		if admitting {
+			// Both the probe and the retained steady link can join a
+			// stalled tap before the planner installs its decoder.
+			ss.mu.Lock()
+			g.backupWaiting.Store(hasAccountBackup(ss.info.Channel, g.histSrc))
+			ss.mu.Unlock()
+		}
 		g.admitting.Store(admitting)
 	}
 }

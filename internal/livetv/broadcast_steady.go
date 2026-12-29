@@ -409,6 +409,9 @@ func (s *Service) admitSteadySeed(ctx context.Context, c Channel, key broadcastK
 			(code == steadyRefusedUHD || code == steadyRefusedHDR) {
 			// Keep the already-probed TS tap open for the initial relay tune.
 			// Its own grant still performs the normal source and header checks.
+			if g := s.sessionGrant(probed.link.ss); g != nil {
+				g.backupWaiting.Store(false)
+			}
 			*relaySeed = probed.link
 			return nil, code, detail, nil
 		}

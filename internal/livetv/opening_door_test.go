@@ -1168,8 +1168,8 @@ func TestPluginLookupAtOriginalTurn(t *testing.T) {
 			t.Cleanup(up.Close)
 			s := testService(t, Options{HTTPClient: up.Client()})
 			s.pluginStreamClient = up.Client()
-			s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _ *url.URL, _ func() bool) (context.Context, bool, error) {
-				return ctx, true, nil
+			s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _, _ *url.URL, _ func(string) bool) (context.Context, bool, bool, error) {
+				return ctx, true, false, nil
 			})
 			src := StreamSource{ID: "one", URL: "plugin://fixture/open/one", Enabled: true}
 			c, err := s.SaveChannel(t.Context(), Channel{ID: "c", Name: "News", Number: "1", Kind: "iptv", Enabled: true, OwnerStreamSources: true, Screens: &ChannelScreens{NoSignal: "error"}, StreamSources: []StreamSource{src}})

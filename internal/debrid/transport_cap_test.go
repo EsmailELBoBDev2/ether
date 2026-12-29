@@ -8,10 +8,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 // Leave each one-byte response open until its caller drains it. With
@@ -26,6 +29,10 @@ func TestStreamingTransportLateIdle(t *testing.T) {
 	}
 }
 
+func TestStreamingTransportWorkingHost(t *testing.T) {
+	testStreamingTransport(t, "working")
+}
+
 func TestStreamingTransportReducedCapBesideAnotherHost(t *testing.T) {
 	for _, scenario := range []string{"ordinary", "reduced"} {
 		t.Run(scenario, func(t *testing.T) { testStreamingTransport(t, scenario) })
@@ -34,14 +41,15 @@ func TestStreamingTransportReducedCapBesideAnotherHost(t *testing.T) {
 
 func testStreamingTransport(t *testing.T, scenario string) {
 	synctest.Test(t, func(t *testing.T) {
-		const addr = "media.invalid:80"
+		const targetHost = "Media.invalid:80"
+		addr := dialAddr("http://" + targetHost + "/movie")
 		c := newConnCap(defaultHostConnections)
 		var dials, sweeps, otherDials atomic.Int32
-		transport := func() *http.Transport {
+		transport := func() capTransport {
 			tr := newStreamingTransport(c)
 			tr.Proxy = nil
-			tr.DialContext = c.wrap(func(_ context.Context, _, target string) (net.Conn, error) {
-				if target == "other.invalid:80" {
+			tr.DialContext = c.wrap(func(ctx context.Context, _, target string) (net.Conn, error) {
+				if safefetch.OriginalDialAddress(ctx, target) == "other.invalid:80" {
 					otherDials.Add(1)
 				}
 				dials.Add(1)
@@ -62,7 +70,10 @@ func testStreamingTransport(t *testing.T, scenario string) {
 				}()
 				return client, nil
 			})
-			return tr
+			guard := &safefetch.Guard{Dial: tr.DialContext, LookupIP: func(context.Context, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			}}
+			return capTransport{guard.Transport(tr), c}
 		}
 		primary, hedge := transport(), transport()
 		defer primary.CloseIdleConnections()
@@ -72,14 +83,14 @@ func testStreamingTransport(t *testing.T, scenario string) {
 			primary.CloseIdleConnections()
 			hedge.CloseIdleConnections()
 		}
-		request := func(ctx context.Context, tr *http.Transport) (*http.Response, error) {
-			r, err := http.NewRequestWithContext(ctx, "GET", "http://"+addr+"/movie", nil)
+		request := func(ctx context.Context, tr capTransport) (*http.Response, error) {
+			r, err := http.NewRequestWithContext(ctx, "GET", "http://"+targetHost+"/movie", nil)
 			if err != nil {
 				return nil, err
 			}
-			return (capTransport{tr, c}).RoundTrip(r)
+			return tr.RoundTrip(r)
 		}
-		open := func(tr *http.Transport) io.ReadCloser {
+		open := func(tr capTransport) io.ReadCloser {
 			t.Helper()
 			r, err := request(t.Context(), tr)
 			if err != nil {
@@ -107,6 +118,55 @@ func testStreamingTransport(t *testing.T, scenario string) {
 			}
 			defer release()
 		}
+		if scenario == "working" {
+			// Four one-second primary responses at the cap. Each round
+			// queues a hedge before the responses end. Read the second
+			// host halfway through each round on the hedge transport.
+			start := time.Now()
+			for range 180 {
+				var current []io.ReadCloser
+				for range defaultHostConnections {
+					current = append(current, open(primary))
+				}
+				next := make(chan *http.Response, 1)
+				go func() {
+					req, err := http.NewRequestWithContext(t.Context(), "GET", "http://"+targetHost+"/movie", nil)
+					if err != nil {
+						next <- nil
+						return
+					}
+					req.Close = true
+					r, _ := hedge.RoundTrip(req)
+					next <- r
+				}()
+				synctest.Wait()
+				time.Sleep(time.Second / 2)
+				req, err := http.NewRequestWithContext(t.Context(), "GET", "http://other.invalid/movie", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := hedge.RoundTrip(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				drain(r.Body)
+				time.Sleep(time.Second / 2)
+				for _, body := range current {
+					drain(body)
+				}
+				r = <-next
+				if r == nil {
+					t.Fatal("hedge failed")
+				}
+				drain(r.Body)
+				synctest.Wait()
+			}
+			t.Logf("180 reads, %d connections, %d sweeps in %v", otherDials.Load(), sweeps.Load(), time.Since(start))
+			if time.Since(start) != 3*time.Minute {
+				t.Error("late hedge")
+			}
+			return
+		}
 		if scenario == "ordinary" || scenario == "reduced" {
 			held := []io.ReadCloser{open(primary)}
 			if scenario == "reduced" {
@@ -125,7 +185,7 @@ func testStreamingTransport(t *testing.T, scenario string) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				r, err := (capTransport{primary, c}).RoundTrip(req)
+				r, err := primary.RoundTrip(req)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -137,10 +197,14 @@ func testStreamingTransport(t *testing.T, scenario string) {
 			if other != 1 || sweeps.Load() != 1 {
 				t.Error("frequent idle sweeps on unrelated host")
 			}
+			start := time.Now()
 			for _, body := range held {
 				drain(body)
 			}
 			r := <-waiting
+			if took := time.Since(start); took > time.Second {
+				t.Errorf("hedge waited %v after drain", took)
+			}
 			if r == nil {
 				t.Fatal("hedge failed")
 			}

@@ -35,7 +35,7 @@ func (tr capTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return resp, err
 	}
-	addr := dialAddr(strings.ToLower(req.URL.Scheme + "://" + req.URL.Host))
+	addr := dialAddr(req.URL.Scheme + "://" + req.URL.Host)
 	if resp.Body == http.NoBody {
 		tr.cap.responseDone(addr)
 	} else {
@@ -140,7 +140,7 @@ type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 func (c *connCap) wrap(next dialFunc) dialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		key := safefetch.OriginalDialAddress(ctx, addr)
+		key := strings.ToLower(safefetch.OriginalDialAddress(ctx, addr))
 		if err := c.acquire(ctx, key); err != nil {
 			return nil, err
 		}

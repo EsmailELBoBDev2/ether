@@ -47,20 +47,16 @@ func (c *Cache) blocked(id string) bool {
 	return check != nil && check(id)
 }
 
-// previewWrite is a picture on its way to the disk. It only uses room that is free,
-// by the answer that the read-ahead gets as well (AdmissibleRoom). It never drops or
-// deletes a segment and wakes no sweep, and nothing of a play looks at it.
-//
-// Its file is renamed with nothing but its segment locked. Close and Remove let no
-// more pictures come to that, and wait for those that have (placed).
+// A preview publishes by linking its finished temporary file. Link never
+// overwrites a play's file. Removing the source cancels a pending link.
 type previewWrite struct {
 	key    previewKey
 	seg    int
 	size   int64 // 0 once it is entered
 	rel    *release
-	files  FilePool      // of its first check
-	gone   bool          // its release was removed or the cache closed
-	placed chan struct{} // made by the last check, closed after the entry
+	files  FilePool // of its first check
+	gone   bool     // its release was removed or the cache closed
+	source string   // only while publication is possible
 }
 
 // PreviewRoom goes by the last measurement. It reserves no bytes.
@@ -188,59 +184,75 @@ func (c *Cache) endPreview(p *previewWrite) {
 	c.releaseUseLocked(p.rel)
 }
 
-// placePreview asks for the room without the margin, which plays may have used by
-// now. After the rename the picture is entered in any case.
+// A play can replace a linked picture even before we take the piece lock
+// again. In that case its index entry and file both belong to the play.
 func (c *Cache) placePreview(p *previewWrite, tmp string) error {
+	id := p.key.id
 	c.mu.Lock()
 	err := c.previewOpenLocked(p)
 	c.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if c.blocked(p.key.id) {
+	if c.blocked(id) {
 		return core.ErrPreviewFull
 	}
-	st := c.segmentLock(p.key.id, p.seg)
+	st := c.segmentLock(id, p.seg)
 	if !st.TryLock() {
 		return core.ErrPreviewBusy
 	}
-	defer st.Unlock()
 	c.mu.Lock()
 	err = c.checkPreviewLocked(p, 0)
 	if err == nil {
-		p.placed = make(chan struct{})
+		p.source = tmp
 	}
 	c.mu.Unlock()
+	st.Unlock()
 	if err != nil {
 		return err
 	}
-	if c.beforeRename != nil {
-		c.beforeRename(p.key.id)
-	}
-	renaming := time.Now()
-	err = os.Rename(tmp, filepath.Join(p.rel.dir, segName(p.seg)))
-	c.noteDisk(diskRename, renaming)
 
+	if c.beforeRename != nil {
+		c.beforeRename(id)
+	}
+	path := filepath.Join(p.rel.dir, segName(p.seg))
+	started := time.Now()
+	err = os.Link(tmp, path)
+	c.noteDisk(diskRename, started)
+
+	st = c.segmentLock(id, p.seg)
+	st.Lock()
+	defer st.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err == nil {
-		c.markPreviewLocked(c.indexEntryLocked(p.rel, p.seg, p.size, c.now().UnixNano()), p.key)
-		p.size = 0
+	p.source = ""
+	if c.closed {
+		return core.ErrPreviewFull
 	}
-	close(p.placed)
-	return err
+	if p.gone {
+		return core.ErrPreviewBusy
+	}
+	if p.rel.segs[p.seg] != nil {
+		return core.ErrPreviewTaken
+	}
+	if err != nil {
+		return err
+	}
+	c.markPreviewLocked(c.indexEntryLocked(p.rel, p.seg, p.size, c.now().UnixNano()), p.key)
+	p.size = 0
+	return nil
 }
 
-// barPreviews is awaitPreviews for a release that is being removed, whether it has a
-// record yet or not. None of its pictures begins until done is called.
+// barPreviews prevents another picture from starting during removal.
 func (c *Cache) barPreviews(id string) (done func()) {
 	c.mu.Lock()
 	if c.previewBars == nil {
 		c.previewBars = make(map[string]int)
 	}
 	c.previewBars[id]++
+	sources := c.cancelPreviewsLocked(id)
 	c.mu.Unlock()
-	c.awaitPreviews(id)
+	removeSources(sources)
 	return func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -250,23 +262,23 @@ func (c *Cache) barPreviews(id string) (done func()) {
 	}
 }
 
-// awaitPreviews gives up the pictures of a release, or all without an ID, and waits
-// for those past their last check. Callers hold neither the allocation nor evictMu.
-func (c *Cache) awaitPreviews(id string) {
-	var placing []chan struct{}
-	c.mu.Lock()
+// Revoke the source names before walking a release or handing the cache
+// to its next owner. A link that succeeded first is already visible there.
+func (c *Cache) cancelPreviewsLocked(id string) (sources []string) {
 	for _, p := range c.previewWrites {
-		if id != "" && p.key.id != id {
-			continue
-		}
-		p.gone = true
-		if p.placed != nil {
-			placing = append(placing, p.placed)
+		if id == "" || p.key.id == id {
+			p.gone = true
+			if p.source != "" {
+				sources = append(sources, p.source)
+			}
 		}
 	}
-	c.mu.Unlock()
-	for _, placed := range placing {
-		<-placed
+	return sources
+}
+
+func removeSources(sources []string) {
+	for _, path := range sources {
+		_ = os.Remove(path)
 	}
 }
 

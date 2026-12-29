@@ -426,21 +426,19 @@ func TestPreviewMarginIsForPlayback(t *testing.T) {
 	}
 }
 
-// A play writes the piece whose picture is being renamed. It waits for that rename
-// alone, and the file is the play's at the end.
+// Playback finishes even if the picture never finishes its disk operation.
 func TestPreviewSamePieceIsPlaybacks(t *testing.T) {
 	writeModes(t, func(t *testing.T, pooled bool) {
 		c := marginCacheT(t, pooled, 1000, 20)
-		played := make(chan error, 1)
 		whileRenaming(t, c, func() {
-			go func() { played <- c.Put("film", 1, []byte("play")) }()
-			for waiting := false; !waiting; { // until the play has come to the piece
-				c.segmentLocks.mu.Lock()
-				waiting = c.segmentLocks.held[segmentKey{"film", 1}].users > 1
-				c.segmentLocks.mu.Unlock()
+			st := c.segmentLock("film", 1)
+			if !st.TryLock() {
+				t.Fatal("picture blocks playback")
 			}
+			st.Unlock()
+			mustPut(t, c, "film", 1, []byte("play"))
 		})
-		if err := errors.Join(putPreview(c, "film", 1, 20), <-played); err != nil {
+		if err := putPreview(c, "film", 1, 20); !errors.Is(err, core.ErrPreviewTaken) {
 			t.Fatal(err)
 		}
 		if got, ok := c.Get("film", 1); !ok || string(got) != "play" || c.ReleaseBytes("film") != 4 || c.previewUsed.Load() != 0 {
@@ -664,29 +662,20 @@ func TestPreviewStandsAfterItsLastCheck(t *testing.T) {
 	}
 }
 
-// Close waits for a rename that nothing can stop any more. So the folder's next cache
-// never finds the old one's picture in place of a piece it wrote itself.
-func TestPreviewCloseWaitsForRename(t *testing.T) {
+func TestPreviewCloseDuringRename(t *testing.T) {
 	writeModes(t, func(t *testing.T, pooled bool) {
 		c := marginCacheT(t, pooled, 1000, 0)
-		closed := make(chan error, 1)
+		var next *Cache
 		whileRenaming(t, c, func() {
-			go func() { closed <- c.Close() }()
-			synctest.Wait()
-			select {
-			case <-closed:
-				t.Error("closed with a rename under way")
-			default:
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
 			}
-			if err := putPreview(c, "film", 1, 1); !errors.Is(err, core.ErrPreviewFull) {
-				t.Errorf("began in a closed cache: %v", err)
-			}
+			next = openT(t, c.dir, 1000)
+			mustPut(t, next, "film", 0, []byte("play"))
 		})
-		if err := errors.Join(putPreview(c, "film", 0, 10), <-closed); err != nil {
+		if err := putPreview(c, "film", 0, 10); !errors.Is(err, core.ErrPreviewFull) {
 			t.Fatal(err)
 		}
-		next := openT(t, c.dir, 1000)
-		mustPut(t, next, "film", 0, []byte("play"))
 		if got, ok := next.Get("film", 0); !ok || string(got) != "play" {
 			t.Fatalf("the play's piece is lost: %q", got)
 		}
@@ -724,28 +713,20 @@ func TestPreviewRemoveDuringRename(t *testing.T) {
 			writeModes(t, func(t *testing.T, pooled bool) {
 				c := marginCacheT(t, pooled, 1000, 0)
 				mustPut(t, c, "film", 5, make([]byte, 10))
-				removed := make(chan error, 1)
 				whileRenaming(t, c, func() {
 					if err := remove(c, "other"); err != nil {
 						t.Error(err)
 					}
-					go func() { removed <- remove(c, "film") }()
-					synctest.Wait()
-					select {
-					case <-removed:
-						t.Error("removed with a rename under way")
-					default:
+					if err := remove(c, "film"); err != nil {
+						t.Fatal(err)
 					}
 					if !c.evictMu.TryLock() || !allocationFree(c) {
 						t.Fatal("a removal waits with a lock that a play needs")
 					}
 					c.evictMu.Unlock()
 					play(t, c, "play", 0, 10)
-					if err := putPreview(c, "film", 1, 1); !errors.Is(err, core.ErrPreviewBusy) {
-						t.Errorf("began in a release that is being removed: %v", err)
-					}
 				})
-				if err := errors.Join(putPreview(c, "film", 0, 10), <-removed); err != nil {
+				if err := putPreview(c, "film", 0, 10); !errors.Is(err, core.ErrPreviewBusy) {
 					t.Fatal(err)
 				}
 				noFile(t, c, "film", 0)
@@ -1025,7 +1006,7 @@ func TestPreviewShareTrimmedInSteps(t *testing.T) {
 		})
 	})
 }
-}
+
 func TestPreviewTrimSkipsBusyEviction(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := marginCacheT(t, true, 1000, 0)

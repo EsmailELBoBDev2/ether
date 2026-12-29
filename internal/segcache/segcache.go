@@ -1239,8 +1239,9 @@ func (c *Cache) Close() error {
 	c.mu.Lock()
 	c.closed = true
 	c.publishRoomLocked()
+	sources := c.cancelPreviewsLocked("")
 	c.mu.Unlock()
-	c.awaitPreviews("")
+	removeSources(sources)
 	if c.evictStop != nil {
 		c.evictStopOnce.Do(func() {
 			close(c.evictStop)

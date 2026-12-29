@@ -98,7 +98,7 @@ func (c *Cache) previewRoomLocked(p *previewWrite, margin int64) error {
 	}
 	// While an admission works out its room (poolUsage), it may have counted already.
 	_, live := c.pins[p.key.id][livePlaybackPin]
-	if !live || c.poolUsage.Load() != nil || held+pending > share || pending+margin > c.roomLocked(limit) {
+	if !live || c.poolUsage.Load() != nil || held+pending > share || pending+margin > c.roomForLocked(limit, c.used) {
 		return core.ErrPreviewBusy
 	}
 	return nil
@@ -329,6 +329,7 @@ func (c *Cache) markPreviewLocked(e *entry, key previewKey) {
 	f.bytes += e.size
 	e.rel.previewBytes += e.size
 	c.previewUsed.Add(e.size)
+	c.publishRoomLocked()
 }
 
 func (c *Cache) unmarkPreviewLocked(e *entry) {
@@ -365,6 +366,7 @@ func (c *Cache) PromotePreview(id string, seg int, tag [8]byte) bool {
 	e := r.segs[seg]
 	now := c.now()
 	c.unmarkPreviewLocked(e)
+	c.publishRoomLocked()
 	c.useEntryLocked(e, now.UnixNano())
 	e.touched = now.UnixNano()
 	c.mu.Unlock()

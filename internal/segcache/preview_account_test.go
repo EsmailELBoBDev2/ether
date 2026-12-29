@@ -66,3 +66,17 @@ func checkTempOwners(t *testing.T, c *Cache, stale string) {
 		t.Error("abandoned file survived accounting")
 	}
 }
+
+func TestPreviewKeptBytes(t *testing.T) {
+	c := marginCacheT(t, false, 1000, 0)
+	room := c.AdmissibleRoom()
+	if err := putPreview(c, "film", 0, 10); err != nil {
+		t.Fatal(err)
+	}
+	if c.KeptBytes("film") != 0 || c.KeptBytes("film", 0) != 0 || c.ReleaseBytes("film") != 10 || c.AdmissibleRoom() != room {
+		t.Fatal("unused picture charged to playback")
+	}
+	if !c.PromotePreview("film", 0, [8]byte{1}) || c.KeptBytes("film") != 10 || c.AdmissibleRoom() != room-10 {
+		t.Fatal("played picture missing")
+	}
+}

@@ -876,6 +876,37 @@ func (c *Cache) ReleaseBytes(releaseID string) int64 {
 	return 0
 }
 
+// KeptBytes is the charge to a retention quota, optionally for the part
+// containing segment[0]. Unused pictures have their own share.
+func (c *Cache) KeptBytes(id string, segment ...int) int64 {
+	if c.shared != nil {
+		if fallback := c.shared.localFallback(); fallback != nil {
+			return fallback.KeptBytes(id, segment...)
+		}
+		if len(segment) != 0 {
+			return c.PartBytes(id, segment[0])
+		}
+		return c.ReleaseBytes(id)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := c.rels[id]
+	if r == nil {
+		return 0
+	}
+	if len(segment) == 0 {
+		return r.bytes - r.previewBytes
+	}
+	part := core.SegmentPart(segment[0])
+	n := r.part(part)
+	for seg := range r.previews {
+		if core.SegmentPart(seg) == part {
+			n -= r.segs[seg].size
+		}
+	}
+	return n
+}
+
 // PartBytes reports how many bytes of a release are cached in the part that a segment
 // is in (core.SegmentPart).
 func (c *Cache) PartBytes(releaseID string, segment int) int64 {
@@ -1455,6 +1486,7 @@ func (c *Cache) insertLocked(r *release, seg int, size, nowNs int64) {
 	c.unstickLocked(r.id, seg) // c.used counts the file from here on
 	e := c.indexEntryLocked(r, seg, size, nowNs)
 	c.useEntryLocked(e, nowNs)
+	c.publishRoomLocked()
 }
 
 func (c *Cache) indexEntryLocked(r *release, seg int, size, nowNs int64) *entry {
@@ -1481,7 +1513,6 @@ func (c *Cache) indexEntryLocked(r *release, seg int, size, nowNs int64) *entry 
 			r.experience.CachedAt = ts
 		}
 	}
-	c.publishRoomLocked()
 	return e
 }
 

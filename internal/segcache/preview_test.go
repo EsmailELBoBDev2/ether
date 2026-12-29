@@ -611,8 +611,7 @@ func TestPreviewOwnerKeepsIdleFilm(t *testing.T) {
 	}
 }
 
-// Room is AdmissibleRoom: to one byte below the mark at which a sweep starts, without
-// the bytes that writes have reserved and those still to be deleted.
+// Pictures need real space. Playback can reclaim a picture until promotion.
 func TestPreviewOutstandingBytes(t *testing.T) {
 	previewModes(t, func(t *testing.T, pooled bool) {
 		c := previewCacheT(t, pooled, 1000)
@@ -626,7 +625,7 @@ func TestPreviewOutstandingBytes(t *testing.T) {
 		if room := c.AdmissibleRoom(); room != 9 || !p.PreviewRoom("film", [8]byte{}, 9) || p.PreviewRoom("film", [8]byte{}, 10) || !errors.Is(putPreview(c, "film", 0, 10), core.ErrPreviewBusy) {
 			t.Fatalf("expected nine bytes, and there are %d", room)
 		}
-		if err := putPreview(c, "film", 0, 9); err != nil || c.AdmissibleRoom() != 0 {
+		if err := putPreview(c, "film", 0, 9); err != nil || c.AdmissibleRoom() != 9 || p.PreviewRoom("film", [8]byte{}, 1) {
 			t.Fatal(err)
 		}
 	})

@@ -223,7 +223,13 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 
 	st = c.segmentLock(id, p.seg)
 	st.Lock()
-	defer st.Unlock()
+	wake := false
+	defer func() {
+		st.Unlock()
+		if wake {
+			c.signalEvict()
+		}
+	}()
 	c.mu.Lock()
 	p.source = ""
 	if c.closed || p.gone {
@@ -253,7 +259,9 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 		}
 		return err
 	}
-	c.markPreviewLocked(c.indexEntryLocked(p.rel, p.seg, p.size, c.now().UnixNano()), p.key)
+	now := c.now().UnixNano()
+	c.markPreviewLocked(c.indexEntryLocked(p.rel, p.seg, p.size, now), p.key)
+	wake = c.shouldWakeEvictLocked(now)
 	p.size = 0
 	c.mu.Unlock()
 	return nil

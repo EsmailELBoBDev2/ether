@@ -168,3 +168,4 @@ tvdb.transport.inFlight outside No live TVDB fallback or login in Keep verificat
 catalog.trendRankMap.read outside A picture of a design waits for the first read of today's stored charts, bounded by its own context and by the two seconds the read may take. Later ones get the last ranks. Keep's searches never ask for them.
 livetv.steadyStart.done outside A start of a channel without a free encoder waits for a start of the same channel that is under way, bounded by its context and the time a start may last. Torrent matching never joins it.
 catalog.sashSeasonRead.done outside A picture of a design waits for another's read of the same series' stored schedule, bounded by its own context and the three seconds the read may take. Keep's searches never ask for it.
+livetv.Service.labelWake outside A lineup change signals without blocking. Only the Live TV lifetime loop waits on this signal. Torrent matching never joins it.

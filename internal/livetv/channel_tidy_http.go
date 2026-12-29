@@ -132,10 +132,16 @@ func (s *Service) tidyChannels(ctx context.Context, d tidyDraft, save bool) (res
 	if current.Revision != revision {
 		return result, ErrChannelChanged
 	}
-	if len(d.Groups) == 0 && len(d.Keep) == 0 {
-		_, err = tx.ExecContext(ctx, "DELETE FROM livetv_cleanup_rules WHERE id=1")
+	// The singleton key doubles as an active flag. At zero the editor still
+	// sees the revision and any keeps, but lineup reads skip the rule.
+	active := 0
+	if len(d.Groups) != 0 {
+		active = 1
+	}
+	if current.Revision == "" {
+		_, err = tx.ExecContext(ctx, "INSERT INTO livetv_cleanup_rules(id,data) VALUES(?,?)", active, string(data))
 	} else {
-		_, err = tx.ExecContext(ctx, "INSERT INTO livetv_cleanup_rules(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", string(data))
+		_, err = tx.ExecContext(ctx, "UPDATE livetv_cleanup_rules SET id=?,data=?", active, string(data))
 	}
 	if err != nil {
 		return result, err
@@ -148,6 +154,9 @@ func (s *Service) tidyChannels(ctx context.Context, d tidyDraft, save bool) (res
 		if next.generation == start+1 {
 			s.lineupMu.Lock()
 			if s.lineupRev <= start {
+				if active == 0 {
+					next = nil
+				}
 				s.tidyIndex.Store(next)
 			}
 			s.lineupMu.Unlock()

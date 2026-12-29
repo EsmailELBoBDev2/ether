@@ -109,5 +109,5 @@ func TestTidyGlobalKeep(t *testing.T) {
 	}
 	applyGroupRule(t, s, tidyRequest{ChannelIDs: []string{a.ID}, Restore: true})
 	applyGroupRule(t, s, tidyRequest{All: true, Restore: true})
-	assertTidyEmpty(t, s)
+	assertTidyRestored(t, s)
 }

@@ -3,9 +3,11 @@ package livetv
 import (
 	"context"
 	"hash/maphash"
-	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 func tidyEligible(c Channel) bool { return c.Kind == "iptv" && c.SourceID != "" && c.MergedInto == "" }
@@ -62,13 +64,17 @@ func rawSummary(c ChannelSummary) ChannelSummary {
 	return c
 }
 
+func collisionKey(name string) string {
+	return cases.Fold().String(norm.NFC.String(name))
+}
+
 // Fixed tags only. Owner edits and kept stations never enter the collision count.
 func presentation(name string) *ChannelTidy {
 	l := readChannelLabel(name, time.Time{}, nil)
 	if l.Heading {
 		return &ChannelTidy{Heading: true}
 	}
-	if l.Empty || l.EventTitle != "" || l.Clean == "" || utf8.RuneCountInString(l.Clean) > 200 {
+	if l.Radio || l.Continuous || l.Empty || l.EventTitle != "" || l.Clean == "" || utf8.RuneCountInString(l.Clean) > 200 {
 		return nil
 	}
 	return &ChannelTidy{DisplayName: l.Clean, CleanName: l.Clean != name}
@@ -126,7 +132,7 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, p ti
 				continue
 			}
 			if !t.Heading {
-				key := strings.ToLower(t.DisplayName)
+				key := collisionKey(t.DisplayName)
 				if id, ok := first[key]; ok {
 					delete(out.byID, id)
 					if g.collisions == nil {
@@ -189,7 +195,7 @@ func (s *Service) presentLabels(ctx context.Context, cs map[string]Channel) erro
 		} else if !ownerNamed(c) {
 			t = presentation(c.Name)
 			g := l.groups[tidyGroup{SourceID: c.SourceID, Group: c.Group}]
-			if t != nil && !t.Heading && (!t.CleanName || g != nil && g.collisions[strings.ToLower(t.DisplayName)]) {
+			if t != nil && !t.Heading && (!t.CleanName || g != nil && g.collisions[collisionKey(t.DisplayName)]) {
 				t = nil
 			}
 		}

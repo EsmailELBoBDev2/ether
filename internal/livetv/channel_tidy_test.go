@@ -302,7 +302,7 @@ func TestTidyStaleEditorAfterUndo(t *testing.T) {
 	if code := ownerJSON(t, s, "PATCH", "/channels/"+id, `{"favorite":true}`, &saved); code != 200 || !saved.Favorite || saved.Name != "US| Hills HD" {
 		t.Fatal(code, saved.Name, saved.Favorite)
 	}
-	assertTidyEmpty(t, s)
+	assertTidyRestored(t, s)
 }
 
 func TestTidyRuleProjection(t *testing.T) {

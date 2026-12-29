@@ -73,15 +73,17 @@ func TestChannelLabelSample(t *testing.T) {
 	}
 	for i, raw := range names {
 		g := groups[i/250]
-		g[strings.ToLower(readChannelLabel(raw, now, time.UTC).Clean)]++
+		if proposed := presentation(raw); proposed != nil && !proposed.Heading {
+			g[collisionKey(proposed.DisplayName)]++
+		}
 	}
-	var cleaned, already, events, radio, collision, unclear int
+	var cleaned, already, events, radio, continuous, collision, unclear int
 	for i, raw := range names {
 		g := groups[i/250]
 		l := readChannelLabel(raw, now, time.UTC)
-		clean := l.Clean
-		if g[strings.ToLower(clean)] > 1 {
-			clean = raw
+		clean := raw
+		if proposed := presentation(raw); proposed != nil && proposed.CleanName && g[collisionKey(proposed.DisplayName)] == 1 {
+			clean = proposed.DisplayName
 		}
 		if i < len(doubtful) {
 			t.Logf("example %q → %q", raw, clean)
@@ -96,6 +98,8 @@ func TestChannelLabelSample(t *testing.T) {
 			events++
 		case l.Radio:
 			radio++
+		case l.Continuous:
+			continuous++
 		case l.Clean != raw:
 			collision++
 		case strings.HasSuffix(raw, " VIP") || strings.HasPrefix(raw, "HD ") || strings.HasSuffix(raw, " 1080"):
@@ -107,5 +111,5 @@ func TestChannelLabelSample(t *testing.T) {
 			already++
 		}
 	}
-	t.Logf("%d cleaned, %d unchanged: %d already clean, %d event, %d radio, %d collisions, %d doubtful", cleaned, total-cleaned, already, events, radio, collision, unclear)
+	t.Logf("%d cleaned, %d unchanged: %d already clean, %d event, %d radio, %d continuous, %d collisions, %d doubtful", cleaned, total-cleaned, already, events, radio, continuous, collision, unclear)
 }

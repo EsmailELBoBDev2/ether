@@ -717,6 +717,11 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 			continue
 		}
 		rank, ok := channelSearchRank(c.displayName(), c.Number, c.GuideID, plainWords, compactQ)
+		if automaticName(c.Tidy) {
+			if raw, hit := channelSearchRank(c.ProviderName, c.Number, c.GuideID, plainWords, compactQ); hit && (!ok || raw < rank) {
+				rank, ok = raw, true
+			}
+		}
 		if !ok {
 			continue
 		}

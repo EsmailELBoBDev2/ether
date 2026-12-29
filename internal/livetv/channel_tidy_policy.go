@@ -28,7 +28,7 @@ type tidyPolicy struct {
 
 func readTidyPolicy(ctx context.Context, q store.Querier) (p tidyPolicy, err error) {
 	var data []byte
-	err = q.QueryRowContext(ctx, "SELECT data FROM livetv_cleanup_rules WHERE id=1").Scan(&data)
+	err = q.QueryRowContext(ctx, "SELECT data FROM livetv_cleanup_rules").Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}

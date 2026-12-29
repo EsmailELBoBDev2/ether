@@ -249,7 +249,7 @@ func New(o Options) (*Service, error) {
 	o.HTTPClient = sourceHTTPClient(o.HTTPClient)
 	ctx, cancel := liveTVContext()
 	var exists, active bool
-	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules)`).Scan(&exists, &active); err != nil {
+	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE id=1)`).Scan(&exists, &active); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -360,7 +360,7 @@ func (s *Service) LineupWritten(ctx context.Context) {
 // when another cluster node reports one (SetBus).
 func (s *Service) enabled(ctx context.Context) bool {
 	var exists, active bool
-	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules)`).Scan(&exists, &active); err != nil {
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE id=1)`).Scan(&exists, &active); err != nil {
 		return false
 	}
 	s.tidyActive.Store(active)
@@ -2008,27 +2008,17 @@ func (s *Service) lookupAllowedChannel(ctx context.Context, u *core.User, key st
 		return Channel{}, err
 	}
 	var all []ChannelSummary
-	if tune && s.tidyActive.Load() {
-		// Only sort the matching IDs. Never mutate the shared raw snapshot.
-		rows, _, err := s.channelSnapshot(ctx)
-		if err != nil {
-			return Channel{}, err
-		}
-		for i := range rows {
-			row := &rows[i]
-			if row.Number == key && row.Enabled && row.MergedInto == "" {
-				all = append(all, ChannelSummary{ID: row.ID, SourceID: row.SourceID, Number: key, Enabled: true})
-			}
-		}
-		sort.Slice(all, func(i, j int) bool { return channelTieLess(all[i], all[j]) })
+	numberOnly := tune && s.tidyActive.Load()
+	if numberOnly {
+		all, err = s.numberCandidates(ctx, key)
 	} else {
 		all, err = s.channelSummaries(ctx)
-		if err != nil {
-			return Channel{}, err
-		}
+	}
+	if err != nil {
+		return Channel{}, err
 	}
 	for _, summary := range all {
-		if summary.Number != key || !summary.Enabled || summary.MergedInto != "" {
+		if !numberOnly && (summary.Number != key || !summary.Enabled || summary.MergedInto != "") {
 			continue
 		}
 		c, err = lookup(ctx, summary.ID)
@@ -2037,6 +2027,9 @@ func (s *Service) lookupAllowedChannel(ctx context.Context, u *core.User, key st
 		}
 		if err != nil {
 			return Channel{}, err
+		}
+		if numberOnly && (c.Number != key || !c.Enabled || c.MergedInto != "") {
+			continue
 		}
 		c, err = s.allowedChannelRecord(ctx, u, c)
 		if errors.Is(err, core.ErrNotFound) {

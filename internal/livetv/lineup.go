@@ -129,6 +129,37 @@ func channelTieLess(a, b ChannelSummary) bool {
 	return a.ID < b.ID
 }
 
+// Number tunes use the existing SQLite expression index or PostgreSQL
+// search index. Recheck the exact number before applying normal permissions.
+func (s *Service) numberCandidates(ctx context.Context, key string) ([]ChannelSummary, error) {
+	query := "SELECT id,coalesce(json_extract(data,'$.sourceId'),'') FROM livetv_channels WHERE lower(coalesce(json_extract(data,'$.number'),''))=lower(?) AND json_extract(data,'$.number')=?"
+	args := []any{key, key}
+	if store.DialectOf(s.o.DB) == store.Postgres {
+		query = "SELECT id,coalesce(data::jsonb->>'sourceId','') FROM livetv_channels WHERE data::jsonb->>'number'=?"
+		// The indexed document includes a compact copy of the number.
+		if strings.ContainsAny(key, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") {
+			query += " AND to_tsvector('simple', livetv_channel_search_text(data::jsonb->>'name', data::jsonb->>'number', data::jsonb->>'guideId')) @@ plainto_tsquery('simple',regexp_replace(lower(?), '[^[:alnum:]]+', '', 'g'))"
+		} else {
+			args = args[:1]
+		}
+	}
+	rows, err := s.o.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ChannelSummary
+	for rows.Next() {
+		var c ChannelSummary
+		if err := rows.Scan(&c.ID, &c.SourceID); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return channelTieLess(out[i], out[j]) })
+	return out, rows.Err()
+}
+
 func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error) {
 	prevGroupRev, prevGroupIdx := s.getOwnerGroupCacheState()
 	var rev int64

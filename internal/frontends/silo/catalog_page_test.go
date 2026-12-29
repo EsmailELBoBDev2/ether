@@ -211,7 +211,10 @@ func TestSeasonPageNeverSubstitutesAnotherSeason(t *testing.T) {
 	if wrong.Code != 200 || !strings.Contains(wrong.Body.String(), `"items":[]`) || strings.Contains(wrong.Body.String(), "Later") {
 		t.Fatalf("foreign season %d %s", wrong.Code, wrong.Body.String())
 	}
-	failed := mount(frontendtest.Experience{ChildrenFunc: func(context.Context, *frontend.Viewer, frontend.Device, frontend.RatingKey, frontend.ItemQuery) (core.Page, error) {
+	failed := mount(frontendtest.Experience{ChildrenFunc: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, _ frontend.RatingKey, _ frontend.ItemQuery) (core.Page, error) {
+		if _, ok := ctx.Deadline(); !ok || core.ColdPublicationWait(ctx) != 6*time.Second {
+			t.Error("missing bounded season wait")
+		}
 		return core.Page{}, errors.New("season unavailable")
 	}})
 	down := call(failed, "/api/v2/catalog/series/"+id+"/seasons/1/episodes")

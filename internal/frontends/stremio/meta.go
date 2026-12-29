@@ -53,17 +53,31 @@ func (i *instance) meta(w http.ResponseWriter, r *http.Request) {
 	}
 
 	meta := i.buildMeta(r, credential, viewer, device, typ, rawID, detail)
+	response := map[string]any{"meta": meta}
 	if typ == "series" && key.IsLocalFileKey() {
 		meta["videos"] = []map[string]any{{"id": rawID, "title": detail.Title.Title, "season": 1, "episode": 1}}
 	} else if typ == "series" {
-		videos, err := i.metaVideos(r.Context(), viewer, device, key, detail.Title, refs)
+		read := r.Context()
+		var pending func() bool
+		if key.Kind() == frontend.KindShow && !key.IsPluginKey() {
+			read, pending = frontend.WithPendingEpisodeList(frontend.WithColdPublicationWait(read, 0), key)
+		}
+		videos, err := i.metaVideos(read, viewer, device, key, detail.Title, refs)
+		if err == nil && pending != nil && pending() {
+			if len(videos) == 0 {
+				// No visible episode yet. Keep the original complete read.
+				videos, err = i.metaVideos(r.Context(), viewer, device, key, detail.Title, refs)
+			} else {
+				response["cacheMaxAge"] = 0
+			}
+		}
 		if err != nil {
 			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		meta["videos"] = videos
 	}
-	writeJSON(w, map[string]any{"meta": meta})
+	writeJSON(w, response)
 }
 
 func writeMetaLookupError(w http.ResponseWriter, r *http.Request, err error) {

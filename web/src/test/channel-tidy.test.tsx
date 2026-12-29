@@ -66,6 +66,21 @@ it("sends just the favourite when the editor still shows a previous name", () =>
 
 const rule = { revision: "v1", groups: [a], keep: {} };
 
+it("heads the preview with the selected group even when browsing filtered channels", async () => {
+  vi.spyOn(tidy, "rule").mockResolvedValue(rule);
+  vi.spyOn(tidy, "preview").mockResolvedValue(page);
+  workspace();
+  await screen.findAllByText("Clean up on");
+  fireEvent.click(screen.getByLabelText("b · Weekend"));
+  fireEvent.click(screen.getByText("Clean up"));
+  await screen.findByText("Harbor");
+  const toolbar = within(screen.getByRole("toolbar", { name: "Channels" }));
+  expect(toolbar.getByText("b › Weekend")).toBeVisible();
+  expect(toolbar.getByText("1 channel")).toBeVisible();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(toolbar.getByText("Every channel")).toBeVisible();
+});
+
 it("previews exact groups across providers despite the channel filter and cancels", async () => {
   vi.spyOn(tidy, "rule").mockResolvedValue(rule);
   const preview = vi.spyOn(tidy, "preview").mockResolvedValue(page);
@@ -77,6 +92,7 @@ it("previews exact groups across providers despite the channel filter and cancel
   fireEvent.click(screen.getByLabelText("b · Weekend"));
   fireEvent.click(screen.getByText("Clean up"));
   await screen.findByText("Harbor");
+  expect(screen.getByText("2 selected")).toBeVisible();
   expect(preview.mock.calls[0]?.[0]).toEqual({ ...rule, groups: [a, b] });
   fireEvent.keyDown(window, { key: "Escape" });
   expect(screen.queryByText("Harbor")).toBeNull();

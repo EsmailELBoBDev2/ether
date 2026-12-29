@@ -1110,7 +1110,7 @@ export function ChannelsWorkspace({
     [scope, ownerGroups],
   );
 
-  const scopeTitle = useMemo(() => {
+  const browsingTitle = useMemo(() => {
     switch (scope.kind) {
       case "every":
         return t("Every channel");
@@ -1132,6 +1132,26 @@ export function ChannelsWorkspace({
       }
     }
   }, [scope, ownerGroups, sourceNameById, locale]);
+
+  let scopeTitle = browsingTitle;
+  let channelCount: number | undefined = rows.length;
+  if (review) {
+    const groups = review.groups;
+    const group = groups?.length === 1 ? groups[0] : undefined;
+    if (!group) {
+      scopeTitle = groups
+        ? tn(groups.length, "{count} selected", "{count} selected")
+        : t("All groups");
+      channelCount = undefined;
+    } else if ("ownerGroupId" in group) {
+      scopeTitle = ownerGroups.find((g) => g.id === group.ownerGroupId)?.name ?? t("Your groups");
+      channelCount = index.ownerGroupCounts.get(group.ownerGroupId)?.total;
+    } else {
+      const source = sourceNameById.get(group.sourceId) || group.sourceId || "IPTV";
+      scopeTitle = `${source} › ${group.group || t("Ungrouped")}`;
+      channelCount = index.sourceMap.get(group.sourceId)?.groups.get(group.group)?.total;
+    }
+  }
 
   const totalChannels = all.length;
   const rowHeight = isPhone ? 96 : ROW_HEIGHT;
@@ -1711,8 +1731,8 @@ export function ChannelsWorkspace({
           </h2>
         )}
         <span className="shrink-0 text-xs tabular-nums text-fg-muted">
-          {tn(rows.length, "{count} channel", "{count} channels")}
-          {statusCounts.disabled > 0 ? (
+          {channelCount != null && tn(channelCount, "{count} channel", "{count} channels")}
+          {!review && statusCounts.disabled > 0 ? (
             <>
               {" · "}
               {tn(statusCounts.disabled, "{count} disabled", "{count} disabled")}

@@ -2493,13 +2493,14 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		}
 	}
 	if s.live {
-		if s.public.Protocol == "vela" && (t.State == "playing" || t.State == "paused" || t.State == "buffering") {
+		if (s.public.Protocol == "vela" || s.public.Protocol == "silo") && (t.State == "playing" || t.State == "paused" || t.State == "buffering") {
 			if live, ok := b.deps.Live.(interface {
 				TouchLiveSession(context.Context, *core.Viewer, string) error
 			}); ok {
 				liveCtx := core.WithLiveApp(ctx, string(s.public.Protocol))
+				// TouchLiveSession uses the state to distinguish a paused viewer from one waiting for media.
 				liveCtx = core.WithVelaLivePlayback(liveCtx, core.VelaLivePlayback{State: t.State, Position: t.Position, Sequence: t.Sequence})
-				if t.AudioShaping != nil {
+				if s.public.Protocol == "vela" && t.AudioShaping != nil {
 					liveCtx = core.WithLiveAudioShaping(liveCtx, &core.LiveAudioShapingReport{State: *t.AudioShaping, Sequence: t.Sequence})
 				}
 				if err := live.TouchLiveSession(liveCtx, v, s.playID); err != nil {

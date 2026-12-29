@@ -782,9 +782,11 @@ func (s *Service) TouchLiveSession(ctx context.Context, u *core.User, id string)
 		if s.acceptVelaLivePlayback(ctx, ss) {
 			observed = ss.velaLive
 		}
-		if report, ok := core.ObservedVelaLivePlayback(ctx); ok && report.State == "paused" && ss.mediaStarted && archive == nil {
-			// It keeps the channel as asking for the playlist does (pausedPlace).
-			ss.paused.asked.Store(s.clockNow().UnixNano())
+		if report, ok := core.ObservedVelaLivePlayback(ctx); ok && report.State == "paused" && archive == nil && (ss.mediaStarted || core.LiveApp(ctx) == "silo") {
+			// A pause before the first piece must not extend the startup window.
+			if ss.mediaStarted {
+				ss.paused.asked.Store(s.clockNow().UnixNano())
+			}
 		} else {
 			ss.lastControl = s.clockNow()
 		}

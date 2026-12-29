@@ -437,6 +437,9 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 					var statusErr error
 					if stored > 0 {
 						unlisted, pending, statusErr = items.UnlistedStatus(ctx, lib.ID)
+						if !unlisted && statusErr == nil && decl.Library.KeptOnly != nil {
+							unlisted, statusErr = items.KeptOnly(ctx, rec)
+						}
 					}
 					if unlisted || pending || statusErr != nil {
 						dto.ItemCount, dto.ContainerCount = nil, nil
@@ -1489,6 +1492,9 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.Get("includeUnlisted") != "1" && p.Get("ruleVisibility") == "" {
 			policy, err = items.ApplyDiscoveryScope(ctx, source.ID, policy)
+			if err == nil && p.Get("q") == "" && p.Get("parent") == "" {
+				policy, err = items.ApplyKept(ctx, source.ID, policy)
+			}
 			if err != nil {
 				libError(w, http.StatusInternalServerError, "Could not read catalogue visibility")
 				return
@@ -1716,12 +1722,12 @@ func (c *librariesConsole) handleFacets(w http.ResponseWriter, r *http.Request) 
 		offset, _ := strconv.Atoi(p.Get("offset"))
 		order := p.Get("order")
 		includeDeclared := p.Get("declared") == "1" || strings.EqualFold(p.Get("declared"), "true")
-		discovery, err := items.ApplyDiscoveryScope(r.Context(), lib.ID, nil)
+		discovery, err := items.ListingPolicy(r.Context(), core.Library{ID: lib.ID})
 		if err != nil {
 			libError(w, http.StatusInternalServerError, "Could not read catalogue visibility")
 			return
 		}
-		if discovery.HasPluginDiscoveryScope() && !includeDeclared && p.Get("includeUnlisted") != "1" {
+		if (discovery.KeptOnly() || discovery.HasPluginDiscoveryScope()) && !includeDeclared && p.Get("includeUnlisted") != "1" {
 			page, err := items.FacetCollections(r.Context(), pluginitems.FacetCollectionsQuery{
 				LibraryID: lib.ID, Level: p.Get("level"), Policy: discovery,
 				FieldKey: field, Query: q, Offset: offset, Limit: limit, Order: order,

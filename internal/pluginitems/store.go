@@ -153,7 +153,7 @@ func scanItemRowExtra(sc rowScanner, extra ...any) (core.KindItem, core.LibraryI
 	return it, core.LibraryID(libID), seq, nil
 }
 
-func (s *Service) queryItems(ctx context.Context, query string, args []any, hydrateArt bool) ([]core.KindItem, error) {
+func (s *Service) queryItems(ctx context.Context, query string, args []any, hydrateArt bool, extra ...any) ([]core.KindItem, error) {
 	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -162,7 +162,7 @@ func (s *Service) queryItems(ctx context.Context, query string, args []any, hydr
 
 	var items []core.KindItem
 	for rows.Next() {
-		it, _, _, err := scanItemRow(rows)
+		it, _, _, err := scanItemRowExtra(rows, extra...)
 		if err != nil {
 			return nil, err
 		}

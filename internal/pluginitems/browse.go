@@ -222,6 +222,7 @@ type browseDriver struct {
 }
 
 type browseQueryPlan struct {
+	extraCols        string
 	driver           *browseDriver
 	collectionDriver *browseDriver
 	admissionPending bool
@@ -370,6 +371,7 @@ LIMIT ?`
 		offsetSQL = " OFFSET ?"
 		args = append(args, offsets[0])
 	}
+	outerCols := cols + p.extraCols
 	if isPG {
 		// Materializing the narrow driver CTE and joining through a LIMIT 1
 		// LATERAL probe fences PostgreSQL against planner cardinality skew
@@ -377,7 +379,7 @@ LIMIT ?`
 		return `WITH _drv AS MATERIALIZED (
 	` + p.driver.cteSQL + `
 )
-SELECT ` + cols + `
+SELECT ` + outerCols + `
 FROM _drv _d
 CROSS JOIN LATERAL (
 	SELECT ` + cols + `
@@ -388,7 +390,7 @@ CROSS JOIN LATERAL (
 ORDER BY ` + orderBy + `
 LIMIT ?` + offsetSQL, args
 	}
-	return `SELECT ` + cols + `
+	return `SELECT ` + outerCols + `
 FROM (` + p.driver.cteSQL + `) _d
 CROSS JOIN ` + p.sqliteItemSource() + `
 WHERE i.item_ref = _d.item_ref AND ` + pageWhere + `
@@ -743,13 +745,13 @@ func (s *Service) buildBrowsePlan(
 		}
 	}
 
-	if driver != nil && (q.CollectionID > 0 || col == "seq" && !driver.memberRefs) {
+	if driver != nil && (q.CollectionID > 0 || col == "seq" && !driver.memberRefs || q.Policy.KeptOnly() && driver.existsSQL != "") {
 		filterWhere.WriteString(driver.existsSQL)
 		filterArgs = append(filterArgs, driver.existsArgs...)
 		driver = nil
 	}
 
-	if driver == nil && !q.seek && q.ShelfPolicy == nil && q.CollectionID == 0 && parentRef == "" && col != "seq" && kind != "field" && kind != "last_viewed" {
+	if driver == nil && !q.Policy.KeptOnly() && !q.seek && q.ShelfPolicy == nil && q.CollectionID == 0 && parentRef == "" && col != "seq" && kind != "field" && kind != "last_viewed" {
 		if few, err := s.fewRated(ctx, q, tally.libTotal); err != nil {
 			return browseQueryPlan{}, err
 		} else if few != nil {
@@ -897,6 +899,10 @@ func (s *Service) buildBrowsePlan(
 	appendExcludedMemberKeys(&bw, &baseArgs, q.ExcludeKeys, q.CollectionID > 0)
 	appendWatchedFilter(&bw, &baseArgs, q.Watched, viewerID, q.CollectionID > 0)
 	appendBrowseExcludeQuery(&bw, &baseArgs, q.ExcludeQuery, isPG)
+	if q.Policy.KeptOnly() && q.CollectionID == 0 && !q.Hidden && !admission.served && kind != "field" && kind != "last_viewed" && driver == nil {
+		driver = &browseDriver{cteSQL: keptRefs, existsSQL: " AND i.item_ref IN (" + keptRefs + ")"}
+		q.Policy = q.Policy.WithKeptRefs("")
+	}
 	if err := s.appendVisibilityForViewer(ctx, &bw, &baseArgs, q.LibraryID, q.Policy, q.Hidden, viewerID); err != nil {
 		return browseQueryPlan{}, err
 	}
@@ -1095,7 +1101,16 @@ func (s *Service) browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	}
 
 	var items []core.KindItem
-	if col == "released" && q.Offset > 0 {
+	if plan.driver != nil && plan.driver.cteSQL == keptRefs && !hasCursor && !q.NoTotal {
+		plan.extraCols = ",COUNT(*) OVER ()"
+		order := browseOrderBy(col, desc)
+		if col == "released" {
+			order = core.ReleaseDateOrderSQL("i.released", desc) + ", i.item_ref ASC"
+		}
+		sql, args := plan.pageSQLAndArgs(store.DialectOf(s.db) == store.Postgres, prefixedItemCols("i."), plan.baseWhere, plan.baseArgs, order, limit+1, q.Offset)
+		items, err = s.queryItems(ctx, sql, args, false, &tally.total)
+		tally.totalExact = len(items) > 0 || q.Offset == 0
+	} else if col == "released" && q.Offset > 0 {
 		items, err = s.browseReleasedOffset(ctx, plan, desc, limit+1, q.Offset)
 	} else if q.Offset > 0 {
 		querySQL, queryArgs := plan.pageSQLAndArgs(store.DialectOf(s.db) == store.Postgres, prefixedItemCols("i."), plan.baseWhere, plan.baseArgs, browseOrderBy(col, desc), limit+1, q.Offset)
@@ -1965,7 +1980,7 @@ func (s *Service) resolveBrowseTotal(
 	// Filtered collection counts depend on the collection membership epoch
 	// in addition to the source catalogue revision.
 	cacheable := (q.CollectionID == 0 || q.TitleFilter == nil && !core.ExactListingTotal(ctx)) && q.MemberRefs == nil && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
-	if core.ExactListingTotal(ctx) && q.ProjectedVisibility != "" {
+	if q.Policy.KeptOnly() || core.ExactListingTotal(ctx) && q.ProjectedVisibility != "" {
 		cacheable = false
 	}
 	var (

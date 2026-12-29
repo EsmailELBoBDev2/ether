@@ -1,6 +1,7 @@
 package libraryfilter
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -79,8 +80,16 @@ func (f *Filter) HasPluginDiscoveryScope() bool {
 	return f != nil && f.pluginDiscoverySQL != ""
 }
 
+func (f *Filter) WithKeptRefs(refs string) *Filter {
+	out := *cmp.Or(f, &Filter{})
+	out.pluginKeptRefs = refs
+	return &out
+}
+
+func (f *Filter) KeptOnly() bool { return f != nil && f.pluginKeptRefs != "" }
+
 func (f *Filter) hasPluginCatalogueScope() bool {
-	return f.pluginCatalogueSQL != "" || f.pluginDiscoverySQL != ""
+	return f.KeptOnly() || f.pluginCatalogueSQL != "" || f.pluginDiscoverySQL != ""
 }
 
 func (f *Filter) pluginCataloguePredicate(policy string) string {
@@ -92,6 +101,9 @@ func (f *Filter) pluginCataloguePredicate(policy string) string {
 	}
 	if f.pluginDiscoverySQL != "" {
 		scope = "(" + scope + ") AND (" + f.pluginDiscoverySQL + ")"
+	}
+	if f.KeptOnly() {
+		scope = "(" + scope + ") AND i.item_ref IN (" + f.pluginKeptRefs + ")"
 	}
 	return scope
 }

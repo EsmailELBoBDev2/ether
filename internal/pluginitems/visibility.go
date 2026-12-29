@@ -265,7 +265,7 @@ func (s *Service) PreviewVisibility(ctx context.Context, library core.Library, s
 // ConsoleHasVisible probes the top-level library outside the request. A
 // policy that matches nothing may have to read the entire indexed scope.
 func (s *Service) ConsoleHasVisible(ctx context.Context, lib core.Library, level string) (visible, pending bool, err error) {
-	policy, err := s.DiscoveryPolicy(ctx, lib)
+	policy, err := s.ListingPolicy(ctx, lib)
 	if err != nil {
 		return false, false, err
 	}
@@ -275,6 +275,10 @@ func (s *Service) ConsoleHasVisible(ctx context.Context, lib core.Library, level
 	}
 	args = append([]any{int64(lib.ID), level}, args...)
 	query := `SELECT EXISTS(SELECT 1 FROM plugin_items i WHERE i.library_id=? AND i.level=? AND (` + where + `))`
+	if policy.KeptOnly() {
+		page, err := s.Browse(ctx, BrowseQuery{LibraryID: lib.ID, Policy: policy, Level: level, NoTotal: true, Limit: 1})
+		return len(page.Items) > 0, false, err
+	}
 	key := browseCountCacheKey("console-visible", query, args)
 	rev, err := s.catalogueRevision(ctx)
 	if err != nil {
@@ -396,4 +400,55 @@ func compileKindPolicy(decl plugins.MediaKindMeta, specs []core.LibraryExclusion
 		}
 	}
 	return libraryfilter.CompilePluginPolicy(specs, fallback, declared)
+}
+
+// Start with activity keys, then follow at most two indexed parent links.
+// The outer library filter scopes the references; viewer IDs never leave SQL.
+var keptRefs = fmt.Sprintf(`WITH RECURSIVE activity(k) AS (
+ SELECT rating_key FROM state_watch WHERE view_count>0 OR view_offset_ns>0 OR last_viewed_at>0 OR user_rating>0
+ UNION SELECT rating_key FROM state_history_rank WHERE user_id=0 AND lifetime_views>0
+ UNION SELECT item_key FROM watchlist_items
+ UNION SELECT rating_key FROM state_playlist_items
+ UNION SELECT CAST(subject_id AS BIGINT) FROM favorites_items WHERE kind='title'
+), family(item_ref,depth) AS (
+ SELECT (SELECT p.item_ref FROM plugin_items p WHERE p.seq=k-%[1]d),0 FROM activity
+ WHERE k>%[1]d AND k<%[2]d
+ UNION ALL
+ SELECT (SELECT p.parent_ref FROM plugin_items p WHERE p.item_ref=f.item_ref),depth+1
+ FROM family f WHERE depth<2 AND item_ref<>''
+) SELECT DISTINCT item_ref FROM family WHERE item_ref<>''`, core.PluginKeyOffset, core.PluginKeyOffset+core.PluginKeyMaxSeq)
+
+func (s *Service) KeptOnly(ctx context.Context, rec KindRecord) (bool, error) {
+	rule := rec.Decl.Library.KeptOnly
+	if rule == nil {
+		return false, nil
+	}
+	s.workersMu.Lock()
+	reader, ok := s.caller.(*plugins.Manager)
+	s.workersMu.Unlock()
+	if !ok {
+		return false, fmt.Errorf("plugin settings unavailable")
+	}
+	settings, _, err := reader.GetSettings(ctx, rec.PluginID)
+	return settings[rule.Setting] == rule.Value, err
+}
+
+func (s *Service) ListingPolicy(ctx context.Context, lib core.Library) (*libraryfilter.Filter, error) {
+	p, err := s.DiscoveryPolicy(ctx, lib)
+	if err != nil || core.DiscoveryRulesWaived(ctx) {
+		return p, err
+	}
+	return s.ApplyKept(ctx, lib.ID, p)
+}
+
+func (s *Service) ApplyKept(ctx context.Context, id core.LibraryID, p *libraryfilter.Filter) (*libraryfilter.Filter, error) {
+	rec, err := s.GetKindByLibrary(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	on, err := s.KeptOnly(ctx, rec)
+	if !on || err != nil {
+		return p, err
+	}
+	return p.WithKeptRefs(keptRefs), nil
 }

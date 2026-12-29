@@ -674,7 +674,10 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		due := t.lastAt.Add(t.nextDueLocked())
 		excess := t.depthLocked()-head.dur >= t.reserve+t.target
 		short := t.inHandLocked(now) < t.handOver
-		if t.nextSeq >= t.openingDemand && t.reserve > 0 && now.Before(due) && !excess && !short {
+		// Publish the returning key picture immediately. Its media clock
+		// still follows the full hold already sent to the player.
+		resuming := t.slating > 0 && t.heldPicture != nil
+		if !resuming && t.nextSeq >= t.openingDemand && t.reserve > 0 && now.Before(due) && !excess && !short {
 			break
 		}
 		at := due

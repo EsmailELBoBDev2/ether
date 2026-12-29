@@ -129,7 +129,19 @@ func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byt
 		data := sample
 		ticks := uint32((duration*time.Duration(tr.Timescale) + time.Second/2) / time.Second)
 		if tr.Kind == "video" {
-			frag.samples = []fragSample{{dur: ticks, size: uint32(len(data))}}
+			// A single two-second sample can stop the player’s audio clock.
+			// Only IDRs can be duplicated without advancing picture order.
+			n := 1
+			if !cra && ticks >= 4 && len(sample) <= 4<<20 {
+				n = 4
+				data = bytes.Repeat(sample, n)
+			}
+			var prev uint32
+			for i := 1; i <= n; i++ {
+				end := uint32(uint64(ticks) * uint64(i) / uint64(n))
+				frag.samples = append(frag.samples, fragSample{dur: end - prev, size: uint32(len(sample))})
+				prev = end
+			}
 		} else {
 			frames := int(ticks / samples)
 			if frames == 0 || ticks%samples != 0 {

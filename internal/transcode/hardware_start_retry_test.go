@@ -86,10 +86,10 @@ func TestOpenEncoderAtStart(t *testing.T) {
 						req.Info.Duration = 0
 					}
 					before := time.Now()
-					m.awaitEncoder(t.Context(), req.Decision.EncodesVideo(req.Info))
+					m.prepareEncoder(t.Context(), req.Decision.EncodesVideo(req.Info))
 					s := m.hardware()
 					elapsed := time.Since(before)
-					if elapsed > time.Second || copyVideo && elapsed != 0 {
+					if elapsed != 0 {
 						t.Errorf("%s waited %s", id, elapsed)
 					}
 					t.Logf("%s extra wait %s, %s", id, elapsed, s.hw.Name)
@@ -111,6 +111,10 @@ func TestOpenEncoderAtStart(t *testing.T) {
 						t.Fatal("first start did not use software")
 					}
 				}
+				if name == "film" {
+					time.Sleep(6 * time.Second)
+					open("zap", false)
+				}
 				time.Sleep(30 * time.Second)
 				switch name {
 				case "partial", "unsupported", "opencl":
@@ -119,6 +123,10 @@ func TestOpenEncoderAtStart(t *testing.T) {
 					}
 					return
 				case "hang":
+					for i := range 10 {
+						open(fmt.Sprint("zap", i), false)
+						time.Sleep(300 * time.Millisecond)
+					}
 					if attempts.Load() != 2 {
 						t.Fatal("hanging probe never started")
 					}
@@ -144,7 +152,7 @@ func TestOpenEncoderAtStart(t *testing.T) {
 }
 
 func TestOpenEncoderWaitingForQuiet(t *testing.T) {
-	for _, name := range []string{"minute", "preempted idle", "viewer ended", "shutdown"} {
+	for _, name := range []string{"minute", "preempted idle", "identity", "settings", "viewer ended", "shutdown"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			synctest.Test(t, func(t *testing.T) {
@@ -171,7 +179,11 @@ func TestOpenEncoderWaitingForQuiet(t *testing.T) {
 					return nil
 				}
 				makeManager := func() *Manager {
-					m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(CapabilityCachePath(dir, "hardware.json")), testHardwareIdentity("GPU:driver1"), WithHardwareProbeIdle(idle.Load))
+					m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(CapabilityCachePath(dir, "hardware.json")), func(o *options) {
+						o.hardwareIdentity = func() ([]string, error) {
+							return []string{fmt.Sprint("GPU:driver", name == "identity" && resumed.Load())}, nil
+						}
+					}, WithHardwareProbeIdle(idle.Load))
 					m.StartHardwareDetection()
 					return m
 				}
@@ -193,11 +205,23 @@ func TestOpenEncoderWaitingForQuiet(t *testing.T) {
 					idle.Store(false)
 					defer vaapiCalibration.beginEncode()()
 					synctest.Wait()
+				case "settings":
+					go m.prepareEncoder(t.Context(), true)
+					time.Sleep(100 * time.Millisecond)
+					cfg := m.cfg
+					cfg.HWAccel = AccelVideoToolbox
+					started.Store(false)
+					m.UpdateConfig(cfg)
+					time.Sleep(900 * time.Millisecond)
+					if !started.Load() {
+						t.Fatal("settings left the replacement check waiting")
+					}
+					return
 				case "viewer ended", "shutdown":
 					ctx, cancel := context.WithCancel(t.Context())
 					defer cancel()
 					done := make(chan struct{})
-					go func() { m.awaitEncoder(ctx, true); close(done) }()
+					go func() { m.prepareEncoder(ctx, true); close(done) }()
 					time.Sleep(100 * time.Millisecond)
 					if name == "viewer ended" {
 						cancel()
@@ -214,12 +238,19 @@ func TestOpenEncoderWaitingForQuiet(t *testing.T) {
 				}
 				started.Store(false)
 				before := time.Now()
-				m.awaitEncoder(t.Context(), true)
-				if time.Since(before) > time.Second || !started.Load() {
-					t.Fatal("worker did not begin within the viewer wait")
+				m.prepareEncoder(t.Context(), true)
+				if time.Since(before) != 0 {
+					t.Fatal("start waited for the worker")
 				}
 				defer vaapiCalibration.beginEncode()()
+				time.Sleep(time.Second)
+				if !started.Load() {
+					t.Fatal("worker still waiting after one second")
+				}
 				time.Sleep(10 * time.Second)
+				if name == "identity" && calls.Load() != 3 {
+					t.Fatalf("wanted a repeat after driver change, got %d calls", calls.Load())
+				}
 				if !resumed.Load() || m.HWAccel().Name != AccelVideoToolbox {
 					t.Fatal("worker still waiting for quiet")
 				}

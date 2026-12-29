@@ -1109,10 +1109,34 @@ func authWording(msg string) bool {
 	lower := strings.ToLower(msg)
 	for _, phrase := range []string{
 		"token", "api key", "apikey", "api-key", "invalid key", "bad key",
-		"unauthorized", "unauthorised", "not authorized", "not authorised",
 		"log in", "logged in", "login", "credential", "premium", "subscription",
 		"account disabled", "account locked", "account expired", "user disabled",
 	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// unauthorizedWording reports generic authorization wording. It does not
+// prove that the key is wrong—"not authorized to download this file" may
+// describe the file—so such a 403 counts as a bare one, not as the key.
+func unauthorizedWording(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, phrase := range []string{"unauthorized", "unauthorised", "not authorized", "not authorised"} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// releaseWording reports whether a provider message names the asked-for
+// release (this file/torrent/content) rather than the account.
+func releaseWording(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, phrase := range []string{"file", "torrent", "magnet", "content", "release", "nzb", "this download"} {
 		if strings.Contains(lower, phrase) {
 			return true
 		}
@@ -1133,6 +1157,11 @@ func statusError(kind string, status int, msg string) error {
 		return fmt.Errorf("%s: %s: %w", kind, msg, ErrAuth)
 	case status == http.StatusForbidden && authWording(msg):
 		return fmt.Errorf("%s: %s: %w", kind, msg, ErrAuth)
+	case status == http.StatusForbidden && releaseWording(msg) && !unauthorizedWording(msg):
+		// The refusal names the release itself ("access to this file"):
+		// a plain non-answer about that file, never counted toward a
+		// bare-403 streak against a working key.
+		return fmt.Errorf("%s: %s: %w", kind, msg, ErrTransient)
 	case status == http.StatusForbidden:
 		return fmt.Errorf("%s: %s: %w", kind, msg, errBareForbidden)
 	case status == http.StatusNotFound || status == http.StatusGone:

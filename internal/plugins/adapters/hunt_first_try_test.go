@@ -1,11 +1,11 @@
 package adapters_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -21,8 +21,12 @@ import (
 // empty page the app shows as "no items", with the titles appearing
 // only when the person backs out and opens it again.
 func TestHuntMediaBrowserFirstOpenWaitsForFirstExpandedPage(t *testing.T) {
+	synctest.Test(t, testHuntMediaBrowserFirstOpenWaitsForFirstExpandedPage)
+}
+
+func testHuntMediaBrowserFirstOpenWaitsForFirstExpandedPage(t *testing.T) {
 	h := newKindTestHarness(t, 0, nil)
-	ctx := context.Background()
+	ctx := t.Context()
 	const pluginID = "community.example.huntfirstopen"
 
 	releaseExpand := make(chan struct{})
@@ -95,15 +99,26 @@ func TestHuntMediaBrowserFirstOpenWaitsForFirstExpandedPage(t *testing.T) {
 		done <- result{page, err}
 	}()
 
-	<-startedExpand
+	synctest.Wait()
+	select {
+	case <-startedExpand:
+	default:
+		t.Fatal("expected the expansion handler to start")
+	}
 	select {
 	case got := <-done:
 		t.Fatalf("first MediaBrowser open answered while the fill was still running: page=%+v err=%v; the app shows this stored-only page as final and the expanded titles appear only on a second open", got.page, got.err)
-	case <-time.After(300 * time.Millisecond):
+	default:
 	}
 
 	close(releaseExpand)
-	got := <-done
+	synctest.Wait()
+	var got result
+	select {
+	case got = <-done:
+	default:
+		t.Fatal("first MediaBrowser open did not answer after the fill was released")
+	}
 	if got.err != nil {
 		t.Fatalf("first MediaBrowser open: %v", got.err)
 	}

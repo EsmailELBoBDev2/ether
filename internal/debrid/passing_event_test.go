@@ -81,9 +81,9 @@ func TestPassingRealDebridTrafficAndIPAreNotAuthFailures(t *testing.T) {
 		name string
 		code int
 	}{
-		{"traffic_exhausted", 22},
-		{"ip_not_allowed", 20},
-		{"fair_usage_limit", 36},
+		{"IP address not allowed", 22},
+		{"traffic exhausted", 23},
+		{"fair-usage limit", 36},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := (&realDebrid{}).classify(403, rdError{Error: tc.name, ErrorCode: tc.code})
@@ -99,6 +99,13 @@ func TestPassingRealDebridTrafficAndIPAreNotAuthFailures(t *testing.T) {
 			}
 		})
 	}
+	// Code 20 (premium account only) stays with the account: a free
+	// account can play nothing there, so the pause is right, and the
+	// provider's own words are the ones shown.
+	err := (&realDebrid{}).classify(403, rdError{Error: "not available on this account", ErrorCode: 20})
+	if !errors.Is(err, ErrAuth) || !strings.Contains(err.Error(), "not available on this account") {
+		t.Fatalf("code 20 = %v, want an account pause in the provider's words", err)
+	}
 }
 
 // A provider that answers a wrong key with a bare 403 on everything is
@@ -110,6 +117,12 @@ func TestPassingBareForbiddenStreakPausesOnlyWithoutAGoodAnswer(t *testing.T) {
 	if !errors.Is(bare, errBareForbidden) || errors.Is(bare, ErrAuth) {
 		t.Fatalf("bare 403 classified as %v, want a non-auth non-answer", bare)
 	}
+	// Generic authorization wording proves no more about the key: it
+	// counts as a bare 403, so once is no pause.
+	notAuthorizedFile := statusError("provider", http.StatusForbidden, "not authorized to download this file")
+	if !errors.Is(notAuthorizedFile, errBareForbidden) || errors.Is(notAuthorizedFile, ErrAuth) {
+		t.Fatalf("not-authorized file 403 classified as %v, want bare", notAuthorizedFile)
+	}
 	newEntry := func() *entry {
 		e := &entry{}
 		e.cfg.Store(&config.DebridProvider{ID: "bare403"})
@@ -118,7 +131,10 @@ func TestPassingBareForbiddenStreakPausesOnlyWithoutAGoodAnswer(t *testing.T) {
 	now := time.Unix(1000, 0)
 
 	one := newEntry()
-	one.observe(now, bare)
+	one.observe(now, notAuthorizedFile)
+	if got := one.blocked(now); got != nil {
+		t.Fatalf("one not-authorized file refusal paused the account: %v", got)
+	}
 	one.observe(now, nil) // the next file is fine
 	one.observe(now, bare)
 	one.observe(now, bare)
@@ -176,11 +192,46 @@ func TestPassingFileRefusalDoesNotDisableDebridAccount(t *testing.T) {
 			e := &entry{}
 			e.cfg.Store(&config.DebridProvider{ID: name})
 			now := time.Unix(1000, 0)
-			e.observe(now, err)
+			// Even repeated, an explicitly file-worded refusal must
+			// never count toward a bare-403 streak.
+			for range 3 {
+				e.observe(now, err)
+			}
 			if got := e.blocked(now.Add(14 * time.Minute)); got != nil {
 				t.Fatalf("unrelated request still blocked: %v", got)
 			}
 		})
+	}
+}
+
+// byte_cap_per_month null means no limit, so it withdraws a remembered
+// quota refusal just as an under-cap allowance does.
+func TestPassingDebridgeNullByteCapWithdrawsQuota(t *testing.T) {
+	now := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	streams := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		status, body := 200, `{"byte_cap_per_month":null,"limit_used":1,"byo_upstreams":[{"enabled":true}]}`
+		if r.URL.Path == "/v1/streams" {
+			streams++
+			if streams == 1 {
+				status, body = 403, `{"error":"quota_exceeded"}`
+			} else {
+				body = "{}"
+			}
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	p := newDebridge(testKey, ProviderOptions{BaseURL: "https://provider.invalid", Now: func() time.Time { return now }, HTTPClient: client, paces: &accountPaces{}})
+	ctx := context.Background()
+	play := func() error { return p.do(ctx, client, http.MethodPost, "/v1/streams", nil, &struct{}{}) }
+	if err := play(); !errors.Is(err, errDebridgeQuota) {
+		t.Fatalf("expected quota, got %v", err)
+	}
+	if a, err := p.Account(ctx); err != nil || !a.Premium {
+		t.Fatalf("unlimited account did not recover: %+v %v", a, err)
+	}
+	if err := play(); err != nil {
+		t.Fatalf("null byte cap ignored, stream requests %d: %v", streams, err)
 	}
 }
 

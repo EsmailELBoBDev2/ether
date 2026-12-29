@@ -1,9 +1,11 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -14,6 +16,44 @@ import (
 	"github.com/braedonsaunders/ether/internal/usenet"
 	"github.com/braedonsaunders/ether/internal/usenet/nntptest"
 )
+
+// The pipe server sends one reply per exchange. Count actual commands
+// across batches and replies on each connection after the warmup.
+type checkWire struct {
+	net.Conn
+	active            *atomic.Bool
+	lines             *atomic.Int32
+	commands, replies int
+	t                 *testing.T
+}
+
+func (c *checkWire) Write(p []byte) (int, error) {
+	if c.active.Load() && bytes.HasPrefix(p, []byte("STAT ")) {
+		n := bytes.Count(p, []byte("STAT "))
+		if c.commands == 0 {
+			c.lines.Add(1)
+		}
+		c.commands += n
+		if c.commands > 3 {
+			c.t.Errorf("%d STATs on one warm connection, want at most three", c.commands)
+		}
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *checkWire) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.active.Load() && bytes.HasPrefix(p[:n], []byte("223 ")) {
+		c.replies++
+		// The initial share allows at most five STAT lines. Nine are
+		// warm and at most three serve the plan and header reads.
+		// The sixth must start before any line answers twice.
+		if lines := c.lines.Load(); c.replies == 2 && lines < 6 {
+			c.t.Errorf("second reply with only %d STAT lines active", lines)
+		}
+	}
+	return n, err
+}
 
 // Measure a healthy first copy both by itself and with four more candidates.
 // Simulate a distant provider. The in-memory server charges for USER, PASS
@@ -39,13 +79,19 @@ func TestHealthyFirstCopyAtDistance(t *testing.T) {
 							providers[0].Priority = 1
 							providers = append([]config.UsenetProvider{{ID: "first", Host: "first.invalid", Port: 119, Enabled: true, Connections: 1}}, providers...)
 						}
+						var active atomic.Bool
+						var lines atomic.Int32
 						f := usenet.New(providers[:1], usenet.Options{BackoffMin: time.Minute, FailThreshold: 1, MinIdle: -1, KeepAlive: -1, Retries: -1, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 							if addr == "first.invalid:119" {
 								time.Sleep(exchange)
 								return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
 							}
 							time.Sleep(3 * exchange)
-							return srv.Dial(ctx, network, addr)
+							conn, err := srv.Dial(ctx, network, addr)
+							if err != nil || !warm || slots != 10 || checks != 5 {
+								return conn, err
+							}
+							return &checkWire{Conn: conn, active: &active, lines: &lines, t: t}, nil
 						}})
 						defer f.Close()
 						if tc.refused {
@@ -72,11 +118,15 @@ func TestHealthyFirstCopyAtDistance(t *testing.T) {
 						}
 						ctx := core.WithSourceProgress(core.WithExplicitPlay(t.Context()), &core.SourceProgress{Checks: checks})
 						before := srv.Stats().Accepted
+						active.Store(true)
 						pressed := time.Now()
 						if ok, err := e.Check(ctx, rel.NZB); !ok || err != nil {
 							t.Fatalf("check: %v, %v", ok, err)
 						}
 						check := time.Since(pressed)
+						if warm && slots == 10 && checks == 5 && lines.Load() < 7 {
+							t.Errorf("20 STATs need at least seven lines, got %d", lines.Load())
+						}
 						depth = e.HealthTimings().StatDepth
 						if b, err := f.Body(t.Context(), rel.Files[0].Segments[0].MessageID, nil, core.PriorityLive); err != nil || len(b) == 0 {
 							t.Fatalf("opening: %v", err)

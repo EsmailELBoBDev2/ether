@@ -102,6 +102,7 @@ livetv.hlsAlignCall.done outside No live stream, guide or VOD work in torrent ma
 livetv.hlsFetch.done outside No live stream, guide or VOD work in torrent matching.
 livetv.hlsInput.renewalIdle outside No live stream, guide or VOD work in torrent matching.
 livetv.inputGrant.slots outside No live stream, guide or VOD work in torrent matching.
+livetv.loginAnswer.done outside A start of a channel that finds no sign-in waits for what the provider's panel says of one, bounded by a set time and the end of its request. Torrent matching never tunes a channel.
 livetv.loginPool.claiming outside No live stream, guide or VOD work in torrent matching.
 livetv.openingDoor.waits outside Of several starts of a channel one waits until its input may be asked again, and the others wait for it, each bounded by its own request. Torrent matching never tunes a channel.
 livetv.ownedShared.done outside No live stream, guide or VOD work in torrent matching.

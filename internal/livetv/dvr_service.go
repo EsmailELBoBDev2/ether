@@ -59,7 +59,8 @@ type dvrRuntime struct {
 	watched dvr.WatchedFunc
 	// changed is told when a recording finishes or is deleted, so the
 	// recordings library follows.
-	changed atomic.Pointer[func()]
+	changed       atomic.Pointer[func()]
+	bufferedBytes atomic.Int64
 }
 
 // SetDVRRecordingsChanged registers the callback the recordings library

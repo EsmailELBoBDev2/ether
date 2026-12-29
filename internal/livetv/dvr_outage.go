@@ -16,6 +16,16 @@ import (
 
 const dvrDatabaseWait = 2 * time.Second
 
+// A shared recording buffers up to 96 MB (256 MB per server), for up to
+// 45 seconds and never inside the final 15 seconds of its lease. Crossing
+// either ceiling stops capture without finishing the job.
+const (
+	dvrBufferPerRecording = 96_000_000
+	dvrBufferPerServer    = 256_000_000
+	dvrBufferFor          = 45 * time.Second
+	dvrBufferLeaseMargin  = 15 * time.Second
+)
+
 func dvrDatabaseError(err error) bool {
 	var file *os.PathError
 	return !errors.As(err, &file) && store.IsTemporary(err)
@@ -36,17 +46,16 @@ func (r *dvrRecorder) localDatabaseAttempt(ctx context.Context, local bool, work
 	return err
 }
 
-func (r *dvrRecorder) recordDatabase(ctx context.Context, local bool, work func(context.Context) error) error {
-	if r.offline.Load() {
+func (r *dvrRecorder) recordDatabase(ctx context.Context, held bool, work func(context.Context) error) error {
+	if r.databaseAway() {
 		return nil
 	}
-	err := r.localDatabaseAttempt(ctx, local, work)
+	err := r.localDatabaseAttempt(ctx, held, work)
 	if err == nil || errors.Is(err, ErrDVRNotAllowed) {
 		return err
 	}
-	if local && dvrDatabaseError(err) {
-		r.retryRelease = true
-		r.offline.Store(true)
+	if held && dvrDatabaseError(err) {
+		r.beginOutage()
 		return nil
 	}
 	return r.interruptDatabase(err)
@@ -62,8 +71,8 @@ func (r *dvrRecorder) interruptDatabase(err error) error {
 	return fmt.Errorf("%w: %w", errDVRWriteInterrupted, err)
 }
 
-func writeDVRParts(f *os.File, position int64, init, data []byte) error {
-	for _, part := range [][]byte{init, data} {
+func writeDVRParts(f *os.File, position int64, parts ...[]byte) error {
+	for _, part := range parts {
 		if len(part) != 0 {
 			if _, err := f.Write(part); err != nil {
 				return errors.Join(err, f.Truncate(position))
@@ -73,80 +82,166 @@ func writeDVRParts(f *os.File, position int64, init, data []byte) error {
 	return nil
 }
 
-func (r *dvrRecorder) appendWithLease(ctx context.Context, f *os.File, rec *dvr.Recording, prev, next dvrProgress, init, data []byte) error {
-	bg := context.WithoutCancel(ctx)
-	local := !r.d.s.clustered() && rec.Capture != nil
-	if !local || !r.offline.Load() {
-		saved := *rec
-		appended := false
-		err := retryDVRPostgresWrite(ctx, func(retry bool) error {
-			return r.localDatabaseAttempt(bg, local, func(ctx context.Context) error {
-				return r.d.store.WithLease(ctx, r.lease, 0, func(tx dvr.LeaseTx) error {
+// writeProgress keeps the piece and its checkpoint behind the same lease.
+func (r *dvrRecorder) writeProgress(ctx context.Context, f *os.File, rec *dvr.Recording, next dvrProgress, position int64, parts ...[]byte) (bool, error) {
+	clustered, recovering := r.d.s.clustered(), r.databaseAway()
+	withLease, renew := r.d.store.WithLease, time.Duration(0)
+	if recovering {
+		renew = dvrLeaseFor
+		if !clustered {
+			withLease = r.d.store.RenewOwnedLease
+		}
+	}
+	saved, appended := *rec, false
+	sent := r.d.s.o.Now()
+	err := retryDVRPostgresWrite(ctx, func(retry bool) error {
+		return r.localDatabaseAttempt(context.WithoutCancel(ctx), len(parts) == 0 || !clustered && rec.Capture != nil, func(ctx context.Context) error {
+			return withLease(ctx, r.lease, renew, func(tx dvr.LeaseTx) error {
+				if r.buffer.expired(r.d.s.o.Now()) {
+					return errDVRWriteInterrupted
+				}
+				if len(parts) != 0 {
 					if retry {
-						if err := f.Truncate(prev.bytes); err != nil {
+						if err := f.Truncate(position); err != nil {
 							return err
 						}
 						appended = false
 					}
-					if err := writeDVRParts(f, prev.bytes, init, data); err != nil {
+					if err := writeDVRParts(f, position, parts...); err != nil {
 						return err
 					}
 					appended = true
-					if err := saveDVRProgress(tx, &saved, next); err != nil {
-						if local && dvrDatabaseError(err) {
-							return err
-						}
-						if truncateErr := f.Truncate(prev.bytes); truncateErr != nil {
-							return truncateErr
-						}
-						return err
+				}
+				err := saveDVRProgress(tx, &saved, next)
+				if err != nil && len(parts) != 0 && (rec.Capture == nil || !dvrDatabaseError(err)) {
+					if trimErr := f.Truncate(position); trimErr != nil {
+						return trimErr
 					}
-					return nil
-				})
+					appended = false
+				}
+				if err == nil && recovering {
+					return tx.UpdateJob(&r.job)
+				}
+				return err
 			})
 		})
-		if err == nil {
-			*rec = saved
-			return nil
+	})
+	if err == nil {
+		*rec = saved
+		if recovering {
+			r.leaseSent = sent
+			r.offline.Store(false)
+			r.buffer.until = time.Time{}
 		}
+	}
+	return appended, err
+}
+
+func (r *dvrRecorder) appendWithLease(ctx context.Context, f *os.File, rec *dvr.Recording, prev, next dvrProgress, init, data []byte) error {
+	if rec.Capture != nil && r.d.s.o.Database.Down() {
+		r.beginOutage()
+	}
+	if !r.databaseAway() {
+		appended, err := r.writeProgress(ctx, f, rec, next, prev.bytes, init, data)
 		if !dvrDatabaseError(err) {
 			return err
 		}
-		if !local {
+		if rec.Capture == nil {
 			return r.interruptDatabase(err)
 		}
-		r.retryRelease = true
-		r.offline.Store(true)
-		// COMMIT may have reached the database before the connection broke.
-		// Keep a complete append and checkpoint it again after reconnecting.
+		r.beginOutage()
+		// An unknown COMMIT may already own these complete bytes.
 		if appended {
 			return nil
 		}
 	}
-	set := r.d.settings()
-	space := r.d.diskSpace(set, 0)
+	if r.d.s.clustered() {
+		return r.bufferPieces(prev, init, data)
+	}
+	space := r.d.diskSpace(r.d.settings(), 0)
 	if !space.FreeKnown || space.freeShort(int64(len(init))+int64(len(data))) {
 		return &os.PathError{Op: "record", Path: f.Name(), Err: syscall.ENOSPC}
 	}
 	return writeDVRParts(f, prev.bytes, init, data)
 }
 
-func (r *dvrRecorder) saveOfflineProgress(ctx context.Context, user *core.User, rec *dvr.Recording, progress dvrProgress) error {
-	saved := *rec
-	err := r.localDatabaseAttempt(ctx, true, func(ctx context.Context) error {
+type dvrOutageBuffer struct {
+	until time.Time
+	start dvrProgress
+	bytes int64
+	parts [][]byte
+}
+
+func (b dvrOutageBuffer) expired(now time.Time) bool {
+	return !b.until.IsZero() && !now.Before(b.until)
+}
+
+func (r *dvrRecorder) databaseAway() bool {
+	return r.offline.Load() || !r.buffer.until.IsZero()
+}
+
+func (r *dvrRecorder) beginOutage() {
+	r.retryRelease = true
+	if !r.d.s.clustered() {
+		r.offline.Store(true)
+	} else if r.buffer.until.IsZero() {
+		start := r.d.s.o.Now()
+		if down := r.d.s.o.Database.State().DownSince; !down.IsZero() && down.Before(start) {
+			start = down
+		}
+		r.buffer.until = r.leaseSent.Add(dvrLeaseFor - dvrBufferLeaseMargin)
+		if limit := start.Add(dvrBufferFor); limit.Before(r.buffer.until) {
+			r.buffer.until = limit
+		}
+	}
+}
+
+func (r *dvrRecorder) bufferPieces(start dvrProgress, init, data []byte) error {
+	size := int64(cap(init)) + int64(cap(data))
+	if r.buffer.expired(r.d.s.o.Now()) || r.buffer.bytes+size > dvrBufferPerRecording {
+		return errDVRWriteInterrupted
+	}
+	if r.d.bufferedBytes.Add(size) > dvrBufferPerServer {
+		r.d.bufferedBytes.Add(-size)
+		return errDVRWriteInterrupted
+	}
+	if r.buffer.bytes == 0 {
+		r.buffer.start = start
+	}
+	r.buffer.bytes += size
+	r.buffer.parts = append(r.buffer.parts, init, data)
+	return nil
+}
+
+func (r *dvrRecorder) releaseBufferedPieces() {
+	r.d.bufferedBytes.Add(-r.buffer.bytes)
+	r.buffer.bytes, r.buffer.parts = 0, nil
+}
+
+func (r *dvrRecorder) saveOfflineProgress(ctx context.Context, user *core.User, file *os.File, rec *dvr.Recording, progress dvrProgress) error {
+	if r.buffer.expired(r.d.s.o.Now()) {
+		return errDVRWriteInterrupted
+	}
+	if err := r.localDatabaseAttempt(ctx, true, func(ctx context.Context) error {
 		if err := r.d.s.DVRRecordAccess(ctx, user); err != nil {
 			return err
 		}
-		return r.d.store.RenewOwnedLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
-			if err := saveDVRProgress(tx, &saved, progress); err != nil {
-				return err
-			}
-			return tx.UpdateJob(&r.job)
-		})
-	})
-	if err == nil {
-		*rec = saved
-		r.offline.Store(false)
+		if r.d.s.clustered() {
+			return r.d.s.o.DB.PingContext(ctx)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if r.buffer.bytes != 0 {
+		space := r.d.diskSpace(r.d.settings(), 0)
+		if !space.FreeKnown || space.freeShort(r.buffer.bytes) {
+			return &os.PathError{Op: "record", Path: file.Name(), Err: syscall.ENOSPC}
+		}
+	}
+	appended, err := r.writeProgress(ctx, file, rec, progress, r.buffer.start.bytes, r.buffer.parts...)
+	if appended {
+		r.releaseBufferedPieces()
 	}
 	return err
 }

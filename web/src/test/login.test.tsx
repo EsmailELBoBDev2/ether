@@ -24,6 +24,23 @@ function renderApp() {
 }
 
 describe("sign-in", () => {
+  it("explains an unknown client address on the console sign-in page", async () => {
+    vi.spyOn(api, "bootstrap").mockResolvedValue({ ...remoteBoot, signInMethods: ["local"] });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({ error: { code: "client_address_unknown" } }, { status: 401 }),
+      ),
+    );
+    renderApp();
+    fireEvent.change(await screen.findByLabelText("Username"), { target: { value: "owner" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "test-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Ether couldn’t tell where this sign-in came from. Ask the server owner to add the reverse proxy to the trusted proxy list.",
+    );
+  });
+
   it("shows an error for an invalid setup code and lets the browser retry", async () => {
     vi.spyOn(api, "bootstrap").mockResolvedValue({
       ...remoteBoot,

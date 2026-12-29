@@ -15884,6 +15884,7 @@
   "m_1f5457be59053d": "Familienabend",
   "m_1f55294d9914b5": "Anmeldung für Quelle {number}",
   "m_1f55b884fc4b99": "Ein pausierter Stream zählt nicht zum Stream-Limit. Bis er geschlossen wird, bleibt er in der Aktivitätsansicht und lässt sich an derselben Stelle fortsetzen. Ein kurzer Zeitraum schließt Streams schneller, wenn sich ihre App nicht mehr meldet.",
+  "m_1f5642c3b5ab34": "Ether konnte nicht feststellen, woher dieser Anmeldeversuch kam. Bitte den Serverinhaber, den Reverse-Proxy zur Liste der vertrauenswürdigen Proxys hinzuzufügen.",
   "m_1f577f16a61d39": "Plugin-Anfrage",
   "m_1f5799e0303f14": "Aktivieren Sie die Funktion, sobald Anbieter und Modell funktionieren.",
   "m_1f583fbd7dcb8c": "Das erzeugt keine zusätzlichen Anfragen und nutzt vorhandene Bewertungen. Für jeden Titel wirkt sich die Wahl beim nächsten Aufbau seiner Seite aus.",

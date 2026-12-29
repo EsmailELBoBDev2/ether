@@ -15884,6 +15884,7 @@
   "m_1f5457be59053d": "Familjekväll",
   "m_1f55294d9914b5": "Inloggning för källa {number}",
   "m_1f55b884fc4b99": "En pausad ström räknas inte in i strömgränsen. Den visas under Aktivitet tills den stängs. Fram till dess kan du fortsätta där du slutade. En kortare tid stänger strömmar snabbare när appen slutat skicka meddelanden.",
+  "m_1f5642c3b5ab34": "Ether kunde inte avgöra varifrån det här inloggningsförsöket kom. Be serverägaren att lägga till den omvända proxyn i listan över betrodda proxyservrar.",
   "m_1f577f16a61d39": "Förfrågan till tillägget",
   "m_1f5799e0303f14": "Slå på när leverantören och modellen fungerar.",
   "m_1f583fbd7dcb8c": "Valet ger inga extra förfrågningar. Ether väljer bland betyg som redan hämtats. Valet gäller när titelns sida sätts ihop nästa gång.",

@@ -16561,6 +16561,7 @@
   "m_1f5457be59053d": "Rodinný večer",
   "m_1f55294d9914b5": "Přihlášení ke zdroji {number}",
   "m_1f55b884fc4b99": "Pozastavený stream se nezapočítává do limitu streamů. Dokud se neukončí, zůstane v Aktivitě a lze v něm pokračovat od místa pozastavení. Kratší doba rychleji ukončí streamy z aplikací, které se přestaly hlásit.",
+  "m_1f5642c3b5ab34": "Ether nedokázal zjistit, odkud přihlášení přišlo. Požádejte vlastníka serveru, aby přidal reverzní proxy do seznamu důvěryhodných proxy serverů.",
   "m_1f577f16a61d39": "Požadavek na plugin",
   "m_1f5799e0303f14": "Zapněte, až bude fungovat poskytovatel i model.",
   "m_1f583fbd7dcb8c": "Samo o sobě nevytváří další požadavky a vybírá z již načtených hodnocení. Projeví se při příštím sestavení stránky příslušného titulu.",

@@ -15872,6 +15872,7 @@
   "m_1f5457be59053d": "Aile gecesi",
   "m_1f55294d9914b5": "Kaynak {number} girişi",
   "m_1f55b884fc4b99": "Duraklatılmış yayın, yayın sınırına dahil edilmez. Kapanana kadar Etkinlik bölümünde kalır ve kaldığı yerden devam ettirilebilir. Daha kısa bir süre, uygulaması bildirim göndermeyi bırakan yayınları daha erken kapatır.",
+  "m_1f5642c3b5ab34": "Ether bu oturum açma isteğinin nereden geldiğini belirleyemedi. Sunucu sahibinden ters proxy’yi güvenilen proxy listesine eklemesini isteyin.",
   "m_1f577f16a61d39": "Eklenti isteği",
   "m_1f5799e0303f14": "Sağlayıcı ve model çalıştığında açın.",
   "m_1f583fbd7dcb8c": "Bu seçim ek istek göndermez. Ether daha önce aldığı puanlardan seçer. Ayar, içeriğin sayfası bir sonraki oluşturulduğunda geçerli olur.",

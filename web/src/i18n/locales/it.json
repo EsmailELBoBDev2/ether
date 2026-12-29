@@ -16221,6 +16221,7 @@
   "m_1f5457be59053d": "Serata in famiglia",
   "m_1f55294d9914b5": "Accesso per la fonte {number}",
   "m_1f55b884fc4b99": "Una riproduzione in pausa non conta nel limite delle riproduzioni. Finché non si chiude, rimane visibile in Attività e può ripartire dal punto di arresto. Un intervallo breve chiude prima le riproduzioni delle app che non rispondono più.",
+  "m_1f5642c3b5ab34": "Ether non è riuscito a determinare la provenienza di questo tentativo di accesso. Chiedi al proprietario del server di aggiungere il proxy inverso all’elenco dei proxy attendibili.",
   "m_1f577f16a61d39": "Richiesta al plugin",
   "m_1f5799e0303f14": "Attiva questa funzione quando il fornitore e il modello funzionano.",
   "m_1f583fbd7dcb8c": "Nessuna richiesta aggiuntiva: sceglie tra i punteggi già cercati. Si applica a ciascun titolo alla prossima creazione della pagina.",

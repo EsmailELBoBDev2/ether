@@ -16221,6 +16221,7 @@
   "m_1f5457be59053d": "Noite em família",
   "m_1f55294d9914b5": "Login da fonte {number}",
   "m_1f55b884fc4b99": "Uma reprodução pausada não conta para o limite de reproduções. Até ser encerrada, ela aparece em Atividade e pode continuar de onde parou. Um prazo curto fecha mais cedo as reproduções de aplicativos que pararam de responder.",
+  "m_1f5642c3b5ab34": "O Ether não conseguiu identificar a origem desta tentativa de login. Peça ao proprietário do servidor para adicionar o proxy reverso à lista de proxies confiáveis.",
   "m_1f577f16a61d39": "Solicitação ao plugin",
   "m_1f5799e0303f14": "Ative quando o provedor e o modelo estiverem funcionando.",
   "m_1f583fbd7dcb8c": "Não acrescenta requisições. Seleciona entre as notas já consultadas. A escolha se aplica na próxima vez que a página de cada título for montada.",

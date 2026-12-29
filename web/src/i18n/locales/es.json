@@ -16217,6 +16217,7 @@
   "m_1f5457be59053d": "Noche en familia",
   "m_1f55294d9914b5": "Inicio de sesión de la fuente {number}",
   "m_1f55b884fc4b99": "Una reproducción en pausa no cuenta para el límite de reproducciones. Hasta que se cierra, aparece en Actividad y puede continuar desde donde se detuvo. Un plazo corto cierra antes las reproducciones cuyas aplicaciones dejan de responder.",
+  "m_1f5642c3b5ab34": "Ether no pudo determinar de dónde venía este intento de inicio de sesión. Pide al propietario del servidor que añada el proxy inverso a la lista de proxies de confianza.",
   "m_1f577f16a61d39": "Solicitud al complemento",
   "m_1f5799e0303f14": "Actívalo cuando funcionen el proveedor y el modelo.",
   "m_1f583fbd7dcb8c": "No genera peticiones adicionales. Elige entre las notas ya consultadas. El cambio se aplica al volver a generar la ficha del título.",

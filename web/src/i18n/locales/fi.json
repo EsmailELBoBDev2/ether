@@ -15884,6 +15884,7 @@
   "m_1f5457be59053d": "Perheilta",
   "m_1f55294d9914b5": "Lähteen {number} kirjautuminen",
   "m_1f55b884fc4b99": "Keskeytettyä suoratoistoa ei lasketa suoratoistorajoihin. Se näkyy Toiminta-osiossa sulkemiseen asti, ja toistoa voi jatkaa kohdasta, johon se jäi. Lyhyt aika sulkee nopeammin niiden sovellusten toistot, jotka eivät enää lähetä päivityksiä.",
+  "m_1f5642c3b5ab34": "Ether ei pystynyt selvittämään, mistä kirjautumisyritys tuli. Pyydä palvelimen omistajaa lisäämään käänteinen välityspalvelin luotettujen välityspalvelinten luetteloon.",
   "m_1f577f16a61d39": "Lisäosan pyyntö",
   "m_1f5799e0303f14": "Ota käyttöön, kun palveluntarjoaja ja malli toimivat.",
   "m_1f583fbd7dcb8c": "Ei itsessään lisää pyyntöjä. Valitsee jo haetuista arvosanoista. Muutos vaikuttaa, kun kunkin nimikkeen sivu seuraavan kerran muodostetaan.",

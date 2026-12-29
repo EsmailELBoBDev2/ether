@@ -28,6 +28,7 @@ import {
 } from "../../components/ContactLinks";
 import type { Bootstrap } from "../../lib/types";
 import { useRouteDocumentTitle } from "../../lib/document-title";
+import { signInAdmissionMessage } from "../../lib/sign-in-error";
 import { useVelaSkinTheme } from "../../lib/vela-skin-theme";
 import { ConnectApps } from "./ConnectApps";
 import { ReportProblem } from "./ReportProblem";
@@ -360,8 +361,12 @@ export default function Me() {
         }
       }
       if (!cancelled.current) setError(t("Sign-in timed out. Try again."));
-    } catch {
-      if (!cancelled.current) setError(t("Sign-in failed. Try again."));
+    } catch (err) {
+      if (!cancelled.current) {
+        const admissionMessage =
+          err instanceof PortalError ? signInAdmissionMessage(err.code) : undefined;
+        setError(admissionMessage ?? t("Sign-in failed. Try again."));
+      }
     } finally {
       popup?.close();
       if (!cancelled.current) {

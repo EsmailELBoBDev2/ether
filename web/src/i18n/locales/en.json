@@ -15935,6 +15935,7 @@
   "m_1f5457be59053d": "Family Night",
   "m_1f55294d9914b5": "Login for source {number}",
   "m_1f55b884fc4b99": "A paused stream does not count toward stream limits. Until it closes it stays in Activity and can resume where it stopped; a short time closes streams whose app went quiet sooner.",
+  "m_1f5642c3b5ab34": "Ether couldn’t tell where this sign-in came from. Ask the server owner to add the reverse proxy to the trusted proxy list.",
   "m_1f577f16a61d39": "Plugin request",
   "m_1f5799e0303f14": "Turn on once a provider and model work.",
   "m_1f583fbd7dcb8c": "No extra requests by itself: it picks among scores already looked up. Takes effect for each title as its page is next built.",

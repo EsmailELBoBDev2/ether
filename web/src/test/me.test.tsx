@@ -65,6 +65,25 @@ async function choosePassword() {
   fireEvent.click(await screen.findByRole("radio", { name: "Username & password" }));
 }
 
+it("explains an unknown client address on the viewer sign-in page", async () => {
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) =>
+      url.endsWith("/login")
+        ? Response.json({ error: { code: "client_address_unknown" } }, { status: 401 })
+        : undefined,
+    ),
+  );
+  renderPortal();
+  await choosePassword();
+  fireEvent.change(screen.getByLabelText("Username"), { target: { value: "alice" } });
+  fireEvent.change(screen.getByLabelText("Password"), { target: { value: "test-password" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Ether couldn’t tell where this sign-in came from. Ask the server owner to add the reverse proxy to the trusted proxy list.",
+  );
+});
+
 it("shows a sign-in toggle and asks for a password only for that method", async () => {
   vi.stubGlobal("fetch", portalFetch());
   renderPortal();

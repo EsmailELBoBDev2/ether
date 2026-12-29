@@ -15884,6 +15884,7 @@
   "m_1f5457be59053d": "Familieaften",
   "m_1f55294d9914b5": "Login til kilde {number}",
   "m_1f55b884fc4b99": "En stream på pause tæller ikke med i streamgrænsen. Så længe den er åben, vises den under Aktivitet og kan fortsætte fra det sted, hvor den stoppede. En kortere tid lukker hurtigere streams fra apps, der er holdt op med at rapportere.",
+  "m_1f5642c3b5ab34": "Ether kunne ikke se, hvor dette loginforsøg kom fra. Bed serverens ejer om at føje den omvendte proxy til listen over betroede proxyer.",
   "m_1f577f16a61d39": "Pluginanmodning",
   "m_1f5799e0303f14": "Slå til, når en udbyder og en model virker.",
   "m_1f583fbd7dcb8c": "Sender ingen ekstra anmodninger alene. Det vælger blandt scorer, der allerede er slået op, og får virkning for hver titel, når dens side bygges næste gang.",

@@ -16561,6 +16561,7 @@
   "m_1f5457be59053d": "Wieczór rodzinny",
   "m_1f55294d9914b5": "Dane logowania źródła {number}",
   "m_1f55b884fc4b99": "Wstrzymany strumień nie wlicza się do limitów strumieni. Do czasu zamknięcia jest widoczny w sekcji Aktywność i można go wznowić od miejsca zatrzymania. Krótszy czas szybciej zamyka strumienie, których aplikacje przestały wysyłać zgłoszenia.",
+  "m_1f5642c3b5ab34": "Ether nie mógł ustalić, skąd pochodziła ta próba logowania. Poproś właściciela serwera o dodanie odwrotnego serwera proxy do listy zaufanych serwerów proxy.",
   "m_1f577f16a61d39": "Żądanie do wtyczki",
   "m_1f5799e0303f14": "Włącz, gdy dostawca i model już działają.",
   "m_1f583fbd7dcb8c": "Sam wybór nie powoduje dodatkowych zapytań. Ether wybiera spośród pobranych ocen i stosuje ustawienie, gdy ponownie tworzy stronę tytułu.",

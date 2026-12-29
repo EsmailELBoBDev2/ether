@@ -16217,6 +16217,7 @@
   "m_1f5457be59053d": "Soirée en famille",
   "m_1f55294d9914b5": "Identifiant de la source {number}",
   "m_1f55b884fc4b99": "Un flux en pause ne compte pas dans la limite des flux. Jusqu’à sa fermeture, il apparaît dans Activité et peut reprendre au point d’arrêt. Un délai court ferme plus vite les flux dont l’application ne répond plus.",
+  "m_1f5642c3b5ab34": "Ether n’a pas pu déterminer d’où venait cette tentative de connexion. Demandez au propriétaire du serveur d’ajouter le proxy inverse à la liste des proxys de confiance.",
   "m_1f577f16a61d39": "Requête au plugin",
   "m_1f5799e0303f14": "Activez cette option quand le fournisseur et le modèle fonctionnent.",
   "m_1f583fbd7dcb8c": "Aucune requête supplémentaire. Ether choisit parmi les notes déjà récupérées. Le changement s’applique à la prochaine création de la fiche de chaque titre.",

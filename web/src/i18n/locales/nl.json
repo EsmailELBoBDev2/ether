@@ -15884,6 +15884,7 @@
   "m_1f5457be59053d": "Gezinsavond",
   "m_1f55294d9914b5": "Login voor bron {number}",
   "m_1f55b884fc4b99": "Een gepauzeerde stream telt niet mee voor streamlimieten. Tot hij sluit, blijft hij in Activiteit staan en kun je verdergaan waar je was gebleven. Een korte tijd sluit streams eerder als de app geen updates meer stuurt.",
+  "m_1f5642c3b5ab34": "Ether kon niet vaststellen waar deze aanmeldpoging vandaan kwam. Vraag de servereigenaar om de reverse proxy toe te voegen aan de lijst met vertrouwde proxy’s.",
   "m_1f577f16a61d39": "Verzoek aan plug-in",
   "m_1f5799e0303f14": "Zet aan zodra een aanbieder en model werken.",
   "m_1f583fbd7dcb8c": "Doet zelf geen extra verzoeken en kiest uit eerder opgezochte scores. Het gaat per titel in zodra de pagina opnieuw wordt opgebouwd.",

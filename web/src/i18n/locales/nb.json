@@ -15884,6 +15884,7 @@
   "m_1f5457be59053d": "Familiekveld",
   "m_1f55294d9914b5": "Pålogging for kilde {number}",
   "m_1f55b884fc4b99": "En strøm på pause teller ikke mot strømmegrensene. Frem til den lukkes, vises den under Aktivitet, og du kan fortsette der den stoppet. En kortere tid lukker strømmer raskere når appen har sluttet å gi beskjed.",
+  "m_1f5642c3b5ab34": "Ether kunne ikke se hvor dette påloggingsforsøket kom fra. Be servereieren om å legge den omvendte proxyen til i listen over klarerte proxyer.",
   "m_1f577f16a61d39": "Forespørsel til programtillegget",
   "m_1f5799e0303f14": "Slå på når en leverandør og en modell fungerer.",
   "m_1f583fbd7dcb8c": "Sender ingen ekstra forespørsler alene. Det velger blant poengsummer som allerede er hentet, og trer i kraft når hver tittelside bygges på nytt.",

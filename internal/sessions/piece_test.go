@@ -428,7 +428,7 @@ func TestRunningFile(t *testing.T) {
 			t.Fatalf("%s: found %q for a request that is no piece", tc.name, got)
 		}
 		keeper.Serve(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			if got, ok := b.RunningFile(r.Context(), a, id, key, tc.version); ok != tc.want || ok && got != path {
+			if got, ok := b.RunningFile(r.Context(), a, id, key, tc.version); ok != tc.want || ok && got != path || !ok && got != "" {
 				t.Errorf("%s: got %q, %t", tc.name, got, ok)
 			}
 		}), httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), s.piece, "token", false)

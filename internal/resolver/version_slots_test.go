@@ -280,7 +280,7 @@ func TestRecentAutoPreviewDoesNotReplacePlayedRelease(t *testing.T) {
 	dec := decideProfile(svc.qualityCfg(), req.Client, nil, titleTarget(req.Title, svc.membershipFor(ctx, req.Title)))
 	older := withParsed(rel("older", "The.Signal.1999.1080p.WEB-DL.H.264.DDP5.1-GRP", 8000))
 	playing := withParsed(rel("playing", "The.Signal.1999.2160p.WEB-DL.HEVC.DDP5.1-GRP", 20000))
-	svc.RecordDeliveredAuto(ctx, req, &core.Resolution{Release: older})
+	svc.PrepareDeliveredAutoNote(ctx, req, &core.Resolution{Release: older})()
 	versions := []core.ReleaseVariant{{Auto: true, ID: core.KindAutoVersionID, Label: autoLabel(playing), Release: playing}}
 	ranked := []candidate{{rel: playing}, {rel: older}}
 	rankedReq := req

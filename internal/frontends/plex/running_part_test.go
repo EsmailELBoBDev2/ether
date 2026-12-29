@@ -1,12 +1,17 @@
 package plex
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/mediacheck"
+	"github.com/braedonsaunders/ether/internal/safety"
+	"github.com/braedonsaunders/ether/internal/sessions"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // An app that reads an original file goes on with it while the database is away: from
@@ -25,7 +30,7 @@ func TestTheNextPartOfARunningFileAsksForNothing(t *testing.T) {
 		r.Header.Set("X-Plex-Client-Identifier", client)
 		r.Header.Set("Range", "bytes=0-9")
 		w := httptest.NewRecorder()
-		play, credential := (Frontend{Server: f.srv}).Piece(r)
+		play, credential := (Frontend{Server: f.srv}).Piece(r, false)
 		if !keeper.Serve(f.srv, w, r, play, credential, false) {
 			f.srv.ServeHTTP(w, r)
 		}
@@ -70,4 +75,65 @@ func TestTheNextPartOfARunningFileAsksForNothing(t *testing.T) {
 	}
 	down = true
 	read(path, ownerToken, "tv", 206)
+}
+
+func TestRunningPartRechecksWhereTheViewerIs(t *testing.T) {
+	f, m := issue94Fixture(t, true, "open")
+	db := store.OpenTest(t)
+	ctx := t.Context()
+	if _, err := db.ExecContext(ctx, `INSERT INTO auth_users(id,plex_id,username,active,created_at,updated_at) VALUES(2,2002,'friend',1,0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := safety.New(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rules.Put(ctx, friendUser.ID, safety.Policy{RemoteDisabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.setTestPolicy(rules)
+	active := func(context.Context, int64) (*core.Viewer, error) { return &friendUser, nil }
+	broker, err := sessions.NewBroker(sessions.BrokerDeps{
+		SurfacePolicy: func(core.Protocol) core.SessionPolicy { return SessionPolicy() },
+		Lookup: func(ctx context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
+			return f.catalog.Get(ctx, key)
+		},
+		Playback: m, Transcoder: fixtureTranscoder{f: f}, ActiveViewer: active,
+		FreshPlay: rules.ConfirmAdmission, CurrentPlay: rules.ConfirmPlayback,
+		CanPlay: rules.CanPlay, BitrateLimit: rules.BitrateLimit, Progress: fixtureProgress{f: f},
+		OnTimeline: func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+		Events:     sessions.NewEventBus(nil, active), Now: f.srv.now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.usePlaybackBroker(sessions.BindSurface(broker, "plex"))
+	const path = "/library/parts/1000000000000550/1759276800/file.mkv"
+	down := false
+	keeper := mediacheck.Keeper{Down: func() bool { return down }, Alone: func() bool { return true }, Now: time.Now, Window: time.Minute}
+	read := func(name string, remote bool, want int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.RemoteAddr = "192.168.1.50:51000"
+		if remote {
+			r.RemoteAddr = "203.0.113.10:51000"
+		}
+		r.Header.Set("X-Plex-Token", friendToken)
+		r.Header.Set("X-Plex-Client-Identifier", "tv")
+		r.Header.Set("Range", "bytes=0-9")
+		w := httptest.NewRecorder()
+		p, credential := (Frontend{Server: f.srv}).Piece(r, remote)
+		if !keeper.Serve(f.srv, w, r, p, credential, remote) {
+			f.srv.ServeHTTP(w, r)
+		}
+		if w.Code != want || want == http.StatusPartialContent && w.Body.Len() != 10 {
+			t.Errorf("%s: status %d, want %d, body %q", name, w.Code, want, w.Body.String())
+		}
+	}
+	read("first read at home", false, http.StatusPartialContent)
+	read("next read outside", true, http.StatusForbidden)
+	read("back at home", false, http.StatusPartialContent)
+	down = true
+	read("outside during outage", true, http.StatusServiceUnavailable)
+	read("back at home during outage", false, http.StatusPartialContent)
 }

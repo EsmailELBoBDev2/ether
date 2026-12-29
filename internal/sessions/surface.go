@@ -443,9 +443,9 @@ func (s surface) KeepPart(id, source string, kept *frontend.KeptAnswers) {
 	}
 }
 
-func (s surface) PartRefusal(ctx context.Context, viewer *core.Viewer, id, source string) error {
+func (s surface) PartRefusal(ctx context.Context, viewer *core.Viewer, id, source string, remote bool) error {
 	if parts, ok := s.broker.(frontend.RunningPartReader); ok {
-		return parts.PartRefusal(ctx, viewer, id, source)
+		return parts.PartRefusal(ctx, viewer, id, source, remote)
 	}
 	return core.ErrNotFound
 }

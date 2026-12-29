@@ -2243,8 +2243,10 @@ func (i *instance) runningFile(r *http.Request, viewer *frontend.Viewer, name st
 	if i.introStarts.lookup(id, introPlayer{viewer.ID, access.Device.ID}) != nil {
 		return ""
 	}
-	path, _ := sessions.RunningFile(r.Context(), access, id, key, version)
-	return path
+	if path, running := sessions.RunningFile(r.Context(), access, id, key, version); running {
+		return path
+	}
+	return ""
 }
 
 // streamAlias translates client-generated URLs into broker-owned, scoped URLs.

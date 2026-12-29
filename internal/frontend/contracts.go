@@ -2220,7 +2220,7 @@ type RunningPartReader interface {
 	RunningPart(id, source string) *KeptAnswers
 	// KeepPart gives a play that keeps nothing yet the answers of its first read.
 	KeepPart(id, source string, kept *KeptAnswers)
-	PartRefusal(ctx context.Context, viewer *Viewer, id, source string) error
+	PartRefusal(ctx context.Context, viewer *Viewer, id, source string, remote bool) error
 }
 
 // OriginalRangeReader associates a direct byte-range read with its broker session.

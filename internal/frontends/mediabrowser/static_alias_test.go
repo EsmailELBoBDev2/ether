@@ -229,3 +229,41 @@ func TestARunningFileAsksForNothingAgain(t *testing.T) {
 		_ = inst.Close(context.Background())
 	}
 }
+
+// An app that names another cut of the title with the same play never gets the one that
+// is on: that request takes the whole way.
+func TestAnotherCutIsNotServedFromTheRunningFile(t *testing.T) {
+	const id, other = "0f8fad5bd9cb469fa16570867728950e", "82b0c3fc-7616-46da-8528-fc26ec5cb4ab"
+	for _, front := range []frontend.Frontend{Jellyfin{MachineID: "test"}, Emby{MachineID: "test"}} {
+		listed := false
+		inst, err := front.Mount(context.Background(), frontend.Host{
+			Identity:       frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 1}, nil }},
+			Capabilities:   frontendtest.Capabilities{},
+			VersionHandles: &testVersionHandles{item: 5, handle: other, denyMatch: true},
+			Sessions: runningFileSessions{embeddedSessions: frontendtest.Sessions{
+				SessionsFunc: func(context.Context, frontend.SessionAccess) ([]frontend.Session, error) {
+					listed = true
+					protocol := frontend.Protocol("jellyfin")
+					if _, ok := front.(Emby); ok {
+						protocol = "emby"
+					}
+					return []frontend.Session{{ID: id, Item: 5, Protocol: protocol, Device: frontend.Device{ID: "device"}, MediaPath: "/sessions/media/" + id + "/grant/file"}}, nil
+				},
+				ServeMediaFunc: func(http.ResponseWriter, *http.Request) { t.Error("the running cut was served for another one") },
+			}, ask: func(string, frontend.RatingKey, string) (string, bool) {
+				return "/sessions/media/" + id + "/grant/file", false
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "/Videos/"+ids.RatingKeyGUID(5)+"/stream?Static=true&PlaySessionId="+id+"&MediaSourceId="+other, nil)
+		r.Header.Set("Authorization", `MediaBrowser Token="account-secret", DeviceId="device"`)
+		w := httptest.NewRecorder()
+		inst.Handler().ServeHTTP(w, r)
+		if w.Code != http.StatusNotFound || !listed {
+			t.Errorf("status %d, ordinary session lookup: %t", w.Code, listed)
+		}
+		_ = inst.Close(context.Background())
+	}
+}

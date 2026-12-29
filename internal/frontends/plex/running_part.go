@@ -75,7 +75,7 @@ func (s *Server) noteRunningPart(r *http.Request, pr *Request, play partPlay) {
 	}
 	if kept := frontend.KeptWith(r.Context()); kept != nil {
 		running.KeepPart(play.session, play.source, kept)
-		_ = running.PartRefusal(r.Context(), pr.User, play.session, play.source)
+		_ = running.PartRefusal(r.Context(), pr.User, play.session, play.source, pr.Remote)
 	}
 	p := &s.partPlays
 	p.mu.Lock()
@@ -101,7 +101,7 @@ func (s *Server) serveRunningPart(w http.ResponseWriter, r *http.Request, pr *Re
 	if kept == nil || play.owner.userID != pr.User.ID {
 		return false
 	}
-	switch err := s.broker().(frontend.RunningPartReader).PartRefusal(r.Context(), pr.User, play.session, play.source); {
+	switch err := s.broker().(frontend.RunningPartReader).PartRefusal(r.Context(), pr.User, play.session, play.source, pr.Remote); {
 	case errors.Is(err, frontend.PlaybackPolicyUnavailable):
 		writePolicyUnanswered(w)
 		return true

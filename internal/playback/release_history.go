@@ -49,7 +49,7 @@ func (m *Manager) recordDeliveredRelease(ctx context.Context, s *session, g *gen
 // the picture don't wait for them.
 func (m *Manager) rememberDeliveredAuto(s *session, g *generation, req core.ResolveRequest, user core.User) {
 	observer, ok := m.deps.Resolver.(interface {
-		RecordDeliveredAuto(context.Context, core.ResolveRequest, *core.Resolution)
+		PrepareDeliveredAutoNote(context.Context, core.ResolveRequest, *core.Resolution) func()
 	})
 	if !ok {
 		return
@@ -67,7 +67,17 @@ func (m *Manager) rememberDeliveredAuto(s *session, g *generation, req core.Reso
 		defer cancel()
 		user = m.effectiveResolveUser(ctx, user)
 		req.User = &user
-		observer.RecordDeliveredAuto(ctx, req, g.res)
+		note := observer.PrepareDeliveredAutoNote(ctx, req, g.res)
+		if note == nil || ctx.Err() != nil {
+			return
+		}
+		// The lookup can outlive the generation. Only the in-memory write
+		// runs under the session lock, alongside a possible source switch.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !s.closed && s.cur == g {
+			note()
+		}
 	}()
 }
 

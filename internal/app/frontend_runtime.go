@@ -582,9 +582,11 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		if req.Method != "GET" && req.Method != "HEAD" || req.URL.RawPath != "" {
 			return false
 		}
+		ip, ok := a.frontendClientIP(req)
+		remote := !ok || !a.playbackLAN(ip)
 		p, key := r.broker.Piece(req)
 		if p == nil {
-			p, key = r.plex.Piece(req)
+			p, key = r.plex.Piece(req, remote)
 		}
 		if p == nil && a.livetv != nil {
 			p, key = a.livetv.Piece(req)
@@ -592,8 +594,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		if p == nil {
 			return false
 		}
-		ip, ok := a.frontendClientIP(req)
-		return keeper.Serve(next, w, req, p, key, !ok || !a.playbackLAN(ip))
+		return keeper.Serve(next, w, req, p, key, remote)
 	})
 	r.control.listeners.databaseOutage = a.dbOutage
 	r.control.listeners.catalogueAdmission = a.catalogueAdmission

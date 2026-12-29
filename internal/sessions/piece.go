@@ -131,7 +131,7 @@ func (b *Broker) KeepPart(id, source string, kept *mediacheck.Play) {
 }
 
 // PartRefusal says why the viewer may not go on reading that play, or nil.
-func (b *Broker) PartRefusal(ctx context.Context, viewer *core.Viewer, id, source string) error {
+func (b *Broker) PartRefusal(ctx context.Context, viewer *core.Viewer, id, source string, remote bool) error {
 	b.mu.Lock()
 	s := b.sessions[id]
 	if s == nil || s.playID != source {
@@ -140,6 +140,7 @@ func (b *Broker) PartRefusal(ctx context.Context, viewer *core.Viewer, id, sourc
 	}
 	running := *s
 	b.mu.Unlock()
+	running.caps.Remote = remote
 	err := b.mediaRefusal(ctx, viewer, &running)
 	if err != nil && policyUnanswered(err) {
 		return core.PlaybackPolicyUnavailable
@@ -165,5 +166,8 @@ func (b *Broker) RunningFile(ctx context.Context, a frontend.SessionAccess, id s
 		!strings.HasPrefix(p.MediaPath, "/sessions/media/") || !strings.HasSuffix(p.MediaPath, "/file") {
 		return "", false
 	}
-	return p.MediaPath, s.matchesMediaSource(version, false)
+	if !s.matchesMediaSource(version, false) {
+		return "", false // another cut of the title: the whole way finds or refuses it
+	}
+	return p.MediaPath, true
 }

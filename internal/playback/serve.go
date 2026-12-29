@@ -960,9 +960,6 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	}
 	encoderRange, _ := ctx.Value(encoderRangeKey{}).(bool)
 	indexedPreview, _ := ctx.Value(indexedPreviewReadKey{}).(bool)
-	if !background && !indexedPreview && !core.IsSubtitleRead(ctx) {
-		ctx = m.withUsenetPlaybackDemand(ctx, g, encoderRange)
-	}
 	copyOnlyViews, _ := ctx.Value(copyOnlyViewsKey{}).(bool)
 	meter := !background && !core.IsPlaybackProbe(ctx)
 	if meter && !g.sess.caps.NoPlaybackTelemetry {
@@ -980,9 +977,29 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	ctx, cancelRead := context.WithCancelCause(ctx)
 	cancel := func() { cancelRead(nil) }
 	defer cancel()
+	// A GET can span several outages. Only the source read still waiting
+	// for its bytes may publish a replacement.
+	newsDemand := !background && !indexedPreview && !core.IsSubtitleRead(ctx) && g.tracksUsenetReads()
+	var waiting atomic.Pointer[int64]
+	demandAt := func(pos int64) (context.Context, func()) {
+		if !newsDemand {
+			return ctx, nil
+		}
+		return m.withUsenetPlaybackDemand(ctx, g, encoderRange, pos, cancelRead, &waiting)
+	}
 	var interrupt context.CancelCauseFunc
 	if meter && !encoderRange {
 		interrupt = cancelRead
+		if newsDemand {
+			// A stall tick must not cancel the GET whose alternate is
+			// still opening. Retirement and the read deadline still win.
+			interrupt = func(cause error) {
+				if cause == errStalledPlaybackRead && waiting.Load() != nil && g.waitsForConnection() {
+					return
+				}
+				cancelRead(cause)
+			}
+		}
 	} else if _, news := g.src.(core.ConnectionWaiter); meter && encoderRange && news && g.ctx != nil {
 		// A live encoder can drain the previous copy after a switch.
 		// The server can go away at retirement or during that drain.
@@ -1053,7 +1070,11 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			!(encoderRange && g.encoderWarmPending(pos)) && grant.CompareAndSwap(true, false) {
 			if _, concurrent := g.src.(core.ConcurrentRangeReaderAt); !concurrent {
 				if src, ok := g.src.(core.ProvisionalReaderAt); ok {
-					n, proceed := m.copyArticlePrefix(ctx, g, src, ch, pool, pos, rem, meter, encoderRange, interrupt)
+					prefixCtx, done := demandAt(pos)
+					n, proceed := m.copyArticlePrefix(prefixCtx, g, src, ch, pool, pos, rem, meter, encoderRange, interrupt)
+					if done != nil {
+						done()
+					}
 					if !proceed {
 						return
 					}
@@ -1085,9 +1106,9 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			var views [][]byte
 			readAt := time.Now()
 			var readFinished func()
-			sourceCtx := ctx
+			sourceCtx, done := demandAt(pos)
 			if encoderRange && !background && g.encoderWarmPending(pos) {
-				sourceCtx = core.WithEncoderWarmPending(ctx)
+				sourceCtx = core.WithEncoderWarmPending(sourceCtx)
 			}
 			if meter && g.sess.current() == g {
 				readFinished = g.reads.beginRange(m.now(), pos, want, interrupt)
@@ -1134,6 +1155,9 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 				}
 			} else {
 				n, err = g.src.ReadAt((*bp)[:want], pos)
+			}
+			if done != nil {
+				done()
 			}
 			if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 				err = errDirectReadDeadline

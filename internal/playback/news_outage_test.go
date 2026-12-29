@@ -100,6 +100,7 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		opening   bool
 		reported  bool
 		converted bool          // an encoder reads the film, not the player
+		openAfter time.Duration // how long the alternate takes to open
 		lacks     bool          // the service doesn't have the other copy
 		torrent   bool          // another copy, not on the news server
 		whole     bool          // the response has all its bytes
@@ -117,6 +118,7 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		{name: "converted with a torrent", converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "converted opening with a torrent", opening: true, converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "with a torrent", out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
+		{name: "with a torrent that opens later", out: 35 * time.Second, torrent: true, openAfter: 4 * time.Second, after: 4 * time.Second, by: 8 * time.Second, plays: "other"},
 		{name: "with a torrent the service lacks", out: 35 * time.Second, torrent: true, lacks: true, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "connections that stay silent", out: 35 * time.Second, quiet: true, after: 8 * time.Second, by: 12 * time.Second, plays: "news"},
 	} {
@@ -175,7 +177,12 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 				if tc.torrent {
 					h.resolver.candidates[1].Protocol = core.ProtocolTorrent
 				}
-				h.m.deps.FetchNZB = func(_ context.Context, r core.Release) ([]byte, error) {
+				h.m.deps.FetchNZB = func(ctx context.Context, r core.Release) ([]byte, error) {
+					if tc.openAfter > 0 && r.ID == "other" {
+						if err := sleepWithin(ctx, nil, tc.openAfter); err != nil {
+							return nil, err
+						}
+					}
 					if tc.lacks && r.ID == "other" {
 						return nil, core.ErrNotAvailable
 					}
@@ -316,4 +323,262 @@ func encoderReads(t *testing.T, h *harness, s *session, w *bytes.Buffer, from, n
 	answer.Body = w
 	h.m.serveLoopback(answer, r)
 	return nil
+}
+
+type intermittentNews struct {
+	core.MediaSource
+	outages map[int64]time.Duration
+	away    atomic.Bool
+}
+
+func (s *intermittentNews) WaitsForConnection() bool   { return s.away.Load() }
+func (*intermittentNews) UsesUsenetReadCallback() bool { return true }
+func (s *intermittentNews) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if d := s.outages[off]; d > 0 {
+		if try := core.UsenetPlaybackDemandFrom(ctx).Elsewhere; try != nil {
+			s.away.Store(true)
+			defer s.away.Store(false)
+			try()
+			try()
+			if err := sleepWithin(ctx, nil, d); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return s.ReadAt(p, off)
+}
+
+type slowNewsViewer struct{}
+
+func (slowNewsViewer) Write(p []byte) (int, error) { time.Sleep(time.Second); return len(p), nil }
+
+func TestNewsSwitchBelongsToBlockedRead(t *testing.T) {
+	const size = 32 << 20
+	for _, tc := range []struct {
+		name    string
+		outages map[int64]time.Duration
+		opens   int32
+		change  bool
+	}{
+		{"resumes", map[int64]time.Duration{4 << 20: 2 * time.Second}, 1, false},
+		{"stays away", map[int64]time.Duration{8 << 20: 20 * time.Second}, 1, true},
+		{"adjacent", map[int64]time.Duration{4 << 20: 2 * time.Second, (4 << 20) + (256 << 10): 20 * time.Second}, 1, true},
+		{"slow success", map[int64]time.Duration{8 << 20: 20 * time.Second}, 1, true},
+		{"slow adjacent", map[int64]time.Duration{4 << 20: 2 * time.Second, (4 << 20) + (256 << 10): 20 * time.Second}, 1, true},
+		{"slow miss", map[int64]time.Duration{4 << 20: 2 * time.Second, (4 << 20) + (256 << 10): 20 * time.Second}, 2, true},
+		{"first misses", map[int64]time.Duration{4 << 20: 2 * time.Second, (4 << 20) + (256 << 10): 20 * time.Second}, 2, true},
+		{"both miss", map[int64]time.Duration{4 << 20: 2 * time.Second, (4 << 20) + (256 << 10): 9 * time.Second}, 2, false},
+		{"twice", map[int64]time.Duration{4 << 20: 2 * time.Second, 12 << 20: 20 * time.Second}, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				slow := tc.name == "slow success" || tc.name == "slow miss" || tc.name == "slow adjacent"
+				h := newBubbleHarness(t, []*fakeRelease{mkv("news", size, time.Minute), mkv("other", size, time.Minute)}, []string{"news", "other"}, func(h *harness, o *Options) {
+					o.Now = time.Now
+					if slow {
+						o.SpeedCheckInterval = 250 * time.Millisecond
+					}
+					o.ChunkSize = 256 << 10
+					o.ReadAhead = 1
+					h.engine.wrap = func(id string, src core.MediaSource) core.MediaSource {
+						if id == "news" {
+							return &intermittentNews{MediaSource: src, outages: tc.outages}
+						}
+						return src
+					}
+				})
+				h.resolver.candidates[0].Protocol = core.ProtocolUsenet
+				h.resolver.candidates[1].Protocol = core.ProtocolTorrent
+				var opens atomic.Int32
+				h.m.deps.FetchNZB = func(ctx context.Context, r core.Release) ([]byte, error) {
+					if r.ID == "other" {
+						attempt := opens.Add(1)
+						delay := 4 * time.Second
+						if tc.name == "slow success" || tc.name == "slow adjacent" {
+							delay = 12 * time.Second
+						}
+						if tc.name == "slow miss" {
+							delay = 6 * time.Second
+						}
+						if err := sleepWithin(ctx, nil, delay); err != nil {
+							return nil, err
+						}
+						if tc.name == "both miss" || (tc.name == "first misses" || tc.name == "slow miss") && attempt == 1 {
+							return nil, core.ErrNotAvailable
+						}
+					}
+					return []byte("nzb-" + r.ID), nil
+				}
+				ps := h.prepare(owner, movieKey, "tv")
+				h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionDirectPlay})
+				s := h.m.lookup(ps.ID)
+				g := s.current()
+				<-g.indexReady
+				synctest.Wait()
+				s.mu.Lock()
+				s.startupReady = true // the viewer is already in the film
+				// Production returns a nil interface on a miss. The fake
+				// returns a typed nil that the stall watch takes for HLS.
+				h.m.deps.HLSLookup = func(string) (core.HLSSession, bool) { return nil, false }
+				s.mu.Unlock()
+				var log bytes.Buffer
+				h.m.log = slog.New(slog.NewTextHandler(&log, nil))
+				n, re, we := h.m.copyRange(t.Context(), slowNewsViewer{}, g, 0, 16<<20, func(int) {}, false, nil)
+				synctest.Wait()
+				if (s.current() != g) != tc.change || opens.Load() != tc.opens || !tc.change && n != 16<<20 {
+					t.Errorf("got %d bytes, %v %v, opens %d, changed %v", n, re, we, opens.Load(), s.current() != g)
+				}
+				if slow && g.awayAt.Load() == 0 {
+					t.Error("stall watch never ran")
+				}
+				if tc.change && s.directRestartAt != g.directFailureTime(n) {
+					t.Errorf("wanted switch at %v for byte %d, log %s", g.directFailureTime(n), n, log.String())
+				}
+			})
+		})
+	}
+}
+
+func TestDepartingNewsReaderLeavesSharedArticleWaiting(t *testing.T) {
+	for _, mode := range []string{"none", "leave", "switch", "late refusal", "encoder leave", "encoder switch", "alone"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const size, part = 24 << 20, 256 << 10
+				srv := nntptest.Start(t, nntptest.Options{Pipe: true})
+				film := decoyMKV(time.Minute, size)
+				posted, err := srv.Post(map[string][]byte{"The.Signal.1999.1080p.mkv": film}, part, nntptest.PostOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				release := make(chan struct{})
+				var down atomic.Bool
+				fetcher := usenet.New([]config.UsenetProvider{srv.Provider("news", 4)}, usenet.Options{MinIdle: -1, KeepAlive: -1, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					if down.Load() {
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+						return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+					}
+					return srv.Dial(ctx, network, addr)
+				}})
+				defer fetcher.Close()
+				engine := stream.New(fetcher, nil, stream.Options{}, slog.New(slog.DiscardHandler))
+				defer engine.Close()
+				copies, ids := []*fakeRelease{mkv("news", size, time.Minute)}, []string{"news"}
+				if mode != "none" {
+					copies = append(copies, mkv("other", size, time.Minute))
+					ids = append(ids, "other")
+				}
+				h := newBubbleHarness(t, copies, ids, func(h *harness, o *Options) {
+					o.Now = time.Now
+					h.testEngine = newsEngine{Engine: h.engine, news: engine, doc: posted.NZB}
+					h.nativeProbe = func(context.Context, core.MediaSource) (*core.MediaInfo, error) {
+						return &core.MediaInfo{Container: "mkv", Size: size, Duration: time.Minute, Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Height: 1080}, {Index: 1, Type: "audio", Codec: "aac"}}}, nil
+					}
+				})
+				h.resolver.candidates[0].Protocol = core.ProtocolUsenet
+				if mode != "none" {
+					h.resolver.candidates[1].Protocol = core.ProtocolTorrent
+				}
+				ps := h.prepare(owner, movieKey, "tv")
+				h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionDirectPlay})
+				g := h.m.lookup(ps.ID).current()
+				<-g.indexReady
+				synctest.Wait()
+				// Each viewer owns its source handle, even on the same article.
+				other, err := engine.Open(t.Context(), "news", posted.NZB)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer other.Close()
+				down.Store(true)
+				fetcher.Redial()
+				const off = 16 << 20
+				ctx, leave := context.WithCancelCause(t.Context())
+				defer leave(nil)
+				encoder := mode == "encoder leave" || mode == "encoder switch"
+				a, done := h.m.withUsenetPlaybackDemand(ctx, g, encoder, off, leave, new(atomic.Pointer[int64]))
+				first := make(chan error, 1)
+				read := g.src.(core.ContextReaderAt).ReadAtContext
+				go func() { _, err := read(a, make([]byte, part), off); first <- err }()
+				synctest.Wait()
+				if mode == "alone" {
+					leave(context.Canceled)
+					synctest.Wait()
+					select {
+					case <-first:
+					case <-time.After(time.Second):
+						t.Fatal("last reader waited")
+					}
+					close(release)
+					return
+				}
+				before := engine.Stats().Coalesced
+				got := make([]byte, part)
+				second := make(chan error, 1)
+				go func() { _, err := other.(core.ContextReaderAt).ReadAtContext(t.Context(), got, off); second <- err }()
+				synctest.Wait()
+				if engine.Stats().Coalesced == before {
+					t.Fatal("second reader did not join")
+				}
+				if mode != "none" && !h.m.playsElsewhere(g.sess) {
+					t.Fatal("alternate unavailable before departure")
+				}
+				if mode == "switch" || mode == "encoder switch" || mode == "late refusal" {
+					if mode == "late refusal" {
+						// A different range of the same film changes copy while the
+						// first range still waits for its first refusal.
+						if !g.acquire() {
+							t.Fatal("old range already retired")
+						}
+						defer g.release()
+						otherCtx, stop := context.WithCancelCause(t.Context())
+						defer stop(nil)
+						otherRange, end := h.m.withUsenetPlaybackDemand(otherCtx, g, false, off+part, stop, new(atomic.Pointer[int64]))
+						defer end()
+						go func() { _, _ = read(otherRange, make([]byte, part), off+part) }()
+						synctest.Wait()
+						core.UsenetPlaybackDemandFrom(otherRange).Elsewhere()
+						synctest.Wait()
+						if core.UsenetPlaybackDemandFrom(a).Elsewhere() {
+							t.Error("late callback affected shared fetch")
+						}
+					} else if encoder {
+						if !h.m.startDownFailover(g.sess, g, g.directFailureTime(off), failoverOpts{hardStall: true, strictDirect: true}) {
+							t.Fatal("switch refused")
+						}
+					} else {
+						core.UsenetPlaybackDemandFrom(a).Elsewhere()
+					}
+					synctest.Wait()
+					if g.sess.current() == g {
+						t.Fatal("did not switch")
+					}
+					if !encoder {
+						select {
+						case <-first:
+						case <-time.After(time.Second):
+							t.Fatal("switched reader not woken")
+						}
+					}
+				} else {
+					leave(context.Canceled)
+					<-first
+					if done != nil {
+						done()
+					}
+				}
+				close(release)
+				if core.UsenetPlaybackDemandFrom(a).Elsewhere() {
+					t.Error("departed reader claims another copy")
+				}
+				time.AfterFunc(2*time.Second, func() { down.Store(false) })
+				if err := <-second; err != nil || !bytes.Equal(got, film[off:off+part]) {
+					t.Fatalf("second reader lost article: %v", err)
+				}
+			})
+		})
+	}
 }

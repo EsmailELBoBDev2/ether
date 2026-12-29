@@ -1577,7 +1577,15 @@ func (f *Fetcher) each(ctx context.Context, id, kind string, req routeReq, op fu
 					"delay", soonest,
 				)
 			}
-			if candidate.brk.waitReady(recovery) != nil {
+			notify := core.UsenetPlaybackDemandFrom(ctx).Recovery
+			if notify != nil {
+				notify(err)
+			}
+			waitErr := candidate.brk.waitReady(recovery)
+			if notify != nil {
+				notify(nil)
+			}
+			if waitErr != nil {
 				break
 			}
 			err = f.eachOnce(recovery, id, kind, req, op, &swapped)

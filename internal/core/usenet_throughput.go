@@ -46,6 +46,9 @@ type UsenetPlaybackDemand struct {
 	Report       func(UsenetThroughputEvent)
 	// Elsewhere reports whether a copy that needs no news server can take over.
 	Elsewhere func() bool
+	// Recovery reports the refusal only while a shared BODY waits to retry.
+	// A nil error ends that wait before another request is made.
+	Recovery func(error)
 }
 
 type usenetPlaybackDemandKey struct{}

@@ -104,6 +104,7 @@ type flight struct {
 	liveCancel  context.CancelFunc
 	holdUntil   time.Time
 	backoffErr  error
+	recoveryErr error // short BODY wait, independent of the shared hold
 	stateCh     chan struct{}
 }
 
@@ -408,6 +409,16 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			fl.liveWaiters = 1
 			if until, ok := backoffHoldDeadline(ctx); ok {
 				fl.holdUntil = until
+				demand := core.UsenetPlaybackDemandFrom(fctx)
+				demand.Recovery = func(err error) {
+					e.mu.Lock()
+					if !fl.decodedClosed {
+						fl.recoveryErr = err
+						fl.notifyStateLocked()
+					}
+					e.mu.Unlock()
+				}
+				fctx = core.WithUsenetPlaybackDemand(fctx, demand)
 			}
 		}
 		e.flights[fkey] = fl
@@ -428,8 +439,8 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 	e.mu.Unlock()
 	defer stopWatching()
 
-	detach := func() bool {
-		e.mu.Lock()
+	// Called with e.mu held. Releases it before waiting for storage.
+	detachLocked := func() bool {
 		fl.waiters--
 		if prio == core.PriorityLive {
 			fl.liveWaiters--
@@ -455,6 +466,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		return last
 	}
 
+	detach := func() bool { e.mu.Lock(); return detachLocked() }
 	ready := fl.done
 	if fo.noHot {
 		ready = fl.stored
@@ -462,10 +474,22 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 	callerHold, hasCallerHold := backoffHoldDeadline(ctx)
 	for {
 		e.mu.Lock()
-		berr := fl.backoffErr
+		berr, recovery := fl.backoffErr, fl.recoveryErr
 		sch := fl.stateCh
 		e.mu.Unlock()
 
+		// A short recovery is not a source rest. Only a viewer with
+		// another playable copy can leave before it ends.
+		if berr == nil && recovery != nil && prio == core.PriorityLive && fo.elsewhere != nil && fo.elsewhere() {
+			// The session check can block while the article arrives.
+			e.mu.Lock()
+			if fl.stateCh != sch || fl.recoveryErr == nil {
+				e.mu.Unlock()
+				continue
+			}
+			detachLocked()
+			return nil, false, fmt.Errorf("stream: %s part %d: %w", pf.Name(), i+1, recovery)
+		}
 		if berr != nil {
 			// A different viewer waiting on this same article may still
 			// need it. Only detach the reader that can switch copies.
@@ -991,6 +1015,7 @@ func (e *Engine) publishLocked(fl *flight, seg *segData, err error) bool {
 		return false
 	}
 	fl.backoffErr = nil
+	fl.recoveryErr = nil
 	fl.seg, fl.err = seg, err
 	fl.decodedClosed = true
 	close(fl.decoded)

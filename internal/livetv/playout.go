@@ -343,19 +343,34 @@ func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usa
 			p.Info.Duration = d
 		}
 	}
+	var steady bool
 	if archive := ss.catchUp; archive != nil {
 		applyPlayoutDecision(&p, archive.info.Decision)
 		p.Archive = archiveIdentity(archive.info)
 		p.Info.Duration = archive.info.End.Sub(archive.info.Start)
 		p.Watched, p.PlayedTo = ss.archiveProgress.watched, ss.archiveProgress.reached
 	} else if ss.broadcast != nil {
+		steady = true
 		p.AudioEffects |= ss.broadcast.audioEffects
-	} else if ss.dash == nil && ss.owned != nil && ss.owned.relay != nil {
+	} else if ss.dash == nil && ss.owned != nil {
 		relay := ss.owned.relay
-		relay.mu.Lock()
-		decision := relay.dec
-		relay.mu.Unlock()
-		applyPlayoutDecision(&p, decision)
+		if sh := ss.owned.passthrough; sh != nil {
+			steady = sh.p.onSteady()
+			relay = sh.p.relay.Load()
+		}
+		if relay != nil {
+			relay.mu.Lock()
+			decision := relay.dec
+			steady = relay.steady != nil
+			relay.mu.Unlock()
+			applyPlayoutDecision(&p, decision)
+		}
+	}
+	// Steady encodes both tracks, even when the original relay decision
+	// still describes the copy path used before the handoff.
+	if steady {
+		p.Decision = core.DecisionTranscode
+		p.DecisionVideoCopy, p.DecisionAudioCopy = false, false
 	}
 	if ss.audioShaping != nil {
 		p.ObservedAudioEffects = ss.observedAudioEffects

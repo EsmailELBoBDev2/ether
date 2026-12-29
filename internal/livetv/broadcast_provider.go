@@ -53,7 +53,6 @@ type providerBroadcastPlanner struct {
 	lastOpened      StreamSource
 	pendingStandby  bool
 	retryAt         time.Time
-	lastStress      time.Time
 	retry           func() // asks the clock to replace the current input now
 	waiting         bool   // failed() scheduled a later retry than now
 	openGen         uint64
@@ -138,9 +137,8 @@ const (
 	steadyHoldStalled      = 20 * time.Second
 	// steadyDecoderHung is how long a decoder may sit on a buffered reserve
 	// without producing a picture before it is replaced.
-	steadyDecoderHung   = 3 * time.Second
-	steadyStandbyLinger = 30 * time.Second
-	steadyClockReset    = 2 * time.Minute
+	steadyDecoderHung = 3 * time.Second
+	steadyClockReset  = 2 * time.Minute
 	// Skip at most this much already-aired media on a reopen: a longest
 	// reserve plus one provider segment. Longer means the clock moved.
 	steadyReplayLimit        = 40 * time.Second

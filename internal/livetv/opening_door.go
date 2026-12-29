@@ -788,12 +788,13 @@ func askAgainAt(err error) (at time.Time) {
 
 // wait holds a start of channel until at, or until the start that already
 // waits has gone through. It returns what to call after the start; nil when
-// that would be later than until.
+// that would not be before until. A clock that moves in steps can put the end of a rest that
+// begins with this very press exactly there.
 func (d *openingDoor) wait(ctx context.Context, channel string, at, until time.Time) func() {
 	d.mu.Lock()
 	first := d.waits[channel]
 	if first == nil {
-		if at.After(until) {
+		if !at.Before(until) {
 			d.mu.Unlock()
 			return nil
 		}

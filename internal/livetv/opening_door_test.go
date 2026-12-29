@@ -1234,3 +1234,18 @@ func TestPluginLookupAtOriginalTurn(t *testing.T) {
 		})
 	}
 }
+
+// A press whose own opening begins the rest is told at once: also where the clock did not
+// move between the two.
+func TestARestThatEndsWithTheWaitIsNotWaitedFor(t *testing.T) {
+	d, until := &openingDoor{}, time.Now().Add(-time.Second)
+	if done := d.wait(t.Context(), "c", until, until); done != nil {
+		done()
+		t.Error("it waits until the very end")
+	}
+	if done := d.wait(t.Context(), "c", until.Add(-1), until); done == nil {
+		t.Error("it does not wait for what comes before the end")
+	} else {
+		done()
+	}
+}

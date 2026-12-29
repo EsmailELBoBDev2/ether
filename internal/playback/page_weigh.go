@@ -183,9 +183,11 @@ func (m *Manager) weighPlayed(ctx context.Context, id identity, user *core.User,
 // recordAuto tells the resolver which copy Auto takes, for the version menu.
 func (m *Manager) recordAuto(ctx context.Context, req core.ResolveRequest, res *core.Resolution) {
 	if observer, ok := m.deps.Resolver.(interface {
-		RecordDeliveredAuto(context.Context, core.ResolveRequest, *core.Resolution)
+		PrepareDeliveredAutoNote(context.Context, core.ResolveRequest, *core.Resolution) func()
 	}); ok {
-		observer.RecordDeliveredAuto(ctx, req, res)
+		if note := observer.PrepareDeliveredAutoNote(ctx, req, res); note != nil {
+			note()
+		}
 	}
 }
 

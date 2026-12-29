@@ -72,6 +72,14 @@ func Remote(ctx context.Context, fallback bool) bool {
 	return fallback
 }
 func Marked(ctx context.Context) bool { return current(ctx) != nil }
+
+// Kept is the play that this request's answers are kept with, or nil.
+func Kept(ctx context.Context) *Play {
+	if p := current(ctx); p != nil {
+		return p.play
+	}
+	return nil
+}
 func (s *Play) Forget() {
 	if s != nil {
 		s.mu.Lock()

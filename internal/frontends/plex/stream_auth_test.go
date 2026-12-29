@@ -38,7 +38,7 @@ func TestRunningAccountPieceKeepsAccountChecks(t *testing.T) {
 	f.srv.transcodes.put(&transcodeEntry{id: "running", userID: friendUser.ID, playID: "play", started: true, updatedAt: f.srv.now()})
 	r := httptest.NewRequest("GET", "/video/:/transcode/universal/session/running/base/1.ts", nil)
 	r.Header.Set("X-Plex-Token", friendToken)
-	p, key := front.Piece(r)
+	p, key := front.Piece(r, false)
 	w := httptest.NewRecorder()
 	serve := f.srv.parse(f.srv.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
@@ -47,7 +47,7 @@ func TestRunningAccountPieceKeepsAccountChecks(t *testing.T) {
 	if !k.Serve(serve, w, r, p, key, false) || w.Code != 204 || policy.viewer != 0 {
 		t.Fatalf("account read got %d, extra playback check for %d", w.Code, policy.viewer)
 	}
-	if fresh, _ := NewFrontend().Piece(r); fresh != nil {
+	if fresh, _ := NewFrontend().Piece(r, false); fresh != nil {
 		t.Fatal("new frontend inherited a binding")
 	}
 }

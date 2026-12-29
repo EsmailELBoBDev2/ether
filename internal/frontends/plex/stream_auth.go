@@ -35,13 +35,25 @@ func (f Frontend) ForgetPieces(viewer int64) {
 		}
 	}
 }
-func (f Frontend) Piece(r *http.Request) (*frontend.KeptAnswers, string) {
-	id, ok := strictPlexMediaID(r)
-	if !ok {
-		return nil, ""
-	}
+func (f Frontend) Piece(r *http.Request, remote bool) (*frontend.KeptAnswers, string) {
 	s := f.pieceServer()
 	if s == nil {
+		return nil, ""
+	}
+	if _, ok := partReadOf(r); ok {
+		_, kept := s.runningPart(r)
+		if kept == nil {
+			kept = new(frontend.KeptAnswers) // the first read hands it to its play
+		}
+		// An account's answers at home do not authorize the same read outside.
+		scope := "part:local:"
+		if remote {
+			scope = "part:remote:"
+		}
+		return kept, scope + plexParam(r, "X-Plex-Token")
+	}
+	id, ok := strictPlexMediaID(r)
+	if !ok {
 		return nil, ""
 	}
 	e, ok := s.transcodes.table.Get(id)

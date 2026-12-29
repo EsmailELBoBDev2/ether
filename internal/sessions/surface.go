@@ -420,6 +420,36 @@ func (s surface) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 	return tiles.TrickplaySheet(ctx, a, item, index)
 }
 
+func (s surface) RunningFile(ctx context.Context, a frontend.SessionAccess, id string, item core.RatingKey, version string) (string, bool) {
+	running, ok := s.broker.(interface {
+		RunningFile(context.Context, frontend.SessionAccess, string, core.RatingKey, string) (string, bool)
+	})
+	if !ok || a.Protocol != s.protocol {
+		return "", false
+	}
+	return running.RunningFile(ctx, a, id, item, version)
+}
+
+func (s surface) RunningPart(id, source string) *frontend.KeptAnswers {
+	if parts, ok := s.broker.(frontend.RunningPartReader); ok {
+		return parts.RunningPart(id, source)
+	}
+	return nil
+}
+
+func (s surface) KeepPart(id, source string, kept *frontend.KeptAnswers) {
+	if parts, ok := s.broker.(frontend.RunningPartReader); ok {
+		parts.KeepPart(id, source, kept)
+	}
+}
+
+func (s surface) PartRefusal(ctx context.Context, viewer *core.Viewer, id, source string, remote bool) error {
+	if parts, ok := s.broker.(frontend.RunningPartReader); ok {
+		return parts.PartRefusal(ctx, viewer, id, source, remote)
+	}
+	return core.ErrNotFound
+}
+
 func (s surface) SessionTrickplayOffer(ctx context.Context, a frontend.SessionAccess, sessionID string) (frontend.TrickplayOffer, error) {
 	if a.Protocol != s.protocol {
 		return frontend.TrickplayOffer{}, core.ErrUnauthorized

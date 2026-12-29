@@ -385,3 +385,61 @@ func TestPiecePartialAnswer(t *testing.T) {
 	read(sql.ErrConnDone, core.ErrUnauthorized, 404)
 	read(sql.ErrConnDone, nil, 503)
 }
+
+// The play that an app's own stream address names is found without a question,
+// and only for the viewer, the screen, the title and the source it runs for.
+func TestRunningFile(t *testing.T) {
+	const id, version, detail = "0f8fad5bd9cb469fa16570867728950e", "82b0c3fc-7616-46da-8528-fc26ec5cb4ab", "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+	key := core.MovieKey(9)
+	path := "/sessions/media/" + id + "/link/file"
+	b := &Broker{sessions: map[string]*brokerSession{}}
+	fresh := func() *brokerSession {
+		return &brokerSession{playID: "play", format: frontend.StreamDirect, grant: "link", piece: new(mediacheck.Play),
+			public: frontend.Session{ID: id, Item: key, Protocol: "jellyfin", ViewerID: 2, Device: core.Device{ID: "screen"}, MediaPath: path}}
+	}
+	access := frontend.SessionAccess{Viewer: &core.Viewer{ID: 2}, Device: core.Device{ID: "screen"}, Protocol: "jellyfin"}
+	keeper := mediacheck.Keeper{Down: func() bool { return false }, Alone: func() bool { return true }, Now: func() time.Time { return time.Time{} }}
+	for _, tc := range []struct {
+		name    string
+		version string
+		change  func(*brokerSession, *frontend.SessionAccess)
+		want    bool
+	}{
+		{"running", "", nil, true},
+		{"chosen version", version, func(s *brokerSession, _ *frontend.SessionAccess) { s.versionHandle = normalizeVersionHandle(version) }, true},
+		{"chosen on the title's page", detail, func(s *brokerSession, _ *frontend.SessionAccess) {
+			s.detailSource, s.sourcePinned = normalizeDetailSource(detail), true
+		}, true},
+		{"another version", version, nil, false},
+		{"another viewer", "", func(_ *brokerSession, a *frontend.SessionAccess) { a.Viewer = &core.Viewer{ID: 3} }, false},
+		{"another screen", "", func(_ *brokerSession, a *frontend.SessionAccess) { a.Device.ID = "phone" }, false},
+		{"another app", "", func(_ *brokerSession, a *frontend.SessionAccess) { a.Protocol = "emby" }, false},
+		{"another title", "", func(s *brokerSession, _ *frontend.SessionAccess) { s.public.Item = core.MovieKey(8) }, false},
+		{"converted", "", func(s *brokerSession, _ *frontend.SessionAccess) { s.format = frontend.StreamHLS }, false},
+		{"live", "", func(s *brokerSession, _ *frontend.SessionAccess) { s.live = true }, false},
+		{"held by several servers", "", func(s *brokerSession, _ *frontend.SessionAccess) { s.distributed = true }, false},
+	} {
+		s, a := fresh(), access
+		if tc.change != nil {
+			tc.change(s, &a)
+		}
+		b.sessions[id] = s
+		if got, ok := b.RunningFile(t.Context(), a, id, key, tc.version); ok || got != "" {
+			t.Fatalf("%s: found %q for a request that is no piece", tc.name, got)
+		}
+		keeper.Serve(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if got, ok := b.RunningFile(r.Context(), a, id, key, tc.version); ok != tc.want || ok && got != path || !ok && got != "" {
+				t.Errorf("%s: got %q, %t", tc.name, got, ok)
+			}
+		}), httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), s.piece, "token", false)
+	}
+	// Apps spell the name and the id of a play in their own way.
+	s := fresh()
+	b.sessions[id] = s
+	for _, query := range []string{"PlaySessionId=" + id, "playSessionId=" + id, "playsessionid=0f8fad5b-d9cb-469f-a165-70867728950e"} {
+		r := httptest.NewRequest("GET", "/Videos/"+ids.RatingKeyGUID(key)+"/stream?static=true&api_key=token&"+query, nil)
+		if play, credential := b.Piece(r); play != s.piece || credential != "token" {
+			t.Errorf("%s: play %t, credential %q", query, play == s.piece, credential)
+		}
+	}
+}

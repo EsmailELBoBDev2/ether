@@ -1369,11 +1369,11 @@ func (s *Service) rememberSlotAuto(key autoSelectionKey, resolved *core.Resoluti
 	}
 }
 
-// RecordDeliveredAuto also covers prepared/resumed sources and fallbacks
-// opened by playback without another resolver call.
-func (s *Service) RecordDeliveredAuto(ctx context.Context, req core.ResolveRequest, resolved *core.Resolution) {
+// PrepareDeliveredAutoNote looks up the selection key before returning the
+// in-memory write. Playback can then discard the note if its source changed.
+func (s *Service) PrepareDeliveredAutoNote(ctx context.Context, req core.ResolveRequest, resolved *core.Resolution) func() {
 	if ctx.Err() != nil || resolved == nil || req.Title == nil || req.Client.Download || req.Client.BroadcastBitrateKbps != 0 {
-		return
+		return nil
 	}
 	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
 	req.Client = dec.caps
@@ -1384,7 +1384,9 @@ func (s *Service) RecordDeliveredAuto(ctx context.Context, req core.ResolveReque
 	}
 	previous, ok := s.recentSlotAuto(key)
 	remembered := resolved.Release.RememberedVersion || ok && sameReleaseFile(previous.release, resolved.Release) && previous.remembered
-	s.rememberSlotAuto(key, resolved, pinned, remembered)
+	return func() {
+		s.rememberSlotAuto(key, resolved, pinned, remembered)
+	}
 }
 
 func (s *Service) recentSlotAuto(key autoSelectionKey) (recentAutoSelection, bool) {

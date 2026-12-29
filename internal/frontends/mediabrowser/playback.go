@@ -2216,6 +2216,39 @@ func directFilePath(path string) bool {
 	return strings.HasPrefix(path, "/sessions/media/") && strings.HasSuffix(path, "/file") && !strings.ContainsAny(path, "\r\n?#")
 }
 
+// runningFile is the media address of the play that a stream address names,
+// when it is a piece of an original file this server sends already.
+func (i *instance) runningFile(r *http.Request, viewer *frontend.Viewer, name string) string {
+	sessions, ok := i.host.Sessions.(interface {
+		RunningFile(context.Context, frontend.SessionAccess, string, frontend.RatingKey, string) (string, bool)
+	})
+	query := r.URL.Query()
+	if !ok || r.PathValue("rendition") != "" || name != "stream" && !strings.HasPrefix(name, "stream.") ||
+		!queryBool(r, "Static", false) || caps.ExplicitVideoSizeLimit(query, false) {
+		return ""
+	}
+	key, err := ids.ParseRatingKeyGUID(r.PathValue("id"))
+	id, _, one := route.SingleQuery(query, "PlaySessionId")
+	version, _, oneVersion := route.SingleQuery(query, "MediaSourceId")
+	if err != nil || !one || !oneVersion || id == "" {
+		return ""
+	}
+	if i.protocol == "jellyfin" {
+		id = canonicalPlaySessionID(id)
+	}
+	if sameItemID(version, key) {
+		version = ""
+	}
+	access := frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: i.protocol}
+	if i.introStarts.lookup(id, introPlayer{viewer.ID, access.Device.ID}) != nil {
+		return ""
+	}
+	if path, running := sessions.RunningFile(r.Context(), access, id, key, version); running {
+		return path
+	}
+	return ""
+}
+
 // streamAlias translates client-generated URLs into broker-owned, scoped URLs.
 func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 	if parentID := themeParentID(r.PathValue("id")); parentID != "" {
@@ -2257,6 +2290,12 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 	}
 	if i.host.Sessions == nil {
 		http.Error(w, "Unavailable", 503)
+		return
+	}
+	if path := i.runningFile(r, viewer, name); path != "" {
+		forward := r.Clone(r.Context())
+		forward.URL.Path, forward.URL.RawPath = path, ""
+		i.serveSessionMedia(w, forward)
 		return
 	}
 	key, err := ids.ParseRatingKeyGUID(r.PathValue("id"))

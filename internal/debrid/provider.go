@@ -1828,7 +1828,7 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 		copy.Episode = target.AddonSpecialEpisode
 		target = &copy
 	}
-	if f, ok := sourceNamedFile(features, target); ok && !releaseparse.IsStereo(releaseparse.StereoName(f.Path)) {
+	if f, ok := sourceNamedFile(features, target); ok && !target.ThroughNumbered && !releaseparse.IsStereo(releaseparse.StereoName(f.Path)) {
 		return f, nil
 	}
 	var videos []File
@@ -1881,6 +1881,21 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 			}
 		}
 		return File{}, fmt.Errorf("debrid: no verified special S00E%02d: %w", target.Episode, core.ErrWrongContent)
+	}
+	if target.ThroughNumbered {
+		gate := episodeSizeGate(videos, target)
+		for _, f := range videos {
+			if gate.Accept(f.Path, f.Size) && fitsEpisode(f, target) {
+				if len(videos) > 1 && onlyAnotherShow(videos, target) {
+					break
+				}
+				ep := core.EpisodeNumber{Season: target.Season, Episode: target.Episode}
+				return ownShowFile(f, videos, target, ep, func(o File) bool {
+					return stereo[o.Path] == stereo[f.Path] && gate.Accept(o.Path, o.Size) && fitsEpisode(o, target)
+				}), nil
+			}
+		}
+		return File{}, core.ErrWrongContent
 	}
 	for _, cand := range targetEpisodeCandidates(target) {
 		candCour := target.Cour
@@ -2093,7 +2108,7 @@ func chosenFileMatchesTarget(filePath string, target *core.ReleaseTarget) bool {
 	if target == nil || target.Episode <= 0 || filePath == "" {
 		return true
 	}
-	if target.Season != 0 {
+	if target.Season != 0 && !target.ThroughNumbered {
 		for _, cand := range targetEpisodeCandidates(target) {
 			if classicPackEpisodeMatches(filePath, cand.Season, cand.Episode) {
 				return true

@@ -86,6 +86,9 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 		addonEpisodeSeriesConflict(baseInfo.Title, title, p.Target) {
 		return false
 	}
+	if p.Target != nil && p.Target.ThroughNumbered {
+		return releaseparse.ThroughNumberedFile(normPath, season, episode, absolute)
+	}
 	// The file's own season, else the one its nearest season folder
 	// names: in a range pack "Show.S01-S05/S02/..." the whole path reads
 	// as seasons 1 to 5 and would accept another season's file.
@@ -338,6 +341,9 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	if len(info.Episodes) == 0 && !info.FullSeason && info.AirDate == "" {
 		info = releaseparse.Parse(rel.Name)
 	}
+	if stalePackTarget(&rel, &info) {
+		return "torrent_target_identity"
+	}
 	date, reason := m.broadcastReleaseMatch(ctx, title, rel)
 	if reason != "" {
 		return reason
@@ -408,7 +414,7 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	if (rel.OpensOnDemand() || addonEpisode) && season > 0 && !title.IsAnime() && addonEpisodeSeriesConflict(info.Title, title, rel.Target) {
 		return "addon_series_title"
 	}
-	year := releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year)
+	year := releaseparse.EpisodeSeriesYearFor(&rel, title.ShowYear)
 	dailyMatch := daily && (releaseparse.TitleMatchesAny(info, title.ShowTitle, title.ShowAlternativeTitles) ||
 		releaseparse.TitleMatchesAny(info, title.ShowOriginalTitle, []string{title.ShowEnglishTitle}) ||
 		(rel.Target != nil && releaseparse.TitleMatchesAny(info, title.ShowTitle, rel.Target.ShowTitles)) ||
@@ -456,9 +462,19 @@ func addonEpisodeSeriesConflict(name string, title *core.Title, target *core.Rel
 	return releaseparse.SeriesTitleConflicts(name, title.ShowTitle, title.Countries, aliases)
 }
 
+// Older multi-season descriptors selected bare numbers as local episodes.
+// Resolve them again so the file is checked against the current numbering.
+func stalePackTarget(rel *core.Release, info *core.ReleaseInfo) bool {
+	return rel.Target != nil && !rel.Target.ThroughNumbered && info.FullSeason &&
+		len(info.Seasons) > 1 && releaseparse.RussianSeries(rel.Name, info)
+}
+
 // rememberedReleaseMatchesTitle delegates to current resolver identity rules
 // when supported, including its owner-pin exemption.
 func (m *Manager) rememberedReleaseMatchesTitle(ctx context.Context, rel core.Release, title *core.Title) bool {
+	if stalePackTarget(&rel, &rel.Info) {
+		return false
+	}
 	if checker, ok := m.deps.Resolver.(interface {
 		RememberedReleaseAllowed(context.Context, *core.Title, core.Release) bool
 	}); ok {

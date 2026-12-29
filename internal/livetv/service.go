@@ -167,6 +167,7 @@ type Service struct {
 	policyReads           atomic.Uint64
 	mu                    sync.Mutex
 	lineupUnix            int64
+	lineupBoundary        int64
 	onChange              func()
 	sessions              map[string]*session
 	deviceSwitches        map[string]*deviceSwitch
@@ -1535,7 +1536,13 @@ func (s *Service) LineupChanged() time.Time {
 	if s.lineupUnix == 0 {
 		return time.Time{}
 	}
-	return time.Unix(max(s.lineupUnix, s.tidyIndex.Load().lastBoundary(s.o.Now())), 0).UTC()
+	// A burst of saves can put refreshedAt ahead of wall time. Compare
+	// event transitions with each other and advance the same stamp once.
+	if edge := s.tidyIndex.Load().lastBoundary(s.o.Now()); edge > s.lineupBoundary {
+		s.lineupBoundary = edge
+		s.lineupUnix = max(s.lineupUnix+1, edge)
+	}
+	return time.Unix(s.lineupUnix, 0).UTC()
 }
 
 func (s *Service) bumpLineup() {

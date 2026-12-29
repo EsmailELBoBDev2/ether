@@ -589,7 +589,7 @@ func TestGuideFiltersIncludeBulkAddedProviderTabs(t *testing.T) {
 
 func TestGuideSlotWarmsSports(t *testing.T) {
 	var tick atomic.Int64
-	tick.Store(time.Date(2026, 10, 18, 10, 55, 0, 0, time.UTC).Unix())
+	tick.Store(time.Date(2026, 10, 18, 10, 59, 59, 0, time.UTC).Unix())
 	f, s := newClockLiveFixture(t, func() time.Time { return time.Unix(tick.Load(), 0).UTC() }, livetv.Source{ID: "arena", Name: "Arena", Playlist: `#EXTM3U
 #EXTINF:-1 tvg-id="a" group-title="Arena",Sports
 http://127.0.0.1:9/a
@@ -617,6 +617,10 @@ http://127.0.0.1:9/b
 		}
 	}
 	check(1)
-	tick.Add(6 * 60)
+	before := s.LineupChanged()
+	tick.Add(2)
 	check(2)
+	if after := s.LineupChanged(); !after.After(before) || !s.LineupChanged().Equal(after) {
+		t.Fatalf("expected one stable change across kickoff window: %v -> %v", before, after)
+	}
 }

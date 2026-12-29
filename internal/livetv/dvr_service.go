@@ -50,6 +50,7 @@ type dvrRuntime struct {
 	active map[string]*dvrRecorder
 
 	storageMu     sync.Mutex
+	appendBudget  dvrAppendBudget
 	reserved      map[string]int64
 	watchedCursor map[string]dvr.Recording
 
@@ -98,11 +99,18 @@ func newDVRRuntime(s *Service) *dvrRuntime {
 	d := &dvrRuntime{s: s, store: st, holder: randomID(), wake: make(chan struct{}, 1), replan: make(chan struct{}, 1), active: map[string]*dvrRecorder{}, watchedCursor: map[string]dvr.Recording{}, reserved: map[string]int64{}}
 	if s.clustered() {
 		capacity := hoststat.ResolveMemoryCapacity("", hoststat.PhysicalMemory()).Effective()
-		d.bufferLimit = int64(min(capacity/4, dvrBufferMax))
+		d.bufferLimit = dvrClusterBufferLimit(capacity)
 	}
 	d.planner = &dvr.Planner{Store: st, Guide: dvrGuide{s}, Location: time.Local, Now: s.o.Now}
 	d.tune = s.tuneWithSession
 	return d
+}
+
+func dvrClusterBufferLimit(capacity uint64) int64 {
+	if capacity == 0 {
+		return dvrBufferPerRecording
+	}
+	return int64(min(capacity/4, dvrBufferMax))
 }
 
 func (d *dvrRuntime) settings() DVRSettings {
@@ -220,7 +228,9 @@ func (d *dvrRuntime) leaseJob(ctx context.Context, id string) (dvr.Job, time.Tim
 	}
 	job, err := d.store.Job(ctx, id)
 	if err != nil {
-		_ = d.store.ReleaseClaim(context.WithoutCancel(ctx), lease)
+		_ = dvrDatabaseAttempt(context.WithoutCancel(ctx), func(ctx context.Context) error {
+			return d.store.ReleaseClaim(ctx, lease)
+		})
 		return dvr.Job{}, time.Time{}, time.Time{}, dvr.Lease{}, err
 	}
 	start, end := job.Window()
@@ -244,10 +254,12 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 		retry := rec.retryRelease
 		if lease.Generation != "" {
 			release := func(ctx context.Context) error { return d.store.ReleaseClaim(ctx, lease) }
+			var err error
 			if retry {
-				_ = store.RetryWrite(ctx, dvrDatabaseWait, release)
-			} else {
-				_ = release(context.WithoutCancel(ctx))
+				err = store.RetryWrite(ctx, dvrDatabaseWait, release)
+			}
+			if !retry || err != nil && ctx.Err() != nil {
+				_ = dvrDatabaseAttempt(context.WithoutCancel(ctx), release)
 			}
 		}
 		d.mu.Lock()

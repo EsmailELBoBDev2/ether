@@ -186,7 +186,6 @@ func (r *dvrRecorder) run(parent context.Context) {
 		r.cancelBeforeStart(bg)
 		return
 	}
-	r.leaseSent = s.o.Now()
 	rec, f, err := r.open(bg)
 	if err != nil {
 		if dvrDatabaseError(err) {
@@ -223,6 +222,28 @@ func (r *dvrRecorder) run(parent context.Context) {
 			return r.saveOfflineProgress(ctx, user, f, &rec, prog)
 		})
 	}
+	if parent.Err() != nil && !r.stopRequested() && !errors.Is(writeErr, ErrDVRNotAllowed) {
+		away := r.databaseAway()
+		if away {
+			// Leave an in-progress job to the next holder, after one chance
+			// to commit the held media if the database has returned.
+			flush, cancel := context.WithTimeout(bg, dvrDatabaseWait)
+			until, _ := flush.Deadline()
+			writeErr = r.saveOfflineProgressUntil(flush, user, f, &rec, prog, until)
+			cancel()
+		}
+		if !errors.Is(writeErr, ErrDVRNotAllowed) && (s.o.Now().Before(r.end) || writeErr != nil) {
+			if !away && writeErr == nil {
+				if err := dvrDatabaseAttempt(bg, func(ctx context.Context) error {
+					return r.checkpoint(ctx, &rec, prog)
+				}); err != nil {
+					log.Warn("dvr progress save failed", "error", err)
+				}
+			}
+			_ = f.Close()
+			return
+		}
+	}
 	// Shared-file writes were synchronous under the lease, so closing this
 	// descriptor after a takeover cannot flush stale data.
 	closeErr := f.Close()
@@ -240,16 +261,13 @@ func (r *dvrRecorder) run(parent context.Context) {
 		prog.permissionWithdrawn()
 		writeErr = nil
 	}
+	if errors.Is(writeErr, errDVRFolderFull) {
+		prog.gaps++
+		prog.lastErr = errDVRFolderFull.Error()
+		writeErr = nil
+	}
 	if writeErr == nil {
 		writeErr = closeErr
-	}
-	if writeErr == nil && parent.Err() != nil && !r.stopRequested() && s.o.Now().Before(r.end) {
-		if err := r.recordDatabase(bg, !s.clustered() && rec.Capture != nil, func(ctx context.Context) error {
-			return r.checkpoint(ctx, &rec, prog)
-		}); err != nil {
-			log.Warn("dvr progress save failed", "error", err)
-		}
-		return
 	}
 	if writeErr != nil {
 		prog.gaps++
@@ -375,6 +393,7 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 	}
 
 	var f *os.File
+	sent := r.d.s.o.Now()
 	err = r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
 		var err error
 		f, err = openDVRFile(dir, &rec)
@@ -389,6 +408,9 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 	if err != nil && f != nil {
 		_ = f.Close()
 		f = nil
+	}
+	if err == nil {
+		r.leaseSent = sent
 	}
 	return rec, f, err
 }
@@ -604,10 +626,6 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 		}
 		if r.databaseAway() && !now.Before(leaseAt) {
 			if err := r.saveOfflineProgress(bg, user, f, rec, *prog); err != nil {
-				if errors.Is(err, ErrDVRNotAllowed) {
-					prog.permissionWithdrawn()
-					return nil
-				}
 				if !dvrDatabaseError(err) {
 					return err
 				}
@@ -622,10 +640,6 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 		}
 		if !r.databaseAway() && now.Sub(leaseAt) >= dvrLeaseFor/4 {
 			if err := r.recordDatabase(ctx, held, func(ctx context.Context) error { return s.DVRRecordAccess(ctx, user) }); err != nil {
-				if errors.Is(err, ErrDVRNotAllowed) {
-					prog.permissionWithdrawn()
-					return nil
-				}
 				return err
 			}
 			// Checkpoint the size so storage limits see this recording.
@@ -898,7 +912,7 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 	}
 	expected := rec
 	expected.SizeBytes = max(rec.SizeBytes, prog.bytes)
-	publish := func(tx dvr.LeaseTx) error {
+	publishFile := func() error {
 		// If a prior attempt renamed the file but could not commit, use
 		// that file if it contains data. An empty final can be replaced
 		// by a recoverable partial.
@@ -928,12 +942,16 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 				}
 			}
 		}
+		if prog.bytes == 0 && final == 0 {
+			return root.Remove(rel)
+		}
+		return nil
+	}
+	publish := func(tx dvr.LeaseTx, fileIO dvrFileStep) error {
+		if err := fileIO(publishFile); err != nil {
+			return err
+		}
 		if prog.bytes == 0 {
-			if final == 0 {
-				if err := root.Remove(rel); err != nil {
-					return err
-				}
-			}
 			if err := tx.DeleteRecording(rec.ID); err != nil {
 				return err
 			}
@@ -967,21 +985,29 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 		r.job.Status, r.job.Reason, r.job.RecordingID = status, reason, rec.ID
 		return tx.UpdateJob(&r.job)
 	}
-	if !r.d.s.clustered() && expected.Capture != nil {
-		err = r.waitForDatabase(ctx, func(ctx context.Context) error {
-			return dvrDatabaseAttempt(ctx, func(ctx context.Context) error {
-				if user != nil && r.offline.Load() {
-					if err := r.d.s.DVRRecordAccess(ctx, user); errors.Is(err, ErrDVRNotAllowed) {
-						prog.permissionWithdrawn()
-					} else if err != nil {
-						return err
-					}
+	local := !r.d.s.clustered() && expected.Capture != nil
+	withLease := r.d.store.WithLease
+	if local {
+		withLease = r.d.store.RenewOwnedLease
+	}
+	attempt := func(ctx context.Context) error {
+		return dvrFileDatabaseAttempt(ctx, time.Time{}, func(ctx context.Context, fileIO dvrFileStep) error {
+			if local && user != nil && r.offline.Load() {
+				if err := r.d.s.DVRRecordAccess(ctx, user); errors.Is(err, ErrDVRNotAllowed) {
+					prog.permissionWithdrawn()
+				} else if err != nil {
+					return err
 				}
-				return r.d.store.RenewOwnedLease(ctx, r.lease, dvrLeaseFor, publish)
+			}
+			return withLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
+				return publish(tx, fileIO)
 			})
 		})
+	}
+	if local && ctx.Err() == nil {
+		err = r.waitForDatabase(ctx, attempt)
 	} else {
-		err = r.d.store.WithLease(context.WithoutCancel(ctx), r.lease, dvrLeaseFor, publish)
+		err = attempt(ctx)
 	}
 	if errors.Is(err, errDVRMediaUnavailable) {
 		r.waitForMedia(ctx, rec)
@@ -991,6 +1017,7 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 		log.Warn("dvr finalization failed", "error", err)
 		return
 	}
+	r.retryRelease = false
 	if r.job.Status == dvr.JobFailed {
 		log.Warn("dvr recording failed", "reason", r.job.Reason)
 		return

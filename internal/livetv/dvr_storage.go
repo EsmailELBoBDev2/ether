@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -24,6 +26,45 @@ const (
 
 // dvrDiskUsage reads the volume holding the recordings; tests replace it.
 var dvrDiskUsage = datafs.Usage
+
+var errDVRFolderFull = errors.New("the recordings folder is full")
+
+// The last counted folder usage and outstanding writes are shared by this
+// runtime's recorders. The accounting lock never waits on the database.
+type dvrAppendBudget struct {
+	sync.Mutex
+	used, pending int64
+	generation    uint64
+	known         bool
+}
+
+func (d *dvrRuntime) reserveDVRAppend(path string, size int64, offline bool) (func(int64), error) {
+	set := d.settings()
+	if !offline && set.MaxBytes == 0 {
+		return func(int64) {}, nil
+	}
+	b := &d.appendBudget
+	b.Lock()
+	defer b.Unlock()
+	if offline {
+		if set.MaxBytes > 0 && (!b.known || b.used+b.pending+size > set.MaxBytes) {
+			return nil, errDVRFolderFull
+		}
+		space := d.diskSpace(set, b.used)
+		if !space.FreeKnown || space.freeShort(b.pending+size) {
+			return nil, &os.PathError{Op: "record", Path: path, Err: syscall.ENOSPC}
+		}
+	}
+	b.generation++
+	b.pending += size
+	return func(added int64) {
+		b.Lock()
+		b.generation++
+		b.pending -= size
+		b.used += added
+		b.Unlock()
+	}, nil
+}
 
 // dvrSpace is the recordings folder's use and the disk's free space.
 type dvrSpace struct {
@@ -71,6 +112,10 @@ func (sp dvrSpace) freeShort(need int64) bool {
 // cleanStorage only selects eviction candidates while storage is short.
 func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, error) {
 	set := d.settings()
+	b := &d.appendBudget
+	b.Lock()
+	generation := b.generation
+	b.Unlock()
 	totals, err := d.store.Totals(ctx, 0)
 	if err != nil {
 		return dvrSpace{}, err
@@ -113,6 +158,13 @@ func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, er
 			}
 		}
 	}
+	b.Lock()
+	// A checkpoint committed during the count may already include an append
+	// we charged. Refresh only when the count and our writes did not overlap.
+	if b.generation == generation && b.pending == 0 {
+		b.used, b.known = sp.Used, set.MaxBytes > 0
+	}
+	b.Unlock()
 	return sp, nil
 }
 

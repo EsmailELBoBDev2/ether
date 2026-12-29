@@ -404,6 +404,9 @@ func TestDVRClusterDatabaseOutage(t *testing.T) {
 }
 
 func TestDVRClusterBufferLimits(t *testing.T) {
+	if got := dvrClusterBufferLimit(0); got != dvrBufferPerRecording {
+		t.Fatalf("unknown server memory allowed %d bytes, want %d", got, dvrBufferPerRecording)
+	}
 	now, advance := dvrTestClock()
 	s := testService(t, Options{Now: now, Clustered: func() bool { return true }, DVR: func() DVRSettings { return DVRSettings{Dir: t.TempDir()} }})
 	r := &dvrRecorder{d: s.recorder, leaseSent: now().Add(-90 * time.Second)}

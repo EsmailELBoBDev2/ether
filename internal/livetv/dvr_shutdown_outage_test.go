@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,4 +118,88 @@ EXECUTE FUNCTION dvr_test_slow_commit();`)
 			t.Fatalf("recovered checkpoint: %q, %d bytes, err %v", got, recording.SizeBytes, err)
 		}
 	})
+	t.Run("finish with a silent database", func(t *testing.T) {
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxIdleConns(0)
+		wire.switchTo("silent")
+		defer wire.switchTo("")
+		started := time.Now()
+		r.finish(parent, recording, next, &core.User{ID: 1, IsOwner: true})
+		if elapsed := time.Since(started); elapsed > 5*time.Second {
+			t.Fatalf("finish waited %s for the silent database", elapsed)
+		}
+		if _, err := os.Stat(recording.Path); !os.IsNotExist(err) {
+			t.Fatalf("finish published without its lease: %v", err)
+		}
+		got, err := os.ReadFile(recording.Path + dvrPartialSuffix)
+		if err != nil || string(got) != "first|second|" {
+			t.Fatalf("finish changed the saved partial: %q, %v", got, err)
+		}
+	})
+}
+
+func TestDVRClusterKeepsBatchWhenCommitReplyIsLost(t *testing.T) {
+	rawURL := os.Getenv(store.TestPostgresEnv)
+	if rawURL == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := t.Context()
+	var drop atomic.Bool
+	wire, proxy := newDVRDatabaseWire(t, rawURL, &drop)
+	db, err := store.OpenTestPostgres(ctx, proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	peer := dvr.NewStore(dvrOutagePeerPool(t, db, rawURL), time.Now)
+	dir := t.TempDir()
+	s := testService(t, Options{DB: db, Clustered: func() bool { return true }, DVR: func() DVRSettings { return DVRSettings{Dir: dir} }})
+	now := time.Now()
+	job := dvr.Job{ID: "commit-answer-lost", UserID: 1, Programme: dvr.Programme{
+		ID: "fixture", ChannelID: "fixture", Title: "Programme", Start: now, End: now.Add(time.Minute),
+	}}
+	if err := s.recorder.store.InsertJob(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	r := &dvrRecorder{d: s.recorder, job: job}
+	defer claimDVRFixture(t, r)()
+	defer wire.switchTo("")
+	rec, file, err := r.open(ctx)
+	if err != nil || file == nil {
+		t.Fatalf("open recording: %v", err)
+	}
+	defer file.Close()
+	first := dvrProgress{bytes: 6, duration: 2 * time.Second, capture: dvr.CaptureProgress{End: now.Add(2 * time.Second)}}
+	if _, err := r.writeProgress(ctx, file, &rec, first, 0, []byte("first|")); err != nil {
+		t.Fatal(err)
+	}
+	r.beginOutage()
+	next := first
+	next.bytes += int64(len("second|third|"))
+	next.duration += 4 * time.Second
+	next.capture.End = next.capture.End.Add(4 * time.Second)
+	if err := r.bufferPieces(first, nil, []byte("second|")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.bufferPieces(first, nil, []byte("third|")); err != nil {
+		t.Fatal(err)
+	}
+	owner := &core.User{ID: 1, IsOwner: true}
+	drop.Store(true)
+	if err := r.saveOfflineProgress(ctx, owner, file, &rec, next); !dvrDatabaseError(err) || drop.Load() || r.buffer.bytes != 0 {
+		t.Fatalf("lost reply did not preserve one append: %v, reply still armed %v, buffered %d", err, drop.Load(), r.buffer.bytes)
+	}
+	saved, err := peer.RecordingForJob(ctx, job.ID)
+	if err != nil || saved.SizeBytes != next.bytes || saved.Capture == nil || !saved.Capture.End.Equal(next.capture.End) {
+		t.Fatalf("a separate connection did not see the committed checkpoint: %+v, %v", saved, err)
+	}
+	if err := r.saveOfflineProgress(ctx, owner, file, &rec, next); err != nil || r.retryRelease || r.databaseAway() {
+		t.Fatalf("recovery did not reconcile the checkpoint: %v, retry release %v", err, r.retryRelease)
+	}
+	got, err := os.ReadFile(rec.Path + dvrPartialSuffix)
+	if err != nil || string(got) != "first|second|third|" || rec.SizeBytes != next.bytes {
+		t.Fatalf("recovered file: %q, checkpoint %d, %v", got, rec.SizeBytes, err)
+	}
 }

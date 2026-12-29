@@ -209,6 +209,7 @@ type release struct {
 	parts            map[int]int64 // of bytes, those outside part 0 (core.SegmentPart); nil without any
 	lastUsed         int64
 	deleting         map[int]int // count of in-flight unlinks per key; never rediscover before unlink completes
+	latestDrop       map[int]*entry // only for overlapping deletions of one path
 	unlinkGeneration uint64      // detects unlinks during an unlocked stat
 	users            int         // callers holding the record across unlocked I/O
 	historyLoaded    bool
@@ -1483,13 +1484,13 @@ func (c *Cache) listOf(e *entry) *lruList {
 }
 
 func (c *Cache) insertLocked(r *release, seg int, size, nowNs int64) {
-	c.unstickLocked(r.id, seg) // c.used counts the file from here on
 	e := c.indexEntryLocked(r, seg, size, nowNs)
 	c.useEntryLocked(e, nowNs)
 	c.publishRoomLocked()
 }
 
 func (c *Cache) indexEntryLocked(r *release, seg int, size, nowNs int64) *entry {
+	c.unstickLocked(r.id, seg) // c.used counts the file from here on
 	e := r.segs[seg]
 	if e != nil {
 		c.used -= e.size
@@ -1539,6 +1540,12 @@ func (c *Cache) dropLocked(e *entry) {
 		e.rel.deleting = make(map[int]int)
 	}
 	e.rel.deleting[e.seg]++
+	if e.rel.deleting[e.seg] > 1 {
+		if e.rel.latestDrop == nil {
+			e.rel.latestDrop = make(map[int]*entry)
+		}
+		e.rel.latestDrop[e.seg] = e
+	}
 	c.unlinkEntryLocked(e)
 	delete(e.rel.segs, e.seg)
 	c.used -= e.size
@@ -1559,10 +1566,20 @@ func (c *Cache) finishDeletingLocked(r *release, seg int) {
 }
 
 func (c *Cache) finishDroppedLocked(e *entry, gone bool) {
+	latest, overlap := e.rel.latestDrop[e.seg]
+	if overlap && gone {
+		e.rel.latestDrop[e.seg] = nil // even the newest file is gone
+	}
 	c.finishDeletingLocked(e.rel, e.seg)
-	c.unstickLocked(e.rel.id, e.seg) // one file, charged once
-	if gone {
+	if overlap && e.rel.deleting[e.seg] == 0 {
+		delete(e.rel.latestDrop, e.seg)
+	}
+	// Only the newest drop can leave a file behind, whichever finishes first.
+	if gone || overlap && latest != e || e.rel.segs[e.seg] != nil {
 		c.roomUnlinkBytes -= e.size
+		if gone {
+			c.unstickLocked(e.rel.id, e.seg)
+		}
 	} else {
 		if c.stuck == nil {
 			c.stuck = make(map[stuckFile]int64)

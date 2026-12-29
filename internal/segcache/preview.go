@@ -206,12 +206,27 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 		return core.ErrPreviewBusy
 	}
 	c.mu.Lock()
+	_, stuck := c.stuck[stuckFile{id, p.seg}]
 	generation := p.rel.unlinkGeneration
 	err = c.checkPreviewLocked(p, 0)
 	if err == nil {
 		p.source = tmp
 	}
 	c.mu.Unlock()
+	path := filepath.Join(p.rel.dir, segName(p.seg))
+	if err == nil && stuck {
+		// Link cannot replace the unindexed file. Retry its failed unlink.
+		err = os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		if err == nil {
+			c.mu.Lock()
+			c.unstickLocked(id, p.seg)
+			c.publishRoomLocked()
+			c.mu.Unlock()
+		}
+	}
 	st.Unlock()
 	if err != nil {
 		return err
@@ -220,7 +235,6 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 	if c.beforeRename != nil {
 		c.beforeRename(id)
 	}
-	path := filepath.Join(p.rel.dir, segName(p.seg))
 	started := time.Now()
 	err = os.Link(tmp, path)
 	c.noteDisk(diskRename, started)

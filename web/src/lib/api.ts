@@ -55,7 +55,6 @@ import type {
   DebridProvider,
   DebridStatus,
   DiskInfo,
-  UploadBudgetStatus,
   EtherConfig,
   ConfigResponse,
   EtherUser,
@@ -625,7 +624,6 @@ export const api = {
 
   // ---- Config ---------------------------------------------------------------
   getConfig: async () => withoutFormerProfiles((await apiFetch<ConfigResponse>("/config")).config),
-  getConfigDefaults: async () => (await apiFetch<ConfigResponse>("/config/defaults")).config,
   getConfigComparison: () =>
     apiFetch<{ config: EtherConfig; defaults: EtherConfig }>("/config?include=defaults"),
   getConfigResponse: (includeStreamLimit: boolean) =>
@@ -773,9 +771,6 @@ export const api = {
   systemLoad: (signal?: AbortSignal) => apiFetch<SystemLoad>("/system/load", { signal }),
   debridStatus: async () =>
     (await apiFetch<{ value: DebridStatus | null }>("/status/debrid")).value,
-  uploadBudgetStatus: async (signal?: AbortSignal) =>
-    (await apiFetch<{ value: UploadBudgetStatus | null }>("/status/upload-budget", { signal }))
-      .value,
   sourceStartup: async () =>
     (await apiFetch<{ value: { startup: SourceStartup[] } | null }>("/status/sources")).value
       ?.startup ?? [],
@@ -851,8 +846,6 @@ export const api = {
   applyClusterSetup: (request: ClusterSetupRequest) =>
     post<{ state: string }>("/cluster/setup/apply", request),
   setClusterLiveTVNode: (nodeId: string) => send<void>("PATCH", "/cluster/live-tv", { nodeId }),
-  updateClusterNode: (body: { weight?: number; draining?: boolean }) =>
-    send<{ weight: number; draining: boolean }>("PATCH", "/cluster/node", body),
   clusterRolePreflight: (id: string, boot: string, signal?: AbortSignal, roles?: string) =>
     apiFetch<ClusterRolePreflight>(
       `/cluster/nodes/${encodeURIComponent(id)}/role-preflight${qs({ boot, roles })}`,
@@ -1062,7 +1055,6 @@ export const api = {
       body: JSON.stringify(page),
       headers: { "If-Match": String(page.revision) },
     }),
-  resetPage: (key: PageKey) => apiFetch<PageDoc>(`${pagePath(key)}`, { method: "DELETE" }),
   /** The page's default rows (Reset to default); nothing is saved. */
   pageTemplate: (key: PageKey) => apiFetch<RowPage>(`${pagePath(key)}/template`),
   pageSources: (key: PageKey, signal?: AbortSignal) =>

@@ -246,8 +246,6 @@ func (p *providerBroadcastPlanner) setInputPlayRate(rate float64) {
 	}
 }
 
-const steadySegment = 2 * time.Second
-
 func (p *providerBroadcastPlanner) canShowReconnect(target time.Duration) bool {
 	p.mu.Lock()
 	link := p.link

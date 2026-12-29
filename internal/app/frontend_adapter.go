@@ -477,9 +477,6 @@ func (a *App) adapterKindBrowse() func(ctx context.Context, pluginID string, vie
 			a.pluginsRT.kindCatalog.QueueLibraryOpen(ctx, lib)
 		}
 		policy, err := items.LibraryPolicy(ctx, lib)
-		if err == nil && q.Query == "" && q.ParentID == "" {
-			policy, err = items.ApplyKept(ctx, lib.ID, policy)
-		}
 		if err != nil {
 			return core.KindPage{}, err
 		}

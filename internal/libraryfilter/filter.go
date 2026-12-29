@@ -49,7 +49,6 @@ type rule struct {
 	rules              []condition
 }
 type Filter struct {
-	pluginKeptRefs         string
 	pluginCatalogueSQL     string
 	pluginCatalogueArgs    []any
 	pluginCataloguePreview bool

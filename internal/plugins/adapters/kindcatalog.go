@@ -683,7 +683,7 @@ func (c *KindCatalog) HasRatedItems(ctx context.Context, lib core.Library, ratin
 		q.MaxContentRating = rating
 		return c.items.HasRatedItems(ctx, q)
 	}
-	policy, err := c.items.ListingPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return false, err
 	}
@@ -705,7 +705,7 @@ func (c *KindCatalog) Count(ctx context.Context, lib core.Library) (int, error) 
 		page, err := c.items.Browse(ctx, q)
 		return page.Total, err
 	}
-	policy, err := c.items.ListingPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return 0, err
 	}
@@ -808,7 +808,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 	if err != nil {
 		return nil, err
 	}
-	policy, err := c.items.ListingPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return nil, err
 	}
@@ -1107,11 +1107,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 	if err != nil {
 		return rec, bq, false, err
 	}
-	policyFor := c.items.ListingPolicy
-	if q.Filter.Query != "" {
-		policyFor = c.items.DiscoveryPolicy
-	}
-	policy, err := policyFor(ctx, source)
+	policy, err := c.items.DiscoveryPolicy(ctx, source)
 	if err != nil {
 		return rec, bq, false, err
 	}
@@ -4518,11 +4514,11 @@ func (c *KindCatalog) ShelfFacetBuckets(ctx context.Context, lib core.Library, f
 		return nil, err
 	}
 	if lib.Source != core.LibraryCollection {
-		policy, err := c.items.ListingPolicy(ctx, core.Library{ID: rec.LibraryID})
+		discovery, pending, err := c.items.UnlistedStatus(ctx, rec.LibraryID)
 		if err != nil {
 			return nil, err
 		}
-		if !policy.Passive() {
+		if discovery || pending {
 			// The raw shelf tally includes unlisted items. Scope the facet
 			// counts even while the index for detecting unlisted items builds.
 			buckets, err := c.FacetBucketsAtLevel(ctx, lib, "", field)
@@ -4547,7 +4543,7 @@ func (c *KindCatalog) ShelfFacetBuckets(ctx context.Context, lib core.Library, f
 // facetPolicy is the discovery policy of lib with what the viewer of ctx may see
 // (experience.PluginProjectedPredicate), when the caller has looked.
 func (c *KindCatalog) facetPolicy(ctx context.Context, lib core.Library) (*libraryfilter.Filter, error) {
-	policy, err := c.items.ListingPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	rule := experience.PluginProjectedPredicate(ctx, lib.ID)
 	return policy.WithPluginViewerScope(rule.Where, rule.Args), err
 }
@@ -4744,7 +4740,7 @@ func (c *KindCatalog) MusicParentItems(ctx context.Context, lib core.Library, gr
 	if q.Level == "" && len(q.Types)+len(q.UnservedTypes) == 0 {
 		shape.ExcludedTypes = nil
 	}
-	rec, bq, matched, err := c.browseQuery(core.WithDirectLookup(ctx), lib, shape, "", max(q.Limit, 1))
+	rec, bq, matched, err := c.browseQuery(ctx, lib, shape, "", max(q.Limit, 1))
 	if err != nil {
 		return core.Page{}, true, err
 	}

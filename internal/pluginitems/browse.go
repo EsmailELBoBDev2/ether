@@ -24,6 +24,7 @@ import (
 // BrowseQuery specifies a keyset-paged browse over a plugin library and level
 // (spec §2.3, §3.4).
 type BrowseQuery struct {
+	opened bool
 	// NoTotal avoids count queries for clients using cursor continuation.
 	NoTotal bool
 	// CheapTotal, when combined with NoTotal, still populates Total (and sets
@@ -222,6 +223,7 @@ type browseDriver struct {
 }
 
 type browseQueryPlan struct {
+	kept             bool
 	extraCols        string
 	driver           *browseDriver
 	collectionDriver *browseDriver
@@ -371,7 +373,6 @@ LIMIT ?`
 		offsetSQL = " OFFSET ?"
 		args = append(args, offsets[0])
 	}
-	outerCols := cols + p.extraCols
 	if isPG {
 		// Materializing the narrow driver CTE and joining through a LIMIT 1
 		// LATERAL probe fences PostgreSQL against planner cardinality skew
@@ -379,7 +380,7 @@ LIMIT ?`
 		return `WITH _drv AS MATERIALIZED (
 	` + p.driver.cteSQL + `
 )
-SELECT ` + outerCols + `
+SELECT ` + cols + p.extraCols + `
 FROM _drv _d
 CROSS JOIN LATERAL (
 	SELECT ` + cols + `
@@ -390,7 +391,7 @@ CROSS JOIN LATERAL (
 ORDER BY ` + orderBy + `
 LIMIT ?` + offsetSQL, args
 	}
-	return `SELECT ` + outerCols + `
+	return `SELECT ` + cols + p.extraCols + `
 FROM (` + p.driver.cteSQL + `) _d
 CROSS JOIN ` + p.sqliteItemSource() + `
 WHERE i.item_ref = _d.item_ref AND ` + pageWhere + `
@@ -521,6 +522,10 @@ func (s *Service) buildBrowsePlan(
 	limit int,
 	tally browseTallyInfo,
 ) (browseQueryPlan, error) {
+	own, err := s.listKept(ctx, q)
+	if err != nil {
+		return browseQueryPlan{}, err
+	}
 	var shelfDigital *shelfDigitalRelease
 	if q.ShelfPolicy != nil && q.ShelfPolicy.Viewer.DigitalOnly && len(q.ShelfPolicy.LevelTypes) == 1 &&
 		len(q.ShelfPolicy.LevelTypes[core.TypeMovie]) != 0 {
@@ -550,7 +555,7 @@ func (s *Service) buildBrowsePlan(
 		rank.ProbeGenreByItem = true
 	}
 	loadAdmission := func() error {
-		if admissionLoaded || q.ShelfPolicy == nil {
+		if own || admissionLoaded || q.ShelfPolicy == nil {
 			return nil
 		}
 		admissionLoaded = true
@@ -562,7 +567,7 @@ func (s *Service) buildBrowsePlan(
 		return err
 	}
 
-	if core.HomePageWorkObserved(ctx) && q.ShelfPolicy != nil && q.NoTotal && !q.CheapTotal && !q.Hidden &&
+	if !own && core.HomePageWorkObserved(ctx) && q.ShelfPolicy != nil && q.NoTotal && !q.CheapTotal && !q.Hidden &&
 		!q.ViewerHistoryOnly && kind != "last_viewed" && q.Cursor == "" && q.Offset == 0 &&
 		q.shelfRefs == nil && q.MemberRefs == nil && q.ParentRef == "" {
 		if err := loadAdmission(); err != nil {
@@ -639,7 +644,7 @@ func (s *Service) buildBrowsePlan(
 					}
 				}
 			}
-			if parentRef == "" {
+			if !own && parentRef == "" {
 				var tallyEmpty bool
 				driverIdx, tallyEmpty = pickBrowseDriver(clauses, tally)
 				if tallyEmpty {
@@ -745,13 +750,13 @@ func (s *Service) buildBrowsePlan(
 		}
 	}
 
-	if driver != nil && (q.CollectionID > 0 || col == "seq" && !driver.memberRefs || q.Policy.KeptOnly() && driver.existsSQL != "") {
+	if driver != nil && (q.CollectionID > 0 || col == "seq" && !driver.memberRefs) {
 		filterWhere.WriteString(driver.existsSQL)
 		filterArgs = append(filterArgs, driver.existsArgs...)
 		driver = nil
 	}
 
-	if driver == nil && !q.Policy.KeptOnly() && !q.seek && q.ShelfPolicy == nil && q.CollectionID == 0 && parentRef == "" && col != "seq" && kind != "field" && kind != "last_viewed" {
+	if driver == nil && !own && !q.seek && q.ShelfPolicy == nil && q.CollectionID == 0 && parentRef == "" && col != "seq" && kind != "field" && kind != "last_viewed" {
 		if few, err := s.fewRated(ctx, q, tally.libTotal); err != nil {
 			return browseQueryPlan{}, err
 		} else if few != nil {
@@ -847,7 +852,7 @@ func (s *Service) buildBrowsePlan(
 		if admission.served && len(admission.cells) == 0 {
 			return browseQueryPlan{empty: true, viewerID: viewerID}, nil
 		}
-		if !admission.served && !q.Hidden && q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && q.shelfRefs == nil && kind != "last_viewed" && kind != "field" {
+		if !own && !admission.served && !q.Hidden && q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && q.shelfRefs == nil && kind != "last_viewed" && kind != "field" {
 			for _, policy := range []*libraryfilter.Filter{q.TabPolicy, q.Policy} {
 				sql, args := policy.PluginShelfViewerRefs(viewerID)
 				if sql == "" {
@@ -899,9 +904,13 @@ func (s *Service) buildBrowsePlan(
 	appendExcludedMemberKeys(&bw, &baseArgs, q.ExcludeKeys, q.CollectionID > 0)
 	appendWatchedFilter(&bw, &baseArgs, q.Watched, viewerID, q.CollectionID > 0)
 	appendBrowseExcludeQuery(&bw, &baseArgs, q.ExcludeQuery, isPG)
-	if q.Policy.KeptOnly() && q.CollectionID == 0 && !q.Hidden && !admission.served && kind != "field" && kind != "last_viewed" && driver == nil {
-		driver = &browseDriver{cteSQL: keptRefs, existsSQL: " AND i.item_ref IN (" + keptRefs + ")"}
-		q.Policy = q.Policy.WithKeptRefs("")
+	if own {
+		constraint := " AND i.item_ref IN (" + keptRefs + ")"
+		if q.CollectionID == 0 && driver == nil && kind != "field" && kind != "last_viewed" {
+			driver = &browseDriver{cteSQL: keptRefs, existsSQL: constraint}
+		} else {
+			bw.WriteString(constraint)
+		}
 	}
 	if err := s.appendVisibilityForViewer(ctx, &bw, &baseArgs, q.LibraryID, q.Policy, q.Hidden, viewerID); err != nil {
 		return browseQueryPlan{}, err
@@ -960,7 +969,7 @@ func (s *Service) buildBrowsePlan(
 		countWhere = strings.Replace(countWhere, q.ProjectedVisibility, q.projectedCount, 1)
 	}
 	return browseQueryPlan{
-		collectionID: q.CollectionID, libraryID: q.LibraryID, ratingCap: int(contentrating.EnforceLevelOf(q.MaxContentRating)), scoreFloor: int(max(q.TabPolicy.PluginScoreFloor(), q.ScopePolicy.PluginScoreFloor(), q.Policy.PluginScoreFloor())),
+		kept: own, collectionID: q.CollectionID, libraryID: q.LibraryID, ratingCap: int(contentrating.EnforceLevelOf(q.MaxContentRating)), scoreFloor: int(max(q.TabPolicy.PluginScoreFloor(), q.ScopePolicy.PluginScoreFloor(), q.Policy.PluginScoreFloor())),
 		matchSort:        matchSort,
 		keyIndex:         keyIndex,
 		projectedCount:   (q.ProjectedVisibility != "" || !q.ProjectedReleaseOldest.IsZero()) && (!driveFromFields || q.seek),
@@ -1641,9 +1650,16 @@ func (s *Service) queryPersonTallyCounts(ctx context.Context, libraryID core.Lib
 	return out, nil
 }
 
+func (s *Service) listKept(ctx context.Context, q BrowseQuery) (bool, error) {
+	if q.opened || q.ParentRef != "" || core.DiscoveryRulesWaived(ctx) {
+		return false, nil
+	}
+	return s.own(ctx, q.LibraryID)
+}
+
 func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef, level string) (browseTallyInfo, error) {
-	if q.TitleFilter != nil {
-		return browseTallyInfo{}, nil
+	if own, err := s.listKept(ctx, q); own || err != nil || q.TitleFilter != nil {
+		return browseTallyInfo{}, err
 	}
 	if q.CollectionID > 0 {
 		return s.collectionBrowseTally(ctx, q, parentRef, level)
@@ -1980,7 +1996,7 @@ func (s *Service) resolveBrowseTotal(
 	// Filtered collection counts depend on the collection membership epoch
 	// in addition to the source catalogue revision.
 	cacheable := (q.CollectionID == 0 || q.TitleFilter == nil && !core.ExactListingTotal(ctx)) && q.MemberRefs == nil && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
-	if q.Policy.KeptOnly() || core.ExactListingTotal(ctx) && q.ProjectedVisibility != "" {
+	if plan.kept || core.ExactListingTotal(ctx) && q.ProjectedVisibility != "" {
 		cacheable = false
 	}
 	var (
@@ -2098,7 +2114,17 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 		args  []any
 	)
 	isRating := fieldKey == "rating"
-	if envelopeFacet(fieldKey) {
+	if own, err := s.own(ctx, libraryID); err != nil {
+		return FacetPage{}, err
+	} else if own {
+		query, args, err = s.groupKept(ctx, BrowseQuery{LibraryID: libraryID, Level: level}, fieldKey, "")
+		if err != nil {
+			return FacetPage{}, err
+		}
+		isRating = false
+		query += " LIMIT ?"
+		args = append(args, fetch)
+	} else if envelopeFacet(fieldKey) {
 		kind := fieldKey
 		switch fieldKey {
 		case "released":
@@ -2177,6 +2203,12 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 
 // HasFacetValue looks up one exact text value in the field tally.
 func (s *Service) HasFacetValue(ctx context.Context, libraryID core.LibraryID, level, field, value string) (bool, error) {
+	if own, err := s.own(ctx, libraryID); err != nil {
+		return false, err
+	} else if own {
+		_, found, err := s.FindFacetValue(ctx, libraryID, level, field, func(v string) bool { return v == value })
+		return found, err
+	}
 	query := `SELECT EXISTS(SELECT 1 FROM plugin_item_field_tally
 		WHERE library_id=? AND level=? AND field=? AND v_text=? AND cnt>0)`
 	if store.DialectOf(s.db) == store.Postgres {
@@ -2193,6 +2225,17 @@ func (s *Service) HasFacetValue(ctx context.Context, libraryID core.LibraryID, l
 
 // FindFacetValue returns the first text value of field that match accepts.
 func (s *Service) FindFacetValue(ctx context.Context, libraryID core.LibraryID, level, field string, match func(string) bool) (string, bool, error) {
+	if own, err := s.own(ctx, libraryID); err != nil {
+		return "", false, err
+	} else if own {
+		values, err := s.FacetBuckets(ctx, libraryID, level, nil, field)
+		for _, v := range values {
+			if match(v.ID) {
+				return v.ID, true, nil
+			}
+		}
+		return "", false, err
+	}
 	rows, err := s.catalogueReader(ctx).QueryContext(ctx, `SELECT v_text FROM plugin_item_field_tally
 		WHERE library_id=? AND level=? AND field=? AND cnt>0`, int64(libraryID), level, field)
 	if err != nil {
@@ -2239,7 +2282,10 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 	}
 
 	targetLevel := effectiveRootLevel(rec, level)
-
+	own, err := s.own(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
 	fieldsByKey := make(map[string]plugins.KindField, len(rec.Decl.Fields))
 	for _, fd := range rec.Decl.Fields {
 		fieldsByKey[fd.Key] = fd
@@ -2247,7 +2293,7 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 
 	base, _ := libraryfilter.SplitDateDecadeFacet(fieldKey)
 	tally := numericTally(libraryID, targetLevel, fieldKey, fieldsByKey[fieldKey].Type, fieldsByKey[base].Type)
-	if tally.kind != "" {
+	if !own && tally.kind != "" {
 		if targetLevel == "" {
 			return []FacetBucket{}, nil
 		}
@@ -2258,8 +2304,8 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 	if err != nil {
 		return nil, err
 	}
-	if fd, found := fieldsByKey[fieldKey]; found {
-		values, limited, err := s.limitedFacet(ctx, rec, viewerFacet{level: targetLevel, field: fieldKey, people: fd.Type == "people", only: fd.FacetValues}, policy.HasPluginViewerScope(), fieldDrivenWhere, itemArgs)
+	if fd, found := fieldsByKey[fieldKey]; found || own {
+		values, limited, err := s.limitedFacet(ctx, rec, viewerFacet{kept: own, level: targetLevel, field: fieldKey, people: fd.Type == "people", only: fd.FacetValues}, policy.HasPluginViewerScope(), fieldDrivenWhere, itemArgs)
 		if err != nil {
 			return nil, err
 		}
@@ -3658,7 +3704,10 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 	orderByName := strings.EqualFold(strings.TrimSpace(q.Order), "name")
 
 	targetLevel := effectiveRootLevel(rec, q.Level)
-
+	own, err := s.own(ctx, q.LibraryID)
+	if err != nil {
+		return FacetCollectionsPage{}, err
+	}
 	fieldTypes := make(map[string]string, len(rec.Decl.Fields))
 	var fieldType string
 	var pickerValues []string
@@ -3671,7 +3720,7 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 	}
 	base, _ := libraryfilter.SplitDateDecadeFacet(fieldKey)
 	tally := numericTally(q.LibraryID, targetLevel, fieldKey, fieldType, fieldTypes[base])
-	if tally.kind != "" {
+	if !own && tally.kind != "" {
 		if targetLevel == "" {
 			return FacetCollectionsPage{Items: []FacetCollection{}}, nil
 		}
@@ -3683,13 +3732,13 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 		return FacetCollectionsPage{}, err
 	}
 	isText := fieldType == "string" || fieldType == "strings" || fieldType == "enum" || fieldType == "bool"
-	limited, isLimited, err := s.limitedFacet(ctx, rec, viewerFacet{level: targetLevel, field: fieldKey, people: fieldType == "people", only: pickerValues, terms: terms},
+	limited, isLimited, err := s.limitedFacet(ctx, rec, viewerFacet{kept: own, level: targetLevel, field: fieldKey, people: fieldType == "people", only: pickerValues, terms: terms},
 		q.Policy.HasPluginViewerScope() && (isText || fieldType == "people"), fieldDrivenWhere, itemArgs)
 	if err != nil {
 		return FacetCollectionsPage{}, err
 	}
 	var libTally libraryTallyState
-	if q.Policy.Passive() {
+	if !isLimited && q.Policy.Passive() {
 		libTally, err = s.libraryTally(ctx, q.LibraryID)
 		if err != nil {
 			return FacetCollectionsPage{}, err
@@ -4187,4 +4236,23 @@ func browseOffset(offsets []int) int {
 		return 0
 	}
 	return offsets[0]
+}
+
+func (s *Service) groupKept(ctx context.Context, q BrowseQuery, field, extra string) (string, []any, error) {
+	p, err := s.buildBrowsePlan(ctx, q, "", q.Level, "sort_title", "str", false, false, 1, browseTallyInfo{})
+	if err != nil {
+		return "", nil, err
+	}
+	sql, args := p.pageSQLAndArgs(store.DialectOf(s.db) == store.Postgres, "i.item_ref,i.level,i.year,i.rating,i.released", p.baseWhere, p.baseArgs, "i.item_ref", int(core.PluginKeyMaxSeq))
+	from, value := "("+sql+") k", "k.level"
+	switch field {
+	case "":
+	case "year", "rating", "released":
+		value = "CAST(k." + field + " AS TEXT)"
+	default:
+		from += " CROSS JOIN plugin_item_fields f WHERE f.item_ref=k.item_ref AND f.field=? AND f.v_text<>''"
+		value = "f.v_text"
+		args = append(args, field)
+	}
+	return "SELECT " + value + ",COUNT(DISTINCT k.item_ref)" + extra + " FROM " + from + " GROUP BY 1 ORDER BY 2 DESC,1", args, nil
 }

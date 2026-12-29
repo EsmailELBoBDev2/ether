@@ -19,6 +19,18 @@ func (s *Service) ConsoleTallies(ctx context.Context, libraries []core.Library) 
 	var keys [][2]string
 	for _, lib := range libraries {
 		if lib.Source == core.LibraryPlugin {
+			if own, err := s.own(ctx, lib.ID); err != nil {
+				return nil, nil, err
+			} else if own {
+				levels[lib.ID], err = s.LibraryTally(ctx, lib.ID)
+				if err != nil {
+					return nil, nil, err
+				}
+				for _, n := range levels[lib.ID] {
+					plugins[lib.PluginID] += n
+				}
+				continue
+			}
 			keys = append(keys, [2]string{strconv.FormatInt(int64(lib.ID), 10), lib.PluginID})
 			levels[lib.ID] = make(map[string]int)
 			plugins[lib.PluginID] = 0

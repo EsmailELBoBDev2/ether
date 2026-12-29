@@ -1077,6 +1077,16 @@ every other add-on keeps refusing scoped searches:
   redirect must be on the plugin's `permissions.network` hosts (or an
   owner-granted local host), so a plugin cannot point Ether at an arbitrary
   host. Header values may use `{secret:name}` with the plugin's own secrets.
+  Answer `{blobRef}` for a file in the plugin's own library cache. A blob
+  that was evicted, or that another plugin saved, makes the release
+  unavailable.
+- A release that has to be fetched or built first can answer either route with
+  `{pending: true, retryInMs?, job?, label?}`, as a kind's `/resolve` does.
+  Ether runs the named `/ether/job/*` route in the source plugin with
+  `{release: "<id>"}` as its payload, one job per release however often it is
+  asked. Meanwhile `release_files` answers `started: true` and an open answers
+  that the item is being prepared. The calling plugin answers its own
+  `/resolve` with `pending` and no `job`, and asks again.
 
 A `pluginRelease` handed back by a caller is honoured only for an enabled
 plugin that declares `source.search`.
@@ -2195,6 +2205,23 @@ from a different URL need the same strong ETag and total length as the probe. Wi
 `resume: true`, retries continue each range's saved progress.
 Incompatible range responses fall back to a single download. The operation
 runs synchronously within the calling plugin invocation. Cache eviction still applies to returned refs.
+
+To save one file of a source plugin's release (`pluginRelease` on a candidate),
+pass `release` and `file` in place of `url`:
+
+```typescript
+const cached = await ctx.ether.http.fetchToCache!({
+  release: candidate.pluginRelease,
+  file: "disc.cue",
+  libraryKey, name: "disc.cue",
+});
+```
+
+Only `libraryKey`, `name` and `timeoutMs` go with it. The source plugin opens
+the file with its own network permission, so the calling plugin needs `sources`
+permission and not the source's hosts. The size limits and the digests in the
+result are the same as for a URL. While the source plugin prepares the file the
+call fails; ask `release_files` first and wait while it answers `started`.
 
 A single explicit HTTP byte range also supports parallel downloads and resume
 when the server returns a verifiable range with a known total length. For

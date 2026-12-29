@@ -217,3 +217,22 @@ func (m *Manager) startPendingResolverJob(pluginID, path string, body, initial j
 	}
 	return job, nil
 }
+
+// StartReleasePreparation reads a source plugin's reply for one of its
+// releases. A pending reply starts the job it names, if any, and returns the
+// preparing error; any other reply returns nil. The release's file listing and
+// its open share one job, which gets the release id as its payload.
+func (m *Manager) StartReleasePreparation(pluginID, releaseID string, reply json.RawMessage) error {
+	var pending PendingReply
+	if json.Unmarshal(reply, &pending) != nil || !pending.Pending {
+		return nil
+	}
+	initial, err := json.Marshal(map[string]string{"release": releaseID})
+	if err != nil {
+		return err
+	}
+	suffix := fmt.Sprintf("|release|%x", sha256.Sum256([]byte(releaseID)))
+	// A job refused because others are running is started by a later ask.
+	_, _ = m.startPendingResolverJob(pluginID, pending.Job, reply, initial, suffix, pending.RetryInMS)
+	return core.PreparingFromPending(pending.RetryInMS)
+}

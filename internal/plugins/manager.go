@@ -74,6 +74,8 @@ type Backends struct {
 	KindLiveSearch       func(ctx context.Context, pluginID string, viewerID int64, kindKey, query string, limit int) (found int, err error)
 	ResolveSources       func(ctx context.Context, pluginID string, q core.SourceQuery) ([]core.SourceCandidate, error)
 	ResolveSourcesResult func(ctx context.Context, pluginID string, q core.SourceQuery) (core.SourceResolveResult, error)
+	// OpenRelease opens one file of a source plugin's release for http.fetchToCache.
+	OpenRelease func(ctx context.Context, pluginID string, ref core.PluginReleaseRef, file string) (core.MediaSource, error)
 
 	NormalizeStoredReleaseLinks func(context.Context, []byte) ([]byte, error)
 

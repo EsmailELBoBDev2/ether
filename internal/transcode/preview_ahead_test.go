@@ -1309,22 +1309,34 @@ func TestPointedThumbnailComesFirst(t *testing.T) {
 			r.slow = time.Minute
 			r.thumbs.RequestTrickplay(context.Background(), busy)
 			synctest.Wait()
-			waiting := func() (cells, all int) {
+			waiting := func() []core.TrickplaySource {
 				r.thumbs.mu.Lock()
 				defer r.thumbs.mu.Unlock()
-				for _, next := range r.thumbs.running["film"].pending {
-					if all++; next.Request.Slots == 1 {
-						cells++
-					}
+				job := r.thumbs.running["film"]
+				if job == nil {
+					return nil
 				}
-				return cells, all
+				return slices.Clone(job.pending)
 			}
 			point(r, other, 6500, 6500)
 			for n := range 20 {
 				point(r, src, 1000+100*n, 1000+100*n)
 			}
-			if cells, all := waiting(); cells != 2 || all != 3 {
-				t.Errorf("%d places wait among %d, want one of each play and a sheet", cells, all)
+			pending := waiting()
+			if len(pending) != 4 {
+				t.Fatalf("%d requests wait, want one frame and one sheet for each play", len(pending))
+			}
+			for _, play := range []struct {
+				input string
+				at    time.Duration
+			}{{src.InputURL, 2900 * time.Second}, {other.InputURL, 6500 * time.Second}} {
+				for _, slots := range []int{1, 10} {
+					if !slices.ContainsFunc(pending, func(next core.TrickplaySource) bool {
+						return next.InputURL == play.input && next.Request.Start == play.at && next.Request.Slots == slots
+					}) {
+						t.Errorf("missing %d-slot request for %s at %v", slots, play.input, play.at)
+					}
+				}
 			}
 			// The queue has an end, also for places.
 			for n := range 40 {
@@ -1337,7 +1349,7 @@ func TestPointedThumbnailComesFirst(t *testing.T) {
 				src.InputURL += strconv.Itoa(n)
 				point(r, src, 7000, 7000)
 			}
-			if _, all := waiting(); all != maxPendingPreviews {
+			if all := len(waiting()); all != maxPendingPreviews {
 				t.Errorf("%d wait, want %d", all, maxPendingPreviews)
 			}
 			r.set(func() { r.slow = time.Second })

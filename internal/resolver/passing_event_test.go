@@ -58,7 +58,9 @@ func TestUpdateLetsGoOfOddAnswers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`DELETE FROM schema_migrations WHERE component='resolver' AND version=31`)
+	// The schema is ready, but the server has not yet run the cleanup.
+	exec(`DELETE FROM schema_migrations WHERE component=? AND version=1`, legacyNZBAnswersBackfill)
+	exec(store.BackfillPending(legacyNZBAnswersBackfill))
 	reasons := map[string]bool{ // stays
 		`example: the download for "x" is not an NZB`:                                      false,
 		`newznab: response for "x" is not an NZB: the indexer sent an HTML page (9 bytes)`: false,
@@ -66,16 +68,40 @@ func TestUpdateLetsGoOfOddAnswers(t *testing.T) {
 		"newznab error 300: No such item":                                                  true,
 		core.ErrArticleMissing.Error():                                                     true,
 	}
+	now := time.Now()
 	for reason := range reasons {
-		exec(`INSERT INTO resolver_failed_grabs(content_id,reason,updated_at) VALUES (?,?,1)`, reason, reason)
+		exec(`INSERT INTO resolver_failed_grabs(content_id,reason,updated_at) VALUES (?,?,?)`, reason, reason, now.Unix())
 	}
+	// More than one cleanup chunk is needed even if other marks are kept.
+	exec(`WITH RECURSIVE entries(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM entries WHERE n<501)
+	      INSERT INTO resolver_failed_grabs(content_id,reason,updated_at)
+	      SELECT 'legacy-' || CAST(n AS TEXT), 'not an NZB', ? FROM entries`, now.Unix())
+	s := New(&fakeIndexer{}, nil, db, testCfg(), Options{Now: func() time.Time { return now }})
+	t.Cleanup(func() { _ = s.Close() })
+	for reason, stays := range reasons {
+		if s.recentlyFailedGrabKey(reason) != stays {
+			t.Errorf("startup included the wrong mark for %q", reason)
+		}
+		s.reloadFailedGrab(t.Context(), reason)
+		if s.recentlyFailedGrabKey(reason) != stays {
+			t.Errorf("reload included the wrong mark for %q", reason)
+		}
+	}
+	// A fresh mark can reuse the old wording and even replace the same key.
+	const renewed = "legacy-2"
+	s.noteFailedGrab(t.Context(), []string{renewed}, "nzb: invalid document")
 	if err := store.Migrate(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
+	reasons[renewed] = true
 	for reason, stays := range reasons {
 		var n int
 		if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM resolver_failed_grabs WHERE content_id=?`, reason).Scan(&n); err != nil || (n == 1) != stays {
 			t.Errorf("%q: %d rows, stays %v, %v", reason, n, stays, err)
 		}
+	}
+	var remaining int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM resolver_failed_grabs WHERE `+legacyNZBAnswer).Scan(&remaining); err != nil || remaining != 0 {
+		t.Errorf("remaining legacy answers: %d, %v", remaining, err)
 	}
 }

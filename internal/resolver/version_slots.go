@@ -1524,10 +1524,6 @@ func slotCandidate(strict, pool []candidate, id string) bool {
 	return slices.ContainsFunc(strict, has) || slices.ContainsFunc(pool, has)
 }
 
-func (s *Service) slotChoices(ctx context.Context, slots []versionSlot, ranked []candidate, auto core.Release) []core.Release {
-	return s.slotPicks(ctx, slots, ranked, auto, core.ResolveRequest{}, nil, false)
-}
-
 // menuSlotPicks keeps wanted language slots before releases are ranked.
 // With ranked releases, ordinary choices get first pick and language slots
 // are kept only when they contribute missing audio.

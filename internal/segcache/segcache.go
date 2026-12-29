@@ -740,7 +740,7 @@ func (c *Cache) Pin(releaseID string, reason string) error {
 }
 
 // Unpin removes one pin reason. When the last reason goes the release becomes
-// evictable again and the cache is evicted down to budget immediately.
+// evictable again. The background worker reclaims space after the change.
 func (c *Cache) Unpin(releaseID, reason string) error {
 	return c.unpin(releaseID, reason, true)
 }
@@ -768,7 +768,7 @@ func (c *Cache) unpin(releaseID, reason string, evict bool) error {
 	c.mu.Unlock()
 	c.notePins()
 	if evict {
-		c.evict()
+		c.signalEvict()
 	}
 	return nil
 }
@@ -1822,7 +1822,7 @@ func (c *Cache) evictThresholdsLocked(floorCap int64, floorOK bool, watermarked 
 	return trigger, target, limit
 }
 
-// evict brings usage down to the limit synchronously (for SetBudget, Unpin,
+// evict brings usage down to the limit synchronously (for SetBudget,
 // Protect, SetDiskUsage, Sweep and indexDisk), skipping pinned and protected
 // releases.
 func (c *Cache) evict() {

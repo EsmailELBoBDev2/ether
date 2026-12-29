@@ -68,7 +68,7 @@ func (s *Service) reminderChannel(ctx context.Context, u *core.User, m *reminder
 	}
 	if m.Occurrence != "" {
 		event, key, _ := reminderOccurrence(c, m.Occurrence)
-		if key != m.Occurrence || event.ID != m.ProgrammeID || ok {
+		if key != m.Occurrence || event.ID != m.ProgrammeID || !event.Start.Equal(m.Start) || ok {
 			m.Uncertain = true
 		}
 	}

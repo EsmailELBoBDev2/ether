@@ -11,7 +11,7 @@ import (
 )
 
 func eventReminderID(c Channel, e *ChannelEvent) string {
-	return "event:" + c.ID + ":" + stableID(e.Key, e.Start.UTC().Format(time.RFC3339))
+	return "event:" + c.ID + ":" + stableID(c.ID, normalizedSlotText(e.Title), e.Start.In(zoneOf(c.Timezone)).Format(time.DateOnly))
 }
 
 // A new start is confirmed only for the same title, channel and local day.
@@ -24,12 +24,10 @@ func reminderOccurrence(c Channel, id string) (Programme, string, bool) {
 	if e.Empty || e.Key == "" || e.InferredStart || !e.End.After(e.Start) {
 		return Programme{}, "", false
 	}
-	key := stableID(c.ID, normalizedSlotText(e.Title), e.Start.In(zoneOf(c.Timezone)).Format(time.DateOnly))
-	current := eventReminderID(c, e)
-	if id != current && id != key {
+	if id != eventReminderID(c, e) {
 		return Programme{}, "", false
 	}
-	return Programme{ID: current, GuideGap: true, ChannelID: c.ID, Start: e.Start, End: e.End, Item: Item{Title: c.displayName()}}, key, false
+	return Programme{ID: id, GuideGap: true, ChannelID: c.ID, Start: e.Start, End: e.End, Item: Item{Title: c.displayName()}}, id, false
 }
 
 func (s *Service) followReminders(ctx context.Context, source string) error {
@@ -90,7 +88,7 @@ func (s *Service) followReminders(ctx context.Context, source string) error {
 					remove = append(remove, m.ID)
 					continue
 				}
-				if ok && m.ProgrammeID == p.ID && m.End.Equal(p.End) && !m.Uncertain || !ok && m.Uncertain {
+				if ok && m.ProgrammeID == p.ID && m.Start.Equal(p.Start) && m.End.Equal(p.End) && !m.Uncertain || !ok && m.Uncertain {
 					continue
 				}
 				m.Uncertain = !ok

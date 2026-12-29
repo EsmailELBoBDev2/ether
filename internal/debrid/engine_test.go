@@ -572,6 +572,9 @@ type stalledDebridReadCache struct {
 	part            int
 	once            sync.Once
 	entered, resume chan struct{}
+	hasPart         int
+	checkOnce       sync.Once
+	checking, check chan struct{}
 }
 
 func (c *stalledDebridReadCache) Get(id string, part int) ([]byte, bool) {
@@ -584,11 +587,29 @@ func (c *stalledDebridReadCache) Get(id string, part int) ([]byte, bool) {
 	return c.memCache.Get(id, part)
 }
 
+func (c *stalledDebridReadCache) Has(id string, part int) bool {
+	if part == c.hasPart {
+		c.checkOnce.Do(func() {
+			close(c.checking)
+			<-c.check
+		})
+	}
+	return c.memCache.Has(id, part)
+}
+
 func TestStopFetchingCancelsDebridReadAheadWhileCacheReadIsStalled(t *testing.T) {
 	r := newEngineRig(t, 128*testBlock, -1)
+	cfg := r.svc.Config()
+	cfg.ReadAheadChunks = -1
+	r.svc.UpdateConfig(cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	disk := &stalledDebridReadCache{memCache: r.cache, entered: make(chan struct{}), resume: make(chan struct{})}
+	disk := &stalledDebridReadCache{
+		memCache: r.cache, entered: make(chan struct{}), resume: make(chan struct{}),
+		hasPart: 104, checking: make(chan struct{}), check: make(chan struct{}),
+	}
+	releaseCheck := sync.OnceFunc(func() { close(disk.check) })
+	defer releaseCheck()
 	e := newFixtureEngine(r.svc, EngineOptions{Cache: disk, BlockSize: testBlock, HedgeDelay: -1, Logger: r.svc.log})
 	defer e.Close()
 	src, err := e.Open(ctx, r.rel.ID, r.pl)
@@ -598,6 +619,12 @@ func TestStopFetchingCancelsDebridReadAheadWhileCacheReadIsStalled(t *testing.T)
 	defer src.Close()
 	s := src.(*httpSource)
 	f := s.f
+	if n, err := s.ReadAtContext(ctx, make([]byte, 1), 4*testBlock); n != 1 || err != nil {
+		t.Fatalf("start live read: %d bytes, %v", n, err)
+	}
+	if got := f.playback.Load(); got != 1 {
+		t.Fatalf("live source count is %d, want 1", got)
+	}
 	if err := r.cache.Put(f.id, f.segment(0), append(f.tag[:8:8], r.media.data[:testBlock]...)); err != nil {
 		t.Fatal(err)
 	}
@@ -616,11 +643,33 @@ func TestStopFetchingCancelsDebridReadAheadWhileCacheReadIsStalled(t *testing.T)
 		t.Fatal("cache read did not stall")
 	}
 
+	// A second live read is between its initial lifetime check and its
+	// attempt to claim a playback place, waiting on the cache index.
+	racingRead := make(chan error, 1)
+	go func() {
+		_, err := s.ReadAtContext(ctx, make([]byte, 1), int64(disk.hasPart)*testBlock)
+		racingRead <- err
+	}()
+	select {
+	case <-disk.checking:
+	case <-ctx.Done():
+		t.Fatal("the racing live read did not reach its cache check")
+	}
+
 	// A read-ahead run that was scheduled but could not dispatch yet.
 	epoch := s.raCtx
 	before := r.media.requests.Load()
 	if stoppable, ok := src.(interface{ StopFetching() }); ok {
 		stoppable.StopFetching()
+	}
+	releaseCheck()
+	select {
+	case err := <-racingRead:
+		if err == nil {
+			t.Error("the racing read continued after retirement")
+		}
+	case <-ctx.Done():
+		t.Fatal("the racing read did not return")
 	}
 	fl, _ := f.startRun(epoch, 96, 1, fetchReadAhead, false)
 	if fl == nil {
@@ -636,6 +685,22 @@ func TestStopFetchingCancelsDebridReadAheadWhileCacheReadIsStalled(t *testing.T)
 	}
 	if s.ctx.Err() == nil {
 		t.Error("the stopped source can still schedule new provider work")
+	}
+	if got := f.playback.Load(); got != 0 {
+		t.Errorf("stopped source still holds %d live playback places", got)
+	}
+	// The file reference is still held by the old read. A new viewer can
+	// warm a cold range in that same file before the old handle closes.
+	const next = 112
+	if err := e.Prefetch(ctx, r.rel.ID, r.pl, next*testBlock, testBlock); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.media.requests.Load() - before; got != 1 {
+		t.Errorf("the new warm-up dispatched %d requests, want 1", got)
+	} else {
+		waitFor(t, "the replacement's warmed block", func() bool {
+			return r.cache.Has(f.id, f.segment(next))
+		})
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

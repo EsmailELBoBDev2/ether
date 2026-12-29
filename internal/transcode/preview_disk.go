@@ -251,50 +251,49 @@ func (p *PreviewDisk) hasDiskRoom(size int64) bool {
 	return err == nil && volume > 0 && size <= free-segcache.MinFreeBytes(volume)-previewDiskHeadroom
 }
 
-func (p *PreviewDisk) store(ctx context.Context, path string, size int64, maySave func() bool, write func(io.Writer) error) error {
+func (p *PreviewDisk) store(ctx context.Context, path string, size int64, maySave func() bool, write func(io.Writer) error) (bool, error) {
 	if !p.beginWrite(ctx) {
-		return nil
+		return false, nil
 	}
 	defer p.finishChange()
 	if size > p.limit.Load() || maySave != nil && !maySave() {
-		return nil
+		return false, nil
 	}
 	if err := os.MkdirAll(p.dir, 0700); err != nil {
-		return err
+		return false, err
 	}
 	if !p.hasDiskRoom(size) {
-		return nil
+		return false, nil
 	}
 	resident, err := p.trim(p.limit.Load()-size, math.MaxInt, path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	needed := resident + size
 	if needed > p.limit.Load() || maySave != nil && !maySave() {
-		return nil
+		return false, nil
 	}
 	file, err := os.CreateTemp(p.dir, ".preview-*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer p.remove(file.Name())
 	stage := previewStage{disk: p, file: file, needed: needed, remaining: size, maySave: maySave}
 	err = write(&stage)
 	closeErr := file.Close()
 	if errors.Is(err, errPreviewDiskFull) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if closeErr != nil {
-		return closeErr
+		return false, closeErr
 	}
 	if needed > p.limit.Load() || maySave != nil && !maySave() {
-		return nil
+		return false, nil
 	}
-	_, err = p.replace(path, false, func() error { return os.Rename(file.Name(), path) })
-	return err
+	return p.replace(path, false, func() error { return os.Rename(file.Name(), path) })
 }
 
 type previewStage struct {

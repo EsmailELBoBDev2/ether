@@ -89,7 +89,8 @@ type aheadLook struct {
 // aheadFrames is what a title keeps of the frames made ahead of time until
 // they are saved and told of. It outlives a play.
 type aheadFrames struct {
-	unsaved    time.Time // since when some are not on disk
+	unsaved    time.Time              // since when some are not on disk
+	pending    map[time.Duration]bool // generated ahead, unrequested and not yet stored
 	toneMapped bool
 	told       *aheadTold // while some are held back, what apps were told before
 	announced  time.Time
@@ -297,7 +298,7 @@ func (t *Thumbnails) saveAheadLocked(key string, entry *thumbEntry) {
 	toneMapped := entry.ahead.toneMapped
 	t.ahead.key = key // pushed out now, it would come back from the old file
 	t.mu.Unlock()
-	t.persistEntry(key, entry, toneMapped, t.ahead.MaySave)
+	t.persistEntry(key, entry, toneMapped, true)
 	t.mu.Lock()
 	t.ahead.key = ""
 }
@@ -559,6 +560,10 @@ func (t *Thumbnails) publishAhead(key string, title *aheadTitle, info core.Media
 			continue
 		}
 		if t.mergePreviewFrameLocked(key, mark, frame) {
+			if entry.ahead.pending == nil {
+				entry.ahead.pending = make(map[time.Duration]bool)
+			}
+			entry.ahead.pending[mark] = true
 			stored = true
 		} else if len(entry.frames[mark]) == 0 {
 			title.tried[mark] = true

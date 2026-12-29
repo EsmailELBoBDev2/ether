@@ -8,6 +8,8 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -182,8 +184,9 @@ func TestAheadDoesNotSaveWhileMediaIsPinnedOverShare(t *testing.T) {
 		ahead.WatchPlayback = nil
 		ahead.MayWork = func(*core.StreamInfo) bool { return true }
 		ahead.HeldParts = func(string) int { return 1 }
+		var moreHeld atomic.Bool
 		ahead.Held = func(string) (func(time.Duration) bool, bool) {
-			return func(at time.Duration) bool { return at == 0 }, false
+			return func(at time.Duration) bool { return at == 0 || moreHeld.Load() && at == 20*time.Second }, false
 		}
 		input := func(_ context.Context, input string) (string, func(), error) {
 			return input, func() {}, nil
@@ -213,37 +216,61 @@ func TestAheadDoesNotSaveWhileMediaIsPinnedOverShare(t *testing.T) {
 		}
 		thumbs.LeaveTrickplayAhead(src.ReleaseID)
 		synctest.Wait()
-		previews := func() int {
+		previews := func() []string {
 			t.Helper()
 			files, err := filepath.Glob(filepath.Join(dir, "seek-previews-v1", "*.bif"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			return len(files)
+			return files
 		}
-		if got := previews(); got != 0 {
+		if got := len(previews()); got != 0 {
 			t.Errorf("%d ahead previews were saved while the media share was over budget", got)
 		}
-		src.ReleaseID, src.InputURL, src.LocalLifetime = "hover", "/fixture.mkv", t.Context()
+		src.Viewer = t.Context()
 		src.Request = &core.TrickplayRequest{Start: 10 * time.Second, Slots: 1, Pointed: true}
 		thumbs.RequestTrickplay(t.Context(), src)
 		synctest.Wait()
-		if got := previews(); got != 1 {
-			t.Errorf("%d files after the requested preview, want 1", got)
+		checkSlots := func(want ...time.Duration) {
+			t.Helper()
+			files := previews()
+			if len(files) != 1 {
+				t.Fatalf("%d files for the title, want 1", len(files))
+			}
+			data, err := os.ReadFile(files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			bif, err := transcode.ParseBIF(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			slots := make([]time.Duration, bif.Len())
+			for i := range slots {
+				slots[i] = bif.Time(i)
+			}
+			if !slices.Equal(slots, want) {
+				t.Errorf("saved %v for the same title, want %v", slots, want)
+			}
 		}
+		checkSlots(10 * time.Second)
 		if err := cache.Unpin("kept", "owner"); err != nil {
 			t.Fatal(err)
 		}
 		if used, budget := cache.SegmentUsage(); used > budget {
 			t.Fatalf("media stayed over budget after unpinning: %d of %d bytes", used, budget)
 		}
-		src.ReleaseID, src.InputURL, src.LocalLifetime, src.Request = "drained", "http://127.0.0.1/fixture", nil, nil
+		moreHeld.Store(true)
+		src.Viewer, src.Request = nil, nil
 		thumbs.EnsureTrickplay(t.Context(), src)
 		synctest.Wait()
 		thumbs.LeaveTrickplayAhead(src.ReleaseID)
 		synctest.Wait()
-		if got := previews(); got != 2 {
-			t.Errorf("%d files after the media drained, want the requested and ahead previews", got)
-		}
+		checkSlots(0, 10*time.Second, 20*time.Second)
+		src.Viewer = t.Context()
+		src.Request = &core.TrickplayRequest{Start: 30 * time.Second, Slots: 1, Pointed: true}
+		thumbs.RequestTrickplay(t.Context(), src)
+		synctest.Wait()
+		checkSlots(0, 10*time.Second, 20*time.Second, 30*time.Second)
 	})
 }

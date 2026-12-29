@@ -5055,6 +5055,10 @@ func (s *httpSource) stopFetchingLocked() {
 	if s.cancel != nil {
 		s.cancel()
 	}
+	if s.playing {
+		s.playing = false
+		s.f.playback.Add(-1)
+	}
 }
 
 func (s *httpSource) Close() error {
@@ -5064,9 +5068,6 @@ func (s *httpSource) Close() error {
 		return nil
 	}
 	s.closed = true
-	if s.playing {
-		s.f.playback.Add(-1)
-	}
 	var runs *seekRuns
 	if s.raCtx != nil {
 		runs, _ = s.raCtx.Value(seekRunsKey{}).(*seekRuns)
@@ -5244,7 +5245,8 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		joined := !near && s.joined(last, first)
 		s.own.add(first, lastBlock+1)
 		s.mu.Lock()
-		if s.closed {
+		// StopFetching may have retired this handle during the disk check.
+		if s.closed || s.ctx != nil && s.ctx.Err() != nil {
 			s.mu.Unlock()
 			return 0, errors.New("debrid: read on closed source")
 		}

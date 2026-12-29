@@ -324,6 +324,7 @@ func (t *Thumbnails) EnsureTrickplay(_ context.Context, src core.TrickplaySource
 	}
 	if t.demand && src.Request.Pointed && src.Request.Slots == 1 && len(e.frames[src.Request.Start-src.Request.Start%t.interval]) != 0 {
 		// It is here. If it was made ahead of time, it need not wait to be told.
+		delete(e.ahead.pending, src.Request.Start-src.Request.Start%t.interval)
 		if job := t.running[src.ReleaseID]; job != nil {
 			job.dropObsoletePoint(src)
 		}
@@ -374,6 +375,7 @@ func (t *Thumbnails) updatePreviewDurationLocked(key string, entry *thumbEntry, 
 	for at, frame := range entry.frames {
 		if at >= duration {
 			delete(entry.frames, at)
+			delete(entry.ahead.pending, at)
 			entry.bytes -= int64(len(frame))
 		}
 	}

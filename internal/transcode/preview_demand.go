@@ -488,7 +488,11 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 // All three producers hand validated frames to the active job.
 func (t *Thumbnails) publishPreviewLocked(key string, at time.Duration, frame []byte) bool {
 	job, entry := t.running[key], t.entries[key]
-	if t.disabled || job.canceled || job.previewDone || entry.dead || !t.mergePreviewFrameLocked(key, at, frame) {
+	if t.disabled || job.canceled || job.previewDone || entry.dead {
+		return false
+	}
+	delete(entry.ahead.pending, at)
+	if !t.mergePreviewFrameLocked(key, at, frame) {
 		return false
 	}
 	job.previewDirty = true
@@ -539,6 +543,7 @@ func retryablePreviewError(err error) bool {
 func (t *Thumbnails) previewFrameReady(ctx context.Context, key string, at time.Duration) bool {
 	t.mu.Lock()
 	entry := t.entries[key]
+	delete(entry.ahead.pending, at)
 	have := len(entry.frames[at]) != 0 || entry.failedSlots[at]
 	tap := t.running[key].tap
 	t.mu.Unlock()
@@ -1295,10 +1300,14 @@ func (t *Thumbnails) persistPreview(key string, toneMapped bool) {
 	t.mu.Lock()
 	entry := t.entries[key]
 	t.mu.Unlock()
-	t.persistEntry(key, entry, toneMapped, nil)
+	t.persistEntry(key, entry, toneMapped, false)
 }
 
-func (t *Thumbnails) persistEntry(key string, entry *thumbEntry, toneMapped bool, maySave func() bool) {
+func (t *Thumbnails) persistEntry(key string, entry *thumbEntry, toneMapped, ahead bool) {
+	var maySave func() bool
+	if ahead {
+		maySave = t.ahead.MaySave
+	}
 	if t.cacheDir == "" || maySave != nil && !maySave() {
 		return
 	}
@@ -1308,7 +1317,10 @@ func (t *Thumbnails) persistEntry(key string, entry *thumbEntry, toneMapped bool
 	t.mu.Lock()
 	frames := make([]BIFFrame, 0, len(entry.frames))
 	for at, frame := range entry.frames {
-		frames = append(frames, BIFFrame{Time: at, JPEG: frame})
+		// The ahead worker owns the first save of an unrequested frame.
+		if ahead || !entry.ahead.pending[at] {
+			frames = append(frames, BIFFrame{Time: at, JPEG: frame})
+		}
 	}
 	t.mu.Unlock()
 	// Fallback stills are for serving live requests. Saving them in the BIF
@@ -1316,12 +1328,22 @@ func (t *Thumbnails) persistEntry(key string, entry *thumbEntry, toneMapped bool
 	if len(frames) == 0 {
 		return
 	}
-	if err := t.writePreview(t.previewFile(key, toneMapped), frames, maySave); err != nil {
+	saved, err := t.writePreview(t.previewFile(key, toneMapped), frames, maySave)
+	if err != nil {
 		t.log.Warn("save seek preview cache", "err", err)
+	}
+	if ahead && len(saved) != 0 {
+		t.mu.Lock()
+		for _, frame := range saved {
+			if bytes.Equal(entry.frames[frame.Time], frame.JPEG) {
+				delete(entry.ahead.pending, frame.Time)
+			}
+		}
+		t.mu.Unlock()
 	}
 }
 
-func (t *Thumbnails) writePreview(path string, frames []BIFFrame, maySave func() bool) error {
+func (t *Thumbnails) writePreview(path string, frames []BIFFrame, maySave func() bool) ([]BIFFrame, error) {
 	// The file budget includes the BIF header and index. Keep coarse
 	// coverage first, then fill the remaining space with fine cells.
 	slices.SortFunc(frames, func(a, b BIFFrame) int {
@@ -1336,7 +1358,7 @@ func (t *Thumbnails) writePreview(path string, frames []BIFFrame, maySave func()
 		return cmp.Compare(a.Time, b.Time)
 	})
 	if t.previewDisk == nil {
-		return nil
+		return nil, nil
 	}
 	budget := min(t.maxBytes, t.previewDisk.Budget())
 	remaining := budget - bifHeaderSize - bifEntrySize
@@ -1349,11 +1371,15 @@ func (t *Thumbnails) writePreview(path string, frames []BIFFrame, maySave func()
 		}
 	}
 	if len(kept) == 0 {
-		return nil
+		return nil, nil
 	}
-	return t.previewDisk.store(t.ctx, path, budget-remaining, maySave, func(w io.Writer) error {
+	committed, err := t.previewDisk.store(t.ctx, path, budget-remaining, maySave, func(w io.Writer) error {
 		return WriteBIF(w, kept)
 	})
+	if !committed || err != nil {
+		return nil, err
+	}
+	return kept, nil
 }
 
 // Existing staging files belong to an earlier worker. The store has not

@@ -1,0 +1,51 @@
+package livetv
+
+import (
+	"github.com/braedonsaunders/ether/internal/store"
+	"testing"
+	"time"
+)
+
+func TestReminderStore(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx := t.Context()
+	var n int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM livetv_reminders").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+
+	read := func(viewer int64) reminderState {
+		st, err := readReminders(ctx, db, viewer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	a, b := read(1), read(1)
+	start := time.Unix(400, 0).UTC()
+	m := reminderMark{ID: "a", ChannelID: "x", Start: start, End: start.Add(time.Hour)}
+	if err := a.commit(ctx, db, 1, nil, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.commit(ctx, db, 1, nil, m); err != errReminderConflict {
+		t.Fatal(err)
+	}
+	a, b = read(1), read(1)
+	if len(read(2).marks) != 0 || a.marks["a"].Revision != 1 || !a.marks["a"].expires().Equal(start.Add(time.Minute)) {
+		t.Fatal(a)
+	}
+	answers := make(chan error, 2)
+	for _, s := range []reminderState{a, b} {
+		go func() { answers <- s.commit(ctx, db, 1, []string{"a"}) }()
+	}
+	first, second := <-answers, <-answers
+	if first != nil {
+		first, second = second, first
+	}
+	if first != nil || second != errReminderConflict {
+		t.Fatal(first, second)
+	}
+	if after := read(1); after.revision != 2 || len(after.marks) != 0 {
+		t.Fatal(after)
+	}
+}

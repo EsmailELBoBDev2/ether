@@ -1,14 +1,32 @@
 import { apiFetch } from "../../lib/api";
 
-export type ChannelTidy = { heading?: boolean; cleanName?: boolean; keepOriginal?: boolean };
+export type ChannelTidy = {
+  event?: { empty?: boolean; start?: string; end?: string };
+  heading?: boolean;
+  cleanName?: boolean;
+  keepOriginal?: boolean;
+};
 export type TidyGroup = { ownerGroupId: string } | { sourceId: string; group: string };
-export type Request = { groups?: TidyGroup[]; channel?: string; restore: boolean };
+export type Request = {
+  events?: boolean;
+  groups?: TidyGroup[];
+  channel?: string;
+  restore: boolean;
+};
 export type Rule = {
+  schedule?: TidyGroup[];
   revision: string;
   groups: TidyGroup[] | null;
   keep: Record<string, boolean> | null;
 };
-type Row = { id: string; number: string; name: string; nextName: string; hidden?: boolean };
+type Row = {
+  startsAt?: number;
+  id: string;
+  number: string;
+  name: string;
+  nextName: string;
+  hidden?: boolean;
+};
 export type Page = { total: number; changed: number; rows: Row[] | null };
 export const limit = 100;
 
@@ -16,9 +34,10 @@ export function groupKey(g: TidyGroup) {
   return JSON.stringify("ownerGroupId" in g ? [g.ownerGroupId] : [g.sourceId, g.group ?? ""]);
 }
 
-export function editRule(rule: Rule, { channel, groups, restore }: Request): Rule {
+export function editRule(rule: Rule, { channel, groups, restore, events }: Request): Rule {
   const keep = { ...rule.keep };
-  const chosen = new Map(rule.groups?.map((g) => [groupKey(g), g]));
+  const field = events ? "schedule" : "groups";
+  const chosen = new Map(rule[field]?.map((g) => [groupKey(g), g]));
   if (channel) {
     if (restore) keep[channel] = true;
     else delete keep[channel];
@@ -27,13 +46,17 @@ export function editRule(rule: Rule, { channel, groups, restore }: Request): Rul
       if (restore) chosen.delete(groupKey(g));
       else chosen.set(groupKey(g), g);
     }
-  } else if (restore) return { revision: rule.revision, groups: [], keep: {} };
-  return { revision: rule.revision, groups: [...chosen.values()], keep };
+  } else if (restore) return events ? { ...rule, schedule: [] } : { ...rule, groups: [], keep: {} };
+  return events
+    ? { ...rule, schedule: [...chosen.values()] }
+    : { ...rule, groups: [...chosen.values()], keep };
 }
 
 export const tidy = {
-  rule: (signal: AbortSignal, all = false) =>
-    apiFetch<Rule>("/livetv/tidy" + (all ? "?all=1" : ""), { signal }),
+  rule: (signal: AbortSignal, all = false, events = false) =>
+    apiFetch<Rule>("/livetv/tidy" + (all ? (events ? "?all=1&events=1" : "?all=1") : ""), {
+      signal,
+    }),
   preview: (rule: Rule, offset: number, originals: boolean, signal: AbortSignal) =>
     apiFetch<Page>("/livetv/tidy/preview", {
       method: "POST",

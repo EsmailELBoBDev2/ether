@@ -393,6 +393,7 @@ func (g dvrGuide) DVRGuide(ctx context.Context, userID int64, from, until time.T
 }
 
 func (g dvrGuide) DVRGuideForChannels(ctx context.Context, userID int64, from, until time.Time, ids []string) ([]dvr.Programme, error) {
+	ctx = context.WithValue(ctx, providerAirings{}, true)
 	u, err := g.s.dvrUser(ctx, userID)
 	if err != nil {
 		return nil, err

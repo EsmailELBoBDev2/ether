@@ -1018,7 +1018,7 @@ func (s *Service) searchAllowedChannelsWithPolicy(ctx context.Context, viewer *c
 	audienceOK := make([]Channel, 0, len(cs))
 	personalIDs := []string{}
 	for _, c := range cs {
-		if !s.audienceAllowed(ctx, viewer, c) {
+		if !s.eventListed(ctx, c) || !s.audienceAllowed(ctx, viewer, c) {
 			continue
 		}
 		audienceOK = append(audienceOK, c)

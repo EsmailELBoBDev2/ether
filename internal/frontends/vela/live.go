@@ -336,6 +336,9 @@ func (i *instance) liveProgrammeTitleArt(r *http.Request, token string, programm
 }
 
 func (i *instance) liveProgrammeWire(r *http.Request, viewer *frontend.Viewer, token string, p frontend.LiveProgramme, archiveDays int, now time.Time, memo *liveArtCache) (object, error) {
+	if p.GuideGap {
+		archiveDays = 0
+	}
 	images := p.Images
 	archived, _ := frontend.ArchiveFlags(archiveDays, p.Start, p.End, now)
 	if archived && !slices.ContainsFunc(images, func(img frontend.Image) bool { return img.Kind == frontend.ImagePoster }) {
@@ -381,6 +384,10 @@ func (i *instance) liveProgrammeWire(r *http.Request, viewer *frontend.Viewer, t
 		"seriesEligible": programmekind.Classify(p.MediaType, p.Episode, p.Genres) != programmekind.Movie,
 		"artwork":        art,
 		"rating":         p.Rating,
+	}
+	if p.GuideGap {
+		programme["guideGap"] = true
+		programme["seriesEligible"] = false
 	}
 	if len(p.Genres) > 0 {
 		programme["genres"] = p.Genres

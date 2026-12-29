@@ -41,6 +41,7 @@ import { MoveChannelDialog } from "./MoveChannelDialog";
 import { GuideTabsDrawer } from "./SourceGroups";
 import { ManageOwnerGroupsDrawer, OwnerGroupDrawer } from "./OwnerGroupDrawer";
 import {
+  clock,
   hasListings,
   channelVisibleInApp,
   compressOwnerGroupMembers,
@@ -2315,6 +2316,15 @@ const ChannelListRow = memo(function ChannelListRow({
   ) => void;
   onMoveToPosition: (channel: ChannelSummary) => void;
 }) {
+  const event = c.tidy?.event;
+  const when = event?.start ? Date.parse(event.start) : 0;
+  const status = event
+    ? event.empty || !when || (event.end && Date.parse(event.end) + 900000 <= Date.now())
+      ? t("Hidden now")
+      : when > Date.now()
+        ? clock(new Date(when))
+        : ""
+    : "";
   const providerLabel = c.group || (c.kind === "virtual" ? t("Virtual") : "");
   const ownerGroupNames = memberGroups?.map((g) => g.name).join(", ") ?? "";
   const archiveDays = c.archiveDays ?? 0;
@@ -2426,7 +2436,14 @@ const ChannelListRow = memo(function ChannelListRow({
               {providerLabel}
               {providerLabel && ownerGroupNames ? " · " : ""}
               {ownerGroupNames ? <span className="text-fg">{ownerGroupNames}</span> : null}
-              {!covered ? (
+              {event ? (
+                status && (
+                  <>
+                    {providerLabel || ownerGroupNames ? " · " : ""}
+                    {status}
+                  </>
+                )
+              ) : !covered ? (
                 <>
                   {providerLabel || ownerGroupNames ? " · " : ""}
                   <span className="font-medium text-warning">{t("needs a guide")}</span>

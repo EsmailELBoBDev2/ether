@@ -301,7 +301,7 @@ func (i *instance) epg(w http.ResponseWriter, r *http.Request, l login, action s
 			playing = 1
 		}
 		hasArchive := 0
-		if ended, _ := frontend.ArchiveFlags(c.ArchiveDays, p.Start, p.End, now); ended {
+		if ended, _ := frontend.ArchiveFlags(c.ArchiveDays, p.Start, p.End, now); ended && !p.GuideGap {
 			hasArchive = 1
 		}
 		row := map[string]any{"id": p.ID, "epg_id": streamID, "channel_id": c.ID, "title": base64.StdEncoding.EncodeToString([]byte(p.Title)), "description": base64.StdEncoding.EncodeToString([]byte(p.Summary)), "lang": "", "start": p.Start.UTC().Format("2006-01-02 15:04:05"), "end": p.End.UTC().Format("2006-01-02 15:04:05"), "start_timestamp": strconv.FormatInt(p.Start.Unix(), 10), "stop_timestamp": strconv.FormatInt(p.End.Unix(), 10), "now_playing": playing, "has_archive": hasArchive}

@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Event windows adapted from Sports & Live Events (src/plugin.ts,
+// 151d3b8, retained at 4eafec77), copyright (C) 2026 Kakasanti (drondeseries) and Sports &
+// Live Events contributors. Modified for Ether's channel schedule
+// on 2026-12-29. See LICENSE and THIRD_PARTY_NOTICES.md.
+package livetv
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"time"
+)
+
+// ChannelEvent identifies one use of a rotating slot. An empty slot has no
+// window. Unknown labels have no ChannelEvent and remain ordinary channels.
+type ChannelEvent struct {
+	Key           string    `json:"key,omitempty"`
+	Title         string    `json:"title,omitempty"`
+	FirstSeen     time.Time `json:"firstSeen,omitempty"`
+	Start         time.Time `json:"start,omitempty"`
+	End           time.Time `json:"end,omitempty"`
+	Empty         bool      `json:"empty,omitempty"`
+	Estimated     bool      `json:"estimated,omitempty"`
+	InferredStart bool      `json:"inferredStart,omitempty"`
+}
+
+// ListedAt applies only to new viewer requests. Existing inputs, recordings
+// and the owner editor keep access to the underlying slot.
+func (e *ChannelEvent) ListedAt(at time.Time) bool {
+	return e == nil || (!e.Empty && !at.Before(e.Start.Add(-time.Hour)) && at.Before(e.End.Add(15*time.Minute)))
+}
+
+func scheduledLabel(c Channel, since int64) *ChannelEvent {
+	raw := c.sourceName()
+	if c.EventSeen != 0 {
+		since = c.EventSeen
+	}
+	at := time.Unix(since, 0).UTC()
+	zone := time.UTC
+	if c.Timezone != "" {
+		if z, err := time.LoadLocation(c.Timezone); err == nil {
+			zone = z
+		}
+	}
+	label := readChannelLabel(raw, at, zone)
+	if !label.Empty && label.Start.IsZero() {
+		return nil
+	}
+	return eventFromLabel(label, raw, nil, at)
+}
+
+func (s *Service) scheduleLabels(ctx context.Context, list []ChannelSummary, p tidyPolicy, out *tidyLookup) error {
+	if len(p.Schedule) == 0 {
+		return nil
+	}
+	out.scheduled = true
+	m, err := s.compileTidy(ctx, tidyPolicy{Groups: p.Schedule})
+	if err != nil {
+		return err
+	}
+	for _, row := range list {
+		c := channelFromSummary(rawSummary(row))
+		if row.MergedInto != "" || !tidyEligible(c) || !m.covers(targetFromChannel(c)) {
+			continue
+		}
+		e := scheduledLabel(c, p.ScheduleSince)
+		if e == nil {
+			continue
+		}
+		t := &ChannelTidy{Event: e}
+		if !e.Empty {
+			if !row.ownerLabel {
+				t.DisplayName = e.Title
+				t.CleanName = true
+			}
+			out.edges = append(out.edges, e.Start.Add(-time.Hour).Unix(), e.End.Add(15*time.Minute).Unix())
+		}
+		out.byID[c.ID] = t
+	}
+	sort.Slice(out.edges, func(i, j int) bool { return out.edges[i] < out.edges[j] })
+	return nil
+}
+
+func (l *tidyLookup) lastBoundary(now time.Time) int64 {
+	if l != nil {
+		i := sort.Search(len(l.edges), func(i int) bool { return l.edges[i] > now.Unix() })
+		if i > 0 {
+			return l.edges[i-1]
+		}
+	}
+	return 0
+}
+func pinLabel(c Channel) string {
+	if c.Tidy != nil && c.Tidy.Event != nil {
+		return "PPV " + c.Number
+	}
+	return c.displayName()
+}
+
+// Only discovery and guide presentation use this filter. DVR planning
+// needs the provider airings even for slots missing from a viewer list.
+type providerAirings struct{}
+
+func (s *Service) eventListed(ctx context.Context, c Channel) bool {
+	return c.Tidy == nil || c.Tidy.Event == nil || ctx.Value(providerAirings{}) != nil || c.Tidy.Event.ListedAt(s.availabilityNow(ctx))
+}
+
+// A guide label has no airing identity. Fill only uncovered time, before
+// filtering real programmes, so a blocked title never turns into a gap.
+func (s *Service) gapLabel(c Channel, start, stop time.Time) (Programme, bool) {
+	l := s.tidyIndex.Load()
+	if l == nil || !l.scheduled || c.Kind != "iptv" || c.PINLocked || len(c.PINLockedTitles) > 0 {
+		return Programme{}, false
+	}
+	if c.Tidy != nil && c.Tidy.Event != nil {
+		e := c.Tidy.Event
+		start, stop = maxTime(start, e.Start), minTime(stop, e.End)
+	}
+	if !stop.After(start) {
+		return Programme{}, false
+	}
+	return Programme{GuideGap: true, ID: fmt.Sprintf("gap:%s:%d", c.ID, start.UnixMilli()), ChannelID: c.ID, Start: start, End: stop, Item: Item{Title: c.displayName(), DurationMS: stop.Sub(start).Milliseconds()}}, true
+}

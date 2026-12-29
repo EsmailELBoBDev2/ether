@@ -52,6 +52,7 @@ func (s *Service) Frontend() frontend.LiveTV {
 // ToFrontendChannel converts a Channel to the frontend boundary value type.
 func ToFrontendChannel(c Channel) frontend.LiveTVChannel {
 	return frontend.LiveTVChannel{
+		EventSlot:     c.Tidy != nil && c.Tidy.Event != nil,
 		ID:            c.ID,
 		Number:        c.Number,
 		Name:          c.displayName(),
@@ -124,6 +125,7 @@ func toFrontendItem(item Item) frontend.LiveTVItem {
 
 func toFrontendProgramme(p Programme) frontend.LiveTVProgramme {
 	return frontend.LiveTVProgramme{
+		GuideGap:  p.GuideGap,
 		ID:        p.ID,
 		ChannelID: p.ChannelID,
 		Start:     p.Start,
@@ -227,7 +229,7 @@ func (h liveTVHost) Guide(ctx context.Context, v *core.Viewer, q frontend.LiveGu
 			}
 			counts[p.ChannelID]++
 		}
-		out = append(out, frontend.LiveProgramme{ID: p.ID, ChannelID: p.ChannelID, Start: p.Start, End: p.End, Genres: p.Item.Genres, MediaType: p.Item.MediaType, Item: p.Item.Key, Title: p.Item.Title, Summary: p.Item.Summary, Rating: p.Item.Rating, ShowTitle: p.Item.ShowTitle, EpisodeTitle: p.Item.EpisodeTitle, Season: p.Item.Season, Episode: p.Item.Episode})
+		out = append(out, frontend.LiveProgramme{GuideGap: p.GuideGap, ID: p.ID, ChannelID: p.ChannelID, Start: p.Start, End: p.End, Genres: p.Item.Genres, MediaType: p.Item.MediaType, Item: p.Item.Key, Title: p.Item.Title, Summary: p.Item.Summary, Rating: p.Item.Rating, ShowTitle: p.Item.ShowTitle, EpisodeTitle: p.Item.EpisodeTitle, Season: p.Item.Season, Episode: p.Item.Episode})
 		if !q.PerChannelLimit && q.Limit > 0 && len(out) >= q.Limit {
 			break
 		}
@@ -259,7 +261,7 @@ func (h liveTVHost) GuideWindowBatch(ctx context.Context, v *core.Viewer, q fron
 				return frontend.LiveGuideWindow{}, err
 			}
 			ps[j] = frontend.LiveProgramme{
-				ArchiveDays:  ch.ArchiveDays,
+				GuideGap: p.GuideGap, ArchiveDays: ch.ArchiveDays,
 				ID:           p.ID,
 				ChannelID:    p.ChannelID,
 				Start:        p.Start,
@@ -379,7 +381,7 @@ func (h liveTVHost) AllChannels(ctx context.Context) ([]frontend.LiveTVChannel, 
 	}
 	out := make([]frontend.LiveTVChannel, 0, len(cs))
 	for _, c := range cs {
-		if !headingHidden(ctx, c) {
+		if !headingHidden(ctx, c) && h.s.eventListed(ctx, c) {
 			out = append(out, ToFrontendChannel(c))
 		}
 	}

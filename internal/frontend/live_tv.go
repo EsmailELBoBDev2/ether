@@ -67,6 +67,7 @@ type LiveChannel struct {
 	Images                               []Image
 }
 type LiveProgramme struct {
+	GuideGap                        bool `json:"guideGap,omitempty"`
 	ArchiveDays                     int
 	Genres                          []string
 	MediaType                       string
@@ -286,6 +287,7 @@ type LiveTVItem struct {
 
 // LiveTVChannel is the frontend boundary representation of a Live TV channel.
 type LiveTVChannel struct {
+	EventSlot     bool `json:"-"`
 	Health        string
 	ID            string
 	Number        string
@@ -304,6 +306,7 @@ type LiveTVChannel struct {
 
 // LiveTVProgramme is the frontend boundary representation of a guide airing.
 type LiveTVProgramme struct {
+	GuideGap  bool `json:"guideGap,omitempty"`
 	ID        string
 	ChannelID string
 	Start     time.Time

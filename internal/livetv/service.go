@@ -1535,7 +1535,7 @@ func (s *Service) LineupChanged() time.Time {
 	if s.lineupUnix == 0 {
 		return time.Time{}
 	}
-	return time.Unix(s.lineupUnix, 0).UTC()
+	return time.Unix(max(s.lineupUnix, s.tidyIndex.Load().lastBoundary(s.o.Now())), 0).UTC()
 }
 
 func (s *Service) bumpLineup() {
@@ -1917,7 +1917,7 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 		if ctx.Value(pinChannelListKey{}) == true && c.PINLocked {
 			channelCtx = context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
 		}
-		audience[i] = s.audienceAllowed(channelCtx, u, c)
+		audience[i] = s.eventListed(ctx, c) && s.audienceAllowed(channelCtx, u, c)
 		if audience[i] && (rated || c.Kind == "virtual" || logos != nil || len(c.PINLockedTitles) > 0) {
 			guided = append(guided, c)
 			positions = append(positions, i)
@@ -1959,7 +1959,7 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			// and artwork still use the normal programme visibility checks.
 			listCtx := context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
 			if s.allowedProgrammeWithLookup(listCtx, u, check, programme, lookup) {
-				out = append(out, Channel{ID: c.ID, Number: c.Number, Name: c.displayName(), Kind: c.Kind, PINLocked: true})
+				out = append(out, Channel{ID: c.ID, Number: c.Number, Name: pinLabel(c), Kind: c.Kind, PINLocked: true})
 			}
 			continue
 		}
@@ -2524,7 +2524,7 @@ func channelFromSummary(c ChannelSummary) Channel {
 		hidden = c.HiddenApps
 	}
 	return Channel{
-		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, inputsKey: c.inputsKey, Tidy: c.Tidy, ProviderName: c.ProviderName, labelChecked: c.labelChecked,
+		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, inputsKey: c.inputsKey, EventSeen: c.EventSeen, Timezone: c.Timezone, Tidy: c.Tidy, ProviderName: c.ProviderName, labelChecked: c.labelChecked,
 		PINLocked: c.PINLocked, PINLockedTitles: c.PINLockedTitles,
 		Private: c.Private, Enabled: c.Enabled, Favorite: c.Favorite, HiddenApps: hidden, ShownApps: c.ShownApps,
 		Rating: c.Rating, Logo: c.Logo, SourceID: c.SourceID,
@@ -2699,7 +2699,7 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 			return nil, err
 		}
 		for i, c := range cs {
-			if !s.audienceAllowed(ctx, u, c) {
+			if !s.eventListed(ctx, c) || !s.audienceAllowed(ctx, u, c) {
 				continue
 			}
 			if at[i] >= 0 {
@@ -2730,7 +2730,7 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 	var preparing map[string]bool
 	waited := false
 	for _, c := range cs {
-		if !s.audienceAllowed(ctx, u, c) {
+		if !s.eventListed(ctx, c) || !s.audienceAllowed(ctx, u, c) {
 			continue
 		}
 		orderIndex[c.ID] = len(orderIndex)
@@ -2765,17 +2765,31 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 	if err != nil {
 		return nil, err
 	}
-	for k, ps := range perKey {
-		for _, c := range byKey[k] {
-			for _, p := range ps {
-				p.ChannelID = c.ID
-				p.guideArtworkSource = k.source
-				p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
-				if export || s.allowedProgramme(ctx, u, c, &p) {
-					out = append(out, p)
-				}
+	for _, c := range cs {
+		if _, ok := orderIndex[c.ID]; !ok || c.Kind == "virtual" {
+			continue
+		}
+		k := guideKey{guideSource(c), c.GuideID}
+		cursor := from
+		gap := func(end time.Time) {
+			if ctx.Value(providerAirings{}) != nil {
+				return
+			}
+			if p, ok := s.gapLabel(c, cursor, end); ok && (export || s.allowedProgramme(ctx, u, c, &p)) {
+				out = append(out, p)
 			}
 		}
+		for _, p := range perKey[k] {
+			gap(minTime(until, p.Start))
+			cursor = maxTime(cursor, p.End)
+			p.ChannelID = c.ID
+			p.guideArtworkSource = k.source
+			p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
+			if export || s.allowedProgramme(ctx, u, c, &p) {
+				out = append(out, p)
+			}
+		}
+		gap(until)
 	}
 	if export {
 		policy := newSearchPolicyCache(s)
@@ -2966,7 +2980,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 			if maxCandidates > 0 && candidates == maxCandidates {
 				break
 			}
-			if s.audienceAllowed(ctx, u, c) {
+			if s.eventListed(ctx, c) && s.audienceAllowed(ctx, u, c) {
 				candidates++
 				chunk = append(chunk, c)
 			}
@@ -3857,6 +3871,12 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 					return nil, nil, err
 				}
 			}
+		}
+		previous := oldByID[c.ID]
+		if previous.sourceName() == c.sourceName() || previous.ID != "" && normalizedSlotText(previous.sourceName()) == normalizedSlotText(c.sourceName()) {
+			c.EventSeen = previous.EventSeen
+		} else if eventClockHint.MatchString(c.sourceName()) {
+			c.EventSeen = src.UpdatedAt.Unix()
 		}
 		if guide, ok := g.Channels[c.GuideID]; ok && c.Logo == "" {
 			c.Logo = guide.Logo

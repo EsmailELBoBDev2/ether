@@ -46,7 +46,7 @@ type liveGUIDHintCache struct {
 }
 
 func (c *liveGUIDHintCache) note(p frontend.LiveTVProgramme) {
-	if p.ID == "" {
+	if p.GuideGap || p.ID == "" {
 		return
 	}
 	c.mu.Lock()
@@ -204,7 +204,7 @@ func (s *Server) dvrAiring(r *http.Request, q url.Values) (frontend.LiveTVProgra
 	now := s.now()
 	horizon := now.Add(6 * 24 * time.Hour)
 	match := func(p frontend.LiveTVProgramme) bool {
-		return p.End.After(now) && p.Start.Before(horizon)
+		return !p.GuideGap && p.End.After(now) && p.Start.Before(horizon)
 	}
 	lookupByID := func(candidate string) (frontend.LiveTVProgramme, bool, error) {
 		cut := strings.LastIndexByte(candidate, '-')

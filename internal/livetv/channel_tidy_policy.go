@@ -21,9 +21,11 @@ type tidyGroup struct {
 
 // All is expanded by the editor. A kept ID wins in every group.
 type tidyPolicy struct {
-	Groups   []tidyGroup     `json:"groups"`
-	Keep     map[string]bool `json:"keep"`
-	Revision string          `json:"revision"`
+	Schedule      []tidyGroup     `json:"schedule,omitempty"`
+	ScheduleSince int64           `json:"scheduleSince,omitempty"`
+	Groups        []tidyGroup     `json:"groups"`
+	Keep          map[string]bool `json:"keep"`
+	Revision      string          `json:"revision"`
 }
 
 func readTidyPolicy(ctx context.Context, q store.Querier) (p tidyPolicy, err error) {

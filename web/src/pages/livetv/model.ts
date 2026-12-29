@@ -483,6 +483,7 @@ export type SourceProgress = {
   updated: string;
 };
 export type Programme = {
+  guideGap?: boolean;
   id: string;
   channelId: string;
   start: string;
@@ -1206,15 +1207,21 @@ export function hueOf(s: string): number {
   return ((h ^ (h >>> 15)) >>> 0) % 360;
 }
 
-export function onNow(programmes: Programme[] | undefined, at = Date.now()): Programme | undefined {
-  return programmes?.find((p) => Date.parse(p.start) <= at && Date.parse(p.end) > at);
+export function onNow(
+  programmes: Programme[] | undefined,
+  at = Date.now(),
+  timed = false,
+): Programme | undefined {
+  return programmes?.find(
+    (p) => (timed || !p.guideGap) && Date.parse(p.start) <= at && Date.parse(p.end) > at,
+  );
 }
 
 export function upNext(
   programmes: Programme[] | undefined,
   at = Date.now(),
 ): Programme | undefined {
-  return programmes?.find((p) => !p.slate && Date.parse(p.start) > at);
+  return programmes?.find((p) => !p.guideGap && !p.slate && Date.parse(p.start) > at);
 }
 
 export function progress(p: Programme, at = Date.now()): number {

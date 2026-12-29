@@ -273,26 +273,24 @@ func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Dura
 // somebody pointed at before is given up, also when it is in work: it would
 // keep this one waiting for seconds. Of each play one such cell waits, the last.
 func (job *thumbJob) pointAt(src core.TrickplaySource) {
-	rest := func(other core.TrickplaySource) bool { return other.Request.Pointed && other.Request.Slots > 1 }
-	same := func(other core.TrickplaySource) bool {
-		return other.InputURL == src.InputURL && *other.Request == *src.Request
-	}
-	job.pending = slices.DeleteFunc(job.pending, func(other core.TrickplaySource) bool {
-		return rest(other) || other.Request.Pointed && other.InputURL == src.InputURL
-	})
-	if len(job.pending) >= maxPendingPreviews {
+	job.dropObsoletePoint(src)
+	if len(job.pending) >= maxPendingPreviews ||
+		(!job.canceled && job.source.InputURL == src.InputURL && *job.source.Request == *src.Request) {
 		return
 	}
-	if !job.canceled {
-		if same(job.source) {
-			return
-		}
-		if rest(job.source) {
-			job.canceled = true
-			job.cancel()
-		}
-	}
 	job.pending = slices.Insert(job.pending, 0, src)
+}
+
+func (job *thumbJob) dropObsoletePoint(src core.TrickplaySource) {
+	job.pending = slices.DeleteFunc(job.pending, func(other core.TrickplaySource) bool {
+		return other.Request.Pointed && other.InputURL == src.InputURL
+	})
+	old := job.source
+	if !job.canceled && old.InputURL == src.InputURL && old.Request.Pointed && *old.Request != *src.Request &&
+		(old.Request.Slots > 1 || !job.previewStarted) {
+		job.canceled = true
+		job.cancel()
+	}
 }
 
 // takePreviewWindow drains a coalesced range without increasing the number
@@ -627,16 +625,26 @@ const previewSeekLead = 150 * time.Millisecond
 // the small, finite clips. Ending each input at its first packet flushes
 // decoder reorder buffers immediately, even on HEVC sources with long GOPs.
 func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySource, targets []time.Duration) ([][]byte, error) {
-	if src.LocalLifetime != nil {
-		return t.extractLocalPreview(ctx, src, targets[0])
-	}
-	if t.waitForPlayback != nil {
+	if src.LocalLifetime == nil && t.waitForPlayback != nil {
 		ready, release, err := t.waitForPreviewPlayback(ctx, src)
 		if err != nil {
 			return nil, errors.Join(errPreviewSetup, err)
 		}
 		defer release()
 		ctx = ready
+	}
+	if src.Request != nil && src.Request.Pointed {
+		t.mu.Lock()
+		if job := t.running[src.ReleaseID]; job != nil {
+			job.previewStarted = true
+		}
+		t.mu.Unlock()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	if src.LocalLifetime != nil {
+		return t.extractLocalPreview(ctx, src, targets[0])
 	}
 	ctx, cancel := context.WithTimeout(ctx, t.frameTimeout)
 	defer cancel()

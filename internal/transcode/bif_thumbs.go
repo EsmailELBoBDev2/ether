@@ -121,6 +121,8 @@ type thumbJob struct {
 	previewDone  bool
 	place        chan struct{} // the place currently held; only the worker uses it
 	wantedPlace  chan struct{} // the place to reclaim after playback admission
+
+	previewStarted bool // set before extracting a pointed picture
 }
 
 type thumbEntry struct {
@@ -311,6 +313,9 @@ func (t *Thumbnails) EnsureTrickplay(_ context.Context, src core.TrickplaySource
 	}
 	if t.demand && src.Request.Pointed && src.Request.Slots == 1 && len(e.frames[src.Request.Start-src.Request.Start%t.interval]) != 0 {
 		// It is here. If it was made ahead of time, it need not wait to be told.
+		if job := t.running[src.ReleaseID]; job != nil {
+			job.dropObsoletePoint(src)
+		}
 		if e.ahead.told != nil {
 			e.ahead.told, e.ahead.announced = nil, time.Now()
 		}

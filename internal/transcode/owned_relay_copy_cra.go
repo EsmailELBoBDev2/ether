@@ -105,8 +105,12 @@ func (c *CRASequence) configure() bool {
 	for range 4 {
 		r.ue()
 	}
-	if r.flag() && r.flag() {
-		return false
+	scalingListEnabled := r.flag()
+	if scalingListEnabled {
+		scalingListDataPresent := r.flag()
+		if scalingListDataPresent {
+			return false
+		}
 	}
 	r.skip(2)
 	if r.flag() {

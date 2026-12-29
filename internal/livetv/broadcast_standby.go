@@ -202,6 +202,10 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			p.standby = nil
 			p.mu.Unlock()
 			if !sb.produced.Load() {
+				// A lingering standby can outlive the round that opened it.
+				if round.tried == nil {
+					round.lingering = sb.src.ID
+				}
 				round.reason = "backup opened without a picture"
 			}
 			if !sb.produced.Load() && p.s.inputRelay.door.full(p.channel.ID, sb.src.ID, time.Time{}) {
@@ -261,9 +265,9 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		waiting := a.decoder.decodedAt.Load() == 0
 		stressed, threshold := standbyStress(h, healthy, sinceDecoded)
 		short := !switchedSlow && supply.behind(h, now, a.decoder)
-		if h.Kind == "hls" && h.Connected && !h.Failed && !waiting && sinceDecoded <= pause {
-			// A late playlist alone is not a lost picture. A sustained
-			// shortage may try another input once, as with a TS tap.
+		if switchedSlow && h.Kind == "hls" && h.Connected && !h.Failed && !waiting && sinceDecoded <= pause {
+			// Warm on a late playlist while the last segment plays. Only
+			// suppress further slow-input attempts after a takeover.
 			stressed = false
 		}
 		if healthy && h.LiveSocket && !h.Failed && !waiting {
@@ -273,6 +277,15 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			if h.ReserveDepth < standbyReserveFloor && sinceDecoded > max(steadyDecoderHung, pause) {
 				stressed, threshold = true, steadyDecoderHung
 			}
+		}
+		// Only the splice path decides when to leave continuing sound.
+		// PictureAway covers the wait before the first held pair. Neither
+		// signal may hide a failed tap or a complete input stall.
+		held := a.decoder.heldAt.Load()
+		soundOnly := !h.Failed && (held > a.decoder.decodedAt.Load() && now.Sub(time.Unix(0, held)) <= pause ||
+			pictureAway(a.decoder.currentDecoder()) > 0 && (!healthy || h.DataAge <= steadyStress && !h.Stalled))
+		if soundOnly {
+			stressed, short = false, false
 		}
 		if sb != nil && !sb.produced.Load() && p.s.inputRelay.door.full(p.channel.ID, sb.src.ID, time.Time{}) {
 			beside, backup = a, sb.src // its decoder asks again by itself
@@ -296,7 +309,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		// Switch on failure: once the primary stops delivering pictures past
 		// its adapted threshold (or its tap gave up) a ready standby takes over
 		// at once, before the clock's picture hold would expire.
-		starved := sinceDecoded > pause
+		starved := !soundOnly && sinceDecoded > pause
 		if starved && healthy && h.LiveSocket && !h.Failed && sinceDecoded < threshold {
 			starved = false
 		}
@@ -344,14 +357,19 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		}
 		// A lone returning picture cannot clear the attempts for this
 		// silence. Require a whole second of delivery or a rebuilt reserve.
-		good := recovery.observe(a.decoder, now, !waiting && sinceDecoded <= pause)
+		good := recovery.observe(a.decoder, now, !soundOnly && !waiting && sinceDecoded <= pause)
 		// Only rearm after the same healthy stretch as the input ladder.
 		if good >= steadyDelivered {
 			switchedSlow = false
+			p.mu.Lock()
+			if p.attempt == a {
+				p.awaitPictures = false
+			}
+			p.mu.Unlock()
 		}
 		recovered := good >= time.Second || healthy && h.ReserveDepth >= standbyReserveFloor
-		if round.tried != nil && recovered {
-			if !round.finished {
+		if (round.tried != nil || round.lingering != "") && recovered {
+			if round.tried != nil && !round.finished {
 				p.logger().Info("live input kept", "input", a.src.ID, "reason", "primary recovered first")
 			}
 			round = standbyRound{primary: a}
@@ -520,10 +538,11 @@ func (s *standbySupply) behind(h UpstreamHealth, now time.Time, d *providerBroad
 // A decoder error must not put the same input back at the head of
 // the list. A new primary or resumed pictures start a fresh round.
 type standbyRound struct {
-	primary  *steadyAttempt
-	tried    map[string]bool
-	reason   string
-	finished bool
+	primary   *steadyAttempt
+	tried     map[string]bool
+	lingering string
+	reason    string
+	finished  bool
 }
 
 // openStandby opens a backup beside primary. The input just left stays closed: it
@@ -532,7 +551,11 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 	c := p.channel
 	if round.tried == nil {
 		round.tried = make(map[string]bool)
-		round.reason = "no backup"
+		if round.lingering != "" {
+			round.tried[round.lingering] = true
+		} else {
+			round.reason = "no backup"
+		}
 	}
 	candidates := p.s.orderedSourceCandidates(c, primary.ID, left)
 	eligible := func(src StreamSource) bool {

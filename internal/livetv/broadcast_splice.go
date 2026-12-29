@@ -98,6 +98,11 @@ func pictureAway(dec transcode.Decoder) time.Duration {
 func (d *providerBroadcastDecoder) awayLeave() time.Duration {
 	d.planner.mu.Lock()
 	defer d.planner.mu.Unlock()
+	// A second radio-like input may deliver sound indefinitely. Wait
+	// for sustained pictures before leaving for this reason again.
+	if d.planner.awaitPictures {
+		return time.Duration(1<<63 - 1)
+	}
 	if d.planner.leftAway && time.Duration(d.aired.Load())*d.frame < pictureAwayAgain {
 		return pictureAwayAgain
 	}

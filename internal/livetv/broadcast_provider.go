@@ -48,6 +48,7 @@ type providerBroadcastPlanner struct {
 	leftFor         string // the backup a silent input was left for, until it shows a picture
 	leftAt          time.Time
 	backAt          time.Time // when it was left again for the input before it
+	awaitPictures   bool      // already left for sound alone, no steady pictures since
 	leftAway        bool      // a source was left because it sent sound without a picture
 	standby         *steadyStandby
 	lastOpened      StreamSource
@@ -423,7 +424,9 @@ func (p *providerBroadcastPlanner) failed(err error) time.Time {
 		failover = failover || h.Failed
 	}
 	failover = failover || tapped && steadyFailover(err) || errors.Is(err, errSteadyChangeStorm) || errors.Is(err, errPictureAway)
-	p.leftAway = p.leftAway || errors.Is(err, errPictureAway)
+	if errors.Is(err, errPictureAway) {
+		p.leftAway, p.awaitPictures = true, true
+	}
 	if (errors.Is(err, errSteadyFirstFrame) || errors.Is(err, errDecoderStalled)) && a.decoder.oldForItsWholeTime(now) {
 		if p.clockAnew == nil {
 			p.clockAnew = map[string]bool{}
@@ -1026,6 +1029,7 @@ type providerBroadcastDecoder struct {
 	oldEdgeAt  time.Time
 	onlyOld    atomic.Bool // what it decoded so far was on air before
 	decodedAt  atomic.Int64
+	heldAt     atomic.Int64 // last substitute, never evidence of picture recovery
 	aired      atomic.Int64
 	healthOnce sync.Once
 	// Stream-change splicing (broadcast_splice.go): reopen starts a decoder
@@ -1098,6 +1102,8 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 		if !frame.HeldPicture {
 			d.decodedAt.Store(time.Now().UnixNano())
 			d.realPairs.Add(1)
+		} else {
+			d.heldAt.Store(time.Now().UnixNano())
 		}
 		if !d.passed {
 			// A reopened input may start inside media this source already aired

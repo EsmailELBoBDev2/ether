@@ -3743,7 +3743,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			// The lookup only relaxes the year gate; it cannot establish a
 			// match for an unrelated title returned by the add-on.
 			lookupMatch, _ := releaseparse.CompareTitleIDs(rel.StremioMovieLookup, sreq.IDs)
-			if !lookupMatch || !titleOK || sreq.ManualQuery != "" {
+			if !lookupMatch || !titleOK || sreq.ManualQuery != "" || !lookupYearClose(rel.Info.Year, sreq.Year) {
 				return "year mismatch"
 			}
 		}
@@ -4004,6 +4004,14 @@ func movieYearMatches(got, want int, verifiedIdentity bool) bool {
 		return d >= -2 && d <= 2
 	}
 	return false
+}
+
+// lookupYearClose limits how far an ID-addressed stream's year may be from the
+// title's. A film can be listed years after its releases, but a remake under
+// the same name is often decades away.
+func lookupYearClose(got, want int) bool {
+	d := got - want
+	return d >= -5 && d <= 5
 }
 
 // floorHeight is the height a release is held to against a profile's

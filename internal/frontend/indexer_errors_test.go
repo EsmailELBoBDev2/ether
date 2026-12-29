@@ -103,7 +103,6 @@ func TestAppConnectionLimitWording(t *testing.T) {
 			"fr", PlaybackStreamLimitMessage("fr"), PlaybackCapacityCode},
 		{"app or device", core.ErrStreamLimit, "en", "Playback unavailable", ""},
 		{"server", &core.ServerStreamLimitError{Limit: 1}, "en", "Playback unavailable", ""},
-		{"TV provider", &core.ProviderConnectionCapError{Provider: "Fixture TV", Max: 1}, "en", "Playback unavailable", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -115,4 +114,15 @@ func TestAppConnectionLimitWording(t *testing.T) {
 			}
 		})
 	}
+	t.Run("TV provider", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/movie/example", nil)
+		r.Header.Set("Accept-Language", "en")
+		WriteAppConnectionError(w, r, &core.ProviderConnectionCapError{Provider: "Fixture TV", Max: 1})
+		const message = "All connections of this TV source are in use. Try again when one is free."
+		if w.Code != 503 || strings.TrimSpace(w.Body.String()) != message ||
+			w.Header().Get("X-Ether-Media-Error") != "provider_busy" || w.Header().Get("Retry-After") != "5" {
+			t.Fatalf("TV provider limit: %d %v %s", w.Code, w.Header(), w.Body.String())
+		}
+	})
 }

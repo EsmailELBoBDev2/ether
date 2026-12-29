@@ -306,6 +306,18 @@ func (c *Client) AddHistory(ctx context.Context, userID int64, key core.RatingKe
 	return c.sync(ctx, userID, "/sync/history", key, map[string]any{"watched_at": watchedAt.UTC().Format(time.RFC3339)})
 }
 
+// ErrWatchlistNotFound is returned when Trakt answers a watchlist change with
+// not_found: it does not know the title's ids, so resending it will not help.
+var ErrWatchlistNotFound error = watchlistNotFoundError{}
+
+type watchlistNotFoundError struct{}
+
+func (watchlistNotFoundError) Error() string { return "trakt watchlist: title not found" }
+
+// WatchlistNotFound lets callers recognize the result without importing this
+// package (watchlist would form an import cycle through state).
+func (watchlistNotFoundError) WatchlistNotFound() bool { return true }
+
 // SetWatchlist pushes a catalogue movie or show to a linked Trakt account.
 // A disconnected account is intentionally local-only.
 func (c *Client) SetWatchlist(ctx context.Context, userID int64, title core.Title, add bool) (bool, error) {
@@ -358,7 +370,7 @@ func (c *Client) SetWatchlist(ctx context.Context, userID int64, title core.Titl
 	}
 	for _, entries := range result.NotFound {
 		if len(entries) > 0 {
-			return true, fmt.Errorf("trakt watchlist: title not found")
+			return true, ErrWatchlistNotFound
 		}
 	}
 	if add {

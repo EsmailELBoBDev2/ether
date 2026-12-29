@@ -140,3 +140,58 @@ func TestANewRoleWaitsForTheLastViewer(t *testing.T) {
 		t.Fatalf("roles after the last viewer = %v", got)
 	}
 }
+
+// A new role that waits for the last viewer survives a restart for another reason, and
+// one that can't start is given back.
+func TestAWaitingRoleIsTakenAtTheNextStart(t *testing.T) {
+	t.Setenv(config.NodeRolesEnv, "")
+	dir := t.TempDir()
+	cfg, err := config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	server := config.NodeRoles{config.RoleServer}
+	a := &App{opts: Options{DataDir: dir}, cfg: cfg, log: quietLog()}
+	roles := func(what string, want config.NodeRoles) {
+		t.Helper()
+		if got := cfg.Get().Server.NodeRoles; !nodeRolesEqual(got, want) {
+			t.Fatalf("%s: roles %v, want %v", what, got, want)
+		}
+	}
+	a.takeWaitingRoles()
+	roles("nothing waits", nil)
+	if err := a.markRoles(server); err != nil {
+		t.Fatal(err)
+	}
+	a.takeWaitingRoles()
+	roles("the wish", server)
+	if err := a.markRoles(server); err != nil {
+		t.Fatal(err)
+	}
+	a.takeWaitingRoles()
+	roles("taken back", server)
+	if err := writeRolePendingMarker(dir, config.NodeRoles{config.RoleLiveTV}, nil); err != nil {
+		t.Fatal(err)
+	}
+	a.takeWaitingRoles()
+	roles("a wish from before another change", server)
+
+	dir = t.TempDir()
+	if err := writeRolePendingMarker(dir, nil, server); err != nil {
+		t.Fatal(err)
+	}
+	// Such a server needs a shared database, and this one has none.
+	if started, err := New(t.Context(), Options{DataDir: dir, Logger: quietLog()}); err == nil {
+		started.Close()
+		t.Fatal("the start did not take the role that waits")
+	}
+	after, err := config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer after.Close()
+	if got := after.Get().Server.NodeRoles; !got.FullServer() {
+		t.Fatalf("roles after a start that failed: %v", got)
+	}
+}

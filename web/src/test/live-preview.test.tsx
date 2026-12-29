@@ -100,3 +100,79 @@ it("advertises HEVC only after the browser confirms MSE decoding", async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it("frees the only line before a keyed guide preview opens its replacement", async () => {
+  const previewStop = { current: null };
+  const order: string[] = [];
+  let release!: () => void;
+  const closing = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  mocks.play.mockImplementation(async (id: string) => {
+    order.push("open " + id);
+    return session(id);
+  });
+  mocks.stop.mockImplementation(async (id: string) => {
+    await closing;
+    order.push("free " + id);
+  });
+  const preview = (id: string) => (
+    <LivePreview key={id} channel={channel(id)} previewStop={previewStop} onClose={() => {}} />
+  );
+  const view = render(preview("a"));
+  await waitFor(() => expect(mocks.config).toHaveBeenCalled());
+  view.rerender(preview("b"));
+  await waitFor(() => expect(mocks.stop).toHaveBeenCalledWith("a"));
+  await act(async () => release());
+  await waitFor(() => expect(mocks.play).toHaveBeenCalledTimes(2));
+  expect(order).toEqual(["open a", "free a", "open b"]);
+  view.unmount();
+});
+
+it("retries a failed guide stop before tuning, separately from PIN challenges", async () => {
+  const previewStop = { current: null };
+  mocks.play.mockImplementation(async (id: string) => session(id));
+  mocks.stop.mockRejectedValueOnce(new Error("proxy refused stop"));
+  const preview = (id: string) => (
+    <LivePreview key={id} channel={channel(id)} previewStop={previewStop} onClose={() => {}} />
+  );
+  const view = render(preview("a"));
+  await waitFor(() => expect(mocks.config).toHaveBeenCalled());
+  view.rerender(preview("b"));
+  await waitFor(() => expect(mocks.stop).toHaveBeenCalledTimes(1));
+  expect(mocks.play).toHaveBeenCalledTimes(1);
+  await act(async () => view.getByText("Try again").click());
+  await waitFor(() => expect(mocks.play).toHaveBeenCalledTimes(2));
+  expect(mocks.stop.mock.calls.map(([id]) => id)).toEqual(["a", "a"]);
+  view.unmount();
+});
+
+it("shows a bounded guide wait without granting another line on timeout", async () => {
+  const previewStop = { current: null };
+  const preview = (id: string) => (
+    <LivePreview key={id} channel={channel(id)} previewStop={previewStop} onClose={() => {}} />
+  );
+  mocks.play.mockImplementation(async (id: string) => session(id));
+  let finish!: () => void;
+  mocks.stop.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const view = render(preview("a"));
+  await waitFor(() => expect(mocks.config).toHaveBeenCalled());
+  vi.useFakeTimers();
+  try {
+    view.rerender(preview("b"));
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(view.getByText("Try again")).toBeInTheDocument();
+    expect(mocks.play).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(mocks.play).toHaveBeenCalledTimes(1);
+    await act(async () => view.getByText("Try again").click());
+    expect(mocks.play).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+    view.unmount();
+  }
+});

@@ -569,14 +569,6 @@ export interface CollectionSource {
   builtIn?: boolean;
 }
 
-export interface PluginLibrarySource {
-  pluginId: string;
-  pluginName: string;
-  summary?: string;
-  kinds: MediaKind[];
-  libraries: Library[];
-}
-
 export const librariesApi = {
   syncCatalogueSource: (id: string) =>
     apiFetch<CatalogueSourceSyncResult>(
@@ -789,10 +781,6 @@ export const librariesApi = {
     apiFetch<LibraryCache>(`/libraries/${id}/cache/sweep`, { method: "POST" }),
   purgeCache: (id: number) =>
     apiFetch<LibraryCache>(`/libraries/${id}/cache/purge`, { method: "POST" }),
-  listPluginSources: (signal?: AbortSignal) =>
-    apiFetch<{ plugins: PluginLibrarySource[] }>("/plugins-setup", { signal }).then(
-      (r) => r.plugins ?? [],
-    ),
   ensurePluginSetup: (plugin: string, kind?: string) =>
     apiFetch<PluginSetup>(
       `/plugins-setup/${encodeURIComponent(plugin)}/ensure${kind ? "?kind=" + encodeURIComponent(kind) : ""}`,

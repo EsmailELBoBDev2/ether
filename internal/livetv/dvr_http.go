@@ -278,33 +278,40 @@ func (s *Service) dvrScheduleOnce(ctx context.Context, owner *core.User, req dvr
 
 // dvrFindProgramme looks a guide programme up by ID in the planner's window.
 func (s *Service) dvrFindProgramme(ctx context.Context, u *core.User, id string) (dvr.Programme, error) {
-	id = s.MovedProgrammeID(id)
+	p, c, err := s.guideAiring(ctx, u, s.MovedProgrammeID(id))
+	if err != nil {
+		return dvr.Programme{}, err
+	}
+	return dvrProgramme(p, c.displayName()), nil
+}
+
+func (s *Service) guideAiring(ctx context.Context, u *core.User, id string) (Programme, Channel, error) {
 	cut := strings.LastIndexByte(id, '-')
 	if cut <= 0 {
-		return dvr.Programme{}, core.ErrNotFound
+		return Programme{}, Channel{}, core.ErrNotFound
 	}
 	ms, err := strconv.ParseInt(id[cut+1:], 10, 64)
 	if err != nil {
-		return dvr.Programme{}, core.ErrNotFound
+		return Programme{}, Channel{}, core.ErrNotFound
 	}
 	start, now := time.UnixMilli(ms), s.o.Now()
 	if start.Before(now.Add(-12*time.Hour)) || !start.Before(now.Add(dvr.Horizon)) {
-		return dvr.Programme{}, core.ErrNotFound
+		return Programme{}, Channel{}, core.ErrNotFound
 	}
 	channel, err := s.AllowedChannel(ctx, u, id[:cut])
 	if err != nil {
-		return dvr.Programme{}, err
+		return Programme{}, Channel{}, err
 	}
 	ps, err := s.GuideForChannels(ctx, u, start, start.Add(time.Second), []string{channel.ID})
 	if err != nil {
-		return dvr.Programme{}, err
+		return Programme{}, Channel{}, err
 	}
 	for _, p := range ps {
 		if p.ID == id && p.Item.Slate == "" {
-			return dvrProgramme(p, channel.displayName()), nil
+			return p, channel, nil
 		}
 	}
-	return dvr.Programme{}, core.ErrNotFound
+	return Programme{}, Channel{}, core.ErrNotFound
 }
 
 // cancel stops a job. A job recording on this node stops and keeps what it

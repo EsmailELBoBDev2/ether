@@ -227,7 +227,7 @@ func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, li
 	if n > 0 {
 		in.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+n-1))
 	}
-	res, err := o.s.upstreamWithHeaders(ctx, raw, in, o.headers, o.source, o.policy, o.public)
+	res, err := o.s.upstreamWithHeaders(ctx, raw, in, o.headers, o.source, o.policy, raw != o.source, o.public)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -237,7 +237,7 @@ func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, li
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, o.policy.requestError(err)
 	}
 	if int64(len(body)) > limit {
 		return nil, nil, fmt.Errorf("livetv: upstream object exceeds %d bytes", limit)
@@ -249,7 +249,7 @@ func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, li
 		}
 		body = body[off : off+n]
 	}
-	return body, res.Request.URL, nil
+	return body, streamPlaylistBase(res), nil
 }
 
 type passthroughProducer struct {
@@ -433,7 +433,7 @@ func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource,
 	if err != nil {
 		return err
 	}
-	if err := policy.checkRaw(ctx, raw); err != nil {
+	if err := policy.bindStart(ctx, raw); err != nil {
 		return err
 	}
 	o := &providerOrigin{policy: policy, s: p.s, mediaURL: raw, source: raw, headers: headers, public: redirectMediaHeaders(src.Headers), name: "provider:" + src.ID}

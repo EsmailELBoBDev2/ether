@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -437,6 +438,25 @@ func (m *Manager) AuthorizeLiveStreamURL(ctx context.Context, pluginID string, u
 // trusted: the public-only transport still refuses private, LAN and loopback
 // addresses at DNS and dial time.
 func (m *Manager) AuthorizeLivePlaybackURL(ctx context.Context, pluginID string, u *url.URL, allowCDN func() bool) (context.Context, bool, error) {
+	var allowHost func(string) bool
+	if allowCDN != nil {
+		allowHost = func(string) bool { return allowCDN() }
+	}
+	ctx, _, err := m.authorizeLivePlayback(ctx, pluginID, u, nil, allowHost)
+	return ctx, err == nil, err
+}
+
+// AuthorizeLivePlaybackRequest checks a Live TV request and reports whether
+// its destination has an owner grant. Live TV passes the start of this stream
+// only when following redirects or playlist references from an owner-approved start.
+func (m *Manager) AuthorizeLivePlaybackRequest(ctx context.Context, pluginID string, u, start *url.URL, allowCDN func(string) bool) (context.Context, bool, bool, error) {
+	// Owner-approved local playback still excludes cloud and link-local IPs.
+	ctx = safefetch.WithLinkLocalBlocked(ctx)
+	ctx, approved, err := m.authorizeLivePlayback(ctx, pluginID, u, start, allowCDN)
+	return ctx, err == nil, approved, err
+}
+
+func (m *Manager) authorizeLivePlayback(ctx context.Context, pluginID string, u, start *url.URL, allowCDN func(string) bool) (context.Context, bool, error) {
 	h := &host{m: m, plugin: pluginID}
 	r, g, err := h.record(ctx)
 	if err != nil {
@@ -464,24 +484,54 @@ func (m *Manager) AuthorizeLivePlaybackURL(ctx context.Context, pluginID string,
 	}
 	ctx = safefetch.WithoutMediaURLPolicy(ctx)
 	ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
-	if r.Manifest.IsStremioOnly() {
-		if r.SourceKind != "url" || r.SourceURL == "" {
-			return ctx, false, ErrPermissionDenied
+	ctx = safefetch.WithTrustedHosts(ctx, nil)
+	stremio := r.Manifest.IsStremioOnly()
+	if stremio && (r.SourceKind != "url" || r.SourceURL == "") {
+		return ctx, false, ErrPermissionDenied
+	}
+	operator := DeclaresOperatorHosts(r.Manifest)
+	ownerAddress := func(u *url.URL) bool {
+		if stremio && g.LAN && safefetch.SameOrigin(r.SourceURL, u.String()) {
+			return true
 		}
-		ctx = safefetch.WithTrustedHosts(ctx, nil)
+		// The legacy migration also stored manifest-declared public IP literals
+		// in LocalHosts. Those entries do not prove separate owner approval.
+		local := g.allowsLocalURL(u)
+		if ip, err := netip.ParseAddr(u.Hostname()); local && err == nil && safefetch.IsPublicIP(ip) {
+			local = !safefetch.TrustedHostMatchesURL(DeclaredLocalHosts(r.Manifest), u)
+		}
+		return local || operator && g.allowsOperatorURL(u)
+	}
+	sourceGrant := func(u *url.URL) bool {
+		return allowCDN != nil && !IsLocalNetworkHost(u.Hostname()) && allowCDN(u.Hostname())
+	}
+	approved := ownerAddress(u) || sourceGrant(u)
+	declared := !stremio && networkAllowedURL(r.Manifest.Ether.Permissions.Network, &declaredURL)
+	trustedHosts := trustedFetchHosts(r.Manifest, g)
+	if start != nil {
+		if m.checkIndexerNetwork(strings.TrimSuffix(start.Hostname(), "."), safefetch.URLPort(start)) != nil ||
+			(!ownerAddress(start) && !sourceGrant(start)) ||
+			(start.Scheme == "https" && u.Scheme != "https" && !approved && !declared) {
+			return ctx, false, blocked
+		}
+		if !safefetch.SameOrigin(start.String(), u.String()) &&
+			(!ownerAddress(start) || !safefetch.TrustedHostMatchesURL(trustedHosts, start) || !ownerAddress(u)) {
+			return ctx, approved, nil
+		}
+	}
+	if stremio {
 		if g.LAN {
 			ctx = safefetch.WithTrustedOriginFor(ctx, r.SourceURL, u.String())
 		}
-		return ctx, true, nil
+		return ctx, approved, nil
 	}
-	operator := DeclaresOperatorHosts(r.Manifest)
-	if networkAllowedURL(r.Manifest.Ether.Permissions.Network, &declaredURL) || g.allowsLocalURL(u) ||
+	if declared || g.allowsLocalURL(u) ||
 		(operator && g.allowsOperatorURL(u)) {
-		return safefetch.WithTrustedHosts(ctx, trustedFetchHosts(r.Manifest, g)), true, nil
+		return safefetch.WithTrustedHosts(ctx, trustedHosts), approved, nil
 	}
-	if (u.Scheme == "https" || u.Scheme == "http") && !IsLocalNetworkHost(u.Hostname()) && allowCDN != nil {
-		if allowCDN() {
-			return safefetch.WithTrustedHosts(ctx, nil), true, nil
+	if !IsLocalNetworkHost(u.Hostname()) && allowCDN != nil {
+		if sourceGrant(u) {
+			return ctx, true, nil
 		}
 		// A public playback host belongs in the source's Playback CDN
 		// domains, so it is not offered as an approved address for the

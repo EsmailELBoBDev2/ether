@@ -1,8 +1,11 @@
 package livetv
 
 import (
+	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -374,20 +377,114 @@ func (b *openingBody) Close() error {
 // openingHead is how much of an answer is looked at.
 const openingHead = 1024
 
+type playbackMediaBody struct {
+	io.Reader
+	io.Closer
+}
+
+// Keys can be printable and served with any Content-Type, including over
+// chunked HTTP. Inspect at most one byte beyond an AES-128 key for unknown lengths.
+func isPlaybackKey(res *http.Response) (bool, error) {
+	const aes128KeySize = 16
+	if res.ContentLength >= 0 {
+		return res.ContentLength == aes128KeySize, nil
+	}
+	prefix, err := io.ReadAll(io.LimitReader(res.Body, aes128KeySize+1))
+	if err != nil {
+		return false, err
+	}
+	res.Body = playbackMediaBody{io.MultiReader(bytes.NewReader(prefix), res.Body), res.Body}
+	return len(prefix) == aes128KeySize, nil
+}
+
+// checkMedia inspects the same response that will be read by the tap or relay,
+// before it can reach ffmpeg or the shared segment cache.
+func (p streamURLPolicy) checkMedia(res *http.Response) error {
+	if p.pluginID == "" || res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
+		return nil
+	}
+	if key, err := isPlaybackKey(res); key || err != nil {
+		return err
+	}
+	reader := bufio.NewReaderSize(res.Body, 512)
+	if magic, _ := reader.Peek(3); bytes.Equal(magic, []byte{0x1f, 0x8b, 0x08}) {
+		compressed := res.Body
+		decoded, err := gzip.NewReader(reader)
+		if err != nil {
+			return err
+		}
+		res.Body = playbackMediaBody{decoded, closeFunc(func() error { return errors.Join(decoded.Close(), compressed.Close()) })}
+		res.ContentLength = -1
+		res.Header.Del("Content-Length")
+		res.Header.Del("Content-Encoding")
+		if key, err := isPlaybackKey(res); key || err != nil {
+			return err
+		}
+		reader = bufio.NewReaderSize(res.Body, 512)
+	}
+	if _, err := reader.Peek(8); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	_ = sniffHead(reader)
+	head, _ := reader.Peek(min(reader.Buffered(), 512))
+	if playbackXMLPrefix(trimManifestHead(head)) {
+		// Reject a known XML page. A prologue that alone uses the prefix
+		// budget still goes to the normal DASH or subtitle parser.
+		prefix, _ := reader.Peek(512)
+		doc := xml.NewDecoder(bytes.NewReader(trimManifestHead(prefix)))
+		for {
+			token, err := doc.Token()
+			if err != nil {
+				break
+			}
+			if root, ok := token.(xml.StartElement); ok {
+				if root.Name.Local != "MPD" && root.Name.Local != "tt" {
+					return textRefusal(nil, "")
+				}
+				break
+			}
+		}
+	}
+	if err := textAnswer(head, ""); err != nil {
+		return err
+	}
+	if len(head) < 8 && strings.HasPrefix(strings.ToLower(res.Header.Get("Content-Type")), "text/") && !playbackTextMedia(trimManifestHead(head)) {
+		return textRefusal(head, "")
+	}
+	res.Body = playbackMediaBody{reader, res.Body}
+	return nil
+}
+
+func playbackTextMedia(head []byte) bool {
+	return bytes.HasPrefix(head, []byte("#EXTM3U")) || bytes.HasPrefix(head, []byte("WEBVTT")) || playbackXMLPrefix(head)
+}
+
+func playbackXMLPrefix(head []byte) bool {
+	return bytes.HasPrefix(head, []byte("<?xml")) || bytes.HasPrefix(head, []byte("<MPD")) || bytes.HasPrefix(head, []byte("<tt"))
+}
+
 // textAnswer is the refusal in an answer of plain text or a web page where a
 // stream or a playlist was asked for; nil for anything else. The first bytes
 // of a stream may look like text, so a very short head proves nothing, nor
-// does one that begins like a transport stream or is no valid text.
+// does one that begins like a transport stream or is no valid text. An empty
+// input suppresses the provider's words entirely.
 func textAnswer(head []byte, input string) error {
 	trimmed := trimManifestHead(head)
-	if len(trimmed) < 8 || head[0] == 0x47 && len(head) <= tsPacket ||
-		bytes.HasPrefix(trimmed, []byte("#EXTM3U")) || bytes.HasPrefix(trimmed, []byte("<?xml")) || bytes.HasPrefix(trimmed, []byte("<MPD")) ||
+	if len(trimmed) < 8 || input != "" && head[0] == 0x47 && len(head) <= tsPacket ||
+		playbackTextMedia(trimmed) ||
 		!utf8.Valid(head) && !utf8.Valid(head[:len(head)-1]) && !utf8.Valid(head[:len(head)-2]) && !utf8.Valid(head[:len(head)-3]) ||
 		!strings.HasPrefix(http.DetectContentType(head), "text/") {
 		return nil
 	}
-	return &TuneError{Code: "provider_rate_limited", Stage: "upstream_headers", UpstreamStatus: http.StatusOK, cause: core.ErrNotAvailable,
-		ownerCause: fmt.Errorf("the provider answered with text instead of a stream: %q", providerWords(head, input))}
+	return textRefusal(head, input)
+}
+
+func textRefusal(head []byte, input string) error {
+	answer := &TuneError{Code: "provider_rate_limited", Stage: "upstream_headers", UpstreamStatus: http.StatusOK, cause: core.ErrNotAvailable}
+	if input != "" {
+		answer.ownerCause = fmt.Errorf("the provider answered with text instead of a stream: %q", providerWords(head, input))
+	}
+	return answer
 }
 
 // providerWords is what a provider wrote, for the log. Reports carry logs, so

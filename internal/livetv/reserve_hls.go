@@ -148,7 +148,7 @@ func parseHLSMedia(b []byte, base *url.URL) *hlsMedia {
 			u, err := url.Parse(line)
 			abs := line
 			if err == nil && base != nil {
-				abs = base.ResolveReference(u).String()
+				abs = resolvePlaylistURL(base, u).String()
 			}
 			m.segs = append(m.segs, hlsSegment{
 				seq:       m.seq + int64(len(m.blocks)),
@@ -1485,7 +1485,7 @@ func (h *hlsInput) poll(raw string) {
 		var events []UpstreamEvent
 		if err == nil && res.StatusCode == http.StatusOK {
 			b, rerr := io.ReadAll(io.LimitReader(res.Body, relayManifestLimit+1))
-			base := res.Request.URL
+			base := streamPlaylistBase(res)
 			res.Body.Close()
 			if rerr == nil && len(b) <= relayManifestLimit {
 				_, events = h.mediaFor(raw, b, base, false)

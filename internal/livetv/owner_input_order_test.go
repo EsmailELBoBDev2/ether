@@ -321,8 +321,8 @@ func TestAStartTakesTheInputThatDidNotStop(t *testing.T) {
 			later := func(d time.Duration) { now.Add(int64(d)) }
 			s := testService(t, Options{HTTPClient: up.Client(), Now: func() time.Time { return time.Unix(0, now.Load()) }})
 			s.pluginStreamClient = up.Client()
-			s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _ *url.URL, _ func() bool) (context.Context, bool, error) {
-				return ctx, true, nil
+			s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _ *url.URL, _ *url.URL, _ func(string) bool) (context.Context, bool, bool, error) {
+				return ctx, true, false, nil
 			})
 			s.SetStreamOpener(func(_ context.Context, _ Channel, src StreamSource) (OpenedStream, error) {
 				return OpenedStream{URL: fmt.Sprintf("%s/%s/%d", up.URL, src.ID, opened.Add(1))}, nil

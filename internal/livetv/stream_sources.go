@@ -820,7 +820,7 @@ func (s *Service) resolveStreamSource(ctx context.Context, c Channel, src *Strea
 		return "", nil, err
 	}
 	if !isPluginStreamURL(request.URL) {
-		if err := policy.checkRaw(ctx, src.URL); err != nil {
+		if err := policy.bindStart(ctx, src.URL); err != nil {
 			return "", nil, err
 		}
 		src.resolvedPolicy = &policy
@@ -846,7 +846,7 @@ func (s *Service) resolveStreamSource(ctx context.Context, c Channel, src *Strea
 	if !validHTTP(opened.URL) {
 		return "", nil, core.ErrNotAvailable
 	}
-	if err := policy.checkRaw(ctx, opened.URL); err != nil {
+	if err := policy.bindStart(ctx, opened.URL); err != nil {
 		return "", nil, err
 	}
 	var renewAt time.Time
@@ -873,30 +873,49 @@ var errStreamDestination = fmt.Errorf("%w: stream destination is outside the plu
 
 // streamURLPolicy is carried into playback so redirects and playlist
 // resources use the same plugin identity as the initial stream URL.
-type streamURLAuthorizer func(context.Context, string, *url.URL, func() bool) (context.Context, bool, error)
+type streamURLAuthorizer func(context.Context, string, *url.URL, *url.URL, func(string) bool) (ctx context.Context, guarded, ownerApproved bool, err error)
 
 type streamURLPolicy struct {
-	pluginID  string
-	authorize streamURLAuthorizer
-	allowCDN  func(context.Context, string) bool
+	pluginID      string
+	sourceID      string
+	authorize     streamURLAuthorizer
+	source        func(context.Context) (Source, error)
+	sourceCDN     bool
+	start         *url.URL
+	ownerApproved bool
 }
 
-func (p streamURLPolicy) authorizeURL(ctx context.Context, u *url.URL) (context.Context, bool, error) {
+func (p streamURLPolicy) authorizeURL(ctx context.Context, u *url.URL, followed bool) (context.Context, bool, bool, error) {
 	if p.pluginID == "" {
-		return ctx, false, nil
+		return ctx, false, false, nil
 	}
 	if p.authorize == nil || u == nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return ctx, false, errStreamDestination
+		return ctx, false, false, errStreamDestination
 	}
-	authorized, guarded, err := p.authorize(ctx, p.pluginID, u, func() bool {
-		// The owner's Playback CDN domains cover http:// and https:// alike;
-		// the grant only lifts the plugin's host list, never the public-only
-		// transport (private, LAN and loopback stay blocked).
-		return p.allowCDN != nil && p.allowCDN(ctx, u.Hostname())
-	})
+	var allowCDN func(string) bool
+	if p.source != nil {
+		src, err := p.source(ctx)
+		if err != nil || src.Disabled {
+			if ctx.Err() != nil {
+				return ctx, false, false, ctx.Err()
+			}
+			return ctx, false, false, errStreamDestination
+		}
+		if p.sourceCDN && sourcePluginID(src) == p.pluginID {
+			allowCDN = func(host string) bool { return sourceAllowsPlaybackHost(src, host) }
+		}
+	}
+	var start *url.URL
+	if p.ownerApproved && (followed || p.start.String() == u.String()) {
+		start = p.start
+	}
+	authorized, guarded, ownerApproved, err := p.authorize(ctx, p.pluginID, u, start, allowCDN)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return ctx, false, err
+		if errors.Is(err, context.Canceled) {
+			return ctx, false, false, context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return ctx, false, false, context.DeadlineExceeded
 		}
 		var blocked interface{ BlockedHost() string }
 		var grantable interface{ PlaybackCDNGrantable() bool }
@@ -905,12 +924,12 @@ func (p streamURLPolicy) authorizeURL(ctx context.Context, u *url.URL) (context.
 			detail.BlockedHost = blocked.BlockedHost()
 		}
 		detail.PlaybackCDN = errors.As(err, &grantable) && grantable.PlaybackCDNGrantable()
-		return ctx, false, detail
+		return ctx, false, false, detail
 	}
-	return authorized, guarded, nil
+	return authorized, guarded, ownerApproved, nil
 }
 
-func (p streamURLPolicy) checkRaw(ctx context.Context, raw string) error {
+func (p *streamURLPolicy) bindStart(ctx context.Context, raw string) error {
 	if p.pluginID == "" {
 		return nil
 	}
@@ -918,21 +937,52 @@ func (p streamURLPolicy) checkRaw(ctx context.Context, raw string) error {
 	if err != nil {
 		return errStreamDestination
 	}
-	_, _, err = p.authorizeURL(ctx, u)
+	_, _, approved, err := p.authorizeURL(ctx, u, false)
+	if err == nil && (p.start == nil || p.start.String() != u.String()) {
+		p.start, p.ownerApproved = u, approved
+	}
+	return err
+}
+
+func (p streamURLPolicy) checkRaw(ctx context.Context, raw string, followed bool) error {
+	u, _ := url.Parse(raw)
+	_, _, _, err := p.authorizeURL(ctx, u, followed)
 	return err
 }
 
 type streamURLTransport struct {
 	policy        streamURLPolicy
 	base, guarded http.RoundTripper
+	resource      bool
 }
 
+type streamAnonymousKey struct{}
+type streamLocalParentKey struct{}
+
 func (t streamURLTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	ctx, guarded, err := t.policy.authorizeURL(req.Context(), req.URL)
+	if depth, _ := req.Context().Value(streamPlaylistDepthKey{}).(int); depth > maxStreamPlaylistDepth {
+		return nil, errStreamDestination
+	}
+	ctx, guarded, approved, err := t.policy.authorizeURL(req.Context(), req.URL, t.resource || req.Response != nil)
 	if err != nil {
 		return nil, err
 	}
 	if guarded {
+		approvedStart := approved && t.policy.ownerApproved && relayOrigin(req.URL) == relayOrigin(t.policy.start)
+		localParent := safefetch.LocalPlaybackResponse(req.Response)
+		if req.Response == nil && t.resource {
+			localParent = req.Context().Value(streamLocalParentKey{}) == true
+		}
+		if (t.resource || req.Response != nil || streamAnonymous(req)) && !(t.policy.ownerApproved && localParent) {
+			// A public hop cannot regain access to a trusted local origin.
+			ctx = safefetch.WithTrustedHosts(ctx, nil)
+			ctx = safefetch.WithTrustedOriginFor(ctx, "", "")
+			ctx = safefetch.WithoutMediaURLPolicy(ctx)
+		}
+		if streamAnonymous(req) {
+			approvedStart = false
+		}
+		ctx = safefetch.WithPlaybackProxyDNS(ctx, approvedStart)
 		res, err := t.guarded.RoundTrip(req.WithContext(ctx))
 		if errors.Is(err, safefetch.ErrBlocked) {
 			detail := Diagnose("stream_destination", errStreamDestination)
@@ -944,10 +994,115 @@ func (t streamURLTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return t.base.RoundTrip(req)
 }
 
-func (s *Service) applyStreamURLPolicy(client *http.Client, policy streamURLPolicy) {
+func streamAnonymous(req *http.Request) bool {
+	return req.Context().Value(streamAnonymousKey{}) == true
+}
+
+func markStreamAnonymous(req *http.Request) {
+	*req = *req.WithContext(context.WithValue(req.Context(), streamAnonymousKey{}, true))
+}
+
+func (s *Service) applyStreamURLPolicy(client *http.Client, policy streamURLPolicy, resource bool, forward, media http.Header) {
 	if policy.pluginID != "" {
-		client.Transport = streamURLTransport{policy: policy, base: client.Transport, guarded: sourceUserAgentTransport{base: s.pluginStreamClient.Transport}}
+		client.Transport = streamURLTransport{policy: policy, resource: resource, base: client.Transport, guarded: sourceUserAgentTransport{base: s.pluginStreamClient.Transport}}
+		client.Jar = nil
+		check := client.CheckRedirect
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errStreamDestination
+			}
+			for _, prev := range via {
+				if prev.URL.String() == req.URL.String() {
+					return errStreamDestination
+				}
+			}
+			if check != nil {
+				if err := check(req, via); err != nil {
+					return err
+				}
+			}
+			origin := relayOrigin(via[0].URL)
+			crossed := streamAnonymous(via[0]) || relayOrigin(req.URL) != origin
+			for _, prev := range via[1:] {
+				crossed = crossed || relayOrigin(prev.URL) != origin
+			}
+			req.Header.Del("Referer")
+			if crossed {
+				ua := via[0].Header.Get("User-Agent")
+				req.Header = forward.Clone()
+				req.Header.Set("User-Agent", ua)
+				applyMediaHeaders(req, media)
+				req.URL.User = nil
+				req.Host = ""
+				markStreamAnonymous(req)
+			} else if ref := via[0].Header.Get("Referer"); ref != "" {
+				req.Header.Set("Referer", ref)
+			}
+			return nil
+		}
 	}
+}
+
+func relayRequestHeaders(in *http.Request, names ...string) http.Header {
+	out := make(http.Header)
+	for _, name := range names {
+		if v := in.Header.Get(name); v != "" {
+			out.Set(name, v)
+		}
+	}
+	return out
+}
+
+func (p streamURLPolicy) requestHeaders(req *http.Request, origin string, headers, media http.Header) {
+	sameOrigin := relayOrigin(req.URL) == origin
+	var anonymous bool
+	if p.pluginID != "" {
+		depth, stripped, local, tagged := playlistScope(req.URL)
+		if tagged {
+			req.URL.Fragment, req.URL.RawFragment = "", ""
+			if local {
+				*req = *req.WithContext(context.WithValue(req.Context(), streamLocalParentKey{}, true))
+			}
+		}
+		anonymous = stripped || !sameOrigin
+		*req = *req.WithContext(context.WithValue(req.Context(), streamPlaylistDepthKey{}, depth))
+	}
+	if anonymous {
+		req.URL.User = nil
+		markStreamAnonymous(req)
+	} else if sameOrigin {
+		req.Header = headers.Clone()
+	}
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	applyMediaHeaders(req, media)
+}
+
+func (p streamURLPolicy) requestError(err error) error {
+	if err == nil || p.pluginID == "" {
+		return err
+	}
+	// http.Client adds the full URL to errors, including parse failures.
+	detail := *Diagnose("upstream_headers", err)
+	switch {
+	case errors.Is(err, context.Canceled):
+		detail.cause = context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		detail.cause = context.DeadlineExceeded
+	case errors.Is(err, errStreamDestination):
+		detail.cause = errStreamDestination
+	default:
+		detail.cause = core.ErrNotAvailable
+	}
+	return &detail
+}
+
+func (p streamURLPolicy) openingAddress(raw string) string {
+	if p.pluginID != "" {
+		return ""
+	}
+	return raw
 }
 
 func livePluginID(raw string) string {
@@ -974,8 +1129,10 @@ func (s *Service) streamPolicy(ctx context.Context, c Channel, input StreamSourc
 
 func (s *Service) loadStreamPolicy(ctx context.Context, c Channel, input StreamSource, requireOwner bool) (streamURLPolicy, error) {
 	var pluginID string
-	var allowCDN func(context.Context, string) bool
-	if sourceID := streamSourceOwner(c, input); sourceID != "" {
+	var source func(context.Context) (Source, error)
+	var sourceCDN bool
+	sourceID := streamSourceOwner(c, input)
+	if sourceID != "" {
 		src, err := s.storedSourceByID(ctx, sourceID)
 		if err != nil {
 			if requireOwner {
@@ -989,11 +1146,19 @@ func (s *Service) loadStreamPolicy(ctx context.Context, c Channel, input StreamS
 			return streamURLPolicy{}, core.ErrNotAvailable
 		}
 		pluginID = sourcePluginID(src)
-		if inputPlugin := livePluginID(input.URL); pluginID != "" && (inputPlugin == "" || inputPlugin == pluginID) {
-			allowCDN = func(ctx context.Context, host string) bool {
-				return s.sourceAllowsPlaybackHost(ctx, sourceID, pluginID, host)
-			}
+		inputPlugin := livePluginID(input.URL)
+		if pluginID != "" && inputPlugin != "" && inputPlugin != pluginID {
+			return streamURLPolicy{}, errStreamDestination
 		}
+		sourceCDN = pluginID != ""
+		sourcePlugin := pluginID
+		source = runningPlaybackSource(func(ctx context.Context) (Source, error) {
+			current, err := s.storedSourceByID(ctx, sourceID)
+			if err == nil && sourcePluginID(current) != sourcePlugin {
+				return Source{}, errStreamDestination
+			}
+			return current, err
+		})
 	}
 	if pluginID == "" {
 		pluginID = livePluginID(input.URL)
@@ -1010,7 +1175,7 @@ func (s *Service) loadStreamPolicy(ctx context.Context, c Channel, input StreamS
 	r.mu.RLock()
 	authorize := r.streamAuthorize
 	r.mu.RUnlock()
-	return streamURLPolicy{pluginID: pluginID, authorize: authorize, allowCDN: allowCDN}, nil
+	return streamURLPolicy{pluginID: pluginID, sourceID: sourceID, authorize: authorize, source: source, sourceCDN: sourceCDN}, nil
 }
 
 var errSilentInput = errors.New("live input has no audio")

@@ -910,7 +910,11 @@ func liveVideoGap(line string) time.Duration {
 }
 
 func liveVideoJumps(f RawFormat, forward float64) string {
-	return fmt.Sprintf("setpts='if(eq(N,0),PTS,st(0,(PTS-PREV_INPTS)*TB-%[2]d/%[3]d);if(gt(ld(0),%[1]g)+lt((PTS-PREV_INPTS)*TB,-0.5),PREV_OUTPTS+%[2]d/(%[3]d*TB),if(gt(ld(0),5),print(-ld(0)));PREV_OUTPTS+PTS-PREV_INPTS))',", forward, f.FPSDen, f.FPSNum)
+	// setpts runs before deinterlacing and output rate conversion. FRAME_RATE
+	// belongs to the decoded source, including when the probe had no rate.
+	// Keep the output interval as a fallback for inputs with no declared rate.
+	period := fmt.Sprintf("if(gt(FRAME_RATE,0),1/FRAME_RATE,%d/%d)", f.FPSDen, f.FPSNum)
+	return fmt.Sprintf("setpts='if(eq(N,0),PTS,st(0,(PTS-PREV_INPTS)*TB-%[2]s);if(gt(PTS-PREV_INPTS,round((%[1]g+%[2]s)/TB))+lt((PTS-PREV_INPTS)*TB,-0.5),PREV_OUTPTS+%[2]s/TB,if(gt(ld(0),5),print(-ld(0)));PREV_OUTPTS+PTS-PREV_INPTS))',", forward, period)
 }
 
 // liveForwardJump is the forward timestamp step a live input closes rather

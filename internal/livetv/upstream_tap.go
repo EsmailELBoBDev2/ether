@@ -492,6 +492,10 @@ type upstreamTap struct {
 
 func (g *inputGrant) rootTapKey(raw string, headers, mediaHeaders http.Header) string {
 	key := tapKey(g.source+"\x00"+g.policy.pluginID+"\x00"+raw+"\x00"+tapKey("", mediaHeaders), headers)
+	if g.policy.pluginID != "" {
+		// The grants follow the owning source, even if it has no account slot.
+		key += "\x00" + g.policy.sourceID + "\x00" + strconv.FormatBool(g.policy.ownerApproved)
+	}
 	if g.login != nil {
 		key += "\x00" + g.login.login
 	}
@@ -1858,7 +1862,7 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	}
 	closer := closeFunc(func() error { connCancel(); return res.Body.Close() })
 	openingBody = closer
-	t.status, t.header, t.base = res.StatusCode, res.Header.Clone(), res.Request.URL
+	t.status, t.header, t.base = res.StatusCode, res.Header.Clone(), streamPlaylistBase(res)
 	t.ctype = res.Header.Get("Content-Type")
 	t.headersReceived.Store(true)
 	if g.log != nil {
@@ -1925,7 +1929,7 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	// reserve can index and splice; anything else is relayed as before.
 	ts := !g.finite && tsPrefixWithType(body, ctype)
 	if b, _ := body.Peek(min(body.Buffered(), 512)); !ts && !g.finite {
-		if t.openErr = textAnswer(b, raw); t.openErr != nil {
+		if t.openErr = textAnswer(b, g.policy.openingAddress(raw)); t.openErr != nil {
 			idle.Stop()
 			closer.Close()
 			t.close(nil)

@@ -26,7 +26,7 @@ type steadyStandby struct {
 	frames   chan transcode.RawFrame
 	err      error
 	opened   time.Time
-	more     bool // another untried input can use this place
+	more     []StreamSource // alternatives that could use this place
 	produced atomic.Bool
 	failed   atomic.Bool
 	done     chan struct{}
@@ -188,8 +188,14 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		expired := false
 		if sb != nil && !sb.produced.Load() {
 			limit := steadyHoldPicture
-			if sb.more {
-				limit = steadyFirstFrameRejoin
+			if len(sb.more) > 0 && now.Sub(sb.opened) >= steadyFirstFrameRejoin {
+				// Decide once, at the cutoff. An occupied alternative must
+				// not shorten the only decoder that can actually start.
+				if slices.ContainsFunc(sb.more, func(src StreamSource) bool { return p.standbyRoom(ctx, src) }) {
+					limit = steadyFirstFrameRejoin
+				} else {
+					sb.more = nil
+				}
 			}
 			expired = now.Sub(sb.opened) >= limit
 		}
@@ -341,7 +347,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			p.mu.Lock()
 			racing := p.stalledAttempt != nil
 			p.mu.Unlock()
-			if !racing && beside == a && (round.finished || sb != nil && sb.src.ID == backup.ID && !sb.more) {
+			if !racing && beside == a && (round.finished || sb != nil && sb.src.ID == backup.ID && len(sb.more) == 0) {
 				// Asking again beside it changes nothing. One that stays silent
 				// is left for the backup, with the decoder that waits for it.
 				if healthy && h.Stalled && h.DataAge > standbyGone && (h.Kind != "hls" || waiting || lost) && p.leaveFor(a, backup) {
@@ -349,7 +355,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 				}
 				continue
 			}
-			if sb == nil && !racing && !round.finished {
+			if sb == nil && !racing && !round.finished && !now.Before(round.retry) {
 				serial++
 				p.openStandby(ctx, a.src, left, serial, h, threshold, &round)
 			}
@@ -369,7 +375,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		}
 		recovered := good >= time.Second || healthy && h.ReserveDepth >= standbyReserveFloor
 		if (round.tried != nil || round.lingering != "") && recovered {
-			if round.tried != nil && !round.finished {
+			if round.tried != nil && !round.finished && round.retry.IsZero() {
 				p.logger().Info("live input kept", "input", a.src.ID, "reason", "primary recovered first")
 			}
 			round = standbyRound{primary: a}
@@ -543,6 +549,15 @@ type standbyRound struct {
 	lingering string
 	reason    string
 	finished  bool
+	retry     time.Time
+}
+
+// The actual grant still arbitrates admission. Avoid resolving a provider
+// URL just to rediscover a local limit on every retry.
+func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSource) bool {
+	account := providerSourceID(p.channel, src)
+	limit := p.s.sourceConnectionLimit(ctx, account)
+	return limit <= 0 || p.s.inputRelay.taps.inUse(account) < limit
 }
 
 // openStandby opens a backup beside primary. The input just left stays closed: it
@@ -564,14 +579,22 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 		p.mu.Unlock()
 		return !parked && !round.tried[src.ID]
 	}
+	retrying := !round.retry.IsZero()
+	busy := false
 	for i, src := range candidates {
 		if !eligible(src) {
+			continue
+		}
+		if retrying && !p.standbyRoom(ctx, src) {
+			busy = true
 			continue
 		}
 		round.tried[src.ID] = true
 		link, err := p.s.linkSteadySource(ctx, c, src, "broadcast-"+c.ID+steadyStandbyID+"-"+strconv.Itoa(serial), 0)
 		if err != nil {
 			if errors.Is(err, ErrProviderBusy) {
+				delete(round.tried, src.ID)
+				busy = true
 				round.reason = "no free connection"
 			} else {
 				round.reason = "backup unavailable"
@@ -594,7 +617,11 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 		depth, releaseLookahead := transcode.ReserveRawLookahead(p.format, 1, max(1, p.format.FPSNum/p.format.FPSDen/2))
 		sb := startSteadyStandby(ctx, src, link, decoder, depth)
 		sb.releaseLookahead = releaseLookahead
-		sb.more = slices.ContainsFunc(candidates[i+1:], eligible)
+		for _, other := range candidates[i+1:] {
+			if eligible(other) {
+				sb.more = append(sb.more, other)
+			}
+		}
 		p.mu.Lock()
 		if p.standby != nil || ctx.Err() != nil {
 			p.mu.Unlock()
@@ -607,6 +634,12 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 			"silence", h.DataAge, "threshold", threshold, "reserve", h.ReserveDepth}, p.s.duplicateFailoverLogAttrs(c, primary, src)...)...)
 		return
 	}
-	round.finished = true
-	p.logger().Info("live input kept", "input", primary.ID, "reason", round.reason)
+	if busy {
+		round.retry = time.Now().Add(3 * time.Second)
+	} else {
+		round.finished = true
+	}
+	if !retrying {
+		p.logger().Info("live input kept", "input", primary.ID, "reason", round.reason)
+	}
 }

@@ -112,7 +112,7 @@ func TestStandbyProgress(t *testing.T) {
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
+	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "busy last", "frees later", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
 		t.Run(kind, func(t *testing.T) {
 			var times []time.Duration
 			info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", FrameRate: 2, Width: 64, Height: 36}}}
@@ -191,6 +191,19 @@ func TestStandbyProgress(t *testing.T) {
 						return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
 					})}
 				}
+				checkLine := kind == "busy last" || kind == "frees later"
+				var free func()
+				if checkLine {
+					p.channel.StreamSources[2].AuthSourceID = "account"
+					s.o.DB = owner.o.DB
+					s.setSourceEntry("account", authEntry{limit: 1, at: time.Now()})
+					var err error
+					free, err = s.acquireProviderInput(ctx, "account", "other", 1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer free()
+				}
 				if kind == "two fps" {
 					p.format = shape.format
 					dec.frame = time.Second * time.Duration(p.format.FPSDen) / time.Duration(p.format.FPSNum)
@@ -235,6 +248,10 @@ func TestStandbyProgress(t *testing.T) {
 								t.Error("503 did not reach opening door")
 							}
 							d.closed = true
+						case "busy last":
+							d.delay = 6 * time.Second
+						case "frees later":
+							d.closed = true
 						case "sole slow":
 							d.delay = 6 * time.Second
 						case "slow":
@@ -275,6 +292,35 @@ func TestStandbyProgress(t *testing.T) {
 					synctest.Wait()
 					if chosen != "" || len(asks) != 0 {
 						t.Errorf("startup burst %ds: switched %q, extra opens %v", burst, chosen, asks)
+					}
+					return
+				}
+				if checkLine {
+					l := &hlsList{target: 2 * time.Second}
+					hls := &hlsInput{g: x.reader.g, lists: map[string]*hlsList{"primary": l}}
+					for tick := 0; tick < 800; tick++ {
+						if tick == 400 {
+							free()
+						}
+						if tick%200 == 0 {
+							l.advancedAt = time.Now()
+							l.fetchedAt = time.Now()
+							h, due := hls.healthLocked(time.Now())
+							hls.g.snap.Store(&healthSnap{h: h, due: due})
+						}
+						if tick%200 < 150 && tick%200%3 == 0 {
+							dec.realPairs.Add(1)
+							dec.decodedAt.Store(time.Now().UnixNano())
+						}
+						time.Sleep(20 * time.Millisecond)
+					}
+					synctest.Wait()
+					t.Logf("switched %q at %v asks %v", chosen, switched, asks)
+					if kind == "busy last" && (chosen != "a" || switched > 12*time.Second || asks["a"] != 1 || asks["b"] != 0) {
+						t.Error("busy alternative shortened the usable backup")
+					}
+					if kind == "frees later" && (chosen != "b" || switched < 8*time.Second || switched > 14*time.Second || asks["a"] != 1 || asks["b"] != 1) {
+						t.Error("local refusal used up the backup")
 					}
 					return
 				}
@@ -482,7 +528,7 @@ func TestStandbyCoveredBursts(t *testing.T) {
 }
 
 func TestStandbyRepeatedLoss(t *testing.T) {
-	for _, kind := range []string{"one pair", "short recovery", "sound only", "both slow", "both recover", "HLS slow", "radio5", "radio10", "three radio", "three good", "three again", "held only", "list2", "list4", "list6"} {
+	for _, kind := range []string{"one pair", "short recovery", "sound only", "both slow", "both recover", "HLS slow", "radio5", "radio10", "three radio", "three good", "three again", "three alternate", "held only", "list2", "list4", "list6"} {
 		t.Run(kind, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
@@ -525,11 +571,19 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 						list = &hlsList{target: 2 * time.Second}
 						playlist = &hlsInput{g: tap.reader.g, lists: map[string]*hlsList{"primary": list}}
 					}
-					dec = &providerBroadcastDecoder{planner: p, sourceID: src[changes%len(src)].ID, frame: 40 * time.Millisecond, decoder: &input, passed: true, ready: func() {}}
+					current := src[changes%len(src)]
+					if three {
+						for _, candidate := range src {
+							if candidate.ID == p.ladder.next {
+								current = candidate
+							}
+						}
+					}
+					dec = &providerBroadcastDecoder{planner: p, sourceID: current.ID, frame: 40 * time.Millisecond, decoder: &input, passed: true, ready: func() {}}
 					dec.decodedAt.Store(time.Now().UnixNano())
 					p.firstAired = true
 					p.stalledAttempt = nil
-					p.attempt = &steadyAttempt{src: src[changes%len(src)], link: &steadyLink{ss: ss}, decoder: dec}
+					p.attempt = &steadyAttempt{src: current, link: &steadyLink{ss: ss}, decoder: dec}
 				}
 				attach()
 				var first time.Duration
@@ -588,7 +642,9 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 						if kind == "sound only" {
 							input.held = changes == 0
 						}
-						if three && kind != "three radio" {
+						if kind == "three alternate" {
+							input.held = tick%750 >= 250
+						} else if three && kind != "three radio" {
 							input.held = changes < 2 || kind == "three again" && changes == 2 && tick >= 4000
 						}
 						input.away = 0
@@ -608,9 +664,12 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 								if dec.pictureLeft() {
 									p.failed(errPictureAway)
 									if three {
+										if kind == "three good" && changes == 1 && time.Since(start) > 65*time.Second {
+											t.Error("late third input")
+										}
 										selected = append(selected, p.ladder.next)
 										t.Logf("next %q at %v", p.ladder.next, time.Since(start))
-										if p.ladder.next != src[(changes+1)%len(src)].ID {
+										if kind != "three alternate" && p.ladder.next != src[(changes+1)%len(src)].ID {
 											t.Fatal("wrong backup")
 										}
 									}
@@ -643,7 +702,14 @@ func TestStandbyRepeatedLoss(t *testing.T) {
 				// minutes). Allow one chance to reach a healthy backup.
 				t.Logf("%d opens, %d switches, first %v", opens, changes, first)
 				if radio > 0 {
+					if kind == "three alternate" {
+						if changes > 8 {
+							t.Error("more changes than the previous minute guard")
+						}
+						return
+					}
 					if three {
+
 						want := "bc"
 						if kind == "three again" {
 							want = "bcp"

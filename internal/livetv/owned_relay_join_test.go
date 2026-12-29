@@ -37,6 +37,8 @@ func TestPressDuringSharedRecovery(t *testing.T) {
 	caps := relayCaps(first.caps)
 	p := s.newRelayProducer(first, info, caps, dec, cut)
 	p.tl.window = []*ownedSegment{{dur: cut, ext: "ts", data: []byte("last")}}
+	p.tl.nextSeq, p.tl.lastAt, p.tl.lastDur = 1, time.Now(), cut
+	p.tl.slates = nil
 	p.tl.inputFailed = true
 	sh := &sharedRelay{p: p, refs: 1, stop: func() {}}
 	s.direct.relays = map[relayOutputKey]*sharedRelay{outputKey(first, caps, dec, cut): sh}
@@ -92,6 +94,46 @@ func TestPressDuringSharedRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer third.owned.close()
+	for _, leave := range []bool{true, false} {
+		browser := viewer("browser")
+		browser.caps = core.ClientCaps{Protocol: "vela", Platform: "web", NativeBrowserLiveHLS: true}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- s.startIPTV(ctx, browser, nil) }()
+		for {
+			p.tl.mu.Lock()
+			waiting := p.tl.openingDemand == 3
+			p.tl.mu.Unlock()
+			if waiting {
+				break
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("browser returned on one cut: %v", err)
+			case <-time.After(time.Millisecond):
+			}
+		}
+		if leave {
+			cancel()
+			if err := <-done; err == nil || sh.refs != 2 || browser.owned != nil {
+				t.Fatalf("cancel: %v, refs %d", err, sh.refs)
+			}
+			p.tl.openingDemand = 0
+			continue
+		}
+		p.tl.ingest(&ownedSegment{dur: cut, ext: "ts", data: []byte("second")})
+		select {
+		case err := <-done:
+			t.Fatalf("browser returned on two cuts: %v", err)
+		default:
+		}
+		p.tl.ingest(&ownedSegment{dur: cut, ext: "ts", data: []byte("third")})
+		if err := <-done; err != nil || opens.Load() != 0 {
+			t.Fatalf("browser: %v, provider requests %d", err, opens.Load())
+		}
+		browser.owned.close()
+	}
 	p.tl.ingest(&ownedSegment{dur: 2 * time.Second, ext: "ts", data: []byte("back")})
 	if second.owned.tl.inputFailed {
 		t.Fatal("viewer lost the returning media")

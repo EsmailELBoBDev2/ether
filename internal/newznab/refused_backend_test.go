@@ -30,11 +30,14 @@ func (f *refusingBackend) Search(ctx context.Context, req core.SearchRequest, re
 }
 
 func (f *refusingBackend) FetchNZB(ctx context.Context, r core.Release, reserve func(context.Context, string) error) ([]byte, error) {
-	return nil, errors.New("unused")
+	return nil, &AccountRefusedError{Code: 401, Err: errors.New("sign-in failed")}
 }
 
 func (f *refusingBackend) ResolveTorrent(ctx context.Context, r core.Release, reserve func(context.Context, string) error) (core.Release, error) {
-	return r, errors.New("unused")
+	if f.beforeReply != nil {
+		f.beforeReply()
+	}
+	return r, &AccountRefusedError{Code: 401, Err: errors.New("sign-in failed")}
 }
 
 type partlyRefusingBackend struct{ searches int }
@@ -124,7 +127,7 @@ func TestRefusingBackendRestsLikeAnIndexer(t *testing.T) {
 }
 
 func TestLateRefusalAfterCredentialChange(t *testing.T) {
-	for _, kind := range []string{"indexer", "tracker"} {
+	for _, kind := range []string{"indexer", "tracker", "factory", "torrent", "nzb", "recent"} {
 		t.Run(kind, func(t *testing.T) {
 			cfg := testConfig("https://site.invalid")
 			cfg.ID = "site"
@@ -132,7 +135,7 @@ func TestLateRefusalAfterCredentialChange(t *testing.T) {
 			changed := false
 			save := func() {
 				next := cfg
-				if kind == "tracker" {
+				if kind != "indexer" {
 					next.SecretSettings = map[string]string{"password": "corrected"}
 				} else {
 					next.APIKey = "corrected"
@@ -141,10 +144,16 @@ func TestLateRefusalAfterCredentialChange(t *testing.T) {
 				changed = true
 			}
 			var opts Options
-			if kind == "tracker" {
+			if kind != "indexer" {
 				cfg.Kind, cfg.Definition = config.IndexerKindCardigann, "fake"
 				cfg.SecretSettings = map[string]string{"password": "old"}
-				opts.Backend = func(config.Indexer) (Backend, error) { return &refusingBackend{beforeReply: save}, nil }
+				opts.Backend = func(config.Indexer) (Backend, error) {
+					if kind == "tracker" || kind == "torrent" {
+						return &refusingBackend{beforeReply: save}, nil
+					}
+					save()
+					return &refusingBackend{}, nil
+				}
 			} else {
 				opts.UnguardedTransportForTests = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 					if req.URL.Query().Get("t") == "caps" {
@@ -155,7 +164,19 @@ func TestLateRefusalAfterCredentialChange(t *testing.T) {
 				})
 			}
 			c = New(cfg, nil, opts)
-			_, err := c.Search(t.Context(), core.SearchRequest{Type: core.TypeMovie, Title: "Film"})
+			var err error
+			switch kind {
+			case "torrent":
+				_, _, err = c.resolveTorrent(t.Context(), core.Release{})
+			case "nzb":
+				_, _, err = c.fetchNZB(t.Context(), core.Release{})
+			case "recent":
+				_, err = c.backendRecent(t.Context())
+			case "indexer":
+				_, err = c.Search(t.Context(), core.SearchRequest{Type: core.TypeMovie, Title: "Film"})
+			default:
+				_, _, err = c.backendSearch(t.Context(), core.SearchRequest{Type: core.TypeMovie, Title: "Film"})
+			}
 			if !changed || err == nil {
 				t.Fatalf("expected the old request to fail after the change: changed=%v err=%v", changed, err)
 			}
@@ -164,4 +185,8 @@ func TestLateRefusalAfterCredentialChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (f *refusingBackend) Recent(ctx context.Context, reserve func(context.Context, string) error) ([]core.Release, error) {
+	return f.Search(ctx, core.SearchRequest{}, reserve)
 }

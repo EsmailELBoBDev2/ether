@@ -141,6 +141,20 @@ func (e *accountRestError) Unwrap() error { return core.ErrSourceAuth }
 // A 403 from the indexer's own address rests too: it can be an IP ban or a
 // challenge rather than a wrong key, and no owner text calls it one (B3).
 func (c *Client) accountRefused(ae *APIError, resp *http.Response) bool {
+	// A saved download link can still carry an earlier key. A redirect
+	// to a sign-in page can drop it, so check the entire request chain.
+	key := c.Config().APIKey
+	for res := resp; res != nil && res.Request != nil; res = res.Request.Response {
+		for name, values := range res.Request.URL.Query() {
+			if strings.EqualFold(name, "apikey") {
+				for _, value := range values {
+					if value != key {
+						return false
+					}
+				}
+			}
+		}
+	}
 	switch ae.DocumentCode {
 	case 100, 101, 102:
 		return true

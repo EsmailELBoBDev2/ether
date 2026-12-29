@@ -22,11 +22,11 @@ func TestBackdropLogoAboveWrappedRatings(t *testing.T) {
 	if _, err := s.renderStudioPoster(context.WithValue(t.Context(), canvasPreviewKey{}, cp), art, e, nil, logo, cfg, 1920); err != nil {
 		t.Fatal(err)
 	}
-	var bottom, top float64
+	var logoY, bottom, top float64
 	for _, l := range cp.Layers {
 		switch l.ID {
 		case "logo":
-			bottom = l.Y + l.Height
+			logoY, bottom = l.Y, l.Y+l.Height
 		case "ratings":
 			top = l.Y
 		}
@@ -60,5 +60,49 @@ func TestBackdropLogoAboveWrappedRatings(t *testing.T) {
 	}
 	if logoEnd < 0 || rowStart == 1080 || rowStart-logoEnd < 24 {
 		t.Errorf("logo ends at %d, first row starts at %d", logoEnd, rowStart)
+	}
+
+	full, half, zero := 1.0, 0.5, 0.0
+	for _, tc := range []struct {
+		name, id  string
+		placement ObjectPlacement
+	}{
+		{"logo_locked", "logo", ObjectPlacement{Locked: true}},
+		{"ratings_locked", "ratings", ObjectPlacement{Locked: true}},
+		{"logo_opacity", "logo", ObjectPlacement{Opacity: &full}},
+		{"unit_scale", "ratings", ObjectPlacement{Scale: 1}},
+		{"logo_half_opacity", "logo", ObjectPlacement{Opacity: &half}},
+		{"logo_x", "logo", ObjectPlacement{X: &zero}},
+		{"ratings_y", "ratings", ObjectPlacement{Y: &zero}},
+		{"logo_scaled", "logo", ObjectPlacement{Scale: 0.8}},
+		{"ratings_scaled", "ratings", ObjectPlacement{Scale: 0.8}},
+		{"ratings_hidden", "ratings", ObjectPlacement{Hidden: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			design := cfg
+			design.Canvas = &CanvasDesign{Objects: map[string]ObjectPlacement{tc.id: tc.placement}}
+			render := func() []byte {
+				result, err := s.renderStudioPoster(t.Context(), art, e, nil, logo, design, 1920)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			got := render()
+			want := data
+			switch tc.name {
+			case "logo_half_opacity":
+				// The ink changes, but its automatic position stays the same.
+				design.Canvas.Objects["logo"] = ObjectPlacement{Opacity: &half, Y: &logoY}
+				want = render()
+			case "logo_x", "ratings_y", "logo_scaled", "ratings_scaled", "ratings_hidden":
+				// Same 16:9 input with the original 42% floor.
+				design.landscapeTarget = false
+				want = render()
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatal("unexpected placement in finished backdrop")
+			}
+		})
 	}
 }

@@ -1153,10 +1153,10 @@ func (s *Service) paintStudioInterior(ctx context.Context, dst *image.RGBA, elem
 				return nil
 			}
 			stacked := cfg.landscapeTarget && len(overflow) > 0
-			if stacked && cfg.Canvas != nil {
-				_, logoPlaced := cfg.Canvas.Objects["logo"]
-				_, ratingsPlaced := cfg.Canvas.Objects["ratings"]
-				stacked = !logoPlaced && !ratingsPlaced
+			if stacked {
+				logo := cfg.Canvas.objectPlacement("logo")
+				ratings := cfg.Canvas.objectPlacement("ratings")
+				stacked = !logo.hasGeometry() && !ratings.hasGeometry() && !ratings.Hidden
 			}
 			paintClearlogo(target, logoBytes, cfg.LogoSize, logoBottomReserve, scale, stacked)
 			return nil

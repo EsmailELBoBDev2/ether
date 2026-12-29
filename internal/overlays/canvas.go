@@ -356,6 +356,10 @@ func validateCanvas(d *CanvasDesign) error {
 	return nil
 }
 
+func (p ObjectPlacement) hasGeometry() bool {
+	return p.X != nil || p.Y != nil || (p.Scale != 0 && p.Scale != 1)
+}
+
 func (d *CanvasDesign) objectPlacement(id string) ObjectPlacement {
 	if d == nil {
 		return ObjectPlacement{}

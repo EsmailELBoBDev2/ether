@@ -57,6 +57,7 @@ type Thumbnails struct {
 	disabled            bool
 	demand              bool
 	cacheDir            string
+	previewDisk         *PreviewDisk
 	waitForPlayback     func(context.Context) (context.Context, func(), error)
 	converting          func() bool
 	pointed             chan struct{} // the place of the picture somebody points at while a film converts
@@ -79,6 +80,7 @@ const thumbReadBehind = 30 * time.Second
 // zero limits take the defaults documented on each field.
 type ThumbOptions struct {
 	CacheDir        string
+	PreviewDisk     *PreviewDisk // optional shared admission for the node-local preview directory
 	OnDemand        bool
 	Disabled        bool
 	WaitForPlayback func(context.Context) (context.Context, func(), error)
@@ -196,18 +198,23 @@ func NewThumbnails(o ThumbOptions) *Thumbnails {
 		o.MaxConcurrent = 2
 	}
 	if o.MaxBytes <= 0 {
-		o.MaxBytes = 256 << 20
+		o.MaxBytes = DefaultPreviewDiskBytes
 	}
 	if o.MaxReleases <= 0 {
-		o.MaxReleases = 32
+		o.MaxReleases = defaultPreviewFiles
 	}
 	if o.RetryBackoff <= 0 {
 		o.RetryBackoff = 2 * time.Minute
 	}
-	removePreviewStagingFiles(o.CacheDir)
+	if o.PreviewDisk == nil && o.CacheDir != "" {
+		o.PreviewDisk = NewPreviewDisk(o.CacheDir, o.MaxBytes, o.MaxReleases)
+	}
+	if o.PreviewDisk != nil {
+		o.CacheDir = o.PreviewDisk.dir
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Thumbnails{
-		disabled: o.Disabled, demand: o.OnDemand, cacheDir: o.CacheDir, waitForPlayback: o.WaitForPlayback, converting: o.Converting, pointed: make(chan struct{}, 1), previewInput: o.PreviewInput, indexedPreviewInput: o.IndexedPreviewInput, hardware: o.Hardware, storedPreview: o.StoredPreview,
+		disabled: o.Disabled, demand: o.OnDemand, cacheDir: o.CacheDir, previewDisk: o.PreviewDisk, waitForPlayback: o.WaitForPlayback, converting: o.Converting, pointed: make(chan struct{}, 1), previewInput: o.PreviewInput, indexedPreviewInput: o.IndexedPreviewInput, hardware: o.Hardware, storedPreview: o.StoredPreview,
 		runner: o.Runner, ffmpeg: o.FFmpeg, log: o.Logger.With("component", "trickplay"),
 		interval: o.Interval, width: o.Width, quality: o.Quality,
 		frameTimeout: o.FrameTimeout, batchFrames: o.BatchFrames, batchPause: o.BatchPause,

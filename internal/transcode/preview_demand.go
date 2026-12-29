@@ -1226,6 +1226,13 @@ func (t *Thumbnails) readPreviewContext(ctx context.Context, path string) (*BIF,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if t.previewDisk != nil && filepath.Dir(path) == t.previewDisk.dir {
+		release, ok := t.previewDisk.beginRead(path)
+		if !ok {
+			return nil, core.ErrNotAvailable
+		}
+		defer release()
+	}
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -1307,7 +1314,11 @@ func (t *Thumbnails) writePreview(path string, frames []BIFFrame) error {
 		}
 		return cmp.Compare(a.Time, b.Time)
 	})
-	remaining := t.maxBytes - bifHeaderSize - bifEntrySize
+	if t.previewDisk == nil {
+		return nil
+	}
+	budget := min(t.maxBytes, t.previewDisk.Budget())
+	remaining := budget - bifHeaderSize - bifEntrySize
 	kept := frames[:0]
 	for _, frame := range frames {
 		size := int64(len(frame.JPEG)) + bifEntrySize
@@ -1319,26 +1330,9 @@ func (t *Thumbnails) writePreview(path string, frames []BIFFrame) error {
 	if len(kept) == 0 {
 		return nil
 	}
-	if err := os.MkdirAll(t.cacheDir, 0700); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(t.cacheDir, ".preview-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	err = WriteBIF(file, kept)
-	closeErr := file.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err := os.Rename(file.Name(), path); err != nil {
-		return err
-	}
-	return t.trimPreviewCache()
+	return t.previewDisk.store(path, budget-remaining, func(w io.Writer) error {
+		return WriteBIF(w, kept)
+	})
 }
 
 // Existing staging files belong to an earlier worker. The store has not
@@ -1353,34 +1347,4 @@ func removePreviewStagingFiles(dir string) {
 			_ = os.Remove(filepath.Join(dir, entry.Name()))
 		}
 	}
-}
-
-func (t *Thumbnails) trimPreviewCache() error {
-	entries, err := os.ReadDir(t.cacheDir)
-	if err != nil {
-		return err
-	}
-	var files []os.FileInfo
-	var total int64
-	for _, entry := range entries {
-		if filepath.Ext(entry.Name()) != ".bif" {
-			continue
-		}
-		info, err := entry.Info()
-		if err == nil && info.Mode().IsRegular() {
-			total += info.Size()
-			files = append(files, info)
-		}
-	}
-	slices.SortFunc(files, func(a, b os.FileInfo) int { return a.ModTime().Compare(b.ModTime()) })
-	for index, file := range files {
-		if total <= t.maxBytes && len(files)-index <= t.maxReleases {
-			break
-		}
-		if err := os.Remove(filepath.Join(t.cacheDir, file.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		total -= file.Size()
-	}
-	return nil
 }

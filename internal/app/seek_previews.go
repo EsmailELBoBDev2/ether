@@ -50,7 +50,7 @@ func (a *App) waitForPreviewCapacity(ctx context.Context) (context.Context, func
 // what playback has brought here, while nothing else needs the processor.
 func (a *App) previewsAhead(c config.Config) transcode.PreviewAhead {
 	return transcode.PreviewAhead{
-		Spacing: previewsAheadSpacing(c),
+		Spacing: a.previewSpacing(c),
 		MayWork: func(video *core.StreamInfo) bool {
 			return !a.playback.PreviewAheadPlaybackBusy() && a.transcoder.MayPreviewAhead(video)
 		},
@@ -63,17 +63,39 @@ func (a *App) previewsAhead(c config.Config) transcode.PreviewAhead {
 	}
 }
 
-// previewsAheadEvery is every place of a sheet. With fewer, somebody who rests
-// on a place between two would still wait for its frame.
-const previewsAheadEvery = core.TrickplayDefaultInterval
+// Below this size even a few full sheets would compete for the whole share.
+const minPreviewDiskBytes = 1 << 20
 
-// previewsAheadSpacing is 0 with the switch off.
-func previewsAheadSpacing(c config.Config) time.Duration {
-	if c.Transcode.SeekPreviewsAhead {
-		return previewsAheadEvery
+func seekPreviewCacheBudgets(cache config.Cache, settings config.Transcode) (media, previews int64, spacing time.Duration) {
+	limit, legacy := cache.BudgetBytes, int64(transcode.DefaultPreviewDiskBytes)
+	if !settings.SeekPreviews || !settings.SeekPreviewsAhead {
+		return limit, legacy, 0
 	}
-	return 0
+	if cache.Storage == "shared" || limit <= 0 {
+		return limit, legacy, previewsAheadEvery
+	}
+	share := min(legacy, limit/50)
+	if share < minPreviewDiskBytes {
+		return limit, legacy, 0
+	}
+	return limit - share, share, previewsAheadEvery
 }
+
+func newSeekPreviewDisk(dataDir string, c config.Config) *transcode.PreviewDisk {
+	_, capacity, _ := seekPreviewCacheBudgets(c.Cache, c.Transcode)
+	return transcode.NewPreviewDisk(filepath.Join(dataDir, "seek-previews-v1"), capacity, 0)
+}
+
+func (a *App) previewSpacing(c config.Config) time.Duration {
+	if a.previewDisk == nil {
+		return 0
+	}
+	_, _, spacing := seekPreviewCacheBudgets(c.Cache, c.Transcode)
+	return spacing
+}
+
+// Use the same grid for ahead work and requested frames.
+const previewsAheadEvery = core.TrickplayDefaultInterval
 
 func (a *App) previewInput(ctx context.Context, input string) (string, func(), error) {
 	// The spike source offers an owned local file, not a remote range URL.

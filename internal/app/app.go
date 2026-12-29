@@ -416,6 +416,9 @@ type App struct {
 	diskRoom            *diskroom.Room // what waits for the cache disk, of both engines
 	mediaFiles          *blobcache.Cache
 	cacheConfig         atomic.Pointer[config.Cache]
+	cacheBudgetMu       sync.Mutex
+	previewDisk         *transcode.PreviewDisk
+	previewThumbnails   *transcode.Thumbnails
 	cacheStartupIssue   *cacheStartupIssue
 	engine              *stream.Engine
 	vault               vault.Store
@@ -1135,6 +1138,9 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 	// Identity precedes model construction: background builders receive a fully
 	// initialized auth service. Scorer consumers are built inside the model's
 	// dependency phase before its workers start.
+	if cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
+		a.previewDisk = newSeekPreviewDisk(a.opts.DataDir, cfg)
+	}
 	names := []string{"catalogue", "policy", "identity", "session events", "personalization", "sources", "playback", "cluster playback", "prefetch", "integrations"}
 	for phase, build := range []func(context.Context, config.Config) error{
 		a.buildCatalogue, func(context.Context, config.Config) error {

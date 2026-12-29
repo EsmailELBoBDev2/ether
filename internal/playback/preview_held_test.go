@@ -161,7 +161,7 @@ func TestPreviewAheadNeverAsksTheSource(t *testing.T) {
 			if len(info.Keyframes) != previewTestSlots {
 				t.Fatalf("%d keyframes", len(info.Keyframes))
 			}
-			options := transcode.ThumbOptions{FFmpeg: ffmpeg, OnDemand: true, Interval: 2 * time.Second, Logger: slog.New(slog.DiscardHandler),
+			options := transcode.ThumbOptions{FFmpeg: ffmpeg, CacheDir: t.TempDir(), OnDemand: true, Interval: 2 * time.Second, Logger: slog.New(slog.DiscardHandler),
 				PreviewInput: h.m.PreviewInput, IndexedPreviewInput: h.m.IndexedPreviewInput,
 				Ahead: transcode.PreviewAhead{Spacing: 2 * time.Second, Held: h.m.HeldPreviews, HeldParts: h.m.HeldParts,
 					MayWork: func(*core.StreamInfo) bool { return true }}}

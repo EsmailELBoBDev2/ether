@@ -153,7 +153,7 @@ func (t *Thumbnails) TrickplayAheadFollowing(key, input string, at time.Duration
 }
 
 func (t *Thumbnails) aheadOnLocked() bool {
-	return t.demand && !t.disabled && !t.closed && t.ahead.Held != nil && t.ahead.Spacing > 0 && t.ahead.Spacing%t.interval == 0
+	return t.previewDisk != nil && t.demand && !t.disabled && !t.closed && t.ahead.Held != nil && t.ahead.Spacing > 0 && t.ahead.Spacing%t.interval == 0
 }
 
 // SetPreviewAhead changes the spacing from the next frame on. Zero ends the
@@ -586,8 +586,18 @@ func (t *Thumbnails) extractHeldPreview(ctx context.Context, src core.TrickplayS
 		return nil, err
 	}
 	defer closeInput()
-	dir, err := os.MkdirTemp("", "ether-preview-ahead-")
-	if err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(t.cacheDir, 0700); err != nil {
+		return nil, err
+	}
+	// Leave room for the single copied frame, decoder output and optional LUT.
+	if !t.previewDisk.hasDiskRoom(20 << 20) {
+		return nil, core.ErrNotAvailable
+	}
+	dir := filepath.Join(t.cacheDir, aheadPreviewScratch)
+	if err := os.Mkdir(dir, 0700); err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)

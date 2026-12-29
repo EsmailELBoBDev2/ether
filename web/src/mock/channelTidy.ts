@@ -1,13 +1,25 @@
 import { groupKey, type Rule, type ChannelTidy, type TidyGroup } from "../pages/livetv/tidy";
 
 type Station = {
-  id: string; number: string; name: string; kind: string; group?: string;
-  sourceId?: string; providerName?: string; tidy?: ChannelTidy;
+  id: string;
+  number: string;
+  name: string;
+  kind: string;
+  group?: string;
+  sourceId?: string;
+  providerName?: string;
+  tidy?: ChannelTidy;
 };
 
 export function createTidyMock() {
   let rule: Rule = { revision: "", groups: [], keep: {} };
-  return (route: string, body: unknown, channels: Station[], owners: (c: Station) => string[], all: boolean) => {
+  return (
+    route: string,
+    body: unknown,
+    channels: Station[],
+    owners: (c: Station) => string[],
+    all: boolean,
+  ) => {
     const draft = body as Rule & { offset: number; limit: number; originals: boolean };
     const members = (c: Station): TidyGroup[] => [
       { sourceId: c.sourceId ?? "", group: c.group ?? "" },
@@ -41,6 +53,12 @@ export function createTidyMock() {
       return (draft.originals ? keepOriginal : different) ? [row] : [];
     });
     if (apply) rule = { ...draft, revision: String(Number(rule.revision) + 1) };
-    return { body: { changed, total: rows.length, rows: rows.slice(draft.offset, draft.offset + draft.limit) } };
+    return {
+      body: {
+        changed,
+        total: rows.length,
+        rows: rows.slice(draft.offset, draft.offset + draft.limit),
+      },
+    };
   };
 }

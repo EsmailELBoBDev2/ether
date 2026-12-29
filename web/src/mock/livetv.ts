@@ -488,21 +488,19 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
   );
   const tidyMock = createTidyMock();
   if (new URLSearchParams(window.location.search).has("tidyFixture")) {
-    ["US| Harbor Sports FHD VIP", "US| Ridge FHD", "=== Weekend ==="].forEach(
-      (name, i) => {
-        channels.push({
-          id: "tidy-" + i,
-          sourceId: i === 2 ? "demo-xtream" : "demo-fast",
-          group: "Weekend games",
-          kind: "iptv",
-          number: String(412 + i),
-          name,
-          enabled: true,
-          favorite: false,
-          items: [],
-        });
-      },
-    );
+    ["US| Harbor Sports FHD VIP", "US| Ridge FHD", "=== Weekend ==="].forEach((name, i) => {
+      channels.push({
+        id: "tidy-" + i,
+        sourceId: i === 2 ? "demo-xtream" : "demo-fast",
+        group: "Weekend games",
+        kind: "iptv",
+        number: String(412 + i),
+        name,
+        enabled: true,
+        favorite: false,
+        items: [],
+      });
+    });
   }
   const guideTabsFixture = new URLSearchParams(window.location.search).get("guideTabsFixture");
   const panelGroups: ((typeof PANEL_GROUPS)[number] & { newGuideTab?: boolean })[] =
@@ -825,10 +823,14 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
         id: g.id,
         match: compileOwnerGroupMatcher(g, names),
       }));
-      return tidyMock(route, body, channels, (c) =>
-        groups
-          .filter((g) => g.match({ ...c, kind: "iptv", name: c.providerName ?? c.name }))
-          .map((g) => g.id),
+      return tidyMock(
+        route,
+        body,
+        channels,
+        (c) =>
+          groups
+            .filter((g) => g.match({ ...c, kind: "iptv", name: c.providerName ?? c.name }))
+            .map((g) => g.id),
         q.has("all"),
       );
     }

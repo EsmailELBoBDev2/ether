@@ -447,12 +447,7 @@ export function ChannelStudio({
               </p>
             )}
             {!virtual && !isNew && onTidySaved && (
-              <ChannelExceptions
-                key={c.id}
-                channel={c}
-                dirty={dirty}
-                onSaved={onTidySaved}
-              />
+              <ChannelExceptions key={c.id} channel={c} dirty={dirty} onSaved={onTidySaved} />
             )}
             {picture?.pictureHeight ? (
               <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm text-fg-muted">

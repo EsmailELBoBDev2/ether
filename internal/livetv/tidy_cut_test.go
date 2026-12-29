@@ -161,3 +161,30 @@ func TestTidyExactNumber(t *testing.T) {
 		}
 	}
 }
+
+// The drawer sends channel changes first and uses the returned ID to save viewers.
+func TestTidyViewerOnlySave(t *testing.T) {
+	s, a, b := tidyPair(t, Options{})
+	applyGroupRule(t, s, tidyRequest{All: true})
+	ctx := t.Context()
+	if err := s.SavePolicy(ctx, Policy{UserID: 13, Restricted: true, Channels: []string{b.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	viewer := &core.User{ID: 13}
+	if ok, err := s.ChannelPermitted(ctx, viewer, a.ID); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	var saved Channel
+	if code := ownerJSON(t, s, "PATCH", "/channels/"+a.ID, "{}", &saved); code != 200 || saved.ID != a.ID || saved.Name != "Willow" {
+		t.Fatal(code, saved.ID, saved.Name)
+	}
+	if code := ownerJSON(t, s, "PUT", "/channels/"+saved.ID+"/viewers", `{"allow":[13],"deny":[]}`, nil); code != 200 {
+		t.Fatal(code)
+	}
+	if ok, err := s.ChannelPermitted(ctx, viewer, a.ID); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if raw, err := s.Channel(ctx, a.ID); err != nil || raw.Name != a.Name || raw.ProviderName != "" {
+		t.Fatal(raw.Name, raw.ProviderName, err)
+	}
+}

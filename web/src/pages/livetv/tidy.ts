@@ -3,7 +3,11 @@ import { apiFetch } from "../../lib/api";
 export type ChannelTidy = { heading?: boolean; cleanName?: boolean; keepOriginal?: boolean };
 export type TidyGroup = { ownerGroupId: string } | { sourceId: string; group: string };
 export type Request = { groups?: TidyGroup[]; channel?: string; restore: boolean };
-export type Rule = { revision: string; groups: TidyGroup[] | null; keep: Record<string, boolean> | null };
+export type Rule = {
+  revision: string;
+  groups: TidyGroup[] | null;
+  keep: Record<string, boolean> | null;
+};
 type Row = { id: string; number: string; name: string; nextName: string; hidden?: boolean };
 export type Page = { total: number; changed: number; rows: Row[] | null };
 export const limit = 100;

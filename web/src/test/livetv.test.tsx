@@ -138,7 +138,15 @@ function backend(
       else if (url.endsWith("/livetv/channels/summary")) data = channels;
       else if (/\/livetv\/channels\/[^/?]+$/.test(url) && method === "GET")
         data = channels.find((c: any) => url.endsWith(`/livetv/channels/${c.id}`)) ?? {};
-      else if (url.endsWith("/livetv/channels") && method === "GET") data = channels;
+      else if (
+        /\/livetv\/channels\/[^/?]+$/.test(url) &&
+        !url.endsWith("/bulk") &&
+        method === "PATCH"
+      ) {
+        const channel = channels.find((c: any) => url.endsWith(`/livetv/channels/${c.id}`));
+        if (!channel) return new Response(null, { status: 404 });
+        data = Object.assign(channel, JSON.parse(String(init?.body ?? "{}")));
+      } else if (url.endsWith("/livetv/channels") && method === "GET") data = channels;
       else if (/\/livetv\/channels(\/|$)/.test(url)) data = JSON.parse(String(init?.body ?? "{}"));
       else if (url.endsWith("/users"))
         data = { users: [{ id: 12, title: "Sam", username: "sam" }] };
@@ -378,9 +386,7 @@ describe("Live TV studio", () => {
       allow: [13],
       deny: [],
     });
-    expect(body(sent(calls, "PUT", /\/livetv\/channels\/c1$/)[0])).not.toHaveProperty(
-      "allowedUsers",
-    );
+    expect(body(sent(calls, "PATCH", /\/livetv\/channels\/c1$/)[0])).toEqual({});
   });
 
   it("makes a channel private and gives it to chosen viewers", async () => {
@@ -408,7 +414,7 @@ describe("Live TV studio", () => {
     await waitFor(() =>
       expect(sent(calls, "PUT", /\/livetv\/channels\/c1\/viewers$/)).toHaveLength(1),
     );
-    expect(body(sent(calls, "PUT", /\/livetv\/channels\/c1$/)[0]).private).toBe(true);
+    expect(body(sent(calls, "PATCH", /\/livetv\/channels\/c1$/)[0]).private).toBe(true);
     expect(body(sent(calls, "PUT", /\/livetv\/channels\/c1\/viewers$/)[0])).toEqual({
       allow: [13],
       deny: [],
@@ -617,8 +623,8 @@ describe("Live TV studio", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Map guide for News 24/ }, WAIT));
     fireEvent.click(await screen.findByRole("button", { name: /News 24 HD/ }, WAIT));
     fireEvent.click(await screen.findByRole("button", { name: /Use this guide/ }, WAIT));
-    await waitFor(() => expect(sent(calls, "PUT", /\/livetv\/channels\/c1$/)).toHaveLength(1));
-    expect(body(sent(calls, "PUT", /\/livetv\/channels\/c1$/)[0])).toMatchObject({
+    await waitFor(() => expect(sent(calls, "PATCH", /\/livetv\/channels\/c1$/)).toHaveLength(1));
+    expect(body(sent(calls, "PATCH", /\/livetv\/channels\/c1$/)[0])).toMatchObject({
       guideSourceId: "epg1",
       guideId: "news24.regional",
     });
@@ -706,9 +712,9 @@ describe("Live TV studio", () => {
       target: { value: "https://backup.example/news.m3u8" },
     });
     fireEvent.click(screen.getByRole("button", { name: /Save channel/ }));
-    await waitFor(() => expect(sent(calls, "PUT", /\/livetv\/channels\/c1$/)).toHaveLength(1));
-    const saved = body(sent(calls, "PUT", /\/livetv\/channels\/c1$/)[0]);
-    expect(saved.streamUrl).toBe("https://iptv.example/news.m3u8");
+    await waitFor(() => expect(sent(calls, "PATCH", /\/livetv\/channels\/c1$/)).toHaveLength(1));
+    const saved = body(sent(calls, "PATCH", /\/livetv\/channels\/c1$/)[0]);
+    expect(saved).not.toHaveProperty("streamUrl");
     expect(saved.streamSources).toMatchObject([
       { url: "https://iptv.example/news.m3u8", enabled: true, priority: 0 },
       { url: "https://backup.example/news.m3u8", enabled: true, priority: 1 },
@@ -1015,8 +1021,8 @@ describe("Live TV source sign-in", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Login for source 2" }, WAIT));
     fireEvent.click(screen.getByRole("menuitemradio", { name: /Provider B/ }));
     fireEvent.click(screen.getByRole("button", { name: /Save channel/ }));
-    await waitFor(() => expect(sent(calls, "PUT", /\/livetv\/channels\/c1$/)).toHaveLength(1));
-    const saved = body(sent(calls, "PUT", /\/livetv\/channels\/c1$/)[0]);
+    await waitFor(() => expect(sent(calls, "PATCH", /\/livetv\/channels\/c1$/)).toHaveLength(1));
+    const saved = body(sent(calls, "PATCH", /\/livetv\/channels\/c1$/)[0]);
     expect(saved.streamSources[0].authSourceId).toBeUndefined();
     expect(saved.streamSources[1]).toMatchObject({ id: "bk", authSourceId: "b" });
   });
@@ -1670,9 +1676,9 @@ it("merges matching channel feeds with live preview, health, and provider priori
         })),
       };
     }
-    if (url.endsWith("/livetv/channels/espn-a") && method === "PUT") {
-      const saved = JSON.parse(String(init?.body ?? "{}")) as Channel;
+    if (url.endsWith("/livetv/channels/espn-a") && method === "PATCH") {
       const idx = chans.findIndex((c) => c.id === "espn-a");
+      const saved = { ...chans[idx], ...JSON.parse(String(init?.body ?? "{}")) } as Channel;
       if (idx >= 0) chans[idx] = saved;
       for (const c of chans) {
         if (c.id === "espn-b" && saved.inputMerge?.rules?.length) {
@@ -1748,11 +1754,11 @@ it("merges matching channel feeds with live preview, health, and provider priori
   ).toBeChecked();
   fireEvent.click(screen.getByRole("button", { name: /Save channel/ }));
   await waitFor(
-    () => expect(sent(calls, "PUT", /\/livetv\/channels\/espn-a$/)).toHaveLength(1),
+    () => expect(sent(calls, "PATCH", /\/livetv\/channels\/espn-a$/)).toHaveLength(1),
     WAIT,
   );
 
-  const savedBody = body(sent(calls, "PUT", /\/livetv\/channels\/espn-a$/)[0]);
+  const savedBody = body(sent(calls, "PATCH", /\/livetv\/channels\/espn-a$/)[0]);
   expect(savedBody.inputMerge).toEqual({
     match: "any",
     rules: [{ field: "name", op: "matches", value: "(?i)^(?:us:\\s*)?espn\\b" }],
@@ -2006,9 +2012,9 @@ describe("Live TV channel drawers and responsive workspace polish", () => {
     fireEvent.click(screen.getByRole("button", { name: /Save channel/ }));
 
     await waitFor(() =>
-      expect(sent(calls, "PUT", /\/livetv\/channels\/xtream-2113$/).length).toBeGreaterThan(0),
+      expect(sent(calls, "PATCH", /\/livetv\/channels\/xtream-2113$/).length).toBeGreaterThan(0),
     );
-    const saved = body(sent(calls, "PUT", /\/livetv\/channels\/xtream-2113$/)[0]);
+    const saved = body(sent(calls, "PATCH", /\/livetv\/channels\/xtream-2113$/)[0]);
     expect(saved.suppressedAutoBackups).toContain("xtream-1873");
     expect(saved.streamSources).toMatchObject([
       { id: "playlist-xtream-2113", url: "https://a.example/2113.ts", priority: 0 },

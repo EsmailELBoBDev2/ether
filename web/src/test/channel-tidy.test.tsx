@@ -6,7 +6,6 @@ import { createFakeServer } from "../mock/server";
 import { changedChannelFields, emptyChannel, tv } from "../pages/livetv/model";
 import { tidy, editRule, type Page } from "../pages/livetv/tidy";
 
-
 const a = { sourceId: "a", group: "Weekend" };
 const b = { sourceId: "b", group: "Weekend" };
 const sample = {
@@ -65,7 +64,6 @@ it("sends just the favourite when the editor still shows a previous name", () =>
   });
 });
 
-
 const rule = { revision: "v1", groups: [a], keep: {} };
 
 it("previews exact groups across providers despite the channel filter and cancels", async () => {
@@ -86,7 +84,9 @@ it("previews exact groups across providers despite the channel filter and cancel
 });
 
 it("sends the reviewed All groups list and reloads after applying", async () => {
-  vi.spyOn(tidy, "rule").mockImplementation(async (_, all) => all ? { ...rule, groups: [a, b] } : rule);
+  vi.spyOn(tidy, "rule").mockImplementation(async (_, all) =>
+    all ? { ...rule, groups: [a, b] } : rule,
+  );
   vi.spyOn(tidy, "preview").mockResolvedValue(page);
   const apply = vi.spyOn(tidy, "apply").mockResolvedValue(page);
   const reload = workspace();
@@ -113,21 +113,30 @@ it("restores selected owner groups including selections outside the search", asy
   fireEvent.click(drawer.getByText("Away"));
   fireEvent.click(drawer.getByText("Restore"));
   await screen.findByText("Harbor");
-  expect(within(screen.getByRole("region", { name: "Channel preview" })).queryByRole("checkbox")).toBeNull();
+  expect(
+    within(screen.getByRole("region", { name: "Channel preview" })).queryByRole("checkbox"),
+  ).toBeNull();
   expect(preview.mock.calls[0]?.[0]).toEqual(rule);
 });
 
 it("pages the draft, unchecks a station and lets the owner check it again", async () => {
   vi.spyOn(tidy, "rule").mockResolvedValue(rule);
-  const preview = vi.spyOn(tidy, "preview")
+  const preview = vi
+    .spyOn(tidy, "preview")
     .mockResolvedValueOnce({ ...page, total: 101 })
     .mockResolvedValueOnce({ ...page, total: 101, rows: [{ ...sample, nextName: "Last" }] })
     .mockResolvedValueOnce({ changed: 100, total: 100, rows: null })
-    .mockResolvedValueOnce({ changed: 100, total: 100, rows: [{ ...sample, id: "two", nextName: "Other" }] })
+    .mockResolvedValueOnce({
+      changed: 100,
+      total: 100,
+      rows: [{ ...sample, id: "two", nextName: "Other" }],
+    })
     .mockResolvedValueOnce({ ...page, rows: [{ ...sample, nextName: "Kept" }] })
     .mockResolvedValueOnce({ ...page, rows: null, total: 0 });
   const apply = vi.spyOn(tidy, "apply").mockRejectedValue({ status: 409 });
-  render(<TidyPreview request={{ groups: [a], restore: false }} onSaved={vi.fn()} onCancel={vi.fn()} />);
+  render(
+    <TidyPreview request={{ groups: [a], restore: false }} onSaved={vi.fn()} onCancel={vi.fn()} />,
+  );
   fireEvent.click(await screen.findByText("Next"));
   fireEvent.click(await screen.findByText("Last"));
   await screen.findByText("Other");

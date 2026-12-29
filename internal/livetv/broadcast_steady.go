@@ -137,6 +137,9 @@ func steadyRefusal(info *core.MediaInfo) (string, string) {
 	}
 	v := info.Video()
 	if v == nil {
+		if info.AudioOnly() {
+			return steadyRefusedAudioOnly, "audio-only source plays direct"
+		}
 		return "", ""
 	}
 	audio := false

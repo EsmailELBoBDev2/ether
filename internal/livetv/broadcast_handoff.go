@@ -45,7 +45,7 @@ func (s *Service) steadyHandoff(ctx context.Context, ss *session, known *core.Me
 }
 
 func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *core.MediaInfo, position sourcePosition) (SteadyFeed, error) {
-	if !s.steadyAllowedFor(ss, known != nil) {
+	if known != nil && known.AudioOnly() || !s.steadyAllowedFor(ss, known != nil) {
 		return nil, core.ErrNotAvailable
 	}
 	runner, ok := s.transcoder().(transcode.ContinuousRunner)
@@ -58,6 +58,13 @@ func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *cor
 	ss.mu.Unlock()
 	if input == "" {
 		return nil, core.ErrNotAvailable
+	}
+	// Passthrough has no relay probe. Check its current source before
+	// joining an existing video output as well as when linking a new one.
+	if known == nil {
+		if info := s.cachedProbe(ss); info != nil && info.AudioOnly() {
+			return nil, core.ErrNotAvailable
+		}
 	}
 	key := broadcastKey{channelID: c.ID}
 	if position.valid {

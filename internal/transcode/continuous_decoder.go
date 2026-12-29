@@ -49,6 +49,9 @@ type continuousDecoder struct {
 	firstVideo        time.Duration
 	pendingSound      []byte
 	trimmedSound      int64
+	stampDeadline     time.Time
+	lastSound         time.Time
+	catchUntil        time.Time
 	silentOpening     bool         // assembler only, until the first PCM tick
 	audioStart        atomic.Int64 // first audio frame's source PTS (ns), -1 until seen
 	// waitingSince is when the assembler began waiting for one stream (unix
@@ -552,7 +555,9 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoder
 	for {
 		var out chan RawFrame
 		var next RawFrame
-		if self == 0 && wait.away && wait.flow >= liveSoundAlone && d.alone != nil {
+		// Until the first pair, kept audio still belongs behind any
+		// partial tick in pendingSound. Only joinOpeningSound may take it.
+		if self == 0 && wait.away && wait.flow >= liveSoundAlone && d.alone != nil && !d.silentOpening {
 			if next, d.kept[1] = d.alone.next(d.kept[1]); next.Video != nil {
 				out = d.frames
 			}
@@ -1032,7 +1037,7 @@ func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan decoder
 	}
 	for len(*pcm) == 0 {
 		if d.silentOpening {
-			d.joinOpeningSound(aq, pcm, video)
+			d.joinOpeningSound(p.ctx, aq, pcm, video)
 			return false, nil
 		}
 		select {
@@ -1086,16 +1091,28 @@ func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan decoder
 // joinOpeningSound runs only after pictures have gone on air in silence.
 // Test the clocks against the whole decoded interval. A burst may have
 // put either stream seconds ahead of the picture currently in hand.
-func (d *continuousDecoder) joinOpeningSound(aq chan decoderBuffer, pcm *[]byte, video time.Duration) {
+func (d *continuousDecoder) joinOpeningSound(ctx context.Context, aq chan decoderBuffer, pcm *[]byte, video time.Duration) {
 	need := d.alone.need()
 	audio := time.Duration(d.audioStart.Load())
+	if audio < 0 && len(aq)+len(d.kept[1]) != 0 {
+		// PCM and its log line arrive independently. Give the latter
+		// the ordinary opening allowance without holding any picture.
+		if d.stampDeadline.IsZero() {
+			d.stampDeadline = time.Now().Add(250 * time.Millisecond)
+		}
+		if time.Now().Before(d.stampDeadline) {
+			*pcm = make([]byte, need)
+			return
+		}
+	}
 	newest := max(video, time.Duration(d.newestVideo.Load()))
 	var offset int64
 	if audio >= 0 && video >= 0 && audio >= d.firstVideo-liveAlignLimit && audio <= newest+liveAlignLimit {
 		offset = int64(math.Round((audio-video).Seconds()*48000))*4 + d.trimmedSound
 	}
-	// Keep future samples on their own clock. Never wait for the next
-	// audio buffer while trimming old samples, even partway through a tick.
+	// A steady stream trailing video cannot catch a moving target.
+	// Hold one picture only after two buffers prove sound is flowing.
+	// A lone buffer, a stopped track or an exhausted budget gets silence.
 	for offset < int64(need) {
 		if offset >= 0 && int64(len(d.pendingSound))+offset >= int64(need) {
 			*pcm = append(make([]byte, offset), d.pendingSound...)
@@ -1104,15 +1121,11 @@ func (d *continuousDecoder) joinOpeningSound(aq chan decoderBuffer, pcm *[]byte,
 			return
 		}
 		if len(d.pendingSound) == 0 || offset >= 0 {
-			if len(d.kept[1]) > 0 {
-				d.pendingSound = append(d.pendingSound, d.kept[1][0].data...)
-				d.kept[1][0] = decoderBuffer{}
-				d.kept[1] = d.kept[1][1:]
-			} else if len(aq) > 0 {
-				d.pendingSound = append(d.pendingSound, (<-aq).data...)
-			} else {
+			b, ok := d.openingBuffer(ctx, aq)
+			if !ok {
 				break
 			}
+			d.pendingSound = append(d.pendingSound, b.data...)
 		}
 		if offset < 0 {
 			n := min(-offset, int64(len(d.pendingSound)))
@@ -1122,6 +1135,45 @@ func (d *continuousDecoder) joinOpeningSound(aq chan decoderBuffer, pcm *[]byte,
 		}
 	}
 	*pcm = make([]byte, need)
+}
+
+func (d *continuousDecoder) openingBuffer(ctx context.Context, aq chan decoderBuffer) (decoderBuffer, bool) {
+	now := time.Now()
+	if now.Sub(d.lastSound) >= liveStarvedAfter {
+		d.catchUntil = time.Time{}
+		d.lastSound = time.Time{}
+	}
+	var b decoderBuffer
+	if len(d.kept[1]) > 0 {
+		b = d.kept[1][0]
+		d.kept[1][0] = decoderBuffer{}
+		d.kept[1] = d.kept[1][1:]
+	} else {
+		var wait <-chan time.Time
+		if len(aq) == 0 {
+			left := min(d.catchUntil.Sub(now), liveStarvedAfter-now.Sub(d.lastSound))
+			if left <= 0 {
+				return b, false
+			}
+			wait = time.After(left)
+		}
+		select {
+		case next, open := <-aq:
+			if !open {
+				return b, false
+			}
+			b = next
+		case <-ctx.Done():
+			return b, false
+		case <-wait:
+			return b, false
+		}
+	}
+	if !d.lastSound.IsZero() && d.catchUntil.IsZero() {
+		d.catchUntil = time.Now().Add(liveAlignLimit)
+	}
+	d.lastSound = time.Now()
+	return b, true
 }
 
 func (d *continuousDecoder) processExited() bool {

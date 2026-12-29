@@ -3,6 +3,7 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -218,4 +219,104 @@ func TestLiveUnrelatedAudioClock(t *testing.T) {
 			t.Fatalf("unrelated clock changed opening, silent=%v", silent)
 		}
 	}
+}
+
+func TestLiveSoundArrivesSteadilyBehindPicture(t *testing.T) {
+	for _, burst := range []int{0, 150} {
+		for _, lag := range []time.Duration{300 * time.Millisecond, 800 * time.Millisecond} {
+			t.Run(fmt.Sprintf("burst%d/%s", burst, lag), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := &continuousProcess{ctx: t.Context()}
+					a := soundAlone{format: RawFormat{SampleRate: 48000, Channels: 2, FPSNum: 25, FPSDen: 1}}
+					d := continuousDecoder{alone: &a}
+					d.audioStart.Store(-1)
+					aq := make(chan decoderBuffer, 250)
+					const frame = 40 * time.Millisecond
+					if skip, err := d.alignAudio(p, aq, nil, &a.pcm, 0, frame); skip || err != nil {
+						t.Fatal(err)
+					}
+					a.take()
+					start := time.Now()
+					done := make(chan struct{})
+					defer func() { <-done }()
+					go func() {
+						defer close(done)
+						for n := 0; n <= burst+50; n++ {
+							time.Sleep(time.Until(start.Add(lag + time.Duration(max(0, n-burst))*frame)))
+							d.audioStart.Store(0)
+							aq <- decoderBuffer{data: bytes.Repeat([]byte{byte(n + 1)}, 48000*4/25)}
+						}
+					}()
+					for tick := 1; tick <= burst+50; tick++ {
+						time.Sleep(time.Until(start.Add(time.Duration(max(0, tick-burst)) * frame)))
+						synctest.Wait()
+						if skip, err := d.alignAudio(p, aq, nil, &a.pcm, time.Duration(tick)*frame, frame); skip || err != nil {
+							t.Fatalf("picture %d lost", tick)
+						}
+						got := a.take()[0]
+						if got != 0 {
+							if got != byte(tick+1) || time.Since(start) > 2*time.Second {
+								t.Fatalf("picture %d sound %d after %s", tick, got, time.Since(start))
+							}
+							return
+						}
+					}
+					t.Fatal("sound never caught the picture")
+				})
+			})
+		}
+	}
+}
+func TestLiveOpeningAudioStampLagsData(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := soundAlone{format: RawFormat{SampleRate: 48000, Channels: 2, FPSNum: 25, FPSDen: 1}, ticks: 150}
+		d := continuousDecoder{alone: &a, silentOpening: true}
+		d.audioStart.Store(-1)
+		aq := make(chan decoderBuffer, 160)
+		for n := 0; n < 160; n++ {
+			aq <- decoderBuffer{data: bytes.Repeat([]byte{byte(n + 1)}, a.need())}
+		}
+		time.AfterFunc(80*time.Millisecond, func() { d.audioStart.Store(0) })
+		for tick := 150; tick <= 152; tick++ {
+			synctest.Wait()
+			d.joinOpeningSound(t.Context(), aq, &a.pcm, time.Duration(tick)*40*time.Millisecond)
+			if got := a.take()[0]; (tick < 152 && got != 0) || (tick == 152 && got != 153) {
+				t.Errorf("picture %d first byte %d", tick, got)
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+	})
+}
+
+func TestLiveOpeningHoldStopsAndResumes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := soundAlone{format: RawFormat{SampleRate: 48000, Channels: 2, FPSNum: 25, FPSDen: 1}, ticks: 25}
+		d := continuousDecoder{alone: &a, silentOpening: true}
+		aq := make(chan decoderBuffer, 2)
+		tick := func(n int) { aq <- decoderBuffer{data: bytes.Repeat([]byte{byte(n + 1)}, a.need())} }
+		tick(0)
+		tick(1)
+		start := time.Now()
+		d.joinOpeningSound(t.Context(), aq, &a.pcm, time.Second)
+		if got := a.take()[0]; got != 0 || time.Since(start) != liveStarvedAfter {
+			t.Fatalf("after stop %d at %s", got, time.Since(start))
+		}
+		start = time.Now()
+		d.joinOpeningSound(t.Context(), aq, &a.pcm, 1040*time.Millisecond)
+		if got := a.take()[0]; got != 0 || time.Since(start) != 0 {
+			t.Fatal("waited again without data")
+		}
+		tick(2)
+		tick(3)
+		go func() {
+			for n := 4; n <= 27; n++ {
+				time.Sleep(40 * time.Millisecond)
+				tick(n)
+			}
+		}()
+		d.joinOpeningSound(t.Context(), aq, &a.pcm, 1080*time.Millisecond)
+		if got := a.take()[0]; got != 28 || time.Since(start) > liveAlignLimit {
+			t.Fatalf("after return %d at %s", got, time.Since(start))
+		}
+	})
 }

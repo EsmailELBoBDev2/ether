@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"strings"
 	"sync/atomic"
-
-	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // pgReadMode is shared by the request and worker pools of one store.
@@ -48,34 +46,38 @@ func (c *pgConn) applyReadMode(ctx context.Context) error {
 	return nil
 }
 
-type retryablePostgresReadKey struct{}
-
-// withRetryablePostgresRead marks a read with no durable or session effects.
-// Queries with row-returning writes must never use this path.
-func withRetryablePostgresRead(ctx context.Context) context.Context {
-	return context.WithValue(ctx, retryablePostgresReadKey{}, true)
-}
-
+// retryablePostgresRead is for Ether's own SQL, never arbitrary SQL. A
+// failed standalone statement rolls its database work back. Exclude batches,
+// writes and session operations, including Ether's locking and maintenance
+// calls that use SELECT merely to return a value.
 func retryablePostgresRead(ctx context.Context, query string) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	read, _ := ctx.Value(retryablePostgresReadKey{}).(bool)
-	if !read && !core.PublishedCollectionReads(ctx) {
+	if classifySQL(query, true) != readsRows {
 		return false
 	}
-	query = strings.TrimSuffix(strings.TrimSpace(query), ";")
-	if strings.ContainsRune(query, ';') || classifySQL(query, true) != readsRows {
-		return false
-	}
-	// SELECT INTO creates a table. classifySQL only uses the opening verb.
 	tokens := sqlTokens{rest: query, postgres: true}
+	hasSource := false
 	for token := tokens.next(); token != ""; token = tokens.next() {
-		if strings.EqualFold(token, "INTO") {
+		token = strings.ToLower(strings.Trim(token, `"`))
+		switch token {
+		case ";":
+			return hasSource && tokens.next() == ""
+		case "from":
+			hasSource = true
+		case "into", "update", "share", "nextval", "setval", "set_config", "pg_notify", "pg_cancel_backend",
+			"pg_terminate_backend", "pg_reload_conf", "pg_logical_emit_message", "pg_switch_wal",
+			"lo_import", "lo_export", "dblink", "dblink_exec", "catalog_queue_commit",
+			"collections_release_fold", "catalog_tally_unaired_restage", "catalog_show_aired_refresh",
+			"catalog_fold_section_hub_revisions", "catalog_fold_episode_library":
+			return false
+		}
+		if strings.HasPrefix(token, "pg_advisory_") || strings.HasPrefix(token, "pg_try_advisory_") {
 			return false
 		}
 	}
-	return true
+	return hasSource
 }
 
 func (c *pgConn) query(ctx context.Context, query string, args []driver.NamedValue, run func() (driver.Rows, error)) (driver.Rows, error) {
@@ -86,7 +88,7 @@ func (c *pgConn) query(ctx context.Context, query string, args []driver.NamedVal
 	rows, err := measurePGQuery(ctx, c.domain, query, args, run)
 	// pgx preloads the first row before handing a Rows to database/sql.
 	// Once it hands over Rows the consumer owns the stream, including errors.
-	if !c.readMode.disableParallelReads(ctx, err) || c.serial || !idle || !retryablePostgresRead(ctx, query) {
+	if err == nil || !c.readMode.disableParallelReads(ctx, err) || c.serial || !idle || !retryablePostgresRead(ctx, query) {
 		return rows, err
 	}
 	if serialErr := c.applyReadMode(ctx); serialErr != nil {

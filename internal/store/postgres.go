@@ -264,7 +264,8 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 	if cfg.RuntimeParams["application_name"] == "" {
 		cfg.RuntimeParams["application_name"] = "ether"
 	}
-	commits := &postgresCatalogueCommitObserver{}
+	watch := newPGWatch(cfg, log)
+	commits := &postgresCatalogueCommitObserver{readMode: watch.readMode}
 	watchCommit := stdlib.OptionBeforeConnect(commits.configure)
 	schema, transfer := ctx.Value(postgresTransferSchemaKey{}).(string)
 	_, compiles := cfg.RuntimeParams["jit"]
@@ -286,7 +287,6 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 		_, err := conn.Exec(ctx, `SELECT set_config('search_path',$1,false)`, quoteIdent(schema))
 		return err
 	})}
-	watch := newPGWatch(cfg, log)
 	people, silence := forPeople(cfg), postgresSilence
 	if transfer {
 		people, silence = cfg, postgresWorkSilence // the move goes through these pools, and nobody else does

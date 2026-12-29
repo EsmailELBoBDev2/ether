@@ -117,7 +117,6 @@ func (r *ReadRows) Next() bool {
 // QueryRead measures pool checkout for an interactive query. The caller
 // must Close the returned rows, even after consuming them through EOF.
 func QueryRead(ctx context.Context, db Querier, query string, args ...any) (*ReadRows, error) {
-	ctx = withRetryablePostgresRead(ctx)
 	pool, pooled := db.(*sql.DB)
 	gate := catalogueReadGate(ctx, pool)
 	if !pooled || gate == nil && recorderFrom(ctx) == nil {
@@ -144,7 +143,6 @@ func QueryRead(ctx context.Context, db Querier, query string, args ...any) (*Rea
 
 // ScanRead measures checkout for a single-row query, like QueryRead does for rows.
 func ScanRead(ctx context.Context, db Querier, query string, args []any, dest ...any) error {
-	ctx = withRetryablePostgresRead(ctx)
 	pool, pooled := db.(*sql.DB)
 	gate := catalogueReadGate(ctx, pool)
 	if !pooled || gate == nil && recorderFrom(ctx) == nil {
@@ -180,7 +178,7 @@ func QueryReadWithoutJIT(ctx context.Context, db *sql.DB, query string, args ...
 		finish()
 		// This helper owns the read-only transaction and has handed out
 		// no rows. A new one picks up the store's serial mode.
-		if !retry || ctx.Err() != nil || !postgresIndexSharedMemory(err) {
+		if !retry || !postgresIndexSharedMemory(err) || !retryablePostgresRead(ctx, query) {
 			return nil, err
 		}
 	}

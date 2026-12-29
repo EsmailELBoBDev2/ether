@@ -19,6 +19,7 @@ type markerCommitCallbacks struct {
 
 type postgresCatalogueCommitObserver struct {
 	onCommit atomic.Pointer[markerCommitCallbacks]
+	readMode *pgReadMode
 }
 
 // FollowPostgresMarkerCommits wakes each fold whose marker was queued by a
@@ -71,7 +72,12 @@ func (t *postgresCatalogueCommitTrace) TraceQueryStart(ctx context.Context, _ *p
 	return ctx
 }
 
-func (t *postgresCatalogueCommitTrace) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+func (t *postgresCatalogueCommitTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err != nil {
+		// A streamed read can fail after the caller already has rows.
+		// Record the failure for later reads without replaying that stream.
+		t.observer.readMode.disableParallelReads(ctx, data.Err)
+	}
 	if len(t.backfillWaits) != 0 {
 		if census := runningCensus(); census != nil {
 			counts := CensusBackfill{GateWaits: 1}

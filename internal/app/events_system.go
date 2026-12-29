@@ -611,6 +611,7 @@ func (a *App) forgetPieces(id int64) {
 	if a.livetv != nil {
 		a.livetv.ForgetPieces(id)
 	}
+	a.relayedPlays.forget()
 }
 func (a *App) onAuthViewerEvent(ev auth.ViewerEvent) {
 	if a == nil {

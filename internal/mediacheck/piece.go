@@ -87,6 +87,14 @@ func (s *Play) Forget() {
 		s.mu.Unlock()
 	}
 }
+
+// Kept reports that a request was answered with a yes that the next ones can go on with.
+func (s *Play) Kept() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last.values != nil
+}
+
 func (p *piece) usable() bool {
 	return p.old.values != nil && p.old.key == p.next.key && (p.Now().Sub(p.old.at) < p.Window || p.Down() && p.Alone())
 }

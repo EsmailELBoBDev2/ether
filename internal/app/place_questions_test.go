@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,7 +13,9 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/startup"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -124,6 +128,71 @@ func TestServersAskEachOtherForPlaces(t *testing.T) {
 		t.Error("a round just asked counts for no time")
 	}
 }
+
+// A server that only shows Live TV has no address for the outside. It is asked over the
+// private line, where the membership can't be read from the database either.
+func TestAPrivateServerIsAskedForItsPlaces(t *testing.T) {
+	ctx := t.Context()
+	asking, asked := newLiveTVPair(t)
+	away := make(chan struct{})
+	for _, a := range []*App{asking, asked} {
+		a.dbAvail, a.cluster = store.NewAvailability(nil), &unreadCluster{Cluster: a.cluster, away: away}
+	}
+	stop, err := asked.startPrivateRuntime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	self := asking.cluster.Self()
+	id := nodewire.Identity{Cluster: asking.cfg.Get().Server.MachineIdentifier, NodeID: self.ID, Boot: self.Incarnation}
+	snapshot, err := issueAutoPrivateSnapshot(ctx, asking.db, asking.cfg, id, []string{"127.0.0.1"}, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := nodewire.NewGuard(snapshot, func(ctx context.Context, id nodewire.Identity, _ *x509.Certificate) error {
+		_, err := asking.privateMember(ctx, id)
+		return err
+	}, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asking.deployment = &deploymentRuntime{guard: guard}
+
+	other := asked.cluster.Self()
+	other.InternalAddress, other.Live, self.Live = asked.deployment.getBoundInternalAddr(), true, true
+	other.Caps.Roles = config.NodeRoles{config.RoleLiveTV}
+	if len(other.Addrs) != 0 || other.InternalAddress == "" {
+		t.Fatalf("not a server without an address: %v, inside %q", other.Addrs, other.InternalAddress)
+	}
+	for _, a := range []*App{asking, asked} {
+		a.noteMembers([]cluster.Node{self, other}, time.Now(), true)
+		a.dbAvail.Fail(errors.New("gone"))
+	}
+	asking.notePlaceServers([]cluster.Node{self, other}, true)
+	asking.liveTVWorker.Store(true)
+	close(away)
+	asking.askPlaces(ctx)
+	if !asking.databaseAwayForAll() {
+		t.Error("the other server was not asked, or not heard")
+	}
+}
+
+// unreadCluster can't read the members once away is closed.
+type unreadCluster struct {
+	cluster.Cluster
+	away chan struct{}
+}
+
+func (c *unreadCluster) AllNodes(ctx context.Context) ([]cluster.Node, error) {
+	select {
+	case <-c.away:
+		return nil, errors.New("connection refused")
+	default:
+		return c.Cluster.AllNodes(ctx)
+	}
+}
+
+func (c *unreadCluster) Nodes(ctx context.Context) ([]cluster.Node, error) { return c.AllNodes(ctx) }
 
 // Right after an outage every other server looks silent. They are asked all the same
 // if it comes again.

@@ -191,6 +191,7 @@ func (p *liveTVPlacer) refreshMembers(ctx context.Context) {
 			return
 		}
 	}
+	asked := time.Now()
 	read, cancel := context.WithTimeout(ctx, time.Second)
 	nodes, err := a.cluster.AllNodes(read)
 	cancel()
@@ -204,6 +205,7 @@ func (p *liveTVPlacer) refreshMembers(ctx context.Context) {
 		return n.ID != self && n.Live && (n.ServerEligible() || n.Caps.Roles.Has(config.RoleLiveTV))
 	})
 	a.notePlaceServers(nodes, silenceCounts)
+	a.noteMembers(nodes, asked, silenceCounts)
 	if others || silenceCounts {
 		a.liveTVAlone.Store(!others)
 	}

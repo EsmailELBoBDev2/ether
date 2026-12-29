@@ -494,7 +494,9 @@ type App struct {
 	liveTVLockWait     atomic.Bool
 	placeServers       atomic.Pointer[[]cluster.Node] // who else could use the providers' connections
 	placeRound         atomic.Pointer[placeRound]
+	members            atomic.Pointer[keptMembers] // as last read
 	placesAnswered     usedOnce
+	relayedPlays       relayedPlays
 	liveTVActivityAt   atomic.Int64
 	liveTVRequests     atomic.Pointer[lifecycle.Group]
 	liveTVOwnerHandler http.Handler

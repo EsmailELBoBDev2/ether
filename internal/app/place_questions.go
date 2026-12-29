@@ -43,7 +43,12 @@ type placeQuestion struct {
 	At             int64 // ms
 	Promise        bool  // or else which of them it still shows
 	Places         []string
+	Round          *toldRound // the last one of the server that asks
 }
+
+// toldRound is a placeRound by its age, for the servers that show Live TV through the
+// one that asks. They have no places of their own to ask for.
+type toldRound struct{ Asked, Since time.Duration }
 
 type placeAnswer struct {
 	Once    string
@@ -110,6 +115,9 @@ func (a *App) answerPlaces(w http.ResponseWriter, r *http.Request) bool {
 	} else if since := a.dbAvail.State().DownSince; !since.IsZero() {
 		a.livetv.PromisePlaces(q.From, q.Places)
 		answer.Away, answer.AwayFor = true, time.Since(since)
+		if told := q.Round; answer.Away && told != nil {
+			a.noteRound(&placeRound{asked: now.Add(-told.Asked), since: now.Add(-told.Since)})
+		}
 	}
 	raw, err = json.Marshal(answer)
 	if err != nil {
@@ -144,14 +152,23 @@ func placeDoors(n cluster.Node) []string {
 	return out
 }
 
-// askPlaceServer asks one server at all its addresses at once.
+// askPlaceServer asks one server at all its addresses at once. One that only shows
+// Live TV has none for the outside and is asked over the private line.
 func (a *App) askPlaceServer(ctx context.Context, n cluster.Node, promise bool, places []string) (placeAnswer, bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	doors := placeDoors(n)
+	doors, way := placeDoors(n), http.RoundTripper(placeWay)
+	if guard := a.deployment.getGuard(); len(doors) == 0 && n.InternalAddress != "" && guard != nil {
+		endpoint, tr, err := a.privateTransport(ctx, guard, n, true)
+		if err != nil {
+			return placeAnswer{}, false
+		}
+		defer tr.CloseIdleConnections()
+		doors, way = []string{endpoint.Scheme + "://" + endpoint.Host}, tr
+	}
 	answers := make(chan *placeAnswer, len(doors))
 	for _, door := range doors {
-		go func() { answers <- a.askPlaceDoor(ctx, door, n.ID, promise, places) }()
+		go func() { answers <- a.askPlaceDoor(ctx, way, door, n.ID, promise, places) }()
 	}
 	for range doors {
 		if answer := <-answers; answer != nil {
@@ -161,8 +178,11 @@ func (a *App) askPlaceServer(ctx context.Context, n cluster.Node, promise bool, 
 	return placeAnswer{}, false
 }
 
-func (a *App) askPlaceDoor(ctx context.Context, door, node string, promise bool, places []string) *placeAnswer {
+func (a *App) askPlaceDoor(ctx context.Context, way http.RoundTripper, door, node string, promise bool, places []string) *placeAnswer {
 	q := placeQuestion{From: a.cluster.Self().ID, To: node, Once: rand.Text(), At: time.Now().UnixMilli(), Promise: promise, Places: places}
+	if r := a.placeRound.Load(); promise && a.databaseAwayForAll() {
+		q.Round = &toldRound{Asked: time.Since(r.asked), Since: time.Since(r.since)}
+	}
 	raw, err := json.Marshal(q)
 	if err != nil {
 		return nil
@@ -175,7 +195,7 @@ func (a *App) askPlaceDoor(ctx context.Context, door, node string, promise bool,
 	if err != nil {
 		return nil
 	}
-	resp, err := placeClient.Do(req)
+	resp, err := way.RoundTrip(req)
 	if err != nil {
 		return nil
 	}
@@ -192,11 +212,8 @@ func (a *App) askPlaceDoor(ctx context.Context, door, node string, promise bool,
 	return &answer
 }
 
-// placeClient goes to the other servers directly, never through a proxy.
-var placeClient = &http.Client{
-	Transport:     &http.Transport{MaxIdleConnsPerHost: 1, IdleConnTimeout: time.Minute},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
+// placeWay goes to the other servers directly, never through a proxy.
+var placeWay = &http.Transport{MaxIdleConnsPerHost: 1, IdleConnTimeout: time.Minute}
 
 // askShownPlaces is livetv.Options.AskPlaces.
 func (a *App) askShownPlaces(ctx context.Context, node string, places []string) []string {
@@ -265,7 +282,16 @@ func (a *App) askPlaces(ctx context.Context) {
 		}
 	}
 	a.livetv.PlacesPromised(asked, places)
-	a.placeRound.Store(&placeRound{asked: asked, since: since})
+	a.noteRound(&placeRound{asked: asked, since: since})
+}
+
+func (a *App) noteRound(next *placeRound) {
+	for {
+		last := a.placeRound.Load()
+		if last != nil && !next.asked.After(last.asked) || a.placeRound.CompareAndSwap(last, next) {
+			return
+		}
+	}
 }
 
 // runPlaceQuestions asks until ctx ends.

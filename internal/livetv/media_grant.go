@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"strings"
@@ -17,12 +18,13 @@ func (s *Service) ForgetPieces(id int64) {
 	for _, ss := range s.sessions {
 		if ss.info.UserID == id {
 			ss.piece.Forget()
+			ss.grantPiece.Forget()
 		}
 	}
 }
 func (s *Service) Piece(r *http.Request) (*mediacheck.Play, string) {
-	id, ok := liveMediaSessionID(r.URL.Path)
-	if !ok {
+	id, credential := MediaCredential(r)
+	if credential == "" {
 		return nil, ""
 	}
 	s.mu.Lock()
@@ -33,19 +35,49 @@ func (s *Service) Piece(r *http.Request) (*mediacheck.Play, string) {
 	}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	if !ss.ready || ss.closed {
+	if !ss.ready || ss.closed || !strings.HasPrefix(credential, accountCredential) && credential != ss.streamGrant {
 		return nil, ""
 	}
-	if token := r.Header.Get("X-Plex-Token"); token != "" {
-		return &ss.piece, "account:" + token
+	return &ss.piece, credential
+}
+
+const accountCredential = "account:"
+
+// MediaCredential is the live session whose media is asked for, and what the app shows
+// for it: its account's token or a stream grant. Nothing for any other request.
+func MediaCredential(r *http.Request) (id, credential string) {
+	id, ok := liveMediaSessionID(r.URL.Path)
+	if !ok {
+		return "", ""
 	}
-	if token := r.URL.Query().Get("X-Plex-Token"); token != "" {
-		return &ss.piece, "account:" + token
+	if token := cmp.Or(r.Header.Get("X-Plex-Token"), r.URL.Query().Get("X-Plex-Token")); token != "" {
+		return id, accountCredential + token
 	}
-	if g := r.URL.Query().Get(streamgrant.StreamGrantParam); g == ss.streamGrant {
-		return &ss.piece, g
+	return id, r.URL.Query().Get(streamgrant.StreamGrantParam)
+}
+
+// RelayedPiece is Piece for a request that another server passes on for its viewer, and
+// whether that viewer is away from home. About a stream grant it asks before the piece.
+func (s *Service) RelayedPiece(path, id string, viewer int64, grant bool) (*mediacheck.Play, bool) {
+	if grant {
+		id, _ = liveMediaSessionID(path)
 	}
-	return nil, ""
+	s.mu.Lock()
+	ss := s.sessions[id]
+	s.mu.Unlock()
+	if ss == nil {
+		return nil, false
+	}
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	switch {
+	case !ss.ready || ss.closed:
+	case grant:
+		return &ss.grantPiece, ss.caps.Remote
+	case ss.info.UserID == viewer:
+		return &ss.piece, ss.caps.Remote
+	}
+	return nil, false
 }
 
 // liveMediaSessionID is a playback path under one live session. Session

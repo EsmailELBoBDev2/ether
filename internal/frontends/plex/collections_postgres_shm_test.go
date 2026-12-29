@@ -45,6 +45,10 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 	tiny := mode == "tiny" || mode == "retry"
 	ctx := t.Context()
 	seed := store.OpenTest(t)
+	seed.SetMaxOpenConns(1)
+	if _, err := seed.ExecContext(ctx, "SET max_parallel_workers_per_gather = 0"); err != nil {
+		t.Fatal(err)
+	}
 	var schema string
 	if err := seed.QueryRowContext(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
 		t.Fatal(err)
@@ -99,6 +103,10 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 		if _, err := seed.ExecContext(ctx, step.sql, step.args...); err != nil {
 			t.Fatalf("seed collections: %v", err)
 		}
+	}
+	// The direct inserts do not run the catalogue's commit worker.
+	if err := catalog.RebuildLibraryCounts(ctx, seed, time.Now()); err != nil {
+		t.Fatalf("publish fixture tallies: %v", err)
 	}
 	dsn, err := url.Parse(os.Getenv(store.TestPostgresEnv))
 	if err != nil {

@@ -572,9 +572,16 @@ func (r *tapRegistry) tryAcquireOrManifest(key, source string, limit int, g *inp
 	}
 	if t = r.byKey[key]; t != nil {
 		t.mu.Lock()
-		available := !t.closed && len(t.refs) != 0
+		available := !t.closed && !t.failed && len(t.refs) != 0
 		if available {
 			t.refs[g] = struct{}{}
+		} else if t.failed && !t.closed && t.body == nil && t.cancel != nil {
+			// A new grant would start in the failed input's old reserve.
+			// Stop its reconnect loop even if other grants still read it.
+			// The pump closes the tap after the pending open unwinds.
+			// Readers can drain the ring, and closedDone lets one caller
+			// open the replacement for all of them.
+			t.cancel()
 		}
 		t.mu.Unlock()
 		if available {
@@ -613,7 +620,7 @@ func (r *tapRegistry) canJoinOrOpen(key, source string, limit int) (joined bool,
 	defer r.mu.Unlock()
 	if t := r.byKey[key]; t != nil {
 		t.mu.Lock()
-		available := !t.closed && len(t.refs) != 0
+		available := !t.closed && !t.failed && len(t.refs) != 0
 		t.mu.Unlock()
 		return available, nil
 	}

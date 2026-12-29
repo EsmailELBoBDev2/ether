@@ -10,10 +10,26 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// Event channels supply a timed occurrence, stable fixture ID and explicit
-// cancellation. A missing guide row alone never proves cancellation.
+func eventReminderID(c Channel, e *ChannelEvent) string {
+	return "event:" + c.ID + ":" + stableID(e.Key, e.Start.UTC().Format(time.RFC3339))
+}
+
+// A new start is confirmed only for the same title, channel and local day.
+// A missing or reused slot alone never proves cancellation.
 func reminderOccurrence(c Channel, id string) (Programme, string, bool) {
-	return Programme{}, "", false
+	if c.Tidy == nil || c.Tidy.Event == nil || c.PINLocked || len(c.PINLockedTitles) > 0 {
+		return Programme{}, "", false
+	}
+	e := c.Tidy.Event
+	if e.Empty || e.Key == "" || e.InferredStart || !e.End.After(e.Start) {
+		return Programme{}, "", false
+	}
+	key := stableID(c.ID, normalizedSlotText(e.Title), e.Start.In(zoneOf(c.Timezone)).Format(time.DateOnly))
+	current := eventReminderID(c, e)
+	if id != current && id != key {
+		return Programme{}, "", false
+	}
+	return Programme{ID: current, GuideGap: true, ChannelID: c.ID, Start: e.Start, End: e.End, Item: Item{Title: c.displayName()}}, key, false
 }
 
 func (s *Service) followReminders(ctx context.Context, source string) error {
@@ -23,7 +39,7 @@ func (s *Service) followReminders(ctx context.Context, source string) error {
 	d := store.DialectOf(s.o.DB)
 	mapping := "coalesce(nullif(" + store.JSONText(d, "c.data", "guideSourceId") + ",'')," + store.JSONText(d, "c.data", "sourceId") + ")"
 	rows, err := s.o.DB.QueryContext(ctx, `SELECT DISTINCT viewer_id,channel_id FROM livetv_reminders r
- WHERE expires_ms>? AND (SELECT `+mapping+` FROM livetv_channels c WHERE c.id=r.channel_id)=?`, now.UnixMilli(), source)
+ WHERE expires_ms>? AND EXISTS (SELECT 1 FROM livetv_channels c WHERE c.id=r.channel_id AND (`+mapping+`=? OR `+store.JSONText(d, "c.data", "sourceId")+`=?))`, now.UnixMilli(), source, source)
 	if err != nil {
 		return err
 	}
@@ -63,7 +79,7 @@ func (s *Service) followReminders(ctx context.Context, source string) error {
 				if err != nil {
 					return err
 				}
-				if guideSource(c) != source {
+				if (m.Occurrence == "" && guideSource(c) != source) || (m.Occurrence != "" && c.SourceID != source) {
 					continue
 				}
 				p, ok, cancel, err := s.followReminder(ctx, c, m, now)

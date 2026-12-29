@@ -142,14 +142,23 @@ func (s *Service) gapLabel(c Channel, start, stop time.Time) (Programme, bool) {
 	if l == nil || !l.scheduled || c.Kind != "iptv" || c.PINLocked || len(c.PINLockedTitles) > 0 {
 		return Programme{}, false
 	}
+	id := ""
 	if c.Tidy != nil && c.Tidy.Event != nil {
 		e := c.Tidy.Event
 		start, stop = maxTime(start, e.Start), minTime(stop, e.End)
+		// Only the segment at kickoff can be marked. Other gaps and DVR
+		// lookups must never acquire a programme identity.
+		if start.Equal(e.Start) && e.Key != "" && !e.InferredStart {
+			id = eventReminderID(c, e)
+		}
 	}
 	if !stop.After(start) {
 		return Programme{}, false
 	}
-	return Programme{GuideGap: true, ID: fmt.Sprintf("gap:%s:%d", c.ID, start.UnixMilli()), ChannelID: c.ID, Start: start, End: stop, Item: Item{Title: c.displayName(), DurationMS: stop.Sub(start).Milliseconds()}}, true
+	if id == "" {
+		id = fmt.Sprintf("gap:%s:%d", c.ID, start.UnixMilli())
+	}
+	return Programme{GuideGap: true, ID: id, ChannelID: c.ID, Start: start, End: stop, Item: Item{Title: c.displayName(), DurationMS: stop.Sub(start).Milliseconds()}}, true
 }
 
 // Cache only transition times, never titles. A client that cached the

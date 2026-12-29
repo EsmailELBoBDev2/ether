@@ -643,12 +643,12 @@ export const entries: Record<string, Explain> = {
     config: "updates.autoUpdate",
     get what() {
       return t(
-        "When on, Ether installs new releases by itself inside the maintenance window. A single server waits until nothing is playing; a cluster node waits for its own playback to end, up to the limit set below.",
+        "When on, Ether installs new releases by itself inside the maintenance window, once nobody watches or listens on this server and nothing records. A cluster node takes no new streams while it waits, up to the limit set below.",
       );
     },
     get impact() {
       return t(
-        "The server restarts to finish an update, so a stream still running when a cluster node's wait runs out is cut off.",
+        "The server restarts to finish an update. It never does that by itself while somebody watches, listens or has paused, or while it records.",
       );
     },
     get bestFor() {
@@ -706,12 +706,12 @@ export const entries: Record<string, Explain> = {
     config: "updates.maxDrain",
     get what() {
       return t(
-        "On a cluster node about to install an update, Ether lets no new streams start and waits for the node's own streams to finish. If they have not finished by this limit, it installs anyway, still inside the window. A standalone server ignores this and waits for idle.",
+        "On a cluster node about to install an update, Ether lets no new streams start and waits for the node's own streams to finish. If somebody still watches at this limit, the node serves again and tries later. A standalone server ignores this and waits for idle.",
       );
     },
     get impact() {
       return t(
-        "A longer limit protects viewers but delays the update; a shorter one updates sooner and cuts off long streams.",
+        "A longer limit lets long films end before the update. A shorter one gives the node back to your viewers sooner.",
       );
     },
     get suggestion() {

@@ -194,7 +194,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			grant, reserve = nil, false
 			if a != nil {
 				grant = p.s.healthGrant(a.link.ss)
-				reserve = hasAccountBackup(p.channel, a.src)
+				reserve = hasAccountBackup(p.current(), a.src)
 				if grant != nil {
 					grant.backupWaiting.Store(reserve)
 				}
@@ -322,7 +322,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		// its only backup, never to abandon the decoder waiting for it.
 		needsLine := false
 		if sb != nil && !sb.produced.Load() {
-			if g := p.s.healthGrant(sb.link.ss); g != nil && g.source == providerSourceID(p.channel, a.src) && g.lineRetry.Load() > 0 &&
+			if g := p.s.healthGrant(sb.link.ss); g != nil && g.source == providerSourceID(p.current(), a.src) && g.lineRetry.Load() > 0 &&
 				!p.otherStandbyReady(ctx, sb.others, &round, now) {
 				needsLine = true
 				beside, backup = a, sb.src
@@ -636,7 +636,7 @@ func (p *providerBroadcastPlanner) pluginRefresh(src StreamSource, rest standbyR
 	if !isPluginStreamURL(want) {
 		return false
 	}
-	account := providerSourceID(p.channel, src)
+	account := providerSourceID(p.current(), src)
 	found := false
 	p.s.inputRelay.health.Range(func(_, value any) bool {
 		g := value.(*inputGrant)
@@ -670,7 +670,7 @@ func (p *providerBroadcastPlanner) otherStandbyReady(ctx context.Context, others
 // The actual grant still arbitrates admission. Avoid resolving a provider
 // URL just to rediscover a local limit on every retry.
 func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSource, join providerInputRef) bool {
-	account := providerSourceID(p.channel, src)
+	account := providerSourceID(p.current(), src)
 	limit := p.s.sourceConnectionLimit(ctx, account)
 	if limit <= 0 {
 		return true
@@ -681,7 +681,7 @@ func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSo
 		join = providerInputRef{}
 	}
 	if src.streamOpenURL == "" && validHTTP(src.URL) {
-		if headers, err := p.s.upstreamHeaders(ctx, p.channel, src); err == nil {
+		if headers, err := p.s.upstreamHeaders(ctx, p.current(), src); err == nil {
 			join = providerInputRef{account, providerInputKey(src.URL, headers, src.Headers)}
 		}
 	}
@@ -702,7 +702,7 @@ func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSo
 // openStandby opens a backup beside primary. The input just left stays closed: it
 // would take the place it was left for.
 func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary StreamSource, left string, serial int, h UpstreamHealth, threshold time.Duration, round *standbyRound) {
-	c := p.channel
+	c := p.current()
 	if round.tried == nil {
 		round.tried = make(map[string]bool)
 		if round.lingering != "" {

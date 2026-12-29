@@ -1105,9 +1105,7 @@ func (s *Service) SetSourceOrder(ctx context.Context, ids []string) ([]Source, e
 		s.forgetSourceAuth(ordered[i].ID)
 	}
 	if anyChanged || channelsChanged {
-		for _, cid := range invalidated {
-			s.invalidate(cid, "")
-		}
+		s.channelsSaved(invalidated, true)
 		s.bumpLineup()
 	}
 	return s.Sources(ctx)

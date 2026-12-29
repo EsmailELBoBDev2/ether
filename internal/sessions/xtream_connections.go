@@ -55,9 +55,11 @@ func (s *lazyStreams) acquireXtreamConnection(r *http.Request, reference string,
 		return nil, nil, err
 	}
 	update := func(ctx context.Context) error {
+		// The question doesn't name the address: a viewer who changes networks while
+		// the database is away goes on like one who doesn't.
 		// A segment or heartbeat may only renew its existing admission. Once a
 		// primary URL supersedes it, it cannot recreate the old slot and fight back.
-		return mediacheck.Check(ctx, "lease"+peer, func(ctx context.Context) error {
+		return mediacheck.Check(ctx, "lease", func(ctx context.Context) error {
 			return s.admitXtream(ctx, reference, viewer, peer, target, "", xtreamConnectionTTL, false)
 		})
 	}

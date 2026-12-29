@@ -90,6 +90,15 @@ type frontendRuntime struct {
 // a second long.
 const pieceWait = 500 * time.Millisecond
 
+// pieceKeeper lets the pieces of a running play go on with their last answers.
+func (a *App) pieceKeeper() mediacheck.Keeper {
+	return mediacheck.Keeper{Down: a.dbAvail.Down, Alone: func() bool { return a.liveTVAloneNow() || a.databaseAwayForAll() }, Window: livetv.LoginPlaceFor, Patience: pieceWait, Now: time.Now, Reach: func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return a.db.PingContext(ctx)
+	}}
+}
+
 func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	// The sealer opens app-login passwords for clients that prove them with
 	// a salted hash token (query-credential frontend adapters).
@@ -560,6 +569,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	}
 	r.control.db = a.db
 	r.control.plexViewer = a.users.PolicyUser
+	r.control.inUse = func() bool { return a.restartActive() > 0 }
 	r.control.portChanged = func() {
 		time.AfterFunc(time.Second, func() { a.requestRestart("listening port changed") })
 	}
@@ -573,12 +583,11 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			a.opts.front.dbOutage.Store(a.dbOutage)
 		}
 	}
-	keeper := mediacheck.Keeper{Down: a.dbAvail.Down, Alone: a.liveTVAloneNow, Window: livetv.LoginPlaceFor, Patience: pieceWait, Now: time.Now, Reach: func(ctx context.Context) error {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		return a.db.PingContext(ctx)
-	}}
+	keeper := a.pieceKeeper()
 	a.dbOutage.SetMedia(func(next http.Handler, w http.ResponseWriter, req *http.Request) bool {
+		if a.answerPlaces(w, req) {
+			return true
+		}
 		if req.Method != "GET" && req.Method != "HEAD" || req.URL.RawPath != "" {
 			return false
 		}
@@ -591,10 +600,13 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		if p == nil && a.livetv != nil {
 			p, key = a.livetv.Piece(req)
 		}
-		if p == nil {
-			return false
+		if p != nil {
+			return keeper.Serve(next, w, req, p, key, remote)
 		}
-		return keeper.Serve(next, w, req, p, key, remote)
+		if id, credential := livetv.MediaCredential(req); credential != "" && a.liveTVRemote() {
+			return a.relayedPlays.serve(keeper, next, w, req, id, credential, remote)
+		}
+		return false
 	})
 	r.control.listeners.databaseOutage = a.dbOutage
 	r.control.listeners.catalogueAdmission = a.catalogueAdmission

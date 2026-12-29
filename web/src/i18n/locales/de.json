@@ -818,7 +818,6 @@
   "m_01aab2aa0b83a4": "Cache-Größe ändern",
   "m_01aac44b990a0a": "Prüfen Sie die KI-Vorschläge. Die Konfidenz ist eine Schätzung.",
   "m_01aca8f1224bba": "Den letzten vorhandenen Programmführer weiter angezeigt",
-  "m_01ad19860058cf": "Warten Sie, bis alle laufenden Streams beendet sind, und versuchen Sie es erneut.",
   "m_01aec828db9a82": "Jellyfin Web",
   "m_01af9435193543": {
     "one": "Einmal pro Stunde je Zuschauer",
@@ -9624,7 +9623,6 @@
     "other": "{count} Tage"
   },
   "m_12e742ade0ffce": "Streams auf diesem Gerät",
-  "m_12e8c3dcac323e": "Für das Update startet der Server neu. Läuft auf einem Cluster-Knoten beim Ablauf seiner Wartezeit noch eine Wiedergabe, wird sie unterbrochen.",
   "m_12e8d695200224": "Header-Änderung hinzufügen",
   "m_12e926c9216094": "Person",
   "m_12e9d9cc84b07d": "Leer lassen, um die gespeicherten Zugangsdaten beizubehalten.",
@@ -11838,7 +11836,7 @@
   "m_1740c4c7914d05": "Bereits in dieser Regel",
   "m_1740e9395926b7": "Plex-Server mit derselben Internetverbindung wie Ether.",
   "m_1741a8f0b55fef": "Aus deinem Limit für unterwegs",
-  "m_1741ec641feb28": "Eine längere Wartezeit schützt Zuschauer, verzögert aber das Update. Eine kürzere Zeit installiert früher und kann lange Wiedergaben unterbrechen.",
+  "m_05f3299f8a5fc9": "Mit einem längeren Limit laufen lange Filme vor dem Update zu Ende. Mit einem kürzeren steht der Knoten deinen Zuschauern früher wieder zur Verfügung.",
   "m_17421ac61f4e2b": "Anlässe",
   "m_174259bb9f66d8": "Zusätzliche Stunden im Cache für erneute Wiedergaben im anpassbaren Modus.",
   "m_17427f90fd2ee7": "Bei null beginnen und jede Stufe selbst festlegen.",
@@ -13008,8 +13006,7 @@
   "m_197f9f965cc0d7": "Streamt Torrents, die Torrin schon hat.",
   "m_197fa1b5e8b47d": "Noch keine Belege.",
   "m_197fef09772e0d": "Link",
-  "m_1980e822c7a49a": "Vor einem Update lässt ein Cluster-Knoten keine neuen Wiedergaben mehr zu und wartet auf das Ende seiner laufenden Wiedergaben. Nach Ablauf des Limits installiert er trotzdem, aber nur im Wartungszeitfenster. Ein alleinstehender Server ignoriert diese Wartezeit und aktualisiert erst, wenn nichts mehr läuft.",
-  "m_1982450ba983f2": "Wenn die Option aktiv ist, installiert Ether neue Versionen im Wartungszeitfenster. Ein einzelner Server wartet auf das Ende aller Wiedergaben. Ein Cluster-Knoten wartet höchstens die unten gewählte Zeit auf seine eigenen Wiedergaben.",
+  "m_0edf27e8fe240a": "Vor einem Update lässt ein Cluster-Knoten keine neuen Wiedergaben mehr zu und wartet auf das Ende seiner laufenden Wiedergaben. Schaut bei Ablauf des Limits noch jemand zu, nimmt der Knoten wieder Zuschauer an und versucht es später erneut. Ein alleinstehender Server ignoriert diese Wartezeit und aktualisiert erst, wenn nichts mehr läuft.",
   "m_1982dc436baac0": "Seiteneinstellungen",
   "m_1983a5473350ed": "Auf diesem Kanal",
   "m_1983b9b0ef1f2a": {
@@ -13316,10 +13313,6 @@
   "m_1a2acfeb9a0de8": "Filmjahre werden korrigiert · {done} erledigt · {pending} übrig",
   "m_1a2b0bac07cb94": "Eine Profilarr-Datenbank, zum Beispiel ein Fork von Dictionarry.",
   "m_1a2b439e4baffb": "RTX Video: {status}",
-  "m_1a2c259bfff2f5": {
-    "one": "und {count} weiterer Stream (Transkodierung oder Live-TV)",
-    "other": "und {count} weitere Streams (Transkodierung oder Live-TV)"
-  },
   "m_1a2c8f09ee3357": "Filme aus Spanien und Lateinamerika.",
   "m_1a2cd729085b00": "Titel lesen",
   "m_1a2d20c6d9aff7": "Download-Client nicht registriert",
@@ -15910,10 +15903,6 @@
   "m_1f588a9f9f81b2": "Hier beginnt dein nächster Kanal.",
   "m_1f5a01ebe68f8c": "Tresor",
   "m_1f5a59b77f5995": "Zweibuchstabige Region für Veröffentlichungsdaten und Streaming-Verfügbarkeit.",
-  "m_1f5b08da64d5bb": {
-    "one": "{count} Stream läuft",
-    "other": "{count} Streams laufen"
-  },
   "m_1f5c8af3f88810": "Die Online-Suche ist fehlgeschlagen. Lokale Veröffentlichungen werden angezeigt.",
   "m_1f5e0f8763ca10": "Weiterhin sichtbar: Dieser Server wurde noch nicht geprüft. Die erste Prüfung läuft in Kürze.",
   "m_1f5edbc594c658": "Beendet bei",
@@ -16245,6 +16234,8 @@
     "one": "Zugriff für {count} Zuschauer fortsetzen?",
     "other": "Zugriff für {count} Zuschauer fortsetzen?"
   },
+  "m_01db6a74f717a3": "Auf diesem Server schaut oder hört gerade jemand, oder eine Aufnahme läuft oder beginnt bald. Versuche es erneut, wenn das zu Ende ist.",
+  "m_0225fc8d152de5": "Gerade in Benutzung",
   "m_0255c39f7c3183": {
     "one": "{count} Zuschauer ausgewählt",
     "other": "{count} Zuschauer ausgewählt"
@@ -16256,8 +16247,10 @@
   "m_0781756c944ced": "Konto abgelehnt",
   "m_0bde5c9b3c7db1": "{done} von {total}",
   "m_0c7fc768d5a4db": "Sie können sich wieder anmelden und ansehen.",
+  "m_0f9d0940b816d0": "Aufnahmen (laufend oder kurz vor dem Start) und Arbeit für andere Server: {count}",
   "m_1592fdc08b191f": "Ausgewählte Zuschauer",
   "m_16031223458925": "Dadurch werden sie in allen Apps und auf allen Geräten abgemeldet. Sie können sich erneut anmelden.",
+  "m_165262f20f51ed": "Wenn die Option aktiv ist, installiert Ether neue Versionen selbst im Wartungszeitfenster, sobald auf diesem Server niemand schaut oder hört und nichts aufgenommen wird. Ein Cluster-Knoten nimmt beim Warten keine neuen Wiedergaben an, höchstens so lange wie unten eingestellt.",
   "m_168157e0b803f6": {
     "one": "Zugriff für {count} Zuschauer pausieren?",
     "other": "Zugriff für {count} Zuschauer pausieren?"
@@ -16271,6 +16264,7 @@
     "other": "Einstellungen von {source} auf {count} Zuschauer kopieren?"
   },
   "m_1820961113fcab": "Alle Zuschauer in dieser Liste auswählen",
+  "m_1978b9090738eb": "Für das Update startet der Server neu. Von selbst tut er das nie, während jemand schaut, hört oder pausiert hat oder während er aufnimmt.",
   "m_1b5030263e4709": "{failed} von {total} Zuschauern wurden nicht geändert",
   "m_1c339c52d695cc": "Stream-Limit, Altersfreigabe, Bibliotheken, Jugendschutz, Audio- und Untertitelwahl sowie Live-TV-Zugriff werden durch die Einstellungen von {source} ersetzt.",
   "m_1d8618610cd529": "Verlauf, Startseite und Einstellungen bleiben erhalten, aber sie können nichts ansehen, bis Sie den Zugriff fortsetzen.",

@@ -299,8 +299,9 @@ type loginPool struct {
 	silent   map[string]time.Time        // when a source's panel last didn't answer that
 	refused  map[string]loginRefusal
 	asked    map[string]*loginAnswer
-	ended    map[string]time.Time // when a stream last ended on a sign-in
-	who      map[string]string    // whose sign-in all this is about (know)
+	ended    map[string]time.Time    // when a stream last ended on a sign-in
+	who      map[string]string       // whose sign-in all this is about (know)
+	promised map[string]placePromise // to other servers, by theirs
 }
 
 // newest is what the provider last said of a sign-in.
@@ -516,6 +517,7 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 	// rest that haven't ended. Only when every login has is the account the
 	// reason, and the tune says so instead of "all connections in use".
 	refused, other := 0, 0
+	asked := map[string]bool{} // the servers asked for their places (askHolders)
 	for _, index := range p.loginOrder(source, candidates, now) {
 		candidate := candidates[index]
 		if strings.HasPrefix(raw, "vod:") && candidate.ID != "primary" {
@@ -590,7 +592,10 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 			unmanaged = r.unmanagedInUseLocked(source) + r.external[source]
 			r.mu.Unlock()
 		}
-		holder, claimed := randomID(), time.Now()
+		if err := s.askHolders(ctx, source, slotLogin, asked); err != nil {
+			return nil, nil, err
+		}
+		holder, claimed := s.newHolder(), time.Now()
 		slot, reported, err := s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged)
 		if err == nil && slot < 0 && reported {
 			if a = s.recheckLogin(ctx, src, source, candidate, a); a != nil {
@@ -649,6 +654,9 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 	if err != nil {
 		return -1, false, err
 	}
+	if err := s.renewPromised(ctx, tx, source, login, now); err != nil {
+		return -1, false, err
+	}
 	commit := func() error {
 		err := tx.Commit()
 		if err == nil {
@@ -690,7 +698,7 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 // busy or away for a while must not cut a stream whose place still counts: a
 // renewal that fails is tried again until the place has run out. On a server
 // that is alone it is tried for as long as it takes, for nobody else can have
-// taken the place.
+// taken the place. On others the servers around it can promise it (PlacesPromised).
 func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
 	timer := time.NewTimer(loginRenewEvery)
 	defer timer.Stop()
@@ -728,6 +736,9 @@ func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
 			timer.Reset(loginRenewEvery)
 			continue
 		}
+		s.loginPool.mu.Lock()
+		until = l.until // other servers can have promised it meanwhile
+		s.loginPool.mu.Unlock()
 		if err != nil && (time.Now().Before(until) || s.alone()) {
 			if !failing {
 				s.logger().Warn("live stream's provider connection could not be renewed; trying again", "source", l.source, "took", time.Since(now), "left", time.Until(until), "error", err)

@@ -258,6 +258,8 @@ func (s *Service) loadBroadcastPolicy(ctx, asked context.Context, ss *session, u
 		} else if !exists {
 			return ctx, core.ErrNotFound
 		}
+		// Who watches a channel that was merged into another one stays on it.
+		c.MergedInto = ""
 
 		var pol Policy
 		if err = json.Unmarshal([]byte(raw), &pol); err != nil {
@@ -296,7 +298,7 @@ func (s *Service) broadcastTagsAllowed(ctx context.Context, ss *session, tags []
 	if !channelPINAllows(ctx, c, nil) || s.sourcePaused(ctx, c) {
 		return false
 	}
-	if !c.Enabled || c.MergedInto != "" || (!user.IsOwner && !cache.policy.Permits(c.ID, c.Private)) || (c.Personal != nil && (s.o.Picker == nil || (cache.policy.Personal != nil && cache.policy.Personal.Enabled != nil && !*cache.policy.Personal.Enabled))) {
+	if !c.Enabled || (!user.IsOwner && !cache.policy.Permits(c.ID, c.Private)) || (c.Personal != nil && (s.o.Picker == nil || (cache.policy.Personal != nil && cache.policy.Personal.Enabled != nil && !*cache.policy.Personal.Enabled))) {
 		return false
 	}
 	for _, identity := range tags {

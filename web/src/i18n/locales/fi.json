@@ -818,7 +818,6 @@
   "m_01aab2aa0b83a4": "Muuta välimuistin kokoa",
   "m_01aac44b990a0a": "Tarkista tekoälyn ehdotukset. Luottamus on arvio.",
   "m_01aca8f1224bba": "Näytti edelleen viimeisintä opasta, joka sillä oli",
-  "m_01ad19860058cf": "Odota, että käynnissä olevat toistot päättyvät, ja yritä uudelleen.",
   "m_01aec828db9a82": "Jellyfin-verkkosoitin",
   "m_01af9435193543": {
     "one": "Kerran tunnissa katselijaa kohden",
@@ -9624,7 +9623,6 @@
     "other": "{count} päivää"
   },
   "m_12e742ade0ffce": "Suoratoistot tällä laitteella",
-  "m_12e8c3dcac323e": "Palvelin käynnistyy uudelleen päivityksen viimeistelemiseksi. Suoratoisto katkeaa, jos se jatkuu klusterisolmun odotusajan päättymisen jälkeen.",
   "m_12e8d695200224": "Lisää otsakemuokkaus",
   "m_12e926c9216094": "Henkilö",
   "m_12e9d9cc84b07d": "Säilytä tallennetut kirjautumistiedot jättämällä kenttä tyhjäksi.",
@@ -11838,7 +11836,7 @@
   "m_1740c4c7914d05": "Jo tässä säännössä",
   "m_1740e9395926b7": "Plex-palvelin, joka käyttää samaa internetyhteyttä kuin Ether.",
   "m_1741a8f0b55fef": "Poissa kotoa -rajoituksestasi",
-  "m_1741ec641feb28": "Pidempi raja suojaa katselijoiden toistoa mutta viivästyttää päivitystä. Lyhyempi aika päivittää aiemmin ja katkaisee pitkät toistot.",
+  "m_05f3299f8a5fc9": "Pidempi raja antaa pitkien elokuvien päättyä ennen päivitystä. Lyhyempi palauttaa solmun katsojillesi nopeammin.",
   "m_17421ac61f4e2b": "Tilaisuudet",
   "m_174259bb9f66d8": "Lisätunnit, joiden ajan uudelleenkatselut lasketaan tuoreiksi mukautuvassa tilassa.",
   "m_17427f90fd2ee7": "Aloita tyhjästä ja määritä jokainen taso itse.",
@@ -13008,8 +13006,7 @@
   "m_197f9f965cc0d7": "Toistaa torrentit, jotka Torrin jo sisältää.",
   "m_197fa1b5e8b47d": "Ei vielä näyttöä.",
   "m_197fef09772e0d": "Linkki",
-  "m_1980e822c7a49a": "Päivityksen alkaessa Ether ei salli klusterisolmulla uusia toistoja ja odottaa solmun omien toistojen päättymistä. Jos ne eivät lopu ennen rajaa, päivitys asennetaan silti huoltoikkunassa. Itsenäinen palvelin ohittaa tämän asetuksen ja odottaa, kunnes mitään ei toisteta.",
-  "m_1982450ba983f2": "Päällä Ether asentaa uudet julkaisut huoltoikkunan sisällä itsestään. Yksittäinen palvelin odottaa, ettei mikään toistu. Klusterisolmu odottaa omien toistojensa päättymistä alla olevaan rajaan asti.",
+  "m_0edf27e8fe240a": "Ennen kuin klusterin solmu asentaa päivityksen, Ether ei aloita sillä uusia toistoja ja odottaa käynnissä olevien päättymistä. Jos joku katsoo yhä rajan täyttyessä, solmu palvelee taas katsojia ja yrittää myöhemmin uudelleen. Yksittäinen palvelin ohittaa tämän ja odottaa, että mitään ei toisteta.",
   "m_1982dc436baac0": "Sivuston asetukset",
   "m_1983a5473350ed": "Tällä kanavalla",
   "m_1983b9b0ef1f2a": {
@@ -13316,10 +13313,6 @@
   "m_1a2acfeb9a0de8": "Korjataan elokuvien vuosia · {done} valmis · {pending} jäljellä",
   "m_1a2b0bac07cb94": "Profilarr-tietokanta, esimerkiksi Dictionarryn haarautuma.",
   "m_1a2b439e4baffb": "RTX Video: {status}",
-  "m_1a2c259bfff2f5": {
-    "one": "ja {count} muu toisto (transkoodaus tai Live-TV)",
-    "other": "ja {count} muuta toistoa (transkoodaus tai Live-TV)"
-  },
   "m_1a2c8f09ee3357": "Elokuvia Espanjasta ja Latinalaisesta Amerikasta.",
   "m_1a2cd729085b00": "Lue nimikkeet",
   "m_1a2d20c6d9aff7": "Latausohjelmaa ei ole rekisteröity",
@@ -15910,10 +15903,6 @@
   "m_1f588a9f9f81b2": "Seuraava kanavasi alkaa tästä.",
   "m_1f5a01ebe68f8c": "Holvi",
   "m_1f5a59b77f5995": "Kaksikirjaiminen alue julkaisupäiville ja suoratoistosaatavuudelle.",
-  "m_1f5b08da64d5bb": {
-    "one": "{count} toisto käynnissä",
-    "other": "{count} toistoa käynnissä"
-  },
   "m_1f5c8af3f88810": "Verkkohaku epäonnistui. Näytetään paikalliset julkaisut.",
   "m_1f5e0f8763ca10": "Näkyy edelleen: tätä palvelinta ei ole vielä tarkistettu. Ensimmäinen tarkistus alkaa pian.",
   "m_1f5edbc594c658": "Pysähtyi kohtaan",
@@ -16245,6 +16234,8 @@
     "one": "Jatketaanko {count} katselijan käyttöä?",
     "other": "Jatketaanko {count} katselijan käyttöä?"
   },
+  "m_01db6a74f717a3": "Joku katselee tai kuuntelee tällä palvelimella, tai tallennus on käynnissä tai alkaa pian. Yritä uudelleen, kun se on päättynyt.",
+  "m_0225fc8d152de5": "Käytössä juuri nyt",
   "m_0255c39f7c3183": {
     "one": "{count} katselija valittu",
     "other": "{count} katselijaa valittu"
@@ -16256,8 +16247,10 @@
   "m_0781756c944ced": "Tili hylätty",
   "m_0bde5c9b3c7db1": "{done}/{total}",
   "m_0c7fc768d5a4db": "He voivat taas kirjautua sisään ja katsella.",
+  "m_0f9d0940b816d0": "Tallennukset (käynnissä tai pian alkavat) ja työ muille palvelimille: {count}",
   "m_1592fdc08b191f": "Valitut katselijat",
   "m_16031223458925": "Tämä kirjaa heidät ulos kaikista sovelluksista ja laitteista. He voivat kirjautua uudelleen.",
+  "m_165262f20f51ed": "Kun asetus on käytössä, Ether asentaa uudet versiot itse huoltoikkunan aikana, kun kukaan ei katsele tai kuuntele tällä palvelimella eikä mitään tallenneta. Klusterisolmu ei ota odottaessaan uusia suoratoistoja, enintään alla asetetun ajan.",
   "m_168157e0b803f6": {
     "one": "Keskeytetäänkö {count} katselijan käyttö?",
     "other": "Keskeytetäänkö {count} katselijan käyttö?"
@@ -16271,6 +16264,7 @@
     "other": "Kopioidaanko käyttäjän {source} asetukset {count} katselijalle?"
   },
   "m_1820961113fcab": "Valitse kaikki tämän luettelon katselijat",
+  "m_1978b9090738eb": "Palvelin käynnistyy uudelleen päivityksen viimeistelemiseksi. Se ei koskaan tee sitä itsestään, kun joku katselee, kuuntelee tai on keskeyttänyt toiston tai kun se tallentaa.",
   "m_1b5030263e4709": "{failed}/{total} katselijaa jäi muuttamatta",
   "m_1c339c52d695cc": "Heidän suoratoistorajansa, ikärajansa, kirjastonsa, lapsilukkonsa, ääni- ja tekstitysvalintansa sekä suoran TV:n käyttöoikeutensa korvataan käyttäjän {source} asetuksilla.",
   "m_1d8618610cd529": "Heidän historiansa, aloitusnäkymänsä ja asetuksensa säilyvät, mutta he eivät voi katsoa mitään ennen kuin sallit käytön uudelleen.",

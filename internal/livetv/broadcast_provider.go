@@ -22,6 +22,7 @@ import (
 // spliced into the same encoder timeline by the broadcast clock.
 type providerBroadcastPlanner struct {
 	provider        providerTracker
+	inputs          atomic.Pointer[Channel] // channel with the inputs stored at the last opening
 	guideCancel     context.CancelFunc
 	guideDone       chan struct{}
 	guideFrom       time.Time // when guide was read
@@ -59,6 +60,13 @@ type providerBroadcastPlanner struct {
 	waiting         bool   // failed() scheduled a later retry than now
 	openGen         uint64
 	linkSeq         atomic.Uint64
+}
+
+func (p *providerBroadcastPlanner) current() Channel {
+	if c := p.inputs.Load(); c != nil {
+		return *c
+	}
+	return p.channel
 }
 
 // steadyLink is one granted provider input: the relay grant (and with it the
@@ -393,7 +401,7 @@ func (p *providerBroadcastPlanner) abortReplacement() {
 // opens its next one. It never parks the channel behind a source cooldown.
 func (p *providerBroadcastPlanner) failed(err error) time.Time {
 	now := p.s.o.Now()
-	candidates := p.s.orderedSourceCandidates(p.channel)
+	candidates := p.s.orderedSourceCandidates(p.current())
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	a := p.attempt
@@ -488,6 +496,10 @@ func (p *providerBroadcastPlanner) failed(err error) time.Time {
 // single-connection account's cap leaves no room for a second connection).
 func (p *providerBroadcastPlanner) open(ctx context.Context) (transcode.Decoder, func(), error) {
 	c := p.channel
+	if p.direct == nil {
+		c = p.s.withStoredInputs(ctx, c)
+		p.inputs.Store(&c)
+	}
 	p.mu.Lock()
 	gen := p.openGen
 	p.attempt = nil
@@ -753,7 +765,7 @@ func (p *providerBroadcastPlanner) syncFailure(src StreamSource, err error, now 
 	}
 	p.mu.Unlock()
 	p.s.recordSourceHealth(p.channel.ID, src, err, false)
-	candidates := sourceIDs(p.s.orderedSourceCandidates(p.channel))
+	candidates := sourceIDs(p.s.orderedSourceCandidates(p.current()))
 	p.mu.Lock()
 	p.ladder.opened(src.ID, now)
 	p.retryAt = p.nextOpening(p.ladder.failed(src.ID, err, false, true, candidates, now), now)
@@ -1329,7 +1341,7 @@ func (p *providerBroadcastPlanner) closePlanner() {
 // A reconnecting screen is useful after playback starts, but cannot make a
 // cold tune successful. Only an actual provider picture satisfies readiness.
 func (p *providerBroadcastPlanner) awaitFirstPicture(ctx context.Context) error {
-	candidates := len(p.s.orderedSourceCandidates(p.channel))
+	candidates := len(p.s.orderedSourceCandidates(p.current()))
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {

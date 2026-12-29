@@ -788,7 +788,7 @@ func (s *Service) expandChannelForTune(ctx context.Context, c Channel) (Channel,
 		}
 		return c, nil, nil, core.ErrNotAvailable
 	}
-	c.StreamSources = expanded
+	c.StreamSources, c.tuneInputs = expanded, true
 	c.StreamURL = firstURL
 	return c, activeProg, progByInput, nil
 }
@@ -1353,6 +1353,9 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 				err = s.inputRelay.door.enter(resolveCtx, openingKey(c.ID, src.ID)+"\x00address")
 			}
 			if err == nil {
+				if !ss.ephemeral {
+					src = s.runningInput(c.ID, src)
+				}
 				resolvedURL, resolvedRawHdrs, headers, err = s.resolveSessionSource(resolveCtx, ss, c, &src)
 			}
 		}

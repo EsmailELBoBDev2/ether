@@ -818,7 +818,6 @@
   "m_01aab2aa0b83a4": "Skift cachens størrelse",
   "m_01aac44b990a0a": "Gennemgå AI-forslagene. Sikkerheden er et skøn.",
   "m_01aca8f1224bba": "Blev ved med at vise den seneste guide, den havde",
-  "m_01ad19860058cf": "Vent på, at aktiv afspilning stopper, og prøv igen.",
   "m_01aec828db9a82": "Jellyfin web",
   "m_01af9435193543": {
     "one": "Én gang i timen pr. seer",
@@ -9624,7 +9623,6 @@
     "other": "{count} dage"
   },
   "m_12e742ade0ffce": "Streams på denne enhed",
-  "m_12e8c3dcac323e": "Serveren genstarter for at fuldføre opdateringen. En stream, der stadig kører, når klyngenodens ventetid udløber, bliver afbrudt.",
   "m_12e8d695200224": "Tilføj headerændring",
   "m_12e926c9216094": "Person",
   "m_12e9d9cc84b07d": "Lad feltet stå tomt for at beholde de gemte loginoplysninger.",
@@ -11838,7 +11836,7 @@
   "m_1740c4c7914d05": "Allerede i denne regel",
   "m_1740e9395926b7": "En Plex-server på samme internetforbindelse som Ether.",
   "m_1741a8f0b55fef": "Fra din grænse uden for hjemmet",
-  "m_1741ec641feb28": "En længere grænse beskytter seerne, men forsinker opdateringen. En kortere grænse opdaterer tidligere og afbryder lange streams.",
+  "m_05f3299f8a5fc9": "En længere grænse lader lange film slutte før opdateringen. En kortere giver noden hurtigere tilbage til dine seere.",
   "m_17421ac61f4e2b": "Lejligheder",
   "m_174259bb9f66d8": "Ekstra timer, hvor gentagne afspilninger tæller som nylige i adaptiv tilstand.",
   "m_17427f90fd2ee7": "Start fra bunden og indstil hvert trin selv.",
@@ -13008,8 +13006,7 @@
   "m_197f9f965cc0d7": "Streamer torrents, som Torrin allerede har.",
   "m_197fa1b5e8b47d": "Ingen beviser endnu.",
   "m_197fef09772e0d": "Link",
-  "m_1980e822c7a49a": "På en klyngenode, der skal opdateres, lader Ether ingen nye streams starte og venter på nodens egne streams. Hvis de ikke slutter inden for grænsen, installerer Ether alligevel inden for vinduet. En enkeltstående server ignorerer grænsen og venter, til intet afspilles.",
-  "m_1982450ba983f2": "Når indstillingen er slået til, installerer Ether selv nye udgivelser i vedligeholdelsesvinduet. En selvstændig server venter, til intet afspilles. En klyngenode venter på sin egen afspilning op til grænsen nedenfor.",
+  "m_0edf27e8fe240a": "Før en klyngenode installerer en opdatering, starter Ether ingen nye afspilninger på den og venter på, at nodens egne bliver færdige. Hvis nogen stadig ser med ved grænsen, tager noden imod seere igen og prøver senere. En enkeltstående server ignorerer dette og venter, til intet afspilles.",
   "m_1982dc436baac0": "Site-indstillinger",
   "m_1983a5473350ed": "På denne kanal",
   "m_1983b9b0ef1f2a": {
@@ -13316,10 +13313,6 @@
   "m_1a2acfeb9a0de8": "Retter filmår · {done} færdige · {pending} tilbage",
   "m_1a2b0bac07cb94": "En Profilarr-database, f.eks. en fork af Dictionarrys.",
   "m_1a2b439e4baffb": "RTX Video: {status}",
-  "m_1a2c259bfff2f5": {
-    "one": "og {count} stream mere (transkodning eller Live-tv)",
-    "other": "og {count} streams mere (transkodning eller Live-tv)"
-  },
   "m_1a2c8f09ee3357": "Film fra Spanien og Latinamerika.",
   "m_1a2cd729085b00": "Læs titler",
   "m_1a2d20c6d9aff7": "Downloadklient ikke registreret",
@@ -15910,10 +15903,6 @@
   "m_1f588a9f9f81b2": "Din næste kanal starter her.",
   "m_1f5a01ebe68f8c": "Hvælving",
   "m_1f5a59b77f5995": "Region med to bogstaver til udgivelsesdatoer og streamingtilgængelighed.",
-  "m_1f5b08da64d5bb": {
-    "one": "{count} stream afspilles",
-    "other": "{count} streams afspilles"
-  },
   "m_1f5c8af3f88810": "Onlinesøgningen mislykkedes. Viser lokale udgivelser.",
   "m_1f5e0f8763ca10": "Vises stadig: denne server er ikke blevet kontrolleret endnu. Den første kontrol kører snart.",
   "m_1f5edbc594c658": "Stoppede ved",
@@ -16245,6 +16234,8 @@
     "one": "Genoptag adgang for {count} seer?",
     "other": "Genoptag adgang for {count} seere?"
   },
+  "m_01db6a74f717a3": "Nogen ser eller lytter på denne server, eller en optagelse kører eller starter snart. Prøv igen, når det er slut.",
+  "m_0225fc8d152de5": "I brug lige nu",
   "m_0255c39f7c3183": {
     "one": "{count} seer valgt",
     "other": "{count} seere valgt"
@@ -16256,8 +16247,10 @@
   "m_0781756c944ced": "Konto afvist",
   "m_0bde5c9b3c7db1": "{done} af {total}",
   "m_0c7fc768d5a4db": "De kan logge ind og se med igen.",
+  "m_0f9d0940b816d0": "Optagelser (i gang eller lige ved at starte) og arbejde for andre servere: {count}",
   "m_1592fdc08b191f": "Valgte seere",
   "m_16031223458925": "Dette logger dem ud af alle apps og enheder. De kan logge ind igen.",
+  "m_165262f20f51ed": "Når den er slået til, installerer Ether selv nye versioner i vedligeholdelsesvinduet, når ingen ser eller lytter på denne server, og intet optages. En klyngenode tager ingen nye streams, mens den venter, op til grænsen nedenfor.",
   "m_168157e0b803f6": {
     "one": "Sæt adgang på pause for {count} seer?",
     "other": "Sæt adgang på pause for {count} seere?"
@@ -16271,6 +16264,7 @@
     "other": "Kopiér indstillingerne fra {source} til {count} seere?"
   },
   "m_1820961113fcab": "Vælg alle seere på denne liste",
+  "m_1978b9090738eb": "Serveren genstarter for at fuldføre opdateringen. Det gør den aldrig af sig selv, mens nogen ser, lytter eller har sat på pause, eller mens den optager.",
   "m_1b5030263e4709": "{failed} af {total} seere blev ikke ændret",
   "m_1c339c52d695cc": "Deres streamgrænse, aldersgrænse, biblioteker, forældrekontrol, lyd- og undertekstvalg samt adgang til live-tv erstattes med indstillingerne fra {source}.",
   "m_1d8618610cd529": "De beholder deres historik, startside og indstillinger, men kan ikke se noget, før du genoptager adgangen.",

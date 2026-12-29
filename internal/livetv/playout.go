@@ -61,6 +61,7 @@ type DirectStream struct {
 
 type session struct {
 	piece                mediacheck.Play
+	grantPiece           mediacheck.Play        // of the questions about its stream grant alone (RelayedPiece)
 	velaLive             *core.VelaLivePlayback // immutable observations replaced under mu
 	velaEventMu          sync.Mutex
 	velaReplaced         bool                         // a Go Live successor retained the public Vela ID
@@ -1120,31 +1121,9 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 	if u == nil || ss.info.UserID != u.ID || s.o.CanPlay != nil && !s.o.CanPlay(u, mediacheck.Remote(ctx, ss.caps.Remote), s.o.Now()) {
 		return nil, core.ErrUnauthorized
 	}
-	ss.mu.Lock()
-	shared := ss.broadcast != nil
-	ephemeral := ss.ephemeral
-	allowCheck := ss.allowCheck
-	ss.mu.Unlock()
-	var view viewing
-	if ephemeral {
-		if allowCheck != nil {
-			if err := allowCheck(ctx, u); err != nil {
-				return nil, err
-			}
-		}
-	} else if shared {
-		ctx, err := s.broadcastPolicyContext(ctx, ss, u)
-		if err != nil {
-			return nil, err
-		}
-		if !s.broadcastTagsAllowed(ctx, ss, nil) {
-			return nil, core.ErrUnauthorized
-		}
-	} else {
-		var err error
-		if view, err = mediacheck.Ask(ctx, id, func(ctx context.Context) (viewing, error) { return s.mayWatch(ctx, ss, u) }); err != nil {
-			return nil, err
-		}
+	view, err := s.mayGoOn(ctx, ss, u)
+	if err != nil {
+		return nil, err
 	}
 	ss.mu.Lock()
 	if ss.closed {
@@ -1167,6 +1146,29 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 	ss.viewing = view
 	ss.mu.Unlock()
 	return ss, nil
+}
+
+// mayGoOn decides whether a viewer may go on with what they watch.
+func (s *Service) mayGoOn(ctx context.Context, ss *session, u *core.User) (viewing, error) {
+	ss.mu.Lock()
+	shared := ss.broadcast != nil
+	ephemeral := ss.ephemeral
+	allowCheck := ss.allowCheck
+	ss.mu.Unlock()
+	switch {
+	case ephemeral:
+		if allowCheck == nil {
+			return viewing{}, nil
+		}
+		return viewing{}, allowCheck(ctx, u)
+	case shared:
+		ctx, err := s.broadcastPolicyContext(ctx, ss, u)
+		if err == nil && !s.broadcastTagsAllowed(ctx, ss, nil) {
+			err = core.ErrUnauthorized
+		}
+		return viewing{}, err
+	}
+	return mediacheck.Ask(ctx, ss.info.ID, func(ctx context.Context) (viewing, error) { return s.mayWatch(ctx, ss, u) })
 }
 
 // beginDelivery holds the viewer lease while an authorized manifest or segment

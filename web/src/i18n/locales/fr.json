@@ -829,7 +829,6 @@
   "m_01aab2aa0b83a4": "Modifier la taille du cache",
   "m_01aac44b990a0a": "Vérifiez les suggestions de l’IA. La confiance est une estimation.",
   "m_01aca8f1224bba": "Continué à afficher le dernier guide disponible",
-  "m_01ad19860058cf": "Attendez la fin des lectures en cours, puis réessayez.",
   "m_01aec828db9a82": "Jellyfin web",
   "m_01af9435193543": {
     "many": "Une fois toutes les {count} heures par spectateur",
@@ -9835,7 +9834,6 @@
     "other": "{count} jours"
   },
   "m_12e742ade0ffce": "Lectures sur cet appareil",
-  "m_12e8c3dcac323e": "Le serveur redémarre pour terminer la mise à jour. Une lecture encore en cours sur un nœud quand son délai expire est interrompue.",
   "m_12e8d695200224": "Ajouter une modification d’en-tête",
   "m_12e926c9216094": "Personne",
   "m_12e9d9cc84b07d": "Laissez ce champ vide pour garder les identifiants enregistrés.",
@@ -12095,7 +12093,7 @@
   "m_1740c4c7914d05": "Déjà dans cette règle",
   "m_1740e9395926b7": "Un serveur Plex qui partage la connexion Internet d’Ether.",
   "m_1741a8f0b55fef": "Depuis votre limite hors de chez soi",
-  "m_1741ec641feb28": "Un délai plus long protège les lectures, mais retarde la mise à jour. Un délai plus court permet de mettre à jour plus tôt, au risque de couper les lectures longues.",
+  "m_05f3299f8a5fc9": "Un délai plus long laisse les longs films se terminer avant la mise à jour. Un délai plus court rend le nœud plus vite à vos spectateurs.",
   "m_17421ac61f4e2b": "Occasions",
   "m_174259bb9f66d8": "Heures de conservation supplémentaires accordées aux titres revus quand cette option est activée.",
   "m_17427f90fd2ee7": "Partez de zéro et définissez chaque palier vous-même.",
@@ -13292,8 +13290,7 @@
   "m_197f9f965cc0d7": "Diffuse les torrents que Torrin possède déjà.",
   "m_197fa1b5e8b47d": "Pas encore de preuve.",
   "m_197fef09772e0d": "Lien",
-  "m_1980e822c7a49a": "Avant la mise à jour d’un nœud du cluster, Ether bloque les nouvelles lectures sur ce nœud et attend la fin des lectures en cours. Si le délai expire, il installe quand même la mise à jour pendant le créneau d’entretien. Un serveur seul ignore ce réglage et attend l’arrêt de toute lecture.",
-  "m_1982450ba983f2": "Si l’option est activée, Ether installe les nouvelles versions pendant le créneau d’entretien. Un serveur seul attend la fin de toutes les lectures. Dans un cluster, chaque nœud attend la fin de ses propres lectures, dans la limite indiquée ci-dessous.",
+  "m_0edf27e8fe240a": "Avant la mise à jour d’un nœud du cluster, Ether bloque les nouvelles lectures sur ce nœud et attend la fin des lectures en cours. Si quelqu’un regarde encore à la fin du délai, le nœud reprend son service et réessaie plus tard. Un serveur seul ignore ce réglage et attend l’arrêt de toute lecture.",
   "m_1982dc436baac0": "Paramètres du site",
   "m_1983a5473350ed": "Sur cette chaîne",
   "m_1983b9b0ef1f2a": {
@@ -13602,11 +13599,6 @@
   "m_1a2acfeb9a0de8": "Correction des années de films · {done} terminées · {pending} restantes",
   "m_1a2b0bac07cb94": "Une base Profilarr, par exemple un fork de Dictionarry.",
   "m_1a2b439e4baffb": "RTX Video : {status}",
-  "m_1a2c259bfff2f5": {
-    "many": "et {count} autres flux (transcodage ou télévision en direct)",
-    "one": "et {count} autre flux (transcodage ou télévision en direct)",
-    "other": "et {count} autres flux (transcodage ou télévision en direct)"
-  },
   "m_1a2c8f09ee3357": "Films d'Espagne et d'Amérique latine.",
   "m_1a2cd729085b00": "Lire les titres",
   "m_1a2d20c6d9aff7": "Client de téléchargement non enregistré",
@@ -16243,11 +16235,6 @@
   "m_1f588a9f9f81b2": "Votre prochaine chaîne commence ici.",
   "m_1f5a01ebe68f8c": "Coffre-fort",
   "m_1f5a59b77f5995": "Région à deux lettres pour les dates de sortie et la disponibilité en streaming.",
-  "m_1f5b08da64d5bb": {
-    "many": "{count} flux en cours de lecture",
-    "one": "{count} flux en cours de lecture",
-    "other": "{count} flux en cours de lecture"
-  },
   "m_1f5c8af3f88810": "La recherche en ligne a échoué. Les versions locales sont affichées.",
   "m_1f5e0f8763ca10": "Toujours affiché : ce serveur n'a pas encore été vérifié. La première vérification aura lieu bientôt.",
   "m_1f5edbc594c658": "Arrêté à",
@@ -16591,6 +16578,8 @@
     "many": "Rétablir l'accès de {count} spectateurs ?",
     "other": "Rétablir l'accès de {count} spectateurs ?"
   },
+  "m_01db6a74f717a3": "Quelqu'un regarde ou écoute quelque chose sur ce serveur, ou un enregistrement est en cours ou va bientôt commencer. Réessayez quand ce sera terminé.",
+  "m_0225fc8d152de5": "En cours d'utilisation",
   "m_0255c39f7c3183": {
     "one": "{count} spectateur sélectionné",
     "many": "{count} spectateurs sélectionnés",
@@ -16603,8 +16592,10 @@
   "m_0781756c944ced": "Compte refusé",
   "m_0bde5c9b3c7db1": "{done} sur {total}",
   "m_0c7fc768d5a4db": "Ils peuvent de nouveau se connecter et regarder.",
+  "m_0f9d0940b816d0": "Enregistrements (en cours ou sur le point de commencer) et travail pour d'autres serveurs : {count}",
   "m_1592fdc08b191f": "Spectateurs sélectionnés",
   "m_16031223458925": "Cela les déconnecte de toutes les applications et de tous les appareils. Ils peuvent se reconnecter.",
+  "m_165262f20f51ed": "Quand cette option est activée, Ether installe lui-même les nouvelles versions pendant la plage de maintenance, dès que personne ne regarde ni n'écoute sur ce serveur et que rien n'est enregistré. Un nœud de cluster n'accepte aucune nouvelle lecture pendant l'attente, dans la limite fixée ci-dessous.",
   "m_168157e0b803f6": {
     "one": "Suspendre l'accès de {count} spectateur ?",
     "many": "Suspendre l'accès de {count} spectateurs ?",
@@ -16621,6 +16612,7 @@
     "other": "Copier les paramètres de {source} vers {count} spectateurs ?"
   },
   "m_1820961113fcab": "Sélectionner tous les spectateurs de cette liste",
+  "m_1978b9090738eb": "Le serveur redémarre pour terminer la mise à jour. Il ne le fait jamais de lui-même quand quelqu'un regarde, écoute ou a mis en pause, ni pendant un enregistrement.",
   "m_1b5030263e4709": "{failed} spectateurs sur {total} n'ont pas été modifiés",
   "m_1c339c52d695cc": "Leur limite de flux, leur limite de classification, leurs bibliothèques, leur contrôle parental, leurs choix audio et de sous-titres et leur accès à la TV en direct sont remplacés par ceux de {source}.",
   "m_1d8618610cd529": "Ils conservent leur historique, leur accueil et leurs paramètres, mais ne peuvent rien regarder tant que vous n'avez pas rétabli l'accès.",

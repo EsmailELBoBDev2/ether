@@ -112,7 +112,7 @@ func (d *providerBroadcastDecoder) pictureLeft() bool {
 		d.stayedAway = false
 	} else if away >= d.awayLeave() && !d.stayedAway {
 		// Give each input a turn, then keep the sound instead of cycling.
-		candidates := d.planner.s.orderedSourceCandidates(d.planner.channel, d.sourceID)
+		candidates := d.planner.s.orderedSourceCandidates(d.planner.current(), d.sourceID)
 		d.planner.mu.Lock()
 		defer d.planner.mu.Unlock()
 		for _, src := range candidates {

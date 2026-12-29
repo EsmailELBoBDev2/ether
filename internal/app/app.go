@@ -362,6 +362,7 @@ type App struct {
 	draining    atomic.Bool
 	carried     carriedSessions
 	drainOwners atomic.Uint32
+	newRoles    atomic.Pointer[config.NodeRoles] // wait for the next restart
 	// serving is set once the public listener serves requests and cleared
 	// when Run returns. A full server without a deployment file reports
 	// cluster readiness from it (see fullServerDiagnostics).
@@ -492,6 +493,11 @@ type App struct {
 	liveTVStandIn      atomic.Bool
 	liveTVAlone        atomic.Bool // no other live node could serve Live TV, as last seen
 	liveTVLockWait     atomic.Bool
+	placeServers       atomic.Pointer[[]cluster.Node] // who else could use the providers' connections
+	placeRound         atomic.Pointer[placeRound]
+	members            atomic.Pointer[keptMembers] // as last read
+	placesAnswered     usedOnce
+	relayedPlays       relayedPlays
 	liveTVActivityAt   atomic.Int64
 	liveTVRequests     atomic.Pointer[lifecycle.Group]
 	liveTVOwnerHandler http.Handler

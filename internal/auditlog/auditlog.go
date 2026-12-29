@@ -213,7 +213,9 @@ func batchError(err error, inserting bool) batchFailure {
 func (s *Store) writeBatch(ctx context.Context, batch []Entry, now time.Time) {
 	var failure batchFailure
 	var err error
-	retryErr := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+	// A commit that runs out of its time isn't tried again: the lines may be written. So
+	// the first attempt gets the time that a slow database takes for all of it.
+	retryErr := store.RetryWrite(ctx, 4*time.Second, func(attempt context.Context) error {
 		failure, err = s.addBatch(attempt, batch, now)
 		if failure == batchRetry {
 			// addBatch reached no commit and returned its connection.

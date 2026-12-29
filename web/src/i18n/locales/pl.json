@@ -840,7 +840,6 @@
   "m_01aab2aa0b83a4": "Zmień rozmiar pamięci podręcznej",
   "m_01aac44b990a0a": "Sprawdź sugestie AI. Pewność jest szacunkowa.",
   "m_01aca8f1224bba": "Nadal pokazywano ostatni dostępny przewodnik",
-  "m_01ad19860058cf": "Poczekaj na zakończenie aktywnych transmisji i spróbuj ponownie.",
   "m_01aec828db9a82": "Jellyfin w przeglądarce",
   "m_01af9435193543": {
     "few": "Raz na {count} godziny dla każdego widza",
@@ -10048,7 +10047,6 @@
     "other": "{count} dnia"
   },
   "m_12e742ade0ffce": "Strumienie na tym urządzeniu",
-  "m_12e8c3dcac323e": "Serwer uruchamia się ponownie, aby zakończyć aktualizację. Strumienie, które nadal działają po upływie czasu oczekiwania węzła klastra, zostaną przerwane.",
   "m_12e8d695200224": "Dodaj edycję nagłówka",
   "m_12e926c9216094": "Osoba",
   "m_12e9d9cc84b07d": "Pozostaw puste, aby zachować zapisane dane logowania.",
@@ -12354,7 +12352,7 @@
   "m_1740c4c7914d05": "Już w tej regule",
   "m_1740e9395926b7": "Serwer Plex korzystający z tego samego łącza internetowego co Ether.",
   "m_1741a8f0b55fef": "Z Twojego limitu poza domem",
-  "m_1741ec641feb28": "Dłuższy czas oczekiwania chroni widzów przed przerwaniem odtwarzania, ale opóźnia aktualizację. Krótszy przyspiesza aktualizację, lecz może przerwać dłuższe strumienie.",
+  "m_05f3299f8a5fc9": "Dłuższy limit pozwala długim filmom skończyć się przed aktualizacją. Krótszy szybciej oddaje węzeł widzom.",
   "m_17421ac61f4e2b": "Okazje",
   "m_174259bb9f66d8": "O ile dodatkowych godzin ponowne odtworzenie przedłuża przechowywanie w trybie dopasowanym do oglądania.",
   "m_17427f90fd2ee7": "Zacznij od zera i samodzielnie ustaw każdy poziom.",
@@ -13587,8 +13585,7 @@
   "m_197f9f965cc0d7": "Strumieniuje torrenty, które Torrin już ma.",
   "m_197fa1b5e8b47d": "Brak dowodów.",
   "m_197fef09772e0d": "Link",
-  "m_1980e822c7a49a": "Przed aktualizacją węzła klastra Ether blokuje uruchamianie nowych strumieni i czeka na zakończenie trwających na nim transmisji. Po upływie limitu zainstaluje aktualizację mimo trwającego odtwarzania, o ile nadal trwa przedział konserwacji. Samodzielny serwer pomija ten limit i czeka, aż odtwarzanie się skończy.",
-  "m_1982450ba983f2": "Po włączeniu Ether sam instaluje nowe wersje w przedziale konserwacji. Samodzielny serwer czeka, aż odtwarzanie się skończy. Węzeł klastra czeka tylko na zakończenie odtwarzania na tym węźle, do limitu ustawionego poniżej.",
+  "m_0edf27e8fe240a": "Zanim węzeł klastra zainstaluje aktualizację, Ether nie uruchamia na nim nowych odtworzeń i czeka na zakończenie trwających. Jeśli po upływie limitu ktoś nadal ogląda, węzeł wraca do pracy i próbuje ponownie później. Samodzielny serwer ignoruje to ustawienie i czeka, aż nic nie będzie odtwarzane.",
   "m_1982dc436baac0": "Ustawienia serwisu",
   "m_1983a5473350ed": "Na tym kanale",
   "m_1983b9b0ef1f2a": {
@@ -13899,12 +13896,6 @@
   "m_1a2acfeb9a0de8": "Poprawianie lat filmów · gotowe {done} · zostało {pending}",
   "m_1a2b0bac07cb94": "Baza danych Profilarr, na przykład fork Dictionarry.",
   "m_1a2b439e4baffb": "RTX Video: {status}",
-  "m_1a2c259bfff2f5": {
-    "few": "i jeszcze {count} strumienie (transkodowanie lub telewizja na żywo)",
-    "many": "i jeszcze {count} strumieni (transkodowanie lub telewizja na żywo)",
-    "one": "i jeszcze {count} strumień (transkodowanie lub telewizja na żywo)",
-    "other": "i jeszcze {count} strumienia (transkodowanie lub telewizja na żywo)"
-  },
   "m_1a2c8f09ee3357": "Filmy z Hiszpanii i Ameryki Łacińskiej.",
   "m_1a2cd729085b00": "Odczytaj tytuły",
   "m_1a2d20c6d9aff7": "Klient pobierania niezarejestrowany",
@@ -16587,12 +16578,6 @@
   "m_1f588a9f9f81b2": "Tutaj zaczyna się Twój kolejny kanał.",
   "m_1f5a01ebe68f8c": "Sejf",
   "m_1f5a59b77f5995": "Dwuliterowy region dla dat premier i dostępności w serwisach streamingowych.",
-  "m_1f5b08da64d5bb": {
-    "few": "Odtwarzane są {count} strumienie",
-    "many": "Odtwarzanych jest {count} strumieni",
-    "one": "Odtwarzany jest {count} strumień",
-    "other": "Odtwarzane jest {count} strumienia"
-  },
   "m_1f5c8af3f88810": "Wyszukiwanie online nie powiodło się. Wyświetlane są lokalne wydania.",
   "m_1f5e0f8763ca10": "Nadal widoczne: ten serwer nie został jeszcze sprawdzony. Pierwsze sprawdzenie nastąpi wkrótce.",
   "m_1f5edbc594c658": "Zatrzymano na",
@@ -16951,6 +16936,8 @@
     "many": "Wznowić dostęp {count} widzom?",
     "other": "Wznowić dostęp {count} widzom?"
   },
+  "m_01db6a74f717a3": "Ktoś ogląda lub słucha na tym serwerze albo trwa lub wkrótce zacznie się nagrywanie. Spróbuj ponownie, gdy to się skończy.",
+  "m_0225fc8d152de5": "Teraz w użyciu",
   "m_0255c39f7c3183": {
     "one": "Wybrani widzowie: {count}",
     "few": "Wybrani widzowie: {count}",
@@ -16964,8 +16951,10 @@
   "m_0781756c944ced": "Konto odrzucone",
   "m_0bde5c9b3c7db1": "{done} z {total}",
   "m_0c7fc768d5a4db": "Będą mogli ponownie się zalogować i oglądać.",
+  "m_0f9d0940b816d0": "Nagrania (trwające lub zaraz się zaczynające) i praca dla innych serwerów: {count}",
   "m_1592fdc08b191f": "Wybrani widzowie",
   "m_16031223458925": "Spowoduje to wylogowanie ze wszystkich aplikacji i urządzeń. Będą mogli zalogować się ponownie.",
+  "m_165262f20f51ed": "Gdy ta opcja jest włączona, Ether sam instaluje nowe wydania w oknie konserwacji, kiedy nikt nie ogląda ani nie słucha na tym serwerze i nic się nie nagrywa. Węzeł klastra podczas czekania nie przyjmuje nowych strumieni, najdłużej do limitu ustawionego poniżej.",
   "m_168157e0b803f6": {
     "one": "Wstrzymać dostęp {count} widzowi?",
     "few": "Wstrzymać dostęp {count} widzom?",
@@ -16985,6 +16974,7 @@
     "other": "Skopiować ustawienia użytkownika {source} do wybranych widzów ({count})?"
   },
   "m_1820961113fcab": "Zaznacz wszystkich widzów na tej liście",
+  "m_1978b9090738eb": "Serwer uruchamia się ponownie, aby zakończyć aktualizację. Nigdy nie robi tego sam, gdy ktoś ogląda, słucha lub wstrzymał odtwarzanie, ani podczas nagrywania.",
   "m_1b5030263e4709": "Nie zmieniono widzów: {failed} z {total}",
   "m_1c339c52d695cc": "Limit strumieni, ograniczenie wiekowe, biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną zastąpione ustawieniami użytkownika {source}.",
   "m_1d8618610cd529": "Zachowają historię, ekran główny i ustawienia, ale nie będą mogli oglądać, dopóki nie wznowisz dostępu.",

@@ -1051,9 +1051,11 @@ func (p *relayProducer) run(ctx context.Context) {
 			onSteady := p.steady != nil
 			p.mu.Unlock()
 			if !onSteady {
-				inputSession.mu.Lock()
-				c, src := inputSession.info.Channel, inputSession.inputSource
-				inputSession.mu.Unlock()
+				c, src, still := p.storedInput(ctx, inputSession)
+				if !still {
+					p.recover(ctx, "input removed")
+					continue
+				}
 				err := p.switchSource(ctx, inputSession, c, src, false)
 				renewAfter = p.s.clockNow().Add(streamRenewRetry)
 				if err == nil {
@@ -1983,23 +1985,34 @@ func (p *relayProducer) restartEncoder(ctx context.Context, why string) {
 	}
 }
 
+// storedInput is the session's channel and its input as they are stored now, and
+// whether the channel still has that input.
+func (p *relayProducer) storedInput(ctx context.Context, ss *session) (Channel, StreamSource, bool) {
+	ss.mu.Lock()
+	c, cur, ephemeral := ss.info.Channel, ss.inputSource, ss.ephemeral
+	ss.mu.Unlock()
+	if !ephemeral {
+		c = p.s.withStoredInputs(ctx, c)
+	}
+	for _, src := range c.StreamSources {
+		if src.ID == cur.ID {
+			return c, src, src.Enabled
+		}
+	}
+	return c, cur, len(c.StreamSources) == 0
+}
+
 // recover restarts the relay on the next source in the channel's health
 // order, or on the same one when it is the only source.
 func (p *relayProducer) recover(ctx context.Context, why string) {
 	ss := p.sess.Load()
-	ss.mu.Lock()
-	c, cur := ss.info.Channel, ss.inputSource
-	ss.mu.Unlock()
-	for _, configured := range c.StreamSources {
-		if configured.ID == cur.ID {
-			// The active input holds its resolved URL. Start from the
-			// configured source so a stream opener can issue a fresh one.
-			cur = configured
-			break
-		}
-	}
+	// The active input holds its resolved URL. Start from the stored
+	// source: it can have a new address, or a stream opener issues a fresh one.
+	c, cur, still := p.storedInput(ctx, ss)
 	candidates := append(p.s.orderedSourceCandidates(c, cur.ID), cur)
-	if why == "relay ended" || p.s.healthGrant(ss).needsStreamRenewal(p.s.clockNow()) {
+	if !still && len(candidates) > 1 {
+		candidates = candidates[:len(candidates)-1]
+	} else if why == "relay ended" || p.s.healthGrant(ss).needsStreamRenewal(p.s.clockNow()) {
 		// The local muxer can end while the provider is still available.
 		// Reopen the selected feed before probing unrelated backups.
 		candidates = append([]StreamSource{cur}, candidates[:len(candidates)-1]...)

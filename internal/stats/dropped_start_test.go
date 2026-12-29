@@ -88,6 +88,8 @@ func TestPlexDroppedReadAfterEpisodeChange(t *testing.T) {
 		{"boundary", 30, 1, false},
 		{"outside window", 31, 1, true},
 		{"replay", 14, 1, true},
+		{"different version", 14, 4, true},
+		{"same version", 14, 4, false},
 		{"first attempt at another film", 14, 1, true},
 		{"another device", 14, 1, true},
 		{"another viewer", 14, 1, true},
@@ -125,8 +127,16 @@ func TestPlexDroppedReadAfterEpisodeChange(t *testing.T) {
 					Client:     core.ClientCaps{ClientID: device, Protocol: "plex", Platform: "webOS"},
 					Experience: &core.PlayExperience{Requested: true, RequestedAt: at}}
 			}
-			old := play("old", 1, end.Add(-27*time.Minute))
-			old.Watched = 27 * time.Minute
+			watched := 27 * time.Minute
+			if tc.name == "different version" {
+				watched = 5 * time.Second
+			}
+			old := play("old", 1, end.Add(-watched))
+			old.Watched = watched
+			if tc.name == "different version" || tc.name == "same version" {
+				old.VersionPick = "original"
+				old.Info.Duration = 27 * time.Minute
+			}
 			if err := svc.Record(ctx, &old, true, ""); err != nil {
 				t.Fatal(err)
 			}
@@ -157,7 +167,13 @@ func TestPlexDroppedReadAfterEpisodeChange(t *testing.T) {
 				}
 			}
 			dropped := play("dropped", 1, asked)
-			if tc.name == "first attempt at another film" {
+			switch tc.name {
+			case "different version":
+				dropped.VersionPick = "alternate"
+				wait = 200 * time.Millisecond
+			case "same version":
+				dropped.VersionPick = old.VersionPick
+			case "first attempt at another film":
 				dropped.Key = core.MovieKey(93)
 			}
 			now = asked.Add(wait + 30*time.Second)

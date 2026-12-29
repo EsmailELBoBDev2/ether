@@ -18,6 +18,7 @@ import (
 // Request is the parsed Plex request context: every X-Plex-* header (or its
 // query-string equivalent), paging, the output format and the remote address.
 type Request struct {
+	startFallback    frontend.StartFallback
 	RowLocale        string
 	Token            string
 	policyUnanswered bool   // the viewer's rules could not be read

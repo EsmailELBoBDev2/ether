@@ -252,7 +252,6 @@ type brokerSession struct {
 	playID                string
 	clientID              string
 	playbackID            string
-	startupSuccessAt      time.Time
 	startupRetryFailure   *startupRetryFailure
 	startOver             bool
 	confirmedPlayback     bool // accepted playing timeline for this binding
@@ -381,8 +380,6 @@ type Broker struct {
 	lazyCleanupDone      chan struct{}
 	versionOffersShown   *lru.Cache[versionOfferScope, core.ReleaseVariant]
 	devices              map[deviceKey]frontend.SessionCapabilities
-	startupExpiryLogs    *lru.Cache[startupExpiryLogKey, struct{}] // guarded by mu
-	ownStartupFailures   map[ownStartupFailure]startupVideoFailure // guarded by mu
 	playCapsWriteMu      sync.Mutex
 	playCapsByDevice     map[deviceKey]rememberedPlayCaps
 	owners               *PlaybackOwners
@@ -792,6 +789,7 @@ func (b *Broker) Plan(ctx context.Context, req frontend.PlanRequest) (frontend.P
 
 // plan serves Plan and DetailPlan; play is false for a detail plan.
 func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) (planned frontend.PlayPlan, planErr error) {
+	ctx = core.WithPress(ctx)
 	planReqStarted := time.Now()
 	requested := b.deps.Now()
 	if at := core.PlaybackRequestTime(ctx); !at.IsZero() && !at.After(requested) && play {
@@ -887,8 +885,6 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if req.Item != 0 {
 		if req.Intent.DeclaredCaps {
 			b.rememberPlayCaps(ctx, v, req.Protocol, req.Device, req.Item, req.Caps)
-		} else if play && !req.Intent.Estimate && !req.Caps.StaticRead && startupRecoverySurface(req.Protocol) && req.Caps.Version != "" {
-			b.refreshStartupClientVersion(ctx, v.ID, req.Protocol, req.Device.ID, req.Caps.Version)
 		}
 	}
 	// clientCap tracks Vela's own streaming cap (client.maxBitrate, together
@@ -1377,8 +1373,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		if err != nil && givesWay && ctx.Err() == nil && (openCtx.Err() != nil || core.VersionGivesWay(err)) {
 			// One press ends in an error only when nothing plays at all.
-			b.noteSilentPick(v, req, picked, err)
-			autoCtx := core.WithAutomaticVersion(ctx)
+			autoCtx := core.WithAutomaticVersion(core.WithTriedVersion(ctx, picked.ID))
+			if b.noteSilentPick(v, req, picked, err) {
+				autoCtx = core.WithSilentCopy(autoCtx)
+			}
 			if b.videoOff(req.Caps) {
 				autoCtx = b.withVideoCopyAdmission(autoCtx, req, title, clientCap)
 			}
@@ -1400,7 +1398,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		// still preparing (ErrPrepareSlow) is not a failed choice: its flight
 		// keeps running for the retry, so no other release is started here.
 		if err != nil && !(boundedPrepare && errors.Is(err, core.ErrPrepareSlow)) && !discStart && detail == nil && req.ExpectedSourceETag == "" && (rememberedFallback || autoRelease) {
-			if fallbackPS, fallbackErr := b.prepareSurface(ctx, playback, v, req.Item, req.Caps, "", false); fallbackErr == nil && fallbackPS != nil {
+			if fallbackPS, fallbackErr := b.prepareSurface(core.WithTriedVersion(ctx, release), playback, v, req.Item, req.Caps, "", false); fallbackErr == nil && fallbackPS != nil {
 				ps, err = fallbackPS, nil
 				prepareExact, rememberedFallback = false, false
 				req.Intent.ExactVersion = false
@@ -1574,7 +1572,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	admit := b.admitPlanDecision
 	if play && !selectedDisc {
 		retry := b.noteClientStartupRetry(req, ps, req.Intent.RetrySessionID)
-		admit = b.startupAdmission(ctx, retry)
+		admit = b.startupAdmission(retry)
 	}
 	decideStarted := time.Now()
 	dec, originalChoice, err := b.admitWithClientCap(ps, &req, planClientCap, admit)
@@ -2449,7 +2447,6 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		}
 	}
 	if t.StartupStalled && s.public.Protocol == "plex" && t.State == "stopped" {
-		b.noteStartupVideoFailure(ctx, s)
 		if playback, ok := b.deps.Playback.(interface{ NoteStalledStart(string) }); ok {
 			playback.NoteStalledStart(s.playID)
 		}
@@ -2460,13 +2457,8 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	}
 	if t.SourceError || t.DecoderError {
 		terminal := t.State == "stopped" || t.State == "ended"
-		switch {
-		case s.public.Protocol == "vela" && t.DecoderError:
-			b.notePlayerStartupVideoFailure(ctx, s, false)
-		case s.public.Protocol == "jellyfin" && t.SourceError && terminal:
-			b.notePlayerStartupVideoFailure(ctx, s, true)
-		case t.DecoderError || terminal:
-			b.noteStartupVideoFailure(ctx, s)
+		if s.public.Protocol == "vela" && t.DecoderError {
+			b.keepStartupFailure(s, b.startupVideoFailure(s, false), "player reported startup failure")
 		}
 		if t.SourceError {
 			b.notePlayerFailure(s, terminal)
@@ -2503,9 +2495,6 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		return nil
 	}
 	if mediaBrowserStopWithoutProgress(s.public.Protocol, t) {
-		if !t.SourceError {
-			b.noteStartupVideoFailure(ctx, s)
-		}
 		return b.stopLocked(ctx, s)
 	}
 	if err := b.observeSubtitleSelection(ctx, s, t); err != nil && !errors.Is(err, core.ErrSourceChanged) {
@@ -2621,9 +2610,6 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		reserved = false
 	}
 	if t.State == "stopped" {
-		if !t.SourceError && !t.DecoderError {
-			b.noteStartupVideoFailure(ctx, s)
-		}
 		return b.stopLocked(ctx, s)
 	}
 	if err = b.saveNeutralBinding(ctx, id, true); err != nil {
@@ -2833,14 +2819,6 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 				b.applyJellyfinTimeline(s, t)
 			}
 			if t.SourceError {
-				if (t.PlaybackID == "" || t.PlaybackID == s.public.ID || t.PlaybackID == s.playbackID) &&
-					s.matchesMediaSource(t.MediaSourceHandle, t.DefaultSource) {
-					if s.public.Protocol == "jellyfin" {
-						b.notePlayerStartupVideoFailure(ctx, s, true)
-					} else {
-						b.noteStartupVideoFailure(ctx, s)
-					}
-				}
 				b.notePlayerFailure(s, true)
 			}
 			if err := b.stopLocked(ctx, s); err != nil {
@@ -3035,7 +3013,6 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 	if !ok {
 		return nil
 	}
-	b.saveStartupRetryFailure(ctx, s)
 	if s.sourcePinned {
 		if pins, ok := b.deps.Playback.(core.PlaybackRevisionPin); ok {
 			pins.UnpinSourceRevision(s.playID)

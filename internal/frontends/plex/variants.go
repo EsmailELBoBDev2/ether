@@ -1126,6 +1126,7 @@ func partKeepsAdmittedRelease(download, pluginMusic bool) bool {
 }
 
 func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, allowSlotDiscovery, allowVersionCopy bool) (*frontend.PlaySession, error) {
+	ctx = frontend.WithPress(ctx)
 	if isReleaseChoice(selector) {
 		allowFallback := allowSlotDiscovery && (allowVersionCopy || frontend.PrerollPreparation(ctx))
 		return s.prepareReleaseChoice(ctx, pr, key, caps, selector, allowFallback)

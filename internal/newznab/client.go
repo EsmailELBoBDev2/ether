@@ -246,6 +246,7 @@ type Client struct {
 	nzbFlightMu      sync.Mutex
 	nzbFlights       map[string]*nzbFlight
 	nzbRefusals      map[string]time.Time
+	nzbOddAnswers    map[string]oddAnswers
 	nzbStoreFailures map[string]storeFailure
 	rejected         rejectedKeeper
 	keepers          *rejectedKeepers // shared by the clients of one manager
@@ -3509,6 +3510,9 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 			if refusal == nil && isPluginNZB(fctx) && errors.As(f.err, &apiErr) && apiErr.Code == http.StatusConflict {
 				refusal = &GrabRefusal{RetryAt: now.Add(defaultRateLimitPause)}
 			}
+			if refusal == nil && !keepFlight(fctx) {
+				refusal = c.restAfterOddAnswer(r, f.err, now)
+			}
 		}
 		if refusal != nil {
 			f.body, f.err = c.keptNZB(fctx, r)
@@ -3621,6 +3625,9 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		if reserved {
 			c.throttleRecovered(hctx, began)
 		}
+		if err := wholeNZB(body); err != nil {
+			return nil, reserved, err
+		}
 		body = nzb.WithoutHints(body)
 		if err := c.keepPlaybackNZB(ctx, r, body); err != nil {
 			if errors.Is(err, core.ErrNotMediaFile) {
@@ -3701,18 +3708,22 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 	}
 	doc, kind, ok, err := unwrapNZB(body, c.maxNZB)
 	if err != nil {
-		return nil, true, fmt.Errorf("%w: %w", errNotNZB, err)
+		return nil, true, fmt.Errorf("%w: %w", ErrNotNZB, err)
 	}
 	if !ok {
 		fetchRecordFrom(ctx).setOutcome(FetchNotNZB)
 		// A Newznab error document (bad API key, grab limit) says why.
 		if _, perr := parseFeed(body, c.Name()); perr != nil {
 			if api := (*APIError)(nil); !errors.As(perr, &api) {
-				perr = fmt.Errorf("%w: %w", errNotNZB, perr)
+				perr = fmt.Errorf("%w: %w", ErrNotNZB, perr)
 			}
 			return nil, true, perr
 		}
-		return nil, true, fmt.Errorf("newznab: response for %q is %w: the indexer sent %s", r.Name, errNotNZB, kind)
+		return nil, true, fmt.Errorf("newznab: response for %q is %w: the indexer sent %s", r.Name, ErrNotNZB, kind)
+	}
+	if err := wholeNZB(doc); err != nil {
+		fetchRecordFrom(ctx).setOutcome(FetchNotNZB)
+		return nil, true, err
 	}
 	body = nzb.WithoutHints(doc)
 	if err := c.keepPlaybackNZB(ctx, r, body); errors.Is(err, core.ErrNotMediaFile) {

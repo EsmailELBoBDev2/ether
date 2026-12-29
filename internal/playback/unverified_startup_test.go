@@ -111,10 +111,26 @@ func TestAnUnansweredCopyOpensAfterAnotherBroke(t *testing.T) {
 				h.testEngine, h.testResolver = &contextEngine{h.engine}, checks
 			})
 			checks.now = h.m.now
-			h.m.rememberOpenFailure(&session{ident: identity{key: movieKey}}, core.Release{ID: "broken"}, core.ErrArticleMissing)
-			ps, err := h.m.PrepareSurface(core.WithExplicitPlay(t.Context()), owner, movieKey, defaultCaps("unanswered"), "", false)
-			if plays := err == nil && ps.Resolution.Release.ID == "B"; plays == old || (checks.asked.Load() > 0) != old {
-				t.Fatalf("Play = %+v, %v, asked %d times again", ps, err, checks.asked.Load())
+			ctx := core.WithExplicitPlay(t.Context())
+			caps := defaultCaps("viewer")
+			title, err := h.m.deps.Catalog.Get(ctx, movieKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := newSession("play", identity{key: movieKey, userID: owner.ID, clientID: caps.ClientID}, owner, caps, title, "", h.m.now())
+			defer s.stopCancel()
+			defer s.sources.seal()
+			h.m.rememberOpenFailure(t.Context(), s, core.Release{ID: "broken"}, core.ErrArticleMissing)
+			res, err := checks.Resolve(ctx, core.ResolveRequest{Title: title})
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, err := h.m.openGeneration(ctx, s, res, func(int64) core.MediaInfo { return core.MediaInfo{} })
+			if g != nil {
+				defer h.m.dropGeneration(g)
+			}
+			if plays := err == nil && g != nil && g.releaseID() == "B"; plays == old || (checks.asked.Load() > 0) != old {
+				t.Fatalf("Play = %v, asked %d times again", err, checks.asked.Load())
 			}
 		})
 	}

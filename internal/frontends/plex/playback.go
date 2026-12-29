@@ -275,6 +275,7 @@ func requestClientFrom(pr *Request) requestClient {
 
 // playRequest is a parsed decision/start request.
 type playRequest struct {
+	startFallback   frontend.StartFallback
 	dv81Opening     *dv81Opening // local state copied with the active encoder binding
 	client          requestClient
 	manualSubtitle  bool
@@ -888,12 +889,6 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	// profile's explicit conversion refusal is the copy-only constraint.
 	rule, _ := deviceProfile(capsPR)
 	caps.NoVideoTranscode = caps.NoVideoTranscode || rule.refuseConversion
-	if !(caps.DolbyVision && (caps.OwnerPlayback.DV || caps.OwnerPlayback.DVProfiles)) && s.dvBaseOnly(capsPR, key) {
-		caps.DolbyVisionBaseOnly = true // this start stalled in Dolby Vision
-	}
-	if s.segmentedSurroundOff(capsPR) {
-		caps.SegmentedSurroundOff = true // a stream stalled on surround audio
-	}
 	// Save device/source limits before the quality slider sets output limits.
 	sourceLimits := caps
 	if caps.DefaultRemoteBitrate {
@@ -1152,6 +1147,12 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	}
 	p.offset = durationParam(q.Get("offset"), time.Second)
 	p.offsetSet = q.Has("offset")
+	if pr.startFallback != 0 {
+		p.applyStartFallback(pr.startFallback)
+	} else if hasEntry && entry.requested.startFallback != 0 && (pr.SessionID == "" || entry.playbackID == "" || pr.SessionID == entry.playbackID) {
+		// The native loader continues the decision, sometimes under a new id.
+		p.applyStartFallback(entry.requested.startFallback)
+	}
 	return p, nil
 }
 
@@ -1956,7 +1957,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(ctx)
 	}
 	pr := FromContext(ctx)
-	arm, parseErr := s.parsePlayRequest(r)
+	arm, parseErr := s.parseStartRequest(r)
 	if parseErr == nil {
 		key = arm.key
 		owner := decisionOwner(pr)
@@ -2218,7 +2219,7 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request, 
 	if !strings.HasSuffix(r.URL.Path, "/decision") {
 		endpoint = "start"
 	}
-	sourceCtx, caps := p.sourceDecisionContext(ctx), p.sourceSelectionCaps()
+	sourceCtx, caps := frontend.WithPress(p.sourceDecisionContext(ctx)), p.sourceSelectionCaps()
 	// A mobile client that lowers its cap mid-stream (offset > 0) keeps the
 	// copy it was playing (warm, live or just stopped) and only transcodes it
 	// down; the declared-height preference applies to a new play only. If

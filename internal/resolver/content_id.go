@@ -88,7 +88,7 @@ func permanentGrabFailure(err error) bool {
 			return true
 		}
 	}
-	return strings.Contains(err.Error(), "is not an NZB")
+	return false // an answer that is no NZB at all (newznab.ErrNotNZB) says nothing of the post
 }
 
 func appendUniqueKey(dst []string, k string) []string {

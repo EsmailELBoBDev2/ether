@@ -61,7 +61,7 @@ func (pass *resolvePass) openContext() passAnswer {
 		pass.ctx = context.WithValue(pass.ctx, exactVersionCheckKey{}, pass.title.Key)
 	}
 	pass.exclusions = pass.req.ReleaseExclusions()
-	pass.hasFailoverExclude, pass.hasExclude = pass.exclusions.IsFailover(), !pass.exclusions.Empty()
+	pass.hasExclude = !pass.exclusions.Empty()
 	if pass.hasExclude {
 		pass.ctx = context.WithValue(pass.ctx, releaseExclusionsKey{}, pass.exclusions)
 	}
@@ -85,7 +85,7 @@ func (pass *resolvePass) startTrace() passAnswer {
 	pass.ctx = debuggate.WithScope(pass.ctx, "title:"+pass.title.Key.String())
 	pass.trace = Trace{TitleKey: pass.title.Key, ShowKey: pass.title.EpisodeShowKey(), TitleName: consoleTitleName(pass.title), Profile: pass.profile.Name,
 		ProfileSource: profSource, ProfileRuleID: profRuleID, LimitRuleIDs: limitRuleIDs,
-		preferredRelease: pass.req.Prefer, At: s.now(), Failover: pass.hasFailoverExclude,
+		preferredRelease: pass.req.Prefer, At: s.now(), Failover: pass.hasExclude,
 		ClientID: pass.req.Client.ClientID, Speculative: pass.warming || core.SpeculativeIndexerWork(pass.ctx) || core.UnattendedIndexerSearch(pass.ctx)}
 	if pass.req.User != nil {
 		pass.trace.UserID = pass.req.User.ID
@@ -122,9 +122,8 @@ func (pass *resolvePass) startTrace() passAnswer {
 		s.logger().Debug("resolver: resolve start",
 			"title_key", pass.title.Key,
 			"speculative", pass.trace.Speculative,
-			"failover", pass.hasFailoverExclude,
+			"failover", pass.hasExclude,
 			"excluded_ids", len(pass.req.Exclude),
-			"set_aside_slow_ids", len(pass.req.SetAsideSlow),
 			"excluded_content", len(pass.req.ExcludeReleases),
 			"has_preference", pass.req.Prefer != "",
 			"preferred_only", pass.req.PreferredOnly,
@@ -145,16 +144,6 @@ func (pass *resolvePass) choosePin() passAnswer {
 	if pass.route != nil && pass.route.fallback && pass.route.failedPreference != "" {
 		pass.exclude[pass.route.failedPreference] = true
 		pass.failedPreference = pass.route.failedPreference
-	}
-	pass.skipIDs = pass.exclude
-	if len(pass.req.SetAsideSlow) > 0 {
-		pass.skipIDs = make(map[string]bool, len(pass.exclude)+len(pass.req.SetAsideSlow))
-		for id := range pass.exclude {
-			pass.skipIDs[id] = true
-		}
-		for _, id := range pass.req.SetAsideSlow {
-			pass.skipIDs[id] = true
-		}
 	}
 
 	// A preferred pin leads Auto unless it already failed. A strict pin
@@ -199,7 +188,6 @@ func (pass *resolvePass) tryPin() passAnswer {
 	}
 	if pass.failedPreference != "" {
 		pass.exclude[pass.failedPreference] = true
-		pass.skipIDs[pass.failedPreference] = true
 	}
 	return nextStage
 }
@@ -208,7 +196,7 @@ func (pass *resolvePass) tryPin() passAnswer {
 func (pass *resolvePass) tryCachedCopy() passAnswer {
 	s := pass.s
 	if autoFastStart(pass.ctx, pass.req, &pass.trace, savedChoices{pin: pass.pin != nil,
-		title: func() bool { return s.viewerTitleChoiceForResolve(pass.ctx, pass.req, pass.skipIDs) != nil },
+		title: func() bool { return s.viewerTitleChoiceForResolve(pass.ctx, pass.req, pass.exclude) != nil },
 		show:  func() bool { return s.viewerShowChoiceForResolve(pass.req) != nil }}) && knownCopyOnly(pass.ctx, pass.req, pass.profile) {
 		search := s.cachedSearchRequest(pass.title)
 		search.Sources = s.playSources(pass.profile)
@@ -269,12 +257,11 @@ func (pass *resolvePass) tryLocalFile() passAnswer {
 			for _, id := range failedLocal {
 				if !pass.exclude[id] {
 					pass.exclude[id] = true
-					pass.skipIDs[id] = true
 					pass.req.Exclude = append(pass.req.Exclude, id)
 				}
 			}
 			pass.localFiles = slices.DeleteFunc(pass.localFiles, func(rel core.Release) bool {
-				return pass.skipIDs[rel.ID] || pass.exclusions.MatchesContent(rel)
+				return pass.exclude[rel.ID] || pass.exclusions.MatchesContent(rel)
 			})
 		}
 	}
@@ -286,7 +273,7 @@ func (pass *resolvePass) tryLocalFile() passAnswer {
 func (pass *resolvePass) tryTitleChoice() passAnswer {
 	s := pass.s
 	pass.threeD = releaseparse.EffectiveThreeDMode(pass.profile.ThreeDMode, pass.req.Client)
-	pass.titleChoice = s.viewerTitleChoiceForResolve(pass.ctx, pass.req, pass.skipIDs)
+	pass.titleChoice = s.viewerTitleChoiceForResolve(pass.ctx, pass.req, pass.exclude)
 	if pass.titleChoice != nil && (pass.streamOnly || !pass.route.allowsExplicit(pass.titleChoice.Release) || pass.threeD == core.ThreeDRequire ||
 		pass.exclusions.MatchesContent(pass.titleChoice.Release)) {
 		pass.titleChoice = nil

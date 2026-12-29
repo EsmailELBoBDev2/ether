@@ -226,10 +226,6 @@ type Release struct {
 	// content plugin. It is separate from release discovery and indexer data.
 	PlaybackPluginName string `json:"-"`
 	KindAllowStereo    bool   `json:"-"` // This selected plugin source opted into compatible automatic 3D playback.
-	// PlaybackProvider is the actual debrid account, when known at playback.
-	PlaybackProvider string `json:"-"`
-	// PlaybackHTTPHost is the link authority for plugin sources that keep the URL separately.
-	PlaybackHTTPHost string `json:"-"`
 
 	// HTTP stream releases (ProtocolHTTP, additive). StreamURL is the URL
 	// the addon answered with; it and StreamHeaders (request headers the

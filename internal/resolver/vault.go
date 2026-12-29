@@ -60,7 +60,7 @@ func viewerCutoffWishes(req core.ResolveRequest, p core.QualityProfile) func(can
 func skipLibrarySearch(ctx context.Context, req core.ResolveRequest) bool {
 	copyRetry := core.PlaybackVersionOfferDetails(ctx, req.Prefer).SameTier
 	return channelAvailabilityCheck(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsSpeculative(ctx) ||
-		(!copyRetry && len(req.Exclude)+len(req.ExcludeReleases)+len(req.SetAsideSlow) > 0)
+		(!copyRetry && len(req.Exclude)+len(req.ExcludeReleases) > 0)
 }
 
 // libraryReleases are the library's releases for search as it holds them, and

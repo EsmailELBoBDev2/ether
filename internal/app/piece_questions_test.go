@@ -52,3 +52,43 @@ func TestAPieceAsksNothingWhileTheDatabaseIsAway(t *testing.T) {
 		}
 	}
 }
+
+// Live TV that is taken away from a viewer is a no like any other: the answers a play
+// went on with before are gone, also for a database that is away afterwards.
+func TestAPieceKeepsNothingOnceLiveTVIsGone(t *testing.T) {
+	a := setupTestAppConfigured(t, true, Options{}, nil)
+	channel := livetv.Channel{ID: "news", Number: "1", Name: "News", Kind: "iptv", Enabled: true, StreamURL: "https://example.invalid/live.ts"}
+	save := func() {
+		t.Helper()
+		if _, err := a.livetv.SaveChannel(t.Context(), channel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	owner := &core.User{ID: 1, IsOwner: true}
+	live := surfaceLiveTV{app: a, surface: "plex"}
+	requireLiveTVAvailability(t, live, owner, true)
+	var play mediacheck.Play
+	down := false
+	keeper := mediacheck.Keeper{Down: func() bool { return down }, Alone: func() bool { return true }, Now: time.Now, Window: livetv.LoginPlaceFor}
+	piece := func(want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		keeper.Serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !live.VisibleTo(r.Context(), owner) {
+				w.WriteHeader(http.StatusNotFound)
+			}
+			w.WriteHeader(http.StatusOK)
+		}), w, httptest.NewRequest(http.MethodGet, "/piece", nil), &play, "grant", false)
+		if w.Code != want {
+			t.Fatalf("a piece got %d, want %d, the database away: %v", w.Code, want, down)
+		}
+	}
+	piece(http.StatusOK)
+	channel.Enabled = false
+	save()
+	requireLiveTVAvailability(t, live, owner, false)
+	piece(http.StatusNotFound)
+	down = true
+	piece(http.StatusServiceUnavailable)
+}

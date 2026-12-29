@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -188,5 +189,110 @@ func TestPieceKeepsReaderFrom(t *testing.T) {
 	}), w, httptest.NewRequest("GET", "/file", nil), new(Play), "grant", false)
 	if !w.copied || w.Body.String() != "file" {
 		t.Fatal("file did not reach ReaderFrom")
+	}
+}
+
+// slowPlay is a play whose window and patience are real, on a clock of its own.
+type slowPlay struct {
+	play Play
+	down bool
+	now  time.Time
+}
+
+func (s *slowPlay) get(handler http.HandlerFunc) int {
+	w := httptest.NewRecorder()
+	k := Keeper{Down: func() bool { return s.down }, Alone: func() bool { return true }, Now: func() time.Time { return s.now }, Window: 45 * time.Second,
+		Patience: time.Millisecond, Reach: func(context.Context) error { return nil }}
+	k.Serve(handler, w, httptest.NewRequest("GET", "/piece", nil), &s.play, "grant", false)
+	return w.Code
+}
+
+func (s *slowPlay) out() int {
+	s.play.mu.Lock()
+	defer s.play.mu.Unlock()
+	return s.play.out
+}
+
+// A database that is slow but there gets one question of a play at a time. Every
+// answer counts for the next piece, so the kept ones are renewed without a wait.
+func TestASlowDatabaseIsAskedOneQuestionAtATime(t *testing.T) {
+	s := &slowPlay{now: time.Unix(1, 0)}
+	questions := []string{"viewer", "grant", "lease"}
+	var mu sync.Mutex
+	asked := map[string]int{}
+	answer := make(chan error)
+	slow := false
+	piece := func(w http.ResponseWriter, r *http.Request) {
+		for _, q := range questions {
+			if err := Check(r.Context(), q, func(ctx context.Context) error {
+				if !slow {
+					return nil
+				}
+				mu.Lock()
+				asked[q]++
+				mu.Unlock()
+				return <-answer
+			}); err != nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+	if code := s.get(piece); code != http.StatusOK {
+		t.Fatalf("the first piece got %d", code)
+	}
+	slow = true
+	started := s.now
+	for i := range questions {
+		for s.out() == 0 {
+			if code := s.get(piece); code != http.StatusOK {
+				t.Fatalf("a piece got %d from a slow database", code)
+			}
+		}
+		for range 10 {
+			if code := s.get(piece); code != http.StatusOK {
+				t.Fatalf("a piece got %d while a question is out", code)
+			}
+		}
+		mu.Lock()
+		n := asked["viewer"] + asked["grant"] + asked["lease"]
+		mu.Unlock()
+		if n > i+1 {
+			t.Fatalf("%d questions at the database after %d answers: %v", n, i, asked)
+		}
+		answer <- nil
+		for s.out() != 0 {
+			time.Sleep(time.Millisecond)
+		}
+		s.now = s.now.Add(10 * time.Second)
+	}
+	if code := s.get(piece); code != http.StatusOK || !s.play.last.at.Equal(started) {
+		t.Fatalf("the renewed answers got %d and count from %v, want the oldest question, %v", code, s.play.last.at, started)
+	}
+	if len(s.play.late.values) != 0 {
+		t.Fatal("late answers are used twice")
+	}
+}
+
+// A question that fails badly after its piece has gone costs an answer, not the server.
+func TestAPanicInAQuestionIsNoAnswer(t *testing.T) {
+	s := &slowPlay{now: time.Unix(1, 0)}
+	ask := func(read func(context.Context) error) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if Check(r.Context(), "viewer", read) != nil {
+				w.WriteHeader(http.StatusForbidden)
+			}
+			w.WriteHeader(http.StatusOK)
+		}
+	}
+	s.get(ask(func(context.Context) error { return nil }))
+	for range 20 {
+		if code := s.get(ask(func(context.Context) error { panic("broken") })); code != http.StatusOK {
+			t.Fatalf("a piece got %d", code)
+		}
+	}
+	for s.out() != 0 {
+		time.Sleep(time.Millisecond)
 	}
 }

@@ -548,10 +548,21 @@ func (c *Client) Config() config.Indexer {
 	return c.cfg
 }
 
+func sameSearchAccount(a, b config.Indexer) bool {
+	if a.UsesBackend() || b.UsesBackend() {
+		return a.UsesBackend() == b.UsesBackend() && searchIdentity(a) == searchIdentity(b)
+	}
+	return a.URL == b.URL && a.APIKey == b.APIKey
+}
+
 // UpdateConfig swaps the indexer config (called on config reload).
 func (c *Client) UpdateConfig(cfg config.Indexer) {
 	c.cfgMu.Lock()
 	changed := c.cfg.URL != cfg.URL || c.cfg.APIKey != cfg.APIKey
+	accountChanged := !sameSearchAccount(c.cfg, cfg)
+	if accountChanged {
+		c.resetBreakers()
+	}
 	turnedOff := c.cfg.Enabled && !cfg.Enabled
 	if changed || indexerIDFor(c.cfg) != indexerIDFor(cfg) {
 		c.quotaGeneration++
@@ -563,6 +574,10 @@ func (c *Client) UpdateConfig(cfg config.Indexer) {
 	c.idMu.Unlock()
 	if changed || turnedOff {
 		c.forgetRefusedAccount()
+	}
+	if accountChanged {
+		// Retire the old problem without claiming the new endpoint answered.
+		c.publishDomainEvent(events.EventIndexerEndpointChanged, events.IndexerEndpointChangedPayload{IndexerID: c.indexerID(), IndexerName: c.Name()})
 	}
 	if changed {
 		// A corrected URL or key deserves a fresh caps attempt, and the

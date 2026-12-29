@@ -28,7 +28,7 @@ func TestXtreamConnectionLimitSharedAcrossNodes(t *testing.T) {
 	r.RemoteAddr = "192.0.2.1:1234"
 	admit := func(s *lazyStreams, ref, item string, want bool) {
 		t.Helper()
-		peer, target, err := xtreamBinding(r, item)
+		peer, target, err := xtreamBinding(r, "", item)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,7 +39,7 @@ func TestXtreamConnectionLimitSharedAcrossNodes(t *testing.T) {
 	}
 	has := func(ref, item string, want bool) {
 		t.Helper()
-		_, target, _ := xtreamBinding(r, item)
+		_, target, _ := xtreamBinding(r, "", item)
 		var count int
 		err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions_xtream_connections WHERE grant_reference=? AND target=? AND expires>?`, ref, target, now.UnixMilli()).Scan(&count)
 		if err != nil || (count == 1) != want {
@@ -57,7 +57,7 @@ func TestXtreamConnectionLimitSharedAcrossNodes(t *testing.T) {
 	has("grant", "movie/2", true)
 	has("grant", "movie/3", true)
 	// Superseded lazy segments cannot resurrect their removed admission.
-	if _, release, err := two.acquireXtreamConnection(r, "grant", 1, "movie/1"); err == nil {
+	if _, release, err := two.acquireXtreamConnection(r, "grant", 1, "", "movie/1"); err == nil {
 		release()
 		t.Fatal("superseded stream renewed")
 	}

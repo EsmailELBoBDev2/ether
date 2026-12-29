@@ -654,13 +654,6 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuseLink(w, r, err)
 		return
 	}
-	if tokenPeer != "" {
-		peer, _, err := xtreamBinding(r, "")
-		if err != nil || peer != tokenPeer {
-			http.NotFound(w, r)
-			return
-		}
-	}
 	viewer, err := s.broker.deps.ActiveViewer(ctx, viewerID)
 	if err != nil || viewer == nil {
 		refuseLink(w, r, err)
@@ -807,7 +800,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				id := s.broker.lazySessions[binding].id
 				s.broker.mu.Unlock()
 				access := frontend.SessionAccess{Viewer: viewer, Device: req.Device, Protocol: s.protocol}
-				if existing, _, err := s.broker.access(ctx, access, id); id == "" || err != nil || (req.Caps.Remote && !existing.caps.Remote) {
+				if existing, _, err := s.broker.access(ctx, access, id); id == "" || err != nil || !staysOn(existing, req.Caps) {
 					http.NotFound(w, r)
 					return
 				}
@@ -863,12 +856,12 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.protocol == "xtream" {
 		target := strconv.FormatInt(int64(req.Item), 10) + "/" + req.Channel
 		if stateless && !mediacheck.Silent(ctx) && (tail == "file" || tail == "hls/master.m3u8" || liveEntryTail(tail)) {
-			if err := s.prepareXtreamConnection(r, reference, viewerID, target, req.Device.ID); err != nil {
+			if err := s.prepareXtreamConnection(r, reference, viewerID, tokenPeer, target, req.Device.ID); err != nil {
 				frontend.WriteAppConnectionError(w, r, err)
 				return
 			}
 		}
-		streamCtx, release, err := s.acquireXtreamConnection(r, reference, viewerID, target)
+		streamCtx, release, err := s.acquireXtreamConnection(r, reference, viewerID, tokenPeer, target)
 		if policyUnanswered(err) {
 			refuseLink(w, r, err)
 			return
@@ -913,7 +906,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		} else if err != nil {
 			id = ""
-		} else if req.Caps.Remote != existing.caps.Remote {
+		} else if !staysOn(existing, req.Caps) {
 			if err := s.broker.Stop(ctx, access, id); err != nil {
 				http.NotFound(w, r)
 				return
@@ -1380,6 +1373,13 @@ func answered(ctx context.Context, databaseAway func(context.Context) bool, chec
 		}
 	}
 	return err
+}
+
+// staysOn reports whether a running stream goes on for a viewer who may have changed
+// networks. A channel and an HLS film do: their player has only pieces to ask for, and
+// would stop. As in every app, a limit away from home counts from the next start.
+func staysOn(existing *brokerSession, now core.ClientCaps) bool {
+	return now.Remote == existing.caps.Remote || existing.live || existing.format == frontend.StreamHLS
 }
 
 func (s *lazyStreams) databaseAway(ctx context.Context) bool {

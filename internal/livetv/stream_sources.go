@@ -1379,7 +1379,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			}
 			if err == nil {
 				if !ss.ephemeral {
-					src = s.runningInput(c.ID, src)
+					src = s.runningInput(c, src)
 				}
 				resolvedURL, resolvedRawHdrs, headers, err = s.resolveSessionSource(resolveCtx, ss, c, &src)
 			}

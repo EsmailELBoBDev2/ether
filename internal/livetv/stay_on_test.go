@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ type movingProvider struct {
 	*httptest.Server
 	mu    sync.Mutex
 	asked []string
+	login []string // the Authorization of each request
 }
 
 func newMovingProvider(t *testing.T) *movingProvider {
@@ -28,6 +30,7 @@ func newMovingProvider(t *testing.T) *movingProvider {
 	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		p.asked = append(p.asked, r.URL.Path)
+		p.login = append(p.login, r.Header.Get("Authorization"))
 		p.mu.Unlock()
 		if strings.HasSuffix(r.URL.Path, ".m3u8") {
 			fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\ncut.ts\n")
@@ -187,6 +190,214 @@ func TestEveryPathOpensTheStoredAddress(t *testing.T) {
 	converted.link.close(s)
 	if !strings.HasSuffix(at, "/two.m3u8") {
 		t.Fatalf("converted opened %s", at)
+	}
+}
+
+// loggedIn loads provider id, whose one channel is at path, with its login, and is what the
+// server saved of it.
+func (p *movingProvider) loggedIn(t *testing.T, s *Service, id, path, login string) Channel {
+	t.Helper()
+	if _, err := s.ImportSource(t.Context(), Source{ID: id, Name: id, MaxConnections: 1, Auth: &SourceAuth{Headers: map[string]string{"Authorization": login}},
+		Playlist: "#EXTM3U\n#EXTINF:-1 tvg-id=\"" + id + "\"," + id + "\n" + p.URL + path + "\n"}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.Channels(t.Context())
+	i := slices.IndexFunc(all, func(c Channel) bool { return c.SourceID == id })
+	if err != nil || i < 0 {
+		t.Fatalf("no channel of %s among %d, %v", id, len(all), err)
+	}
+	if err := normalizeStreamSources(&all[i]); err != nil {
+		t.Fatal(err)
+	}
+	return all[i]
+}
+
+// seen is how often the provider was asked. Each request after the first from ones must
+// have brought login.
+func (p *movingProvider) seen(t *testing.T, from int, login string) int {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := from; i < len(p.asked); i++ {
+		if p.login[i] != login {
+			t.Errorf("%s got the login %q, want %q", p.asked[i], p.login[i], login)
+		}
+	}
+	return len(p.asked)
+}
+
+// moveTo saves c with its input, under the same ID, at another provider.
+func moveTo(t *testing.T, s *Service, c Channel, source, address string) Channel {
+	t.Helper()
+	was := c.StreamSources[0].ID
+	c.SourceID, c.StreamURL, c.StreamSources = source, address, slices.Clone(c.StreamSources)
+	c.StreamSources[0].URL = address
+	if _, err := s.SaveChannel(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.Channel(t.Context(), c.ID)
+	if err != nil || c.SourceID != source || c.StreamSources[0].ID != was {
+		t.Fatalf("the move left %q with %+v, %v", c.SourceID, c.StreamSources, err)
+	}
+	return c
+}
+
+// Whoever watches or has paused stays on while the channel is with the same provider under
+// the same login. With another provider or login the play ends, and the next press brings
+// the new login to the new address and nothing else.
+func TestAPlayEndsWithItsLogin(t *testing.T) {
+	for _, change := range []string{"another provider", "address and login", "address, then login", "a token in the address"} {
+		for _, state := range []string{"playing", "paused"} {
+			t.Run(change+"/"+state, func(t *testing.T) {
+				t.Parallel()
+				one, two := newMovingProvider(t), newMovingProvider(t)
+				s := testService(t, Options{DB: store.OpenTest(t), HTTPClient: one.Client(), Transcoder: &stagedIPTVTranscoder{info: stagedIPTVInfo()}})
+				ctx := t.Context()
+				c := one.loggedIn(t, s, "one", "/old?token=1", "old")
+				tune := func(user int64) *session {
+					t.Helper()
+					info, err := s.Tune(ctx, &core.User{ID: user}, c.ID, core.ClientCaps{Product: "Vela", Protocol: "vela", ClientID: fmt.Sprint(user), VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}, HLSContainers: []string{"mpegts"}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return liveSessionByID(s, info.ID)
+				}
+				viewer := tune(1)
+				input, _ := onlyGrant(t, s)
+				if state == "paused" {
+					viewer.mu.Lock()
+					viewer.mediaStarted, viewer.last = true, viewer.last.Add(-5*time.Minute)
+					viewer.paused.asked.Store(s.o.Now().UnixNano())
+					paused := s.pausedLocked(viewer, s.o.Now())
+					viewer.mu.Unlock()
+					if !paused {
+						t.Fatal("the viewer has not paused")
+					}
+				}
+				asked := one.seen(t, 0, "old")
+
+				next, login := one, "new"
+				switch change {
+				case "another provider":
+					next = two
+					two.loggedIn(t, s, "two", "/other", "new")
+					moveTo(t, s, c, "two", two.URL+"/new")
+				case "address and login":
+					one.loggedIn(t, s, "one", "/new", "new")
+				case "address, then login":
+					one.loggedIn(t, s, "one", "/new", "old")
+					if viewer.isClosed() {
+						t.Fatal("a new address under the same login took the picture away")
+					}
+					one.loggedIn(t, s, "one", "/new", "new")
+				case "a token in the address":
+					login = "old"
+					one.loggedIn(t, s, "one", "/new?token=2", "old")
+				}
+				stays := login == "old"
+				if viewer.isClosed() == stays {
+					t.Errorf("the play goes on: %t, want %t", !viewer.isClosed(), stays)
+				}
+				if n := one.seen(t, 0, "old"); n != asked || two.last() != "" {
+					t.Errorf("the save alone opened something: %d times, %q", n-asked, two.last())
+				}
+
+				from := next.seen(t, len(next.asked), login)
+				if tune(2).isClosed() {
+					t.Fatal("a new press got nothing")
+				}
+				if want := map[bool]string{true: "/old", false: "/new"}[stays]; next.last() != want {
+					t.Errorf("a new press opened %s, want %s", next.last(), want)
+				}
+				if stays {
+					if viewer.owned.relay.recover(ctx, "relay ended"); !strings.HasSuffix(input.inputURL, "/new?token=2") {
+						t.Errorf("once the old address ended, %s was opened", input.inputURL)
+					}
+				} else if next == two && one.seen(t, 0, "old") != asked {
+					t.Error("the old provider was asked once more")
+				}
+				next.seen(t, from, login)
+			})
+		}
+	}
+}
+
+// Another server of the cluster saves the move. The play here does not hear of it: until it
+// ends it stays with its provider, at every way to a picture, and nobody mixes the two.
+func TestAMoveOnAnotherServerMixesNoLogins(t *testing.T) {
+	for _, path := range []string{"copied", "passed on", "converted"} {
+		t.Run(path, func(t *testing.T) {
+			one, two := newMovingProvider(t), newMovingProvider(t)
+			ext := map[bool]string{true: ".ts", false: ".m3u8"}[path == "copied"]
+			db := store.OpenTest(t)
+			s := testService(t, Options{DB: db, HTTPClient: one.Client(), Transcoder: &stagedIPTVTranscoder{info: stagedIPTVInfo()}})
+			peer := testService(t, Options{DB: db, HTTPClient: one.Client()})
+			ctx := t.Context()
+			c := one.loggedIn(t, s, "one", "/one"+ext, "old")
+			two.loggedIn(t, s, "two", "/other"+ext, "new")
+			opened := func(at string) {
+				t.Helper()
+				if !strings.HasPrefix(at, one.URL) {
+					t.Errorf("opened %s", at)
+				}
+			}
+			switch path {
+			case "copied":
+				info, err := s.Tune(ctx, &core.User{ID: 1}, c.ID, core.ClientCaps{Product: "Vela", Protocol: "vela", ClientID: "1", VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}, HLSContainers: []string{"mpegts"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				input, _ := onlyGrant(t, s)
+				now := moveTo(t, peer, c, "two", two.URL+"/new"+ext)
+				if got := s.runningInput(now, now.StreamSources[0]); got.URL != two.URL+"/new"+ext {
+					t.Errorf("a new press opens %s", got.URL)
+				}
+				if got := s.runningInput(c, now.StreamSources[0]); got.URL != one.URL+"/one"+ext {
+					t.Errorf("whoever joins the old provider opens %s", got.URL)
+				}
+				lent := now.StreamSources[0] // the channel stays, its input takes the login of another entry
+				lent.AuthSourceID = "two"
+				if got := s.runningInput(c, lent); got.URL != lent.URL {
+					t.Errorf("an input with a login of its own opens %s", got.URL)
+				}
+				liveSessionByID(s, info.ID).owned.relay.recover(ctx, "relay ended")
+				opened(input.inputURL)
+			case "passed on":
+				p := &passthroughProducer{s: s, c: c, src: c.StreamSources[0], log: s.logger(), tl: newOwnedTimeline(c.ID, s.logger(), nil, 0, nil)}
+				login, err := s.upstreamHeaders(ctx, c, p.src)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := p.open(ctx, p.src, p.src.URL, login, false); err != nil {
+					t.Fatal(err)
+				}
+				moveTo(t, peer, c, "two", two.URL+"/new"+ext)
+				if !p.failover(ctx) {
+					t.Error("nothing was opened")
+				}
+				opened(p.raw)
+				p.releaseInput()
+			case "converted":
+				moveTo(t, peer, c, "two", two.URL+"/new"+ext)
+				p := &providerBroadcastPlanner{s: s, channel: c, format: transcode.RawFormat{Width: 64, Height: 36, FPSNum: 25, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"},
+					ladder: newSteadyLadder(), runner: &broadcastFakeRunner{decoder: func(_ context.Context, req transcode.DecoderRequest) (transcode.Decoder, error) {
+						return &broadcastFakeDecoder{origin: time.Now(), format: req.Format, closed: make(chan struct{})}, nil
+					}}}
+				decoder, release, err := p.open(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.mu.Lock()
+				at := p.attempt.src.URL
+				p.mu.Unlock()
+				_ = decoder.Close()
+				release()
+				p.link.close(s)
+				opened(at)
+			}
+			one.seen(t, 0, "old")
+			two.seen(t, 0, "new")
+		})
 	}
 }
 

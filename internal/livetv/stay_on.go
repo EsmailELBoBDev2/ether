@@ -12,8 +12,9 @@ import (
 )
 
 // channelsSaved follows a change of stored channels that somebody may be watching.
-// Whoever watches stays on: only a channel that is gone, off the air or of another kind
-// now ends. A new address is for the next opening of the input, where it is read again
+// Whoever watches or has paused stays on: only a channel that is gone, off the air, of
+// another kind or with another provider now ends, and so it does when its provider's login
+// changed (loginReplaced). A new address is for the next opening of the input, where it is read again
 // (withStoredInputs). One that the owner gave replaces the running input at once.
 // An own channel takes its new look and rules along to its next programme.
 func (s *Service) channelsSaved(ids []string, byOwner bool) {
@@ -25,7 +26,7 @@ func (s *Service) channelsSaved(ids []string, byOwner bool) {
 		}
 		c, err := s.storedChannelSoon(s.serviceContext(), id)
 		switch {
-		case errors.Is(err, core.ErrNotFound), err == nil && (!c.Enabled || c.Kind != kind):
+		case errors.Is(err, core.ErrNotFound), err == nil && (!c.Enabled || c.Kind != kind || slices.ContainsFunc(s.playsOf(id), func(was Channel) bool { return providerChanged(was, c) })):
 			s.invalidate(id, "")
 		case err != nil: // no answer says nothing against those who watch
 		default:
@@ -37,6 +38,46 @@ func (s *Service) channelsSaved(ids []string, byOwner bool) {
 			s.endRefused(id)
 		}
 	}
+}
+
+// loginReplaced ends every play of a channel that takes an input from the provider entry
+// source, whose login is another one now. Address, login and account belong together, and
+// a play that goes on would bring the old ones next to the new.
+func (s *Service) loginReplaced(source string) {
+	uses := func(c Channel) bool {
+		return c.SourceID == source || slices.ContainsFunc(c.StreamSources, func(src StreamSource) bool { return src.AuthSourceID == source })
+	}
+	for id := range s.runningKinds() {
+		c, err := s.storedChannelSoon(s.serviceContext(), id)
+		if err == nil && uses(c) || slices.ContainsFunc(s.playsOf(id), uses) {
+			s.invalidate(id, "")
+		}
+	}
+}
+
+// playsOf is the channel as each of its plays opened it.
+func (s *Service) playsOf(id string) []Channel {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Channel
+	for _, ss := range s.sessions {
+		if ss.info.Channel.ID == id && !ss.ephemeral {
+			out = append(out, ss.info.Channel)
+		}
+	}
+	return out
+}
+
+// providerChanged reports whether the channel, or an input that it still has, belongs to
+// another provider entry now.
+func providerChanged(was, now Channel) bool {
+	if was.SourceID != now.SourceID {
+		return true
+	}
+	return slices.ContainsFunc(now.StreamSources, func(src StreamSource) bool {
+		i := slices.IndexFunc(was.StreamSources, func(old StreamSource) bool { return old.ID == src.ID })
+		return i >= 0 && providerSourceID(was, was.StreamSources[i]) != providerSourceID(now, src)
+	})
 }
 
 // runningKinds is the kind of every channel with a viewer or a running output.
@@ -209,13 +250,15 @@ func storedInput(c Channel, id string) (StreamSource, bool) {
 
 // withStoredInputs is c with the inputs that are stored for it now. A source can give
 // them new addresses at every refresh, on any server, while somebody watches. Whoever
-// opens an input once more takes it from here. Without an answer c stays as it is.
+// opens an input once more takes it from here. Without an answer c stays as it is, and so
+// it does when the channel is with another provider now: channelsSaved ends such a play,
+// but only on the server that saved it, and the others must not mix the two.
 func (s *Service) withStoredInputs(ctx context.Context, c Channel) Channel {
 	if c.ID == "" || c.Kind != "iptv" || c.tuneInputs {
 		return c
 	}
 	now, err := s.storedChannelSoon(ctx, c.ID)
-	if err != nil || now.Kind != "iptv" || normalizeStreamSources(&now) != nil {
+	if err != nil || now.Kind != "iptv" || now.SourceID != c.SourceID || normalizeStreamSources(&now) != nil {
 		return c
 	}
 	c.StreamSources, c.StreamURL, c.OwnerStreamSources = now.StreamSources, now.StreamURL, now.OwnerStreamSources
@@ -233,8 +276,10 @@ func (s *Service) storedChannelSoon(ctx context.Context, id string) (Channel, er
 
 // runningInput is src with the address at which the same channel already runs. After a
 // refresh the stored one can differ, and opening it, too, would take another place at
-// the provider for the same picture.
-func (s *Service) runningInput(channelID string, src StreamSource) StreamSource {
+// the provider for the same picture. One on another account is not the same: another
+// server can have moved the channel (see withStoredInputs).
+func (s *Service) runningInput(c Channel, src StreamSource) StreamSource {
+	account := providerSourceID(c, src)
 	r := &s.inputRelay
 	r.mu.Lock()
 	grants := maps.Clone(r.bySess)
@@ -244,7 +289,8 @@ func (s *Service) runningInput(channelID string, src StreamSource) StreamSource 
 			continue
 		}
 		ss.mu.Lock()
-		at, same := ss.inputSource, ss.info.Channel.ID == channelID && !ss.ephemeral && !ss.closed
+		at := ss.inputSource
+		same := ss.info.Channel.ID == c.ID && !ss.ephemeral && !ss.closed && providerSourceID(ss.info.Channel, at) == account
 		ss.mu.Unlock()
 		// One that stands still, that nobody reads for a moment or that is opened once
 		// more has its place at the provider, too.
@@ -257,10 +303,10 @@ func (s *Service) runningInput(channelID string, src StreamSource) StreamSource 
 	shared := slices.Collect(maps.Values(s.direct.channels))
 	s.direct.mu.Unlock()
 	for _, sh := range shared {
-		if sh.p == nil || sh.p.c.ID != channelID || sh.p.ephemeral || sh.p.look.Load() || sh.ctx.Err() != nil {
+		if sh.p == nil || sh.p.c.ID != c.ID || sh.p.ephemeral || sh.p.look.Load() || sh.ctx.Err() != nil {
 			continue
 		}
-		if at := sh.p.opened.Load(); at != nil && at.runs(src) && sh.tl.started() && !sh.tl.onSlate() {
+		if at := sh.p.opened.Load(); at != nil && at.runs(src) && providerSourceID(sh.p.c, *at) == account && sh.tl.started() && !sh.tl.onSlate() {
 			src.URL, src.Headers = at.URL, at.Headers
 			return src
 		}

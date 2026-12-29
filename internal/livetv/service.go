@@ -3571,7 +3571,7 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	if err != nil {
 		return src, err
 	}
-	sourceWritten, err := s.writeImportedSourceConfig(ctx, tx, &src)
+	sourceWritten, newLogin, err := s.writeImportedSourceConfig(ctx, tx, &src)
 	if err != nil {
 		return src, err
 	}
@@ -3603,6 +3603,9 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	releaseWriter()
 	unlockGroups()
 	s.forgetSourceAuth(src.ID)
+	if newLogin {
+		s.loginReplaced(src.ID)
+	}
 	if vodStateChanged && s.o.VODSourceChanged != nil {
 		s.o.VODSourceChanged(src.ID, vodTurnedOn)
 	}
@@ -4065,7 +4068,7 @@ func (s *Service) SavePendingSource(ctx context.Context, src Source) (Source, er
 		return s.ImportSource(ctx, src)
 	}
 	old, err := s.storedSourceByID(ctx, src.ID)
-	renamed := err == nil && old.Name != src.Name
+	renamed, hadOne := err == nil && old.Name != src.Name, err == nil
 	if err == nil {
 		src.Playlist, src.PlaylistURL = old.Playlist, old.PlaylistURL
 		src.Guide, src.GuideURL = old.Guide, old.GuideURL
@@ -4112,6 +4115,9 @@ func (s *Service) SavePendingSource(ctx context.Context, src Source) (Source, er
 		s.bumpLineup()
 	}
 	s.forgetSourceAuth(src.ID)
+	if hadOne && !old.Auth.sameLogin(src.Auth) {
+		s.loginReplaced(src.ID)
+	}
 	s.wakeSourceRefresh()
 	src.HasPlaylist = false
 	src.HasGuide = false

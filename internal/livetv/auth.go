@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,6 +137,12 @@ func (a *SourceAuth) header() http.Header {
 		h.Set("Authorization", "Bearer "+a.Token)
 	}
 	return h
+}
+
+// sameLogin reports whether both send the provider the same. A name or a token inside an
+// address is part of the address.
+func (a *SourceAuth) sameLogin(b *SourceAuth) bool {
+	return maps.EqualFunc(a.header(), b.header(), slices.Equal[[]string])
 }
 
 // xtreamURLs derives an Xtream Codes panel's lineup (its JSON API, see

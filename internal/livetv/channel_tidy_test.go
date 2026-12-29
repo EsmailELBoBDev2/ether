@@ -378,9 +378,7 @@ func TestTidyNeverRewritesImports(t *testing.T) {
 	if _, err := s.ImportSource(ctx, src); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.o.DB.ExecContext(ctx, `CREATE TRIGGER forbid_tidy_writes BEFORE UPDATE ON livetv_channels BEGIN SELECT RAISE(ABORT,'unexpected channel rewrite'); END`); err != nil {
-		t.Fatal(err)
-	}
+	writes := countRowWrites(t, s.o.DB, "livetv_channels")
 	for i, restore := range []bool{false, true} {
 		applyGroupRule(t, s, tidyRequest{Action: "clean", All: true, Restore: restore})
 		before, err := tidyGeneration(ctx, s.o.DB)
@@ -393,9 +391,15 @@ func TestTidyNeverRewritesImports(t *testing.T) {
 		if after, err := tidyGeneration(ctx, s.o.DB); err != nil || after != before {
 			t.Fatal("unchanged refresh", before, after, err)
 		}
+		if got := writes(); got != int64(i) {
+			t.Fatalf("restore=%v: rule change and unchanged refresh wrote %d channel rows", restore, got-int64(i))
+		}
 		src.Playlist = playlist(41 + i)
 		if _, err := s.ImportSource(ctx, src); err != nil {
 			t.Fatal(err)
+		}
+		if got := writes(); got != int64(i+1) {
+			t.Fatalf("restore=%v: adding one channel wrote %d rows", restore, got-int64(i))
 		}
 		visible, err := s.AllowedChannels(ctx, ownerUser())
 		if err != nil || !restore && len(visible) != 0 || restore && len(visible) != 42 {

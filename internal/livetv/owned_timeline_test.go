@@ -384,6 +384,15 @@ func TestOwnedCopyHandoffPacesHolds(t *testing.T) {
 }
 
 func TestRadioFormatChangesStayOnPassthrough(t *testing.T) {
+	for _, typ := range []byte{0, 0xea, 0x42, 0xd1, 0x1b} {
+		t.Run(strconv.FormatUint(uint64(typ), 16), func(t *testing.T) {
+			checkPassthroughFormatChanges(t, typ)
+		})
+	}
+}
+
+func checkPassthroughFormatChanges(t *testing.T, videoType byte) {
+	t.Helper()
 	now := time.Unix(1000, 0)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tl := newOwnedTimeline("radio", log, func() time.Time { return now }, 0, nil)
@@ -391,15 +400,20 @@ func TestRadioFormatChangesStayOnPassthrough(t *testing.T) {
 		t.Fatal("unknown format treated as radio")
 	}
 	tl.expectStart(1, 2*time.Second)
+	requested := false
 	p := &passthroughProducer{tl: tl, log: log, viewer: func() *session {
-		t.Error("asked for a viewer to hand radio off to Steady")
+		requested = true
 		return nil
 	}}
 	in := newHLSIngest(tl, &steadyOrigin{}, log, 0, 2)
 	for i, channels := range []byte{2, 1, 2} {
-		// A TS program carrying just AAC, changing channel layout without
-		// discontinuity tags on two successive cuts.
-		data := append(makeSyntheticPAT(100), makeSyntheticPMT(100, 0, 257)...)
+		// AAC changes layout on two cuts without discontinuity tags.
+		pmt := makeSyntheticPMT(100, 0, 257)
+		if videoType != 0 {
+			pmt = makeSyntheticPMT(100, 256, 257)
+			ownedPSISection(tsPayload(pmt), 2)[12] = videoType
+		}
+		data := append(makeSyntheticPAT(100), pmt...)
 		pts := int64(i) * 180000
 		pes := append(pesHeader(0xc0, pts, pts), 0xff, 0xf1, 0x4c, channels<<6, 1, 0x1f, 0xfc, 0)
 		data = append(data, makeSyntheticTSPacket(257, true, false, pes)...)
@@ -415,5 +429,8 @@ func TestRadioFormatChangesStayOnPassthrough(t *testing.T) {
 	}
 	if p.seenSplices != 2 {
 		t.Fatalf("observed %d format changes, want two", p.seenSplices)
+	}
+	if requested != (videoType != 0) {
+		t.Fatalf("video type %#x, requested hand-off = %v", videoType, requested)
 	}
 }

@@ -446,7 +446,7 @@ func (t *ownedTimeline) tsOnly() bool {
 func (t *ownedTimeline) audioOnly() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.format.known && t.format.video == "" && len(t.format.audio) > 0
+	return t.format.known && t.format.video == "" && !t.format.unparsedVideo && len(t.format.audio) > 0
 }
 
 // onSlate reports that the reconnect screen stands, for want of media.

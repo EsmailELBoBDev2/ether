@@ -3,6 +3,7 @@ package experience
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -196,13 +197,17 @@ func (s *Service) StartPlaylistImport(ctx context.Context, viewer *core.Viewer, 
 			return "", core.ErrUnsupportedImport
 		}
 		if len(groups) > 0 {
-			if !exports {
+			if !exports || s.d.Playlists == nil || s.d.IsFavoriteMany == nil {
 				return "", core.ErrUnsupportedImport
 			}
 			j.finished = make(chan struct{})
 			j.state = "matching"
 			j.progress = &frontend.PlaylistImport{ID: j.id, Name: name, Applied: new(int)}
-			for _, g := range groups {
+			digest := sha256.Sum256([]byte(req.FileText))
+			for i, g := range groups {
+				if g.ID == "" {
+					groups[i].ID = fmt.Sprintf("file/%x/%d/%s/%s", digest, i, req.FileFormat, req.FileName)
+				}
 				j.progress.Total += len(g.Tracks)
 			}
 			if !s.importRegistry().put(j) {
@@ -539,13 +544,10 @@ func (s *Service) runExport(ctx context.Context, imp PluginImporter, j *importJo
 	}()
 	var lists map[string]core.Playlist
 	offset := 0
-	for i, g := range groups {
-		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("export/%d/%d/%s/%d/%s", j.viewer, j.library.ID, j.progress.Name, i, g.Playlist))).String()
+	for _, g := range groups {
+		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("export/%d/%d/%s", j.viewer, j.library.ID, g.ID))).String()
 		if g.Playlist != "" && lists == nil {
 			lists = make(map[string]core.Playlist)
-			if s.d.Playlists == nil {
-				return
-			}
 			existing, err := s.d.Playlists.List(ctx, j.viewer)
 			if err != nil {
 				return
@@ -565,17 +567,14 @@ func (s *Service) runExport(ctx context.Context, imp PluginImporter, j *importJo
 				if t.Kind == "missing" || strings.TrimSpace(t.Title) == "" {
 					child.matches[n] = core.ImportMatch{}
 				} else {
-					if t.Kind == "" {
-						t.Kind = "track"
-					}
 					lookup, cancel := context.WithTimeout(ctx, 15*time.Second)
 					matches, err := imp.IdentifyTracks(lookup, j.library, []core.ImportTrack{t})
 					cancel()
 					if err != nil || len(matches) != 1 {
 						child.unresolved[n] = "unavailable"
-					} else {
-						child.matches[n] = matches[0]
+						break
 					}
+					child.matches[n] = matches[0]
 				}
 				j.mu.Lock()
 				j.progress.Done++
@@ -589,7 +588,20 @@ func (s *Service) runExport(ctx context.Context, imp PluginImporter, j *importJo
 			if err != nil {
 				return
 			}
+			var keys []core.RatingKey
 			j.mu.Lock()
+			for _, m := range result.Matched {
+				key := m.Title.Key
+				if remaining[key] > 0 {
+					remaining[key]--
+					continue
+				}
+				keys = append(keys, key)
+				if m.By == "another_album" {
+					m.Index += offset
+					j.progress.Matched = append(j.progress.Matched, m)
+				}
+			}
 			for _, u := range result.Unmatched {
 				u.Index += offset
 				u.Candidates = nil
@@ -601,22 +613,7 @@ func (s *Service) runExport(ctx context.Context, imp PluginImporter, j *importJo
 			}
 			j.mu.Unlock()
 			offset += len(batch)
-			var keys []core.RatingKey
-			for _, m := range result.Matched {
-				key := m.Title.Key
-				if remaining[key] > 0 {
-					remaining[key]--
-					continue
-				}
-				keys = append(keys, key)
-			}
-			if len(keys) == 0 {
-				continue
-			}
-			if g.Playlist == "" {
-				if s.d.IsFavoriteMany == nil {
-					return
-				}
+			if len(keys) > 0 && g.Playlist == "" {
 				flags, err := s.d.IsFavoriteMany(ctx, v, keys)
 				if err != nil || flags == nil {
 					return
@@ -633,7 +630,7 @@ func (s *Service) runExport(ctx context.Context, imp PluginImporter, j *importJo
 					*j.progress.Applied++
 					j.mu.Unlock()
 				}
-			} else {
+			} else if len(keys) > 0 {
 				var updated *core.Playlist
 				if playlist.Key == 0 {
 					updated, err = s.CreateViewerPlaylist(state.WithImportGUID(ctx, id), v, g.Playlist, keys)
@@ -647,6 +644,9 @@ func (s *Service) runExport(ctx context.Context, imp PluginImporter, j *importJo
 				j.mu.Lock()
 				*j.progress.Applied += len(keys)
 				j.mu.Unlock()
+			}
+			if len(child.unresolved) > 0 {
+				return
 			}
 		}
 	}

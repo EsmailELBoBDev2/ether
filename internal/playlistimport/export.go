@@ -11,8 +11,8 @@ import (
 
 // An empty playlist name routes a group to the viewer's favorites.
 type Group struct {
-	Playlist string
-	Tracks   []core.ImportTrack
+	ID, Playlist string
+	Tracks       []core.ImportTrack
 }
 
 // Export recognizes account downloads. Ordinary CSV and M3U keep their review flow.
@@ -69,20 +69,21 @@ func Export(format, name, text string) ([]Group, error) {
 		r := csv.NewReader(strings.NewReader(text))
 		r.FieldsPerRecord = -1
 		header, err := r.Read()
-		explicit := slices.Contains(header, "Playlist ID")
-		if explicit {
+		id := ""
+		k := slices.Index(header, "Playlist ID")
+		if k >= 0 {
 			meta, e := r.Read()
 			i := slices.Index(header, "Playlist Title")
-			if e != nil || i < 0 || i >= len(meta) || strings.TrimSpace(meta[i]) == "" {
+			if e != nil || k >= len(meta) || i < 0 || i >= len(meta) || strings.TrimSpace(meta[i]) == "" {
 				return nil, ErrUnreadable
 			}
-			name = meta[i]
+			name, id = meta[i], strings.TrimSpace(meta[k])
 			header, err = r.Read()
 		}
 		if err != nil || !slices.Contains(header, "Video ID") {
 			return nil, nil
 		}
-		if !explicit {
+		if k < 0 {
 			switch strings.ToLower(name) {
 			case "liked music", "liked songs", "music-library-songs", "music library songs", "library songs":
 				name = ""
@@ -93,7 +94,7 @@ func Export(format, name, text string) ([]Group, error) {
 			}
 		}
 		src, err := parseCSV(text[r.InputOffset():], header...)
-		return []Group{{Playlist: name, Tracks: src.Tracks}}, err
+		return []Group{{ID: id, Playlist: name, Tracks: src.Tracks}}, err
 	}
 	return nil, nil
 }
@@ -102,5 +103,5 @@ func song(title, artist, album, id, isrc string) core.ImportTrack {
 	if strings.TrimSpace(title) == "" {
 		return core.ImportTrack{Kind: "missing", Title: id}
 	}
-	return core.ImportTrack{Title: title, Artist: artist, Album: album, ISRC: isrc}
+	return core.ImportTrack{Kind: "track", Title: title, Artist: artist, Album: album, ISRC: isrc}
 }

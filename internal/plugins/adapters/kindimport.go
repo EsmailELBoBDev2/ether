@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -65,11 +66,17 @@ func (c *KindCatalog) IdentifyTracks(ctx context.Context, lib core.Library, trac
 		if !rec.Decl.Import.Library {
 			return nil, core.ErrUnsupportedImport
 		}
-		found, err := c.items.Search(ctx, pluginitems.SearchQuery{LibraryID: lib.ID, Level: tracks[0].Kind, Query: tracks[0].Title, Limit: 25, NoTotal: true})
+		t := tracks[0]
+		if t.ISRC != "" {
+			req.Local, err = c.items.RecordingItems(ctx, lib.ID, "isrc:"+strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(t.ISRC)), "-", ""))
+		} else {
+			var found pluginitems.BrowsePage
+			found, err = c.items.Search(ctx, pluginitems.SearchQuery{LibraryID: lib.ID, Level: t.Kind, Query: t.Title, Limit: 25, NoTotal: true})
+			req.Local = found.Items
+		}
 		if err != nil {
 			return nil, err
 		}
-		req.Local = found.Items
 	}
 	body, err := json.Marshal(req)
 	if err != nil {

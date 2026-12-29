@@ -135,7 +135,7 @@ func (i *instance) playlistImport(w http.ResponseWriter, r *http.Request) {
 	n := 0
 	matched := make([]object, 0, len(imp.Matched))
 	for _, m := range imp.Matched {
-		matched = append(matched, object{"index": m.Index, "source": importSourceWire(m.Source), "title": wired[n], "by": m.By})
+		matched = append(matched, object{"index": m.Index, "source": importSourceWire(m.Source), "title": wired[n], "by": m.By, "matchedAlbum": m.Title.ParentTitle})
 		n++
 	}
 	unmatched := make([]object, 0, len(imp.Unmatched))

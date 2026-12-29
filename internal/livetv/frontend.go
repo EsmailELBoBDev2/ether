@@ -371,12 +371,15 @@ func (h liveTVHost) ChannelForViewer(ctx context.Context, u *frontend.User, id s
 	return ToFrontendChannel(c), nil
 }
 
-func (h liveTVHost) AllChannels(ctx context.Context) ([]frontend.LiveTVChannel, error) {
+func (h liveTVHost) AllChannels(ctx context.Context, viewer *frontend.User) ([]frontend.LiveTVChannel, error) {
 	if !h.s.Enabled() {
 		return nil, nil
 	}
 	cs, err := h.s.Channels(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.s.wakeSlots(ctx, viewer, cs); err != nil {
 		return nil, err
 	}
 	out := make([]frontend.LiveTVChannel, 0, len(cs))

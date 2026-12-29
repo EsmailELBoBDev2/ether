@@ -872,7 +872,9 @@ func (f LiveTV) Channel(context.Context, string) (frontend.LiveTVChannel, error)
 func (f LiveTV) ChannelForViewer(context.Context, *frontend.User, string) (frontend.LiveTVChannel, error) {
 	return frontend.LiveTVChannel{}, core.ErrNotFound
 }
-func (f LiveTV) AllChannels(context.Context) ([]frontend.LiveTVChannel, error) { return nil, nil }
+func (f LiveTV) AllChannels(context.Context, *frontend.User) ([]frontend.LiveTVChannel, error) {
+	return nil, nil
+}
 func (f LiveTV) ChannelPermitted(context.Context, *frontend.User, string) (bool, error) {
 	return false, nil
 }

@@ -302,6 +302,9 @@ func (s *Service) GuideWindowForChannels(ctx context.Context, u *core.User, from
 		}
 	}
 
+	if err := s.wakeSlots(ctx, u, present); err != nil {
+		return GuideWindow{}, err
+	}
 	sources, err := s.loadGuideWindowSources(ctx, present, now)
 	if err != nil {
 		return GuideWindow{}, err

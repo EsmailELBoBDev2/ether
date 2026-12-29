@@ -589,6 +589,9 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 		visible, offer, err = s.nextOffer(ctx, key.app, u, policy, entry.offer, entry.availability.visible, len(channels) > 0 || len(homeIDs) > 0, coldChannel)
 	}
 	// The app and saved links remain available even with no listed slots.
+	if err == nil {
+		err = s.wakeSlots(ctx, u, channels)
+	}
 	channels = slices.DeleteFunc(channels, func(c Channel) bool { return !s.eventListed(ctx, c) })
 	stage("offer")
 	var liveRows map[string][]homeAiring

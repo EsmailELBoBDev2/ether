@@ -126,7 +126,14 @@ func (s *Service) tidyChannels(ctx context.Context, d tidyDraft, save bool) (res
 	if err != nil {
 		return result, err
 	}
-	result = reviewLabels(list, next, d, save)
+	var events map[string]*ChannelTidy
+	if len(d.Schedule)+len(current.Schedule) > 0 {
+		events, err = s.previewSlots(ctx, list, next)
+		if err != nil {
+			return result, err
+		}
+	}
+	result = reviewLabels(list, next, d, save, events)
 	if !save {
 		return result, nil
 	}
@@ -188,11 +195,24 @@ func tidyGeneration(ctx context.Context, q store.Querier) (int64, error) {
 	return gen, err
 }
 
-func reviewLabels(list []ChannelSummary, next *tidyLookup, d tidyDraft, save bool) (result tidyResult) {
+func reviewLabels(list []ChannelSummary, next *tidyLookup, d tidyDraft, save bool, events map[string]*ChannelTidy) (result tidyResult) {
 	for i := range list {
 		c := &list[i]
 		name := rawSummary(*c).Name
 		flags := next.byID[c.ID]
+		if event := events[c.ID]; event != nil {
+			if emptySlot(flags) {
+				flags = event
+			}
+			if emptySlot(c.Tidy) {
+				copy := *c
+				copy.Tidy = event
+				if automaticName(event) {
+					copy.Name = event.DisplayName
+				}
+				c = &copy
+			}
+		}
 		if automaticName(flags) {
 			name = flags.DisplayName
 		}

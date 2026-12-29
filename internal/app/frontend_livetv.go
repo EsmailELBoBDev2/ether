@@ -1022,12 +1022,12 @@ func (s surfaceLiveTV) ChannelForViewer(ctx context.Context, u *frontend.User, i
 	}
 	return h.ChannelForViewer(ctx, u, id)
 }
-func (s surfaceLiveTV) AllChannels(ctx context.Context) ([]frontend.LiveTVChannel, error) {
+func (s surfaceLiveTV) AllChannels(ctx context.Context, viewer *frontend.User) ([]frontend.LiveTVChannel, error) {
 	h := s.host()
 	if h == nil {
 		return nil, core.ErrNotAvailable
 	}
-	return h.AllChannels(ctx)
+	return h.AllChannels(s.withApp(ctx), viewer)
 }
 func (s surfaceLiveTV) PermittedChannels(ctx context.Context, u *frontend.User, ids []string) (map[string]frontend.LiveTVChannel, error) {
 	h := s.host()

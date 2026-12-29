@@ -761,7 +761,7 @@ func (s *Server) liveGuideMetadataCapture(r *http.Request, captured *[]frontend.
 			byID[c.ID] = c
 		}
 	} else {
-		cs, err := s.svc().liveTV.AllChannels(r.Context())
+		cs, err := s.svc().liveTV.AllChannels(r.Context(), FromContext(r.Context()).User)
 		if err != nil {
 			return nil, err
 		}

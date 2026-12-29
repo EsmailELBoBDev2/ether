@@ -41,6 +41,7 @@ type channelLogoFetcher interface {
 }
 
 func (s *Service) presentOwnerChannels(ctx context.Context, cs []Channel) {
+	_ = s.wakeSlots(ctx, &core.User{IsOwner: true}, cs)
 	for i := range cs {
 		presentLegacyFilterSelectors(&cs[i])
 		cs[i].redactArchiveSource()

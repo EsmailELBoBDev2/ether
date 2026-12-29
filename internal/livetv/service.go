@@ -1907,6 +1907,9 @@ func (s *Service) filterAllowedChannels(ctx context.Context, u *core.User, pol P
 // logos, when supplied, records the full current-airing check required for
 // image grants even when the viewer has no channel rating limit.
 func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs []Channel, logos map[string]bool, guide bool) ([]Channel, error) {
+	if err := s.wakeSlots(ctx, u, cs); err != nil {
+		return nil, err
+	}
 	rated := pol.needsProgramme(u)
 	now := s.availabilityNow(ctx)
 	var guided []Channel
@@ -2003,7 +2006,7 @@ func (s *Service) lookupAllowedChannel(ctx context.Context, u *core.User, key st
 	if err != nil {
 		return Channel{}, err
 	}
-	lookup := s.DisplayChannel
+	lookup := func(ctx context.Context, id string) (Channel, error) { return s.viewerSlot(ctx, u, id) }
 	if tune {
 		lookup = s.Channel
 	}
@@ -2658,6 +2661,9 @@ func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until tim
 }
 
 func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until time.Time, cs []Channel, export bool) ([]Programme, error) {
+	if err := s.wakeSlots(ctx, u, cs); err != nil {
+		return nil, err
+	}
 	if until.Sub(from) > time.Second && !export {
 		s.wantPersonal(ctx, u, cs)
 	}
@@ -2975,6 +2981,9 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 		end := min(start+size, len(cs))
 		// A sparse lineup can widen the next batch without changing the order.
 		size = min(guideChunk, 2*size)
+		if err := s.wakeSlots(ctx, u, cs[start:end]); err != nil {
+			return nil, nil, err
+		}
 		chunk := make([]Channel, 0, end-start)
 		for _, c := range cs[start:end] {
 			if maxCandidates > 0 && candidates == maxCandidates {

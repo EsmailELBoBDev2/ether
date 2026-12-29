@@ -365,7 +365,7 @@ type LiveTV interface {
 	AllowedChannel(ctx context.Context, u *User, id string) (LiveTVChannel, error)
 	Channel(ctx context.Context, id string) (LiveTVChannel, error)
 	ChannelForViewer(ctx context.Context, u *User, id string) (LiveTVChannel, error)
-	AllChannels(ctx context.Context) ([]LiveTVChannel, error)
+	AllChannels(ctx context.Context, viewer *User) ([]LiveTVChannel, error)
 	ChannelPermitted(ctx context.Context, u *User, id string) (bool, error)
 	PermittedChannels(ctx context.Context, u *User, ids []string) (map[string]LiveTVChannel, error)
 	LineupChangedFor(u *User) time.Time

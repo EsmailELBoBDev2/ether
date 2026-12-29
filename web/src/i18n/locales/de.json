@@ -16239,6 +16239,11 @@
     "one": "{count} Zuschauer ausgewählt",
     "other": "{count} Zuschauer ausgewählt"
   },
+  "m_02c035ce6a2e38": "{name} lehnt das Konto von Ether ab",
+  "m_06710847012035": "{name} antwortete: „{words}“. Ether fragt ab und zu erneut nach, und sofort, wenn du Schlüssel oder Adresse änderst oder auf „Testen“ drückst.",
+  "m_0678762f2d86a4": "{name} akzeptiert den Schlüssel oder das Konto nicht, das Ether dort verwendet. Ether fragt ab und zu erneut nach, und sofort, wenn du Schlüssel oder Adresse änderst oder auf „Testen“ drückst.",
+  "m_0737016037d34a": "Suche und Downloads bei diesem Indexer gestoppt",
+  "m_0781756c944ced": "Konto abgelehnt",
   "m_0bde5c9b3c7db1": "{done} von {total}",
   "m_0c7fc768d5a4db": "Sie können sich wieder anmelden und ansehen.",
   "m_1592fdc08b191f": "Ausgewählte Zuschauer",

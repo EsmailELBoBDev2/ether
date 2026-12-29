@@ -16239,6 +16239,11 @@
     "one": "{count} tittare markerad",
     "other": "{count} tittare markerade"
   },
+  "m_02c035ce6a2e38": "{name} nekar Ethers konto",
+  "m_06710847012035": "{name} svarade: ”{words}”. Ether frågar igen då och då, och direkt när du ändrar nyckeln eller adressen eller trycker på ”Testa”.",
+  "m_0678762f2d86a4": "{name} godtar inte nyckeln eller kontot som Ether använder där. Ether frågar igen då och då, och direkt när du ändrar nyckeln eller adressen eller trycker på ”Testa”.",
+  "m_0737016037d34a": "Stoppade sökning och nedladdning från den här indexeraren",
+  "m_0781756c944ced": "Konto nekat",
   "m_0bde5c9b3c7db1": "{done} av {total}",
   "m_0c7fc768d5a4db": "De kan logga in och titta igen.",
   "m_1592fdc08b191f": "Markerade tittare",

@@ -216,6 +216,7 @@ type Client struct {
 	usageCancel     context.CancelFunc
 	identityDone    chan struct{}
 	rate            rateLimitState
+	refused         refusedAccount
 	apiLimit        apiLimitState
 
 	queryFlights searchFlights
@@ -349,6 +350,7 @@ func New(cfg config.Indexer, db *sql.DB, opts Options) *Client {
 		c.hosts = NewHostLimiter(opts.MaxPerHost)
 	}
 	c.SetClientIdentity(opts.ClientIdentity)
+	c.loadRefusedAccount()
 	return c
 }
 
@@ -550,6 +552,7 @@ func (c *Client) Config() config.Indexer {
 func (c *Client) UpdateConfig(cfg config.Indexer) {
 	c.cfgMu.Lock()
 	changed := c.cfg.URL != cfg.URL || c.cfg.APIKey != cfg.APIKey
+	turnedOff := c.cfg.Enabled && !cfg.Enabled
 	if changed || indexerIDFor(c.cfg) != indexerIDFor(cfg) {
 		c.quotaGeneration++
 	}
@@ -558,6 +561,9 @@ func (c *Client) UpdateConfig(cfg config.Indexer) {
 	c.idMu.Lock()
 	c.id = c.policy.ResolveIndexer(cfg, config.RequestSearch, cfg.URL)
 	c.idMu.Unlock()
+	if changed || turnedOff {
+		c.forgetRefusedAccount()
+	}
 	if changed {
 		// A corrected URL or key deserves a fresh caps attempt, and the
 		// old endpoint's caps no longer describe this indexer.
@@ -2006,7 +2012,8 @@ func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Iden
 }
 
 func (c *Client) requestSearch(ctx context.Context, params url.Values, id config.Identity, media config.IdentityMediaType) ([]core.Release, error) {
-	ctx = c.withQuotaEndpoint(ctx)
+	function := params.Get("t")
+	ctx = withAPIFunction(c.withQuotaEndpoint(ctx), function)
 	if err := c.searchPaused(ctx); err != nil {
 		if debuggate.Enabled(ctx, c.logger()) {
 			c.logger().Debug("newznab search skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "paused"}, safeSearchLogAttrs(params)...)...)
@@ -2051,6 +2058,7 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 		defer release()
 	}
 	started := time.Now()
+	began := c.now()
 	admitted := false
 	reserved := false
 	gctx, httpStatus := c.trackHTTPStatus(ctx)
@@ -2061,6 +2069,7 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 		return c.guardSearch(gctx, u, true, c.requestTimeout(), func(ctx context.Context) ([]core.Release, error) {
 			admitted = true
 			started = time.Now()
+			began = c.now()
 			if emit, ok := ctx.Value(searchArrivalKey{}).(func([]core.Release)); ok {
 				wrappedEmit := emit
 				if config.DefaultCategoryForIdentityMedia(media) != 0 {
@@ -2119,6 +2128,7 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 		}
 	}
 	if err == nil {
+		c.noteAccountAccepted(function, began)
 		stampMissingCategory(results, media)
 	}
 	core.NotePrivate(ctx, results)
@@ -3312,7 +3322,11 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 			return body, false, err
 		}
 	}
-	if err := c.activeCooldown(); err != nil {
+	err := c.activeCooldown()
+	if err == nil {
+		err = c.accountRest(withAPIFunction(ctx, functionDownload), false)
+	}
+	if err != nil {
 		if body, keptErr := c.keptNZB(ctx, r); body != nil || keptErr != nil {
 			if body != nil {
 				c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true})
@@ -3683,7 +3697,8 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		hc = *c.keepGrabs
 	}
 	hc.Timeout = c.nzbTimeout
-	gctx := withIdentityRequestType(hctx, RequestTypeNZBGrab)
+	gctx := withAPIFunction(withIdentityRequestType(hctx, RequestTypeNZBGrab), functionDownload)
+	began := c.now()
 	body, sent, err := c.get(gctx, &hc, rawURL, c.maxNZB, id, "grab")
 	if sent {
 		fetchRecordFrom(ctx).sent()
@@ -3724,6 +3739,9 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 	if err := wholeNZB(doc); err != nil {
 		fetchRecordFrom(ctx).setOutcome(FetchNotNZB)
 		return nil, true, err
+	}
+	if c.ownAddress(rawURL) {
+		c.noteAccountAccepted(functionDownload, began)
 	}
 	body = nzb.WithoutHints(doc)
 	if err := c.keepPlaybackNZB(ctx, r, body); errors.Is(err, core.ErrNotMediaFile) {

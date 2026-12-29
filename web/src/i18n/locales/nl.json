@@ -16239,6 +16239,11 @@
     "one": "{count} kijker geselecteerd",
     "other": "{count} kijkers geselecteerd"
   },
+  "m_02c035ce6a2e38": "{name} weigert het account van Ether",
+  "m_06710847012035": "{name} antwoordde: “{words}”. Ether vraagt het af en toe opnieuw, en meteen als je de sleutel of het adres wijzigt of op “Testen” drukt.",
+  "m_0678762f2d86a4": "{name} accepteert de sleutel of het account niet dat Ether daar gebruikt. Ether vraagt het af en toe opnieuw, en meteen als je de sleutel of het adres wijzigt of op “Testen” drukt.",
+  "m_0737016037d34a": "Zoeken en downloaden bij deze indexer gestopt",
+  "m_0781756c944ced": "Account geweigerd",
   "m_0bde5c9b3c7db1": "{done} van {total}",
   "m_0c7fc768d5a4db": "Ze kunnen zich weer aanmelden en kijken.",
   "m_1592fdc08b191f": "Geselecteerde kijkers",

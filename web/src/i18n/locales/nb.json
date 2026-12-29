@@ -16239,6 +16239,11 @@
     "one": "{count} seer valgt",
     "other": "{count} seere valgt"
   },
+  "m_02c035ce6a2e38": "{name} avviser kontoen til Ether",
+  "m_06710847012035": "{name} svarte: «{words}». Ether spør igjen av og til, og med en gang når du endrer nøkkelen eller adressen eller trykker på «Test».",
+  "m_0678762f2d86a4": "{name} godtar ikke nøkkelen eller kontoen Ether bruker der. Ether spør igjen av og til, og med en gang når du endrer nøkkelen eller adressen eller trykker på «Test».",
+  "m_0737016037d34a": "Stoppet søk og nedlasting fra denne indekseren",
+  "m_0781756c944ced": "Konto avvist",
   "m_0bde5c9b3c7db1": "{done} av {total}",
   "m_0c7fc768d5a4db": "De kan logge inn og se igjen.",
   "m_1592fdc08b191f": "Valgte seere",

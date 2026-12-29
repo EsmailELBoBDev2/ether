@@ -16239,6 +16239,11 @@
     "one": "{count} katselija valittu",
     "other": "{count} katselijaa valittu"
   },
+  "m_02c035ce6a2e38": "{name} hylkää Etherin tilin",
+  "m_06710847012035": "{name} vastasi: ”{words}”. Ether kysyy uudelleen silloin tällöin ja heti, kun muutat avainta tai osoitetta tai painat ”Testaa”.",
+  "m_0678762f2d86a4": "{name} ei hyväksy avainta tai tiliä, jota Ether siellä käyttää. Ether kysyy uudelleen silloin tällöin ja heti, kun muutat avainta tai osoitetta tai painat ”Testaa”.",
+  "m_0737016037d34a": "Haut ja lataukset tästä indeksoijasta lopetettu",
+  "m_0781756c944ced": "Tili hylätty",
   "m_0bde5c9b3c7db1": "{done}/{total}",
   "m_0c7fc768d5a4db": "He voivat taas kirjautua sisään ja katsella.",
   "m_1592fdc08b191f": "Valitut katselijat",

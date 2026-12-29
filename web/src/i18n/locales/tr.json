@@ -16227,6 +16227,11 @@
     "one": "{count} izleyici seçildi",
     "other": "{count} izleyici seçildi"
   },
+  "m_02c035ce6a2e38": "{name}, Ether hesabını reddediyor",
+  "m_06710847012035": "{name} yanıtı: “{words}”. Ether arada bir yeniden sorar; anahtarı veya adresi değiştirdiğinizde ya da “Test et” düğmesine bastığınızda hemen sorar.",
+  "m_0678762f2d86a4": "{name}, Ether'in orada kullandığı anahtarı veya hesabı kabul etmiyor. Ether arada bir yeniden sorar; anahtarı veya adresi değiştirdiğinizde ya da “Test et” düğmesine bastığınızda hemen sorar.",
+  "m_0737016037d34a": "Bu dizinleyicide arama ve indirme durduruldu",
+  "m_0781756c944ced": "Hesap reddedildi",
   "m_0bde5c9b3c7db1": "{done}/{total}",
   "m_0c7fc768d5a4db": "Yeniden oturum açıp izleyebilirler.",
   "m_1592fdc08b191f": "Seçili izleyiciler",

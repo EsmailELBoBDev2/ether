@@ -271,6 +271,32 @@ func TestRecoveryResolvesAndComebackReopens(t *testing.T) {
 	}
 }
 
+func TestRefusedIndexerAccountShowsItsWordsAndEnds(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestService(t, Options{})
+	began := c.t
+	refused := events.IndexerAccountRefusedPayload{IndexerID: "idx-1", IndexerName: "Example Indexer", Code: 101, Message: "Account suspended", Since: began, RetryAt: began.Add(5 * time.Minute)}
+	for range 2 {
+		s.HandleEvent(ctx, envelope(t, events.EventIndexerAccountRefused, c.t, refused))
+		c.t = c.t.Add(5 * time.Minute)
+	}
+	page, _ := s.List(ctx, Query{})
+	if len(page.Items) != 1 {
+		t.Fatalf("problems %+v", page.Items)
+	}
+	p, err := s.Get(ctx, page.Items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Type != TypeIndexerAccount || p.Subject.Name != "Example Indexer" || p.Occurrences != 2 || !p.FirstSeen.Equal(began) || !strings.Contains(p.SummaryText, "“Account suspended”") {
+		t.Fatalf("problem %+v", p)
+	}
+	s.HandleEvent(ctx, envelope(t, events.EventIndexerAccountAccepted, c.t, events.IndexerAccountAcceptedPayload{IndexerID: "idx-1", IndexerName: "Example Indexer"}))
+	if page, _ = s.List(ctx, Query{}); len(page.Items) != 0 {
+		t.Fatalf("still open: %+v", page.Items)
+	}
+}
+
 // The figures of a pause go into the exported problem. Nothing ready is a 0, what is
 // not known is left out.
 func TestExportedPauseSaysWhatLayReady(t *testing.T) {

@@ -16947,6 +16947,11 @@
     "many": "Wybrani widzowie: {count}",
     "other": "Wybrani widzowie: {count}"
   },
+  "m_02c035ce6a2e38": "{name} odrzuca konto Ether",
+  "m_06710847012035": "{name} odpowiada: „{words}”. Ether co jakiś czas pyta ponownie, a od razu, gdy zmienisz klucz lub adres albo naciśniesz „Testuj”.",
+  "m_0678762f2d86a4": "{name} nie akceptuje klucza lub konta, którego używa tam Ether. Ether co jakiś czas pyta ponownie, a od razu, gdy zmienisz klucz lub adres albo naciśniesz „Testuj”.",
+  "m_0737016037d34a": "Zatrzymano wyszukiwanie i pobieranie z tego indeksera",
+  "m_0781756c944ced": "Konto odrzucone",
   "m_0bde5c9b3c7db1": "{done} z {total}",
   "m_0c7fc768d5a4db": "Będą mogli ponownie się zalogować i oglądać.",
   "m_1592fdc08b191f": "Wybrani widzowie",

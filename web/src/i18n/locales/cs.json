@@ -16947,6 +16947,11 @@
     "many": "Vybráno {count} diváka",
     "other": "Vybráno {count} diváků"
   },
+  "m_02c035ce6a2e38": "{name} odmítá účet Etheru",
+  "m_06710847012035": "{name} odpověděl: „{words}“. Ether se občas zeptá znovu, a ihned, když změníte klíč nebo adresu nebo stisknete „Test“.",
+  "m_0678762f2d86a4": "{name} nepřijímá klíč nebo účet, který tam Ether používá. Ether se občas zeptá znovu, a ihned, když změníte klíč nebo adresu nebo stisknete „Test“.",
+  "m_0737016037d34a": "Vyhledávání a stahování z tohoto indexeru zastaveno",
+  "m_0781756c944ced": "Účet odmítnut",
   "m_0bde5c9b3c7db1": "{done} z {total}",
   "m_0c7fc768d5a4db": "Mohou se znovu přihlásit a sledovat.",
   "m_1592fdc08b191f": "Vybraní diváci",

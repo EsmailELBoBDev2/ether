@@ -207,6 +207,7 @@ func (m *Manager) reloadLocked(cfgs []config.Indexer) {
 	})
 	m.clients = next
 	for _, client := range old {
+		client.forgetRefusedAccount()
 		m.retiringUsage.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -900,7 +901,9 @@ func (m *Manager) SourceCooldown(ctx context.Context, r core.Release) error {
 	if err != nil {
 		return nil
 	}
-	err = c.activeCooldown()
+	if err = c.activeCooldown(); err == nil {
+		return c.accountRest(withAPIFunction(ctx, functionDownload), false)
+	}
 	c.reportThrottleImpact(ctx, core.SourceRetryAt(err))
 	return err
 }

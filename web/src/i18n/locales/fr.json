@@ -16586,6 +16586,11 @@
     "many": "{count} spectateurs sélectionnés",
     "other": "{count} spectateurs sélectionnés"
   },
+  "m_02c035ce6a2e38": "{name} refuse le compte d'Ether",
+  "m_06710847012035": "{name} a répondu : « {words} ». Ether réessaie de temps en temps, et aussitôt que vous changez sa clé ou son adresse ou que vous appuyez sur « Tester ».",
+  "m_0678762f2d86a4": "{name} n'accepte pas la clé ou le compte utilisé par Ether. Ether réessaie de temps en temps, et aussitôt que vous changez sa clé ou son adresse ou que vous appuyez sur « Tester ».",
+  "m_0737016037d34a": "Recherches et téléchargements arrêtés sur cet indexeur",
+  "m_0781756c944ced": "Compte refusé",
   "m_0bde5c9b3c7db1": "{done} sur {total}",
   "m_0c7fc768d5a4db": "Ils peuvent de nouveau se connecter et regarder.",
   "m_1592fdc08b191f": "Spectateurs sélectionnés",

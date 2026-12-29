@@ -98,14 +98,15 @@ func validInputHeader(name, value string) bool {
 }
 
 type StreamSourceStatus struct {
-	First       bool      `json:"first,omitempty"`
-	ID          string    `json:"id"`
-	State       string    `json:"state"`
-	Failures    int       `json:"failures"`
-	LastChecked time.Time `json:"lastChecked,omitempty"`
-	LastPlayed  time.Time `json:"lastPlayed,omitempty"`
-	RetryAfter  time.Time `json:"retryAfter,omitempty"`
-	LastError   string    `json:"lastError,omitempty"`
+	Sample      *playedMedia `json:"sample,omitempty"`
+	First       bool         `json:"first,omitempty"`
+	ID          string       `json:"id"`
+	State       string       `json:"state"`
+	Failures    int          `json:"failures"`
+	LastChecked time.Time    `json:"lastChecked,omitempty"`
+	LastPlayed  time.Time    `json:"lastPlayed,omitempty"`
+	RetryAfter  time.Time    `json:"retryAfter,omitempty"`
+	LastError   string       `json:"lastError,omitempty"`
 	// Learned is what the source's history says about its media.
 	Learned *LearnedSourceHealth `json:"learned,omitempty"`
 }
@@ -683,6 +684,8 @@ func (s *Service) StreamSourceStatuses(ctx context.Context, channelID string) ([
 		st := s.sourceStatus(c.ID, src)
 		st.First = len(order) > 0 && order[0].ID == src.ID
 		st.Learned = s.learnedHealth(c.ID, src)
+		h, _ := s.sourceHistory(c.ID, src)
+		st.Sample = h.Played
 		out = append(out, st)
 	}
 	return out, nil

@@ -818,6 +818,44 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
         }
       }
     }
+    if (route === "GET /channels/xtream-2113/sources/status") {
+      const sample = {
+        width: 1920,
+        height: 1080,
+        rate: 59.94,
+        video: "h264",
+        audio: "aac",
+        channels: 2,
+        at: new Date(Date.now() - 9 * 60000).toISOString(),
+      };
+      return {
+        body: [
+          {
+            id: "playlist-xtream-2113",
+            first: true,
+            state: "available",
+            sample: {
+              ...sample,
+              station: "Weather Now",
+              previous: "FOX News",
+              changed: sample.at,
+            },
+          },
+          {
+            id: "auto-xtream-1873",
+            state: "available",
+            sample: {
+              ...sample,
+              width: 1280,
+              height: 720,
+              rate: 60,
+              audio: undefined,
+              channels: undefined,
+            },
+          },
+        ],
+      };
+    }
     if (route === "POST /source-order") {
       const { group, preference } = body as { group: object; preference?: string };
       const key = JSON.stringify(group);

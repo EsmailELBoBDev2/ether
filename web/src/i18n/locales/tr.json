@@ -1,10 +1,13 @@
 {
   "m_01705388f5ae21": "İlk tercih",
+  "m_03600156a6d6ab": "Örnekte ses duyulmadı",
   "m_06eff0d4e5207e": "Önce daha net görüntü.",
   "m_07f73bdc09138e": "{height} satır",
   "m_0858d8cc0713eb": "Özel gruplar sağlayıcı gruplarından önce gelir. Sonraki kanal seçiminde uygulanır.",
   "m_0ad3e79e05c822": "Elle sıralama",
+  "m_0bd7d3963df97c": "Kanal adı değişti: {previous} → {station}, {date}",
   "m_0c5d2057b40b14": "{rate} kare/sn",
+  "m_11236ec6368882": "Ölçülmedi",
   "m_179faa9124e9b7": "Bu gruptan bir kanal oynatıldığında gösterilir.",
   "m_1a71b16b0a2869": "Etkinliklerde akıcı hareket, diğerlerinde daha net görüntü.",
   "m_1b29628f9400a9": "720p ve üzerinde yüksek kare hızını tercih et.",

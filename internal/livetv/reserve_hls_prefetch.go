@@ -331,6 +331,9 @@ wait:
 	w.Header().Set("Cache-Control", "no-store")
 	if n, err := w.Write(f.body); err == nil && n == len(f.body) {
 		h.gave(raw)
+		if isTS(f.body) {
+			g.offerSample(nil, f.body)
+		}
 		if g.refreshable && g.ownedRelay.Load() {
 			h.deliveredForRenewal(raw, sha256.Sum256(f.body), 0, 0)
 		}

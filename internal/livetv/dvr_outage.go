@@ -76,32 +76,42 @@ type dvrAppendFile interface {
 
 type dvrAppend struct {
 	dvrAppendFile
-	check func() error
-	added int64
+	check   func() error
+	perform dvrFileStep
+	added   int64
 }
 
-func (f *dvrAppend) Write(p []byte) (int, error) {
-	if f.check != nil {
-		if err := f.check(); err != nil {
-			return 0, err
-		}
-	}
-	n, err := f.dvrAppendFile.Write(p)
-	f.added += int64(n)
-	return n, err
-}
-
-func (f *dvrAppend) Truncate(size int64) error {
+func (f *dvrAppend) step(work func() error) error {
 	if f.check != nil {
 		if err := f.check(); err != nil {
 			return err
 		}
 	}
-	if err := f.dvrAppendFile.Truncate(size); err != nil {
-		return err
+	if f.perform != nil {
+		return f.perform(work)
 	}
-	f.added = 0
-	return nil
+	return work()
+}
+
+func (f *dvrAppend) Write(p []byte) (int, error) {
+	var n int
+	err := f.step(func() error {
+		var err error
+		n, err = f.dvrAppendFile.Write(p)
+		f.added += int64(n)
+		return err
+	})
+	return n, err
+}
+
+func (f *dvrAppend) Truncate(size int64) error {
+	return f.step(func() error {
+		if err := f.dvrAppendFile.Truncate(size); err != nil {
+			return err
+		}
+		f.added = 0
+		return nil
+	})
 }
 
 func (r *dvrRecorder) checkFileLease() error {
@@ -122,11 +132,11 @@ func writeDVRParts(f dvrAppendFile, position int64, parts ...[]byte) error {
 	for _, part := range parts {
 		if len(part) != 0 {
 			if _, err := f.Write(part); err != nil {
-				if errors.Is(err, dvr.ErrLeaseLost) {
+				if errors.Is(err, dvr.ErrLeaseLost) || errors.Is(err, errDVRWriteInterrupted) {
 					return err
 				}
 				trimErr := f.Truncate(position)
-				if errors.Is(trimErr, dvr.ErrLeaseLost) {
+				if errors.Is(trimErr, dvr.ErrLeaseLost) || errors.Is(trimErr, errDVRWriteInterrupted) {
 					return trimErr
 				}
 				return errors.Join(err, trimErr)
@@ -170,7 +180,8 @@ func dvrFileDatabaseAttempt(ctx context.Context, until time.Time, work func(cont
 		return operation()
 	})
 	var file *os.PathError
-	if err != nil && errors.Is(context.Cause(dbCtx), context.DeadlineExceeded) && !errors.Is(err, dvr.ErrLeaseLost) && !errors.As(err, &file) {
+	if err != nil && errors.Is(context.Cause(dbCtx), context.DeadlineExceeded) && !errors.As(err, &file) &&
+		!errors.Is(err, dvr.ErrLeaseLost) && !errors.Is(err, errDVRWriteInterrupted) {
 		return context.DeadlineExceeded
 	}
 	return err
@@ -193,16 +204,20 @@ func (r *dvrRecorder) writeProgressUntil(ctx context.Context, f dvrAppendFile, r
 	for _, part := range parts {
 		size += int64(len(part))
 	}
-	var release func(int64, bool)
+	var release func(int64, string)
 	commitConfirmed := false
 	defer func() {
 		if release != nil {
-			release(file.added, !commitConfirmed)
+			var generation string
+			if !commitConfirmed {
+				generation = r.lease.Generation
+			}
+			release(file.added, generation)
 		}
 	}()
 	if size != 0 && !sharedFlush {
 		var err error
-		release, err = r.d.reserveDVRAppend(rec.Path, size, recovering)
+		release, err = r.d.reserveDVRAppend(*rec, position, size, recovering, nil)
 		if err != nil {
 			return false, err
 		}
@@ -217,37 +232,56 @@ func (r *dvrRecorder) writeProgressUntil(ctx context.Context, f dvrAppendFile, r
 					return errDVRWriteInterrupted
 				}
 				if size != 0 {
+					file.perform = fileIO
+					file.check = r.checkFileLease
+					var committed *int64
 					if sharedFlush {
 						if err := tx.LockRecordingVolume(); err != nil {
 							return err
 						}
-					}
-					if err := fileIO(func() error {
-						if r.buffer.expired(r.d.s.o.Now()) {
-							return errDVRWriteInterrupted
-						}
-						if retry {
-							if err := file.Truncate(position); err != nil {
+						file.check = func() error {
+							if err := r.checkFileLease(); err != nil {
 								return err
 							}
-							appended = false
-						}
-						if sharedFlush {
-							if release != nil {
-								release(file.added, false)
+							if err := tx.CheckRecordingVolume(); err != nil {
+								return r.interruptDatabase(err)
 							}
-							var err error
-							release, err = r.d.reserveDVRAppend(rec.Path, size, true)
+							return nil
+						}
+						if r.d.settings().MaxBytes > 0 {
+							_, ends := r.d.appendBudget.snapshot()
+							used, err := tx.RecordingFolderBytes(ends)
 							if err != nil {
 								return err
 							}
+							committed = &used
 						}
-						err := writeDVRParts(file, position, parts...)
-						appended = err == nil
-						return err
-					}); err != nil {
+					}
+					if r.buffer.expired(r.d.s.o.Now()) {
+						return errDVRWriteInterrupted
+					}
+					if retry {
+						if err := file.Truncate(position); err != nil {
+							return err
+						}
+						appended = false
+					}
+					if sharedFlush {
+						if err := fileIO(func() error {
+							if release != nil {
+								release(file.added, "")
+							}
+							var err error
+							release, err = r.d.reserveDVRAppend(*rec, position, size, true, committed)
+							return err
+						}); err != nil {
+							return err
+						}
+					}
+					if err := writeDVRParts(file, position, parts...); err != nil {
 						return err
 					}
+					appended = true
 				}
 				err := saveDVRProgress(tx, &saved, next)
 				if err == nil && recovering {
@@ -267,7 +301,7 @@ func (r *dvrRecorder) writeProgressUntil(ctx context.Context, f dvrAppendFile, r
 	}
 	if err == nil {
 		commitConfirmed = true
-		r.d.reconcileDVRAppend(rec.Path, 0)
+		r.d.reconcileDVRAppend(*rec, 0)
 		*rec = saved
 		r.leaseSent = sent
 		if recovering {
@@ -308,12 +342,12 @@ func (r *dvrRecorder) appendWithLease(ctx context.Context, f *os.File, rec *dvr.
 	if r.d.s.clustered() {
 		return r.bufferPieces(prev, init, data)
 	}
-	release, err := r.d.reserveDVRAppend(rec.Path, int64(len(init))+int64(len(data)), true)
+	release, err := r.d.reserveDVRAppend(*rec, prev.bytes, int64(len(init))+int64(len(data)), true, nil)
 	if err != nil {
 		return err
 	}
 	file := &dvrAppend{dvrAppendFile: f}
-	defer func() { release(file.added, true) }()
+	defer func() { release(file.added, r.lease.Generation) }()
 	return writeDVRParts(file, prev.bytes, init, data)
 }
 

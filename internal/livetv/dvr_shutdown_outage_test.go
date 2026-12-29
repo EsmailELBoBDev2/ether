@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -141,6 +142,11 @@ EXECUTE FUNCTION dvr_test_slow_commit();`)
 }
 
 func TestDVRClusterKeepsBatchWhenCommitReplyIsLost(t *testing.T) {
+	t.Run("same recorder", func(t *testing.T) { testDVRCommittedBatchReplyLost(t, false) })
+	t.Run("peer takes over", func(t *testing.T) { testDVRCommittedBatchReplyLost(t, true) })
+}
+
+func testDVRCommittedBatchReplyLost(t *testing.T, takeOver bool) {
 	rawURL := os.Getenv(store.TestPostgresEnv)
 	if rawURL == "" {
 		t.Skip("requires PostgreSQL")
@@ -153,9 +159,19 @@ func TestDVRClusterKeepsBatchWhenCommitReplyIsLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	peer := dvr.NewStore(dvrOutagePeerPool(t, db, rawURL), time.Now)
+	peerDB := dvrOutagePeerPool(t, db, rawURL)
+	peer := dvr.NewStore(peerDB, time.Now)
 	dir := t.TempDir()
-	s := testService(t, Options{DB: db, Clustered: func() bool { return true }, DVR: func() DVRSettings { return DVRSettings{Dir: dir} }})
+	opts := Options{DB: db, Clustered: func() bool { return true },
+		DVR: func() DVRSettings { return DVRSettings{Dir: dir, MaxBytes: 119} }}
+	s := testService(t, opts)
+	older := dvr.Recording{ID: "older", JobID: "older", Path: filepath.Join(dir, "older.ts"), UserID: 1, Status: dvr.JobCompleted, SizeBytes: 100}
+	if err := os.WriteFile(older.Path, make([]byte, older.SizeBytes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.recorder.store.SaveRecording(ctx, &older); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	job := dvr.Job{ID: "commit-answer-lost", UserID: 1, Programme: dvr.Programme{
 		ID: "fixture", ChannelID: "fixture", Title: "Programme", Start: now, End: now.Add(time.Minute),
@@ -174,6 +190,9 @@ func TestDVRClusterKeepsBatchWhenCommitReplyIsLost(t *testing.T) {
 	first := dvrProgress{bytes: 6, duration: 2 * time.Second, capture: dvr.CaptureProgress{End: now.Add(2 * time.Second)}}
 	if _, err := r.writeProgress(ctx, file, &rec, first, 0, []byte("first|")); err != nil {
 		t.Fatal(err)
+	}
+	if space, err := s.recorder.cleanStorage(ctx, 0); err != nil || space.Used != 106 {
+		t.Fatalf("initial usage: %d bytes, %v", space.Used, err)
 	}
 	r.beginOutage()
 	next := first
@@ -195,12 +214,67 @@ func TestDVRClusterKeepsBatchWhenCommitReplyIsLost(t *testing.T) {
 	if err != nil || saved.SizeBytes != next.bytes || saved.Capture == nil || !saved.Capture.End.Equal(next.capture.End) {
 		t.Fatalf("a separate connection did not see the committed checkpoint: %+v, %v", saved, err)
 	}
-	if err := r.saveOfflineProgress(ctx, owner, file, &rec, next); err != nil || r.retryRelease || r.databaseAway() {
-		t.Fatalf("recovery did not reconcile the checkpoint: %v, retry release %v", err, r.retryRelease)
+	if takeOver {
+		opts.DB = peerDB
+		successor := testService(t, opts)
+		if _, err := peerDB.ExecContext(ctx, "UPDATE livetv_dvr_leases SET until_ms=1 WHERE job_id=?", job.ID); err != nil {
+			t.Fatal(err)
+		}
+		attempt := &dvrRecorder{d: successor.recorder, job: job}
+		defer claimDVRFixture(t, attempt)()
+		rec, reopened, err := attempt.open(ctx)
+		if err != nil || reopened == nil || rec.SizeBytes != next.bytes {
+			t.Fatalf("peer could not reopen the committed batch: %+v, %v", rec, err)
+		}
+		reopened.Close()
+	}
+	if space, err := s.recorder.cleanStorage(ctx, 0); err != nil || space.Used != 119 {
+		t.Errorf("recount after lost reply: %d bytes, %v", space.Used, err)
+	}
+	if _, err := peer.Recording(ctx, older.ID); err != nil {
+		t.Errorf("the recount deleted another recording: %v", err)
+	}
+	if _, err := os.Stat(older.Path); err != nil {
+		t.Errorf("the older recording file was removed: %v", err)
+	}
+	if !takeOver {
+		if err := r.saveOfflineProgress(ctx, owner, file, &rec, next); err != nil || r.retryRelease || r.databaseAway() {
+			t.Fatalf("recovery did not reconcile the checkpoint: %v, retry release %v", err, r.retryRelease)
+		}
 	}
 	got, err := os.ReadFile(rec.Path + dvrPartialSuffix)
-	if err != nil || string(got) != "first|second|third|" || rec.SizeBytes != next.bytes {
-		t.Fatalf("recovered file: %q, checkpoint %d, %v", got, rec.SizeBytes, err)
+	saved, readErr := peer.RecordingForJob(ctx, job.ID)
+	if err != nil || readErr != nil || string(got) != "first|second|third|" || saved.SizeBytes != next.bytes {
+		t.Fatalf("recovered file: %q, checkpoint %d, %v and %v", got, saved.SizeBytes, err, readErr)
+	}
+}
+
+func TestDVRManualStopDuringAccountLookupCancelsPendingJob(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	var s *Service
+	job := dvr.Job{ID: "stop-during-account", UserID: 1, Programme: dvr.Programme{
+		ID: "fixture", ChannelID: "fixture", Title: "Programme", Start: time.Now(), End: time.Now().Add(time.Minute),
+	}}
+	s = testService(t, Options{DVR: func() DVRSettings { return DVRSettings{Dir: dir} },
+		InputUser: func(ctx context.Context) (*core.User, error) {
+			if !s.recorder.stop(job.ID) {
+				t.Error("the stop did not find the pending recorder")
+			}
+			return nil, ctx.Err()
+		}})
+	if err := s.recorder.store.InsertJob(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	r := &dvrRecorder{d: s.recorder, job: job}
+	s.recorder.mu.Lock()
+	s.recorder.active[job.ID] = r
+	s.recorder.mu.Unlock()
+	defer claimDVRFixture(t, r)()
+	r.run(ctx)
+	saved, err := s.recorder.store.Job(ctx, job.ID)
+	if err != nil || saved.Status != dvr.JobCancelled {
+		t.Fatalf("manual stop left job %s: %v", saved.Status, err)
 	}
 }
 

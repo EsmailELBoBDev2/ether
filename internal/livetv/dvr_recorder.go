@@ -137,6 +137,9 @@ func (r *dvrRecorder) run(parent context.Context) {
 			break
 		}
 		if ctx.Err() != nil {
+			if r.stopRequested() {
+				r.cancelBeforeStart(bg)
+			}
 			return
 		}
 		if err == core.ErrNotFound {
@@ -332,6 +335,8 @@ func saveDVRProgress(tx dvr.LeaseTx, rec *dvr.Recording, prog dvrProgress) error
 // cancelBeforeStart marks a job cancelled/skipped when a stop arrived before
 // recording opened a file, or finalizes an interrupted file if resuming.
 func (r *dvrRecorder) cancelBeforeStart(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, dvrDatabaseWait)
+	defer cancel()
 	rec, err := r.d.store.RecordingForJob(ctx, r.job.ID)
 	if err == nil {
 		r.finishInterrupted(ctx, rec)
@@ -418,7 +423,7 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 	if err == nil {
 		r.leaseSent = sent
 		if f != nil {
-			r.d.reconcileDVRAppend(rec.Path, 0)
+			r.d.reconcileDVRAppend(rec, 0)
 		}
 	}
 	return rec, f, err
@@ -498,7 +503,7 @@ func (r *dvrRecorder) openDVRFile(dir string, rec *dvr.Recording) (*os.File, err
 			_ = f.Close()
 			return nil, err
 		}
-		r.d.reconcileDVRAppend(rec.Path, info.Size()-rec.SizeBytes)
+		r.d.reconcileDVRAppend(*rec, info.Size()-rec.SizeBytes)
 	} else {
 		rec.SizeBytes = info.Size()
 	}
@@ -1042,7 +1047,7 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 		log.Warn("dvr finalization failed", "error", err)
 		return
 	}
-	r.d.reconcileDVRAppend(rec.Path, 0)
+	r.d.reconcileDVRAppend(rec, 0)
 	r.retryRelease = false
 	if r.job.Status == dvr.JobFailed {
 		log.Warn("dvr recording failed", "reason", r.job.Reason)

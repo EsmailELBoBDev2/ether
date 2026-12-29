@@ -90,6 +90,17 @@ func (t LeaseTx) LockRecordingVolume() error {
 	return store.LockKey(t.ctx, t.dialect, t.tx, "livetv-dvr-recording-volume")
 }
 
+func (t LeaseTx) RecordingFolderBytes(fileEnds map[string]UncheckpointedRecording) (int64, error) {
+	return recordingFolderBytes(t.ctx, t.tx, t.dialect, fileEnds)
+}
+
+// CheckRecordingVolume verifies that this transaction still has its session
+// before another buffered file operation starts.
+func (t LeaseTx) CheckRecordingVolume() error {
+	_, err := t.tx.ExecContext(t.ctx, "SELECT 1")
+	return err
+}
+
 // WithLease holds the lease row's write lock through the mutation. A takeover
 // waits for the transaction, including any accompanying local file operation.
 // Callers must fetch provider data before entering the transaction.

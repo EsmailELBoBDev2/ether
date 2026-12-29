@@ -14,6 +14,49 @@ import (
 
 type fakeGuide map[int64][]Programme
 
+func TestRecordingFolderBytesReconcilesFileEnds(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	st := NewStore(db, time.Now)
+	older := Recording{ID: "older", UserID: 1, JobID: "older", Status: JobCompleted, SizeBytes: 100}
+	committed := Recording{ID: "committed", UserID: 1, JobID: "committed", Status: JobRecording, SizeBytes: 36}
+	offline := Recording{ID: "offline", UserID: 1, JobID: "offline", Status: JobRecording, SizeBytes: 10}
+	for _, rec := range []*Recording{&older, &committed, &offline} {
+		if err := st.SaveRecording(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO livetv_dvr_removals(id,path,size_bytes,retry_ms) VALUES('removal','old.ts',7,0)`); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := st.ClaimLease(ctx, offline.JobID, "first", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ends := map[string]UncheckpointedRecording{
+		"committed": {End: 36}, "offline": {End: 40, Generation: lease.Generation}, "already-removed": {End: 200},
+	}
+	if got, err := st.RecordingFolderBytes(ctx, ends); err != nil || got != 183 {
+		t.Fatalf("folder bytes before recovery: %d, %v", got, err)
+	}
+	if err := st.ReleaseClaim(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimLease(ctx, offline.JobID, "peer", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.RecordingFolderBytes(ctx, ends); err != nil || got != 153 {
+		t.Fatalf("folder bytes after takeover: %d, %v", got, err)
+	}
+	offline.SizeBytes = 40
+	if err := st.SaveRecording(ctx, &offline); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.RecordingFolderBytes(ctx, ends); err != nil || got != 183 {
+		t.Fatalf("folder bytes after recovery: %d, %v", got, err)
+	}
+}
+
 func (g fakeGuide) DVRGuide(_ context.Context, userID int64, from, until time.Time) ([]Programme, error) {
 	if ps, ok := g[userID]; ok {
 		return ps, nil

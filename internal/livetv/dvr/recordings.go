@@ -270,6 +270,50 @@ func (s *Store) Totals(ctx context.Context, userID int64) (RecordingTotals, erro
 	return t, err
 }
 
+type UncheckpointedRecording struct {
+	End        int64  `json:"end"`
+	Generation string `json:"generation"`
+}
+
+// RecordingFolderBytes reads the committed total, files pending removal,
+// and bytes the recorder still holds beyond its saved checkpoint.
+func (s *Store) RecordingFolderBytes(ctx context.Context, fileEnds map[string]UncheckpointedRecording) (int64, error) {
+	return recordingFolderBytes(ctx, s.db, store.DialectOf(s.db), fileEnds)
+}
+
+type recordingTotalsReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func recordingFolderBytes(ctx context.Context, db recordingTotalsReader, dialect store.Dialect, fileEnds map[string]UncheckpointedRecording) (int64, error) {
+	query := `SELECT COALESCE((SELECT bytes FROM livetv_dvr_totals WHERE user_id=0),0)
+		+ COALESCE((SELECT SUM(size_bytes) FROM livetv_dvr_removals),0)`
+	var args []any
+	if len(fileEnds) > 0 {
+		data, err := json.Marshal(fileEnds)
+		if err != nil {
+			return 0, err
+		}
+		entries := "json_each(?)"
+		end := "CAST(json_extract(e.value,'$.end') AS BIGINT)"
+		generation := "json_extract(e.value,'$.generation')"
+		if dialect == store.Postgres {
+			entries = "jsonb_each(CAST(? AS jsonb))"
+			end, generation = "(e.value->>'end')::bigint", "e.value->>'generation'"
+		}
+		// A successor now owns the tail, or a finished file has a final size.
+		query += ` + COALESCE((SELECT SUM(` + end + `-r.size_bytes)
+			FROM ` + entries + ` e JOIN livetv_dvr_recordings r ON r.id=e.key
+			LEFT JOIN livetv_dvr_leases l ON l.job_id=r.job_id
+			WHERE r.status='recording' AND ` + end + `>r.size_bytes
+				AND (l.generation IS NULL OR l.generation=(` + generation + `))),0)`
+		args = append(args, string(data))
+	}
+	var size int64
+	err := db.QueryRowContext(ctx, query, args...).Scan(&size)
+	return size, err
+}
+
 // DeleteRecording removes the row. The caller deletes the file.
 func (s *Store) DeleteRecording(ctx context.Context, id string) error {
 	return deleteRecording(ctx, s.db, id)

@@ -212,7 +212,16 @@ func (d *openingDoor) press(channel string) (at time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for key, o := range d.inputs {
-		if !strings.HasPrefix(key, channel+"\x00") || o.failed < openingBurst || o.since.IsZero() || now.Sub(o.since) < openingLong {
+		if !strings.HasPrefix(key, channel+"\x00") || o.failed < openingBurst {
+			continue
+		}
+		// Plugin lookups report the same error for a temporary outage and a
+		// permanent refusal. Keep their original nine-opening threshold.
+		if strings.HasSuffix(key[len(channel)+1:], "\x00address") {
+			if o.failed < openingBurst+4 {
+				continue
+			}
+		} else if o.since.IsZero() || now.Sub(o.since) < openingLong {
 			continue
 		}
 		// A turn already due spends no advance on this press.

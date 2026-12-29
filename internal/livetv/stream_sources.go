@@ -1495,9 +1495,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			return nil
 		}
 		if openingGrant != nil {
-			if due := openingGrant.turn.Load(); due != nil {
-				used.CompareAndSwap(nil, due)
-			}
+			used.inherit(&openingGrant.turn)
 		}
 		h, known := s.inputHealth(ss)
 		ss.owned.close()

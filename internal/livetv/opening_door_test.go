@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -935,6 +936,20 @@ func TestWhoUsesTheEarlyTurn(t *testing.T) {
 						time.Sleep(12 * time.Second)
 					}
 				}
+				if mode == "address" {
+					// The ninth failure enables an early address lookup.
+					for range 4 {
+						d.press("c")
+						if d.inputs[key].ahead {
+							t.Fatal("lookup advanced before nine failures")
+						}
+						time.Sleep(3100 * time.Millisecond)
+						if err := d.enter(t.Context(), key); err != nil {
+							t.Fatal(err)
+						}
+						time.Sleep(11900 * time.Millisecond)
+					}
+				}
 				reverse := mode == "other press" || mode == "address"
 				if !reverse {
 					time.Sleep(100 * time.Millisecond)
@@ -1136,5 +1151,62 @@ func TestConvertedInputRecoversAtOriginalTurn(t *testing.T) {
 	})
 	if err != nil || calls.Load() != 2 {
 		t.Fatalf("after %d calls: %v", calls.Load(), err)
+	}
+}
+
+func TestPluginLookupAtOriginalTurn(t *testing.T) {
+	for _, down := range []bool{false, true} {
+		t.Run(fmt.Sprintf("permanent=%t", down), func(t *testing.T) {
+			var calls atomic.Int32
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/media.ts" {
+					w.Write(makeValidTSPacket())
+					return
+				}
+				fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nmedia.ts\n")
+			}))
+			t.Cleanup(up.Close)
+			s := testService(t, Options{HTTPClient: up.Client()})
+			s.pluginStreamClient = up.Client()
+			s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _ *url.URL, _ func() bool) (context.Context, bool, error) {
+				return ctx, true, nil
+			})
+			src := StreamSource{ID: "one", URL: "plugin://fixture/open/one", Enabled: true}
+			c, err := s.SaveChannel(t.Context(), Channel{ID: "c", Name: "News", Number: "1", Kind: "iptv", Enabled: true, OwnerStreamSources: true, Screens: &ChannelScreens{NoSignal: "error"}, StreamSources: []StreamSource{src}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			src = c.StreamSources[0]
+			key := openingKey(c.ID, src.ID) + "\x00address"
+			s.recordSourceHealth(c.ID, src, providerResponseError(503), false)
+			if !s.sourceStatus(c.ID, src).RetryAfter.After(s.o.Now()) {
+				t.Fatal("expected resting source")
+			}
+			now := time.Now()
+			last := now.Add(-12 * time.Second)
+			d := &s.inputRelay.door
+			d.mu.Lock()
+			d.inputs = map[string]*openings{key: {failed: 5, since: now.Add(-time.Minute), last: last, opened: last, why: core.ErrNotAvailable}}
+			d.mu.Unlock()
+			s.SetStreamOpener(func(context.Context, Channel, StreamSource) (OpenedStream, error) {
+				calls.Add(1)
+				elapsed := time.Since(now)
+				if elapsed < 3*time.Second {
+					t.Errorf("lookup too early at %s", elapsed)
+				}
+				if down || elapsed < 2*time.Second {
+					return OpenedStream{}, core.ErrNotAvailable
+				}
+				return OpenedStream{URL: up.URL + "/a"}, nil
+			})
+			u := &core.User{ID: 1, IsOwner: true}
+			info, err := s.Tune(t.Context(), u, c.ID, core.ClientCaps{})
+			if err == nil {
+				s.Stop(t.Context(), info.ID, u)
+			}
+			if (err != nil) != down || calls.Load() != 1 || !down && info.ActiveSourceID != src.ID {
+				t.Fatalf("after %d lookups: %v", calls.Load(), err)
+			}
+		})
 	}
 }

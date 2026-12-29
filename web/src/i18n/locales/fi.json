@@ -1,4 +1,5 @@
 {
+  "m_001c2f97c2bbca": "Omissa kansioissasi",
   "m_01705388f5ae21": "Ensisijainen valinta",
   "m_03600156a6d6ab": "Näytteessä ei kuulunut ääntä",
   "m_06eff0d4e5207e": "Tarkempi kuva ensin.",
@@ -8,6 +9,7 @@
   "m_0bd7d3963df97c": "Kanavan nimi vaihtui: {previous} → {station}, {date}",
   "m_0c5d2057b40b14": "{rate} kuvaa/s",
   "m_11236ec6368882": "Ei mitattu",
+  "m_17436b42124c14": "Omien kansioidesi ulkopuolella",
   "m_179faa9124e9b7": "Näkyy, kun ryhmän kanavaa on toistettu.",
   "m_1a71b16b0a2869": "Tapahtumissa sulava liike, muuten tarkempi kuva.",
   "m_1b29628f9400a9": "Suosi suurempaa kuvataajuutta 720p:stä alkaen.",

@@ -633,3 +633,52 @@ func TestRetireBackendsRetriesSourceAfterEncoderDrain(t *testing.T) {
 		t.Fatal("expected playback session to be stopped after deferred source retirement")
 	}
 }
+
+type specialistConversion struct{ *capTranscoder }
+
+func (*specialistConversion) CanTranscodeLocally() bool { return false }
+
+type specialistWorker struct {
+	*fakeFallbackDistributed
+	request core.HLSRequest
+}
+
+func (d *specialistWorker) Supports(q core.HLSRequest) bool {
+	d.request = q
+	return !q.AdaptiveHLS && !q.QualityRungs && len(q.QualityVariants) == 0
+}
+
+func TestSpecialistVelaConversion(t *testing.T) {
+	for _, mode := range []string{"single", "adaptive", "measured"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			b, tc := capBrokerWithMedia(t, capHDMP4, 0, false)
+			remote := &specialistWorker{fakeFallbackDistributed: newFakeFallbackDistributed()}
+			remote.startErr = errors.New("reached encoder")
+			b.deps.Transcoder = &specialistConversion{tc}
+			b.deps.DistributedHLS = remote
+			req := capRequest(500000, 640, 360)
+			viewer, dev := req.Viewer, req.Device
+			plan, err := b.Plan(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess, err := b.Open(ctx, frontend.OpenRequest{Viewer: viewer, Device: dev, Protocol: "vela", PlanID: plan.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream := frontend.StreamRequest{Format: frontend.StreamHLS, Continuous: true, LazyStart: true, PrimeOpening: true, AdaptiveHLS: mode == "adaptive"}
+			if mode == "measured" {
+				stream.VelaABR = &frontend.VelaABRHint{SustainableBitrateKbps: 500, EstimateSource: "history"}
+			}
+			_, err = b.StartStream(ctx, frontend.SessionAccess{Viewer: viewer, Device: dev, Protocol: "vela"}, sess.ID, stream)
+			if !errors.Is(err, remote.startErr) || tc.starts != 0 || remote.startCalls != 1 {
+				t.Fatalf("remote starts=%d, local starts=%d, error=%v", remote.startCalls, tc.starts, err)
+			}
+			d := remote.request.Decision
+			if d.VideoCopy || d.BitrateKbps <= 0 || d.BitrateKbps > 500 || d.MaxHeight > 360 {
+				t.Fatalf("worker received %+v", d)
+			}
+		})
+	}
+}

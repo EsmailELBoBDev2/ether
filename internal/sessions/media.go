@@ -820,6 +820,25 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			b.addSDRFallback(&request, ps.Info, request.Decision, s, request.AdaptiveMaxKbps)
 		}
 	}
+	// The remote worker serves one output. Keep the selected quality,
+	// including explicit choices, without requesting a local ladder.
+	if request.QualityRungs && b.deps.DistributedHLS != nil && !b.canFallbackLocally() {
+		if request.AdaptiveHLS {
+			var ok bool
+			request.Decision, ok = transcode.SingleOpeningDecision(request)
+			if !ok {
+				return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "hls", Reasons: []string{"bitrate_limit"}}}}
+			}
+		}
+		dec = request.Decision
+		adaptive, request.AdaptiveHLS = false, false
+		request.AdaptiveEncodeTop, request.VelaRungSwitch = false, false
+		request.QualityRungs = false
+		request.QualityVariants = nil
+		request.QualityRungIDs = nil
+		request.SDRFallbackRungID = ""
+		request.VelaOpening = nil
+	}
 	if request.AdaptiveHLS && request.AdaptiveMaxKbps > 0 && request.Decision.VideoCopy && len(request.QualityVariants) == 0 {
 		if peak := transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration); peak == 0 || peak > request.AdaptiveMaxKbps {
 			return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "hls", Reasons: []string{"bitrate_limit"}}}}

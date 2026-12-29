@@ -144,6 +144,9 @@ func VideoTranscodingOffMessage(policy any, viewer *core.User) string {
 	}); ok && viewer != nil && p.VideoTranscodingDisabled(viewer) {
 		return MsgViewerVideoTranscodingOff
 	}
+	if p, ok := policy.(interface{ VideoPoolEmpty() bool }); ok && p.VideoPoolEmpty() {
+		return "No video converter is available right now. Please try again later."
+	}
 	return MsgVideoTranscodingOff
 }
 

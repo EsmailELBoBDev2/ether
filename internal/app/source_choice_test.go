@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -30,14 +31,14 @@ func (sourceChoiceMedia) Open(context.Context, string, []byte) (core.MediaSource
 
 type sourceMembership struct {
 	*liveMembers
-	err   error
-	reads int
+	fail  atomic.Bool
+	reads atomic.Int32
 }
 
 func (m *sourceMembership) Nodes(ctx context.Context) ([]cluster.Node, error) {
-	m.reads++
-	if m.err != nil {
-		return nil, m.err
+	m.reads.Add(1)
+	if m.fail.Load() {
+		return nil, errors.New("membership temporarily unavailable")
 	}
 	return m.liveMembers.Nodes(ctx)
 }
@@ -72,7 +73,7 @@ func TestSpecialistSourceConversion(t *testing.T) {
 				n.ID, n.Draining = "leaving", true
 				members.set(n, worker)
 			}
-			members.reads = 0
+			members.reads.Store(0)
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -82,10 +83,10 @@ func TestSpecialistSourceConversion(t *testing.T) {
 					if tc.VideoTranscodingOff() {
 						t.Fatal("live worker unavailable before error")
 					}
-					members.err = errors.New("membership temporarily unavailable")
+					members.fail.Store(true)
 					time.Sleep(budgetPoll)
 					synctest.Wait()
-					members.err = nil
+					members.fail.Store(false)
 				}
 				cancel()
 				synctest.Wait()
@@ -126,12 +127,12 @@ func TestSpecialistSourceConversion(t *testing.T) {
 					}
 				})
 			}
-			wantReads := 1
+			wantReads := int32(1)
 			if kind == "read failure" {
 				wantReads++
 			}
-			if members.reads != wantReads {
-				t.Fatalf("membership reads including all source choices = %d, want %d budget passes", members.reads, wantReads)
+			if got := members.reads.Load(); got != wantReads {
+				t.Fatalf("membership reads including all source choices = %d, want %d budget passes", got, wantReads)
 			}
 		})
 	}

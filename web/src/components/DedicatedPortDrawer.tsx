@@ -1,10 +1,12 @@
 import { Button, Input, Switch } from "@braedonsaunders/appkit-ui";
 import { useEffect, useState } from "react";
-import { Drawer } from "../../components/Drawer";
-import { ErrorPanel } from "../../components/feedback";
-import { t } from "../../i18n";
+import { Drawer } from "./Drawer";
+import { ErrorPanel } from "./feedback";
+import { t } from "../i18n";
 
-export function VelaPortDrawer({
+export function DedicatedPortDrawer({
+  consolePort = false,
+  lockNote,
   open,
   onClose,
   port,
@@ -13,6 +15,8 @@ export function VelaPortDrawer({
   serveOnMainPort,
   onSave,
 }: {
+  consolePort?: boolean;
+  lockNote?: string;
   open: boolean;
   onClose: () => void;
   port?: number;
@@ -21,6 +25,11 @@ export function VelaPortDrawer({
   serveOnMainPort: boolean;
   onSave: (next: { port?: number; serveOnMainPort: boolean }) => Promise<void>;
 }) {
+  const inputId = consolePort ? "console-dedicated-port" : "vela-dedicated-port";
+  const dedicatedLabel = consolePort ? t("Dedicated console port") : t("Dedicated port");
+  const mainLabel = consolePort
+    ? t("Serve /ether on Ether's main port")
+    : t("Serve /vela on Ether's main port");
   const [dedicated, setDedicated] = useState(Boolean(port && port > 0));
   const [portText, setPortText] = useState(String(port || defaultPort));
   const [serveMain, setServeMain] = useState(serveOnMainPort);
@@ -85,7 +94,7 @@ export function VelaPortDrawer({
       onClose={() => {
         if (!saving) onClose();
       }}
-      title={t("Vela port")}
+      title={consolePort ? t("Owner console port") : t("Vela port")}
 
       size="md"
       footer={
@@ -101,24 +110,31 @@ export function VelaPortDrawer({
     >
       <div className="space-y-5">
         <p className="text-sm text-fg-muted">
-          {t(
-            "Use this if your reverse proxy gives Vela its own address. Saving switches the listener right away.",
-          )}
+          {consolePort
+            ? t(
+                "Use this if your reverse proxy gives the owner console (/ether) its own address. Home-network protection and your outside-access switch still apply on the dedicated port.",
+              )
+            : t(
+                "Use this if your reverse proxy gives Vela its own address. Saving switches the listener right away.",
+              )}
         </p>
 
         <div className="flex items-start justify-between gap-4 rounded-lg border border-border bg-bg-subtle/60 px-4 py-3.5">
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium text-fg">{t("Dedicated port")}</p>
+            <p className="text-sm font-medium text-fg">{dedicatedLabel}</p>
             <p className="mt-0.5 text-xs text-fg-muted">
-              {t("Listen for Vela on its own port (default {port}).", {
-                port: String(defaultPort),
-              })}
+              {lockNote ||
+                (consolePort
+                  ? t("Serve /ether and its API on a separate port.")
+                  : t("Listen for Vela on its own port (default {port}).", {
+                      port: String(defaultPort),
+                    }))}
             </p>
           </div>
           <Switch
-            aria-label={t("Dedicated port")}
+            aria-label={dedicatedLabel}
             checked={dedicated}
-            disabled={saving}
+            disabled={saving || !!lockNote}
             onChange={(e) => {
               const checked = e.currentTarget.checked;
               setDedicated(checked);
@@ -132,11 +148,11 @@ export function VelaPortDrawer({
         {dedicated ? (
           <>
             <div className="space-y-2">
-              <label htmlFor="vela-dedicated-port" className="block text-sm font-medium text-fg">
+              <label htmlFor={inputId} className="block text-sm font-medium text-fg">
                 {t("Port")}
               </label>
               <Input
-                id="vela-dedicated-port"
+                id={inputId}
                 aria-label={t("Port")}
                 type="number"
                 min={1}
@@ -144,7 +160,7 @@ export function VelaPortDrawer({
                 className="w-36"
                 placeholder={String(defaultPort)}
                 value={portText}
-                disabled={saving}
+                disabled={saving || !!lockNote}
                 onChange={(e) => {
                   setPortText(e.currentTarget.value);
                   setFieldError(undefined);
@@ -159,18 +175,21 @@ export function VelaPortDrawer({
 
             <div className="flex items-start justify-between gap-4 rounded-lg border border-border bg-bg-subtle/60 px-4 py-3.5">
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-fg">
-                  {t("Serve /vela on Ether's main port")}
-                </p>
+                <p className="text-sm font-medium text-fg">{mainLabel}</p>
                 <p className="mt-0.5 text-xs text-fg-muted">
-                  {t(
-                    "Turn this off so Vela is no longer reachable through Ether's Plex port ({port}).",
-                    { port: String(serverPort) },
-                  )}
+                  {consolePort
+                    ? t(
+                        "Turn this off so the owner console is no longer reachable through Ether's Plex port ({port}). If the dedicated port ever fails to bind, Ether falls back to the main port automatically so you are never locked out.",
+                        { port: String(serverPort) },
+                      )
+                    : t(
+                        "Turn this off so Vela is no longer reachable through Ether's Plex port ({port}).",
+                        { port: String(serverPort) },
+                      )}
                 </p>
               </div>
               <Switch
-                aria-label={t("Serve /vela on Ether's main port")}
+                aria-label={mainLabel}
                 checked={serveMain}
                 disabled={saving}
                 onChange={(e) => setServeMain(e.currentTarget.checked)}

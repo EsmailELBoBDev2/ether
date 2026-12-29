@@ -110,6 +110,13 @@ type ReleaseTarget struct {
 	EpisodeTitle  string   `json:"episodeTitle,omitempty"`
 	ShowTitles    []string `json:"showTitles,omitempty"`
 	SpecialTitles []string `json:"specialTitles,omitempty"`
+	// TitleLanguages are the languages EpisodeTitle is known in (the
+	// catalogue's and the series' original), and OtherEpisodeTitles the
+	// series' other stored episode names. Together they let open-time file
+	// checks accept a dubbed file whose subtitle is a translation unless it
+	// names another episode (additive; empty keeps the strict check).
+	TitleLanguages     []string `json:"titleLanguages,omitempty"`
+	OtherEpisodeTitles []string `json:"otherEpisodeTitles,omitempty"`
 	// PackTitles are the show's known titles. They tell the files of a pack with
 	// several shows apart, and are never evidence that a file or release belongs
 	// to the show, so they stay out of stored targets and digests.
@@ -128,14 +135,17 @@ type ReleaseTarget struct {
 	Anime bool `json:"anime,omitempty"`
 }
 
-// SameFile reports whether t and o ask for the same file. PackTitles are left
-// out: they can become known between a title's preparation and its Play.
+// SameFile reports whether t and o ask for the same file. PackTitles and the
+// episode title lists are left out: they can become known between a title's
+// preparation and its Play, and they never change which file a target names.
 func (t *ReleaseTarget) SameFile(o *ReleaseTarget) bool {
 	if t == nil || o == nil {
 		return t == o
 	}
 	a, b := *t, *o
 	a.PackTitles, b.PackTitles = nil, nil
+	a.TitleLanguages, b.TitleLanguages = nil, nil
+	a.OtherEpisodeTitles, b.OtherEpisodeTitles = nil, nil
 	return reflect.DeepEqual(a, b)
 }
 

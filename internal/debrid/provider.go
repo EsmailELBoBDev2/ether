@@ -2156,7 +2156,34 @@ func fileIdentityMatches(f File, target *core.ReleaseTarget) bool {
 			return matches && releaseparse.EpisodeYearMatches(year, target.ShowYear, aired.Year())
 		}
 	}
-	return releaseparse.EpisodeYearMatches(year, target.ShowYear, aired.Year()) && (target.Season == 0 || year != 0 || idMatch || releaseparse.EpisodeTitleMatches(path.Base(strings.ReplaceAll(f.Path, "\\", "/")), target.EpisodeTitle))
+	base := path.Base(strings.ReplaceAll(f.Path, "\\", "/"))
+	return releaseparse.EpisodeYearMatches(year, target.ShowYear, aired.Year()) && (target.Season == 0 || year != 0 || idMatch ||
+		releaseparse.EpisodeTitleMatches(base, target.EpisodeTitle) || localizedEpisodeFile(base, target))
+}
+
+// localizedEpisodeFile applies the release-name rule of #1187 to a file: a
+// dubbed file with the exact episode numbers may carry the episode title in
+// its own language ("S01E01.L.engramma.iTALiAN"), so a subtitle that differs
+// from the catalogue's is a translation unless it names another episode.
+// Files in the catalogue's or the original language keep the strict check.
+func localizedEpisodeFile(name string, target *core.ReleaseTarget) bool {
+	if target.Season <= 0 || target.Episode <= 0 || target.CrosswalkPack != nil || len(target.TitleLanguages) == 0 {
+		return false
+	}
+	info := releaseparse.Parse(name)
+	if info.FullSeason || len(info.Seasons) != 1 || len(info.Episodes) != 1 ||
+		!slices.Contains(targetEpisodeCandidates(target), core.EpisodeNumber{Season: info.Seasons[0], Episode: info.Episodes[0]}) {
+		return false
+	}
+	dubbed := slices.ContainsFunc(info.Languages, func(l string) bool {
+		if l == releaseparse.LanguageMulti || l == releaseparse.LanguageDual {
+			return false
+		}
+		return !slices.ContainsFunc(target.TitleLanguages, func(known string) bool {
+			return releaseparse.LanguageMatch(l, known) != releaseparse.LanguageNoMatch
+		})
+	})
+	return dubbed && !releaseparse.EpisodeSubtitleNamesAny(name, target.OtherEpisodeTitles)
 }
 
 func targetEpisodeCandidates(target *core.ReleaseTarget) []core.EpisodeNumber {

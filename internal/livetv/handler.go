@@ -48,13 +48,7 @@ func (s *Service) presentOwnerChannels(ctx context.Context, cs []Channel) {
 			// A save compares the name with this one, to tell a new name
 			// from one the source changed since the page was opened.
 			cs[i].ProviderName = cs[i].sourceName()
-			// Whole-row clients echo the original automatic label even
-			// after the rule has been removed in another editor.
-			if automaticName(cs[i].Tidy) {
-				state := *cs[i].Tidy
-				state.DisplayName = cs[i].Name
-				cs[i].Tidy = &state
-			}
+
 		}
 	}
 	idx, err := s.cachedOwnerGroupIndex(ctx)
@@ -140,7 +134,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher, middleware ...func(http
 	r.Post("/channels/{id}/timeline", s.timelineRoute)
 	serveLogo := func(preview bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			c, err := s.Channel(r.Context(), chi.URLParam(r, "id"))
+			c, err := s.DisplayChannel(r.Context(), chi.URLParam(r, "id"))
 			if preview && err == nil {
 				c.Logo = s.openTidyLogo(c.ID, r.URL.Query().Get("image"))
 				c.GuideID = ""
@@ -257,7 +251,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher, middleware ...func(http
 				}
 			}
 			if len(data) == 0 {
-				if c, err := s.Channel(ctx, channel); err == nil {
+				if c, err := s.DisplayChannel(ctx, channel); err == nil {
 					for _, logo := range []struct {
 						path  string
 						guide bool
@@ -342,7 +336,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher, middleware ...func(http
 		ownerResult(w, v, e)
 	})
 	r.Get("/channels/{id}", func(w http.ResponseWriter, r *http.Request) {
-		v, e := s.Channel(r.Context(), chi.URLParam(r, "id"))
+		v, e := s.DisplayChannel(r.Context(), chi.URLParam(r, "id"))
 		if e == nil {
 			one := []Channel{v}
 			s.redactAddonChannels(r.Context(), one)
@@ -399,6 +393,9 @@ func (s *Service) ownerHandler(logos channelLogoFetcher, middleware ...func(http
 			s.reconcileOwnerChannelApps(r.Context(), &c)
 		}
 		v, e := s.saveChannel(r.Context(), c, revision)
+		if e == nil && v.Kind == "iptv" && s.tidyActive.Load() {
+			v, e = s.DisplayChannel(r.Context(), v.ID)
+		}
 		if e == nil {
 			one := []Channel{v}
 			s.redactAddonChannels(r.Context(), one)
@@ -780,7 +777,7 @@ func (s *Service) ServeXMLTV(w http.ResponseWriter, r *http.Request, u *core.Use
 	root := xml.StartElement{Name: xml.Name{Local: "tv"}, Attr: []xml.Attr{{Name: xml.Name{Local: "generator-info-name"}, Value: "Ether"}}}
 	enc.EncodeToken(root)
 	for _, c := range cs {
-		v := xmlChannel{ID: c.ID, Name: []xmlText{{Value: c.Name}}}
+		v := xmlChannel{ID: c.ID, Name: []xmlText{{Value: c.displayName()}}}
 		v.Icon.Src = c.Logo
 		enc.EncodeElement(v, xml.StartElement{Name: xml.Name{Local: "channel"}})
 	}

@@ -101,7 +101,7 @@ func (p ownerPlayback) localSessionsWhere(keep func(*core.PlaySession) bool) []*
 	backends := []core.Playback{p.Playback}
 	if p.app != nil {
 		if p.app.livetv != nil {
-			live = p.app.livetv.ViewingSessions()
+			live = p.app.livetv.DisplayedSessions()
 		}
 		if p.app.brokerPlayback != nil {
 			backends = append(backends, p.app.brokerPlayback)
@@ -282,7 +282,7 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 		}
 	}
 	if a.livetv != nil && !stoppedLive {
-		for _, s := range a.livetv.ViewingSessions() {
+		for _, s := range a.livetv.DisplayedSessions() {
 			if s.ID == id {
 				stopErr = a.livetv.Stop(ctx, id, &core.User{IsOwner: true})
 				stoppedLive = true

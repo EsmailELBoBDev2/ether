@@ -94,7 +94,6 @@ func (src *StreamSource) UnmarshalJSON(data []byte) error {
 }
 
 func marshalStoredChannel(ch Channel) ([]byte, error) {
-	ch = storedTidyChannel(ch)
 	type fields Channel
 	var inputs []storedStreamSource
 	if len(ch.StreamSources) > 0 {

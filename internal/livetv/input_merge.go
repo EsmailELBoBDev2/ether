@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -851,17 +852,21 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 	var old Channel
 	err = tx.QueryRowContext(ctx, `SELECT data FROM livetv_channels WHERE id=?`, c.ID).Scan(&raw)
 	if err == nil {
-		if err := unmarshalStoredChannel(raw, &old); err != nil {
+		if err := json.Unmarshal(raw, &old); err != nil {
 			return nil, err
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	// A whole-row client may have opened this channel before a restore.
-	echoed := automaticName(c.Tidy) && c.Tidy.DisplayName == c.Name
-	renamed := c.Name != old.Name && !echoed
-	if old.ID != "" && !renamed {
-		c.Name = old.Name
+	// Whole-row clients can echo an old presentation after Restore.
+	// Compare automatic fields only with their own echoed values.
+	if t := c.Tidy; t != nil && old.ID != "" {
+		if t.CleanName && c.Name == t.DisplayName {
+			c.Name = old.Name
+		}
+		if t.CleanLogo && c.Logo == t.DisplayLogo {
+			c.Logo, c.LogoMatched, c.CustomLogo = old.Logo, old.LogoMatched, old.CustomLogo
+		}
 	}
 	if revision != nil {
 		storedRevision := ""
@@ -921,7 +926,7 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 		}
 		c.ProviderGuideID = old.ProviderGuideID
 		c.ProviderLogo = old.ProviderLogo
-		preserveTidyEdit(c, old, renamed)
+
 	}
 	if c.SourceID != "" {
 		if err := s.lockSourceEdits(ctx, tx, []string{c.SourceID}); err != nil {
@@ -969,7 +974,7 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 				return nil, err
 			}
 			var saved Channel
-			if err := unmarshalStoredChannel(raw, &saved); err != nil {
+			if err := json.Unmarshal(raw, &saved); err != nil {
 				return nil, err
 			}
 			*c = saved
@@ -993,12 +998,7 @@ func sameButForLabels(old, saved Channel) bool {
 		c.Number, c.NumberOrigin, c.OwnerNumber = "", "", false
 		c.Logo, c.LogoMatched, c.CustomLogo = "", false, false
 		c.Favorite = false
-		if c.Tidy != nil {
-			labels := *c.Tidy
-			labels.CleanName, labels.CleanLogo, labels.KeepOriginal = false, false, false
-			labels.DisplayName = ""
-			c.Tidy = labels.sparse()
-		}
+		c.Tidy = nil
 		var err error
 		if data[i], err = marshalStoredChannel(c); err != nil {
 			return false

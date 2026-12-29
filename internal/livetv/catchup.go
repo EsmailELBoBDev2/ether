@@ -49,7 +49,7 @@ type catchUpSession struct {
 }
 
 func (s *Service) catchUpSelection(ctx context.Context, u *core.User, c Channel, req CatchUpRequest, now time.Time) (CatchUpInfo, error) {
-	info := CatchUpInfo{ChannelID: c.ID, Title: c.Name, Start: req.Start, StartOver: req.StartOver, DASH: req.DASH}
+	info := CatchUpInfo{ChannelID: c.ID, Title: c.displayName(), Start: req.Start, StartOver: req.StartOver, DASH: req.DASH}
 	if req.DASH && req.StartOver {
 		return info, ErrInvalidCatchUpRange
 	}
@@ -183,7 +183,7 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 	if err != nil {
 		return CatchUpInfo{}, err
 	}
-	c, err := s.Channel(ctx, req.ChannelID)
+	c, err := s.DisplayChannel(ctx, req.ChannelID)
 	if err != nil {
 		return CatchUpInfo{}, err
 	}
@@ -230,7 +230,7 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 		view: view,
 	}
 	ss.allowCheck = func(ctx context.Context, viewer *core.User) error {
-		ch, err := s.Channel(ctx, c.ID)
+		ch, err := s.DisplayChannel(ctx, c.ID)
 		if err != nil {
 			return err
 		}

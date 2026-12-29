@@ -25,24 +25,24 @@ type tidyScope struct {
 	Except []tidyGroup `json:"except,omitempty"`
 }
 
+func init() {
+	store.Register("livetv_cleanup", 1, `CREATE TABLE livetv_cleanup_rules(id INTEGER PRIMARY KEY,data TEXT NOT NULL);`)
+}
+
 type tidyPolicy struct {
-	MembershipChange string      `json:"membershipChange,omitempty"`
-	Pending          *tidyIntent `json:"-"`
-	Clean            tidyScope   `json:"clean"`
-	Notice           string      `json:"notice,omitempty"`
-	Busy             bool        `json:"busy,omitempty"`
+	Clean tidyScope       `json:"clean"`
+	Keep  map[string]bool `json:"keep,omitempty"`
 }
 type tidyRequest struct {
-	membershipChange string
-	Action           string      `json:"action"`
-	Restore          bool        `json:"restore,omitempty"`
-	All              bool        `json:"all,omitempty"`
-	Groups           []tidyGroup `json:"groups,omitempty"`
-	ChannelIDs       []string    `json:"channelIds,omitempty"`
-	Exclude          []string    `json:"exclude,omitempty"`
-	Offset           int         `json:"offset,omitempty"`
-	Limit            int         `json:"limit,omitempty"`
-	Revision         string      `json:"revision,omitempty"`
+	Action     string      `json:"action"`
+	Restore    bool        `json:"restore,omitempty"`
+	All        bool        `json:"all,omitempty"`
+	Groups     []tidyGroup `json:"groups,omitempty"`
+	ChannelIDs []string    `json:"channelIds,omitempty"`
+	Exclude    []string    `json:"exclude,omitempty"`
+	Offset     int         `json:"offset,omitempty"`
+	Limit      int         `json:"limit,omitempty"`
+	Revision   string      `json:"revision,omitempty"`
 }
 
 func (r *tidyRequest) validate() error {
@@ -77,22 +77,16 @@ func (r *tidyRequest) validate() error {
 }
 
 func readTidyPolicy(ctx context.Context, q store.Querier) (p tidyPolicy, err error) {
-	var raw, job []byte
-	var phase, holder string
-	err = q.QueryRowContext(ctx, `SELECT COALESCE((SELECT data FROM livetv_cleanup_rules WHERE id=1), '{}'),COALESCE(j.data,''),COALESCE(j.phase,''),COALESCE(j.holder,'') FROM (SELECT 1 AS id) x LEFT JOIN livetv_cleanup_job j ON j.id=x.id`).Scan(&raw, &job, &phase, &holder)
+	var raw []byte
+	err = q.QueryRowContext(ctx, "SELECT data FROM livetv_cleanup_rules WHERE id=1").Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, nil
+	}
 	if err == nil {
 		err = json.Unmarshal(raw, &p)
 	}
-	if err == nil && phase != "" {
-		p.Pending = &tidyIntent{}
-		err = json.Unmarshal(job, p.Pending)
-		p.Pending.Phase, p.Pending.Holder = phase, holder
-		p.Pending.Request.membershipChange = p.Pending.MembershipChange
-		p.Busy = true
-	}
 	return p, err
 }
-
 func (p *tidyPolicy) change(r tidyRequest) {
 	if len(r.ChannelIDs) != 0 {
 		return
@@ -191,41 +185,4 @@ func (s *Service) tidyOwners(ctx context.Context, scopes ...tidyScope) (map[stri
 		}
 	}
 	return out, nil
-}
-
-// A group edit can remove the last way to reach a heading in the console.
-// Attach the request to the existing write. No rules means no extra statement.
-// A later edit gets its own revision, so completing an older job cannot clear it.
-func saveGroupsAndScheduleCleanup(ctx context.Context, tx *sql.Tx, raw []byte) error {
-	var rules string
-	if err := tx.QueryRowContext(ctx, `INSERT INTO livetv_owner_groups(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data
- RETURNING COALESCE((SELECT data FROM livetv_cleanup_rules WHERE id=1),'')`, raw).Scan(&rules); err != nil {
-		return err
-	}
-	if rules == "" {
-		return nil
-	}
-	var policy tidyPolicy
-	if err := json.Unmarshal([]byte(rules), &policy); err != nil {
-		return err
-	}
-	if len(policy.ownerRules()) == 0 {
-		return nil
-	}
-	policy.MembershipChange = randomID()
-	data, err := json.Marshal(policy)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, "UPDATE livetv_cleanup_rules SET data=? WHERE id=1", string(data))
-	return err
-}
-func (p tidyPolicy) ownerRules() []tidyGroup {
-	var out []tidyGroup
-	for _, g := range p.Clean.Groups {
-		if g.OwnerGroupID != "" {
-			out = append(out, g)
-		}
-	}
-	return out
 }

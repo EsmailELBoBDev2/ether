@@ -381,7 +381,7 @@ func (s *Service) PluginSourceChannels(ctx context.Context, sourceID string, inc
 		out = append(out, PluginChannelInfo{
 			ID:        ch.ID,
 			SourceID:  sourceID,
-			Name:      ch.Name,
+			Name:      ch.displayName(),
 			Group:     ch.Group,
 			Number:    ch.Number,
 			Logo:      logo,

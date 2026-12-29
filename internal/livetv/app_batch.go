@@ -297,7 +297,7 @@ func (s *Service) applyOwnerGroupAppRule(ctx context.Context, groupID, app strin
 		}
 	}
 
-	if err := saveGroupsAndScheduleCleanup(ctx, tx, rawGroups); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_owner_groups(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, rawGroups); err != nil {
 		return nil, false, 0, err
 	}
 	if err := saveGroupVisibility(ctx, tx, normalized); err != nil {

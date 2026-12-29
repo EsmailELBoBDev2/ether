@@ -56,7 +56,7 @@ func readChannelLabel(raw string, now time.Time, zone *time.Location) channelLab
 	if len(raw) > maxChannelLabelBytes || !utf8.ValidString(raw) {
 		return l
 	}
-	if labelHeading.MatchString(strings.TrimSpace(raw)) {
+	if isHeadingLabel(raw) {
 		l.Heading = true
 		return l
 	}
@@ -153,4 +153,8 @@ func (g *labelGroup) clean(l channelLabel, raw string) string {
 		return raw
 	}
 	return candidate
+}
+
+func isHeadingLabel(raw string) bool {
+	return len(raw) <= maxChannelLabelBytes && labelHeading.MatchString(strings.TrimSpace(raw))
 }

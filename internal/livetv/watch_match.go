@@ -744,7 +744,7 @@ func (s *Service) WatchCandidatesQuery(ctx context.Context, u *core.User, q Watc
 		}
 		out = append(out, WatchGuideEntry{
 			ChannelID:     c.ID,
-			ChannelName:   c.Name,
+			ChannelName:   c.displayName(),
 			ChannelNumber: c.Number,
 			ChannelLogo:   c.Logo,
 			TvgName:       c.TvgName,
@@ -890,7 +890,7 @@ func (s *Service) WatchCandidatesQuery(ctx context.Context, u *core.User, q Watc
 		}
 		out = append(out, WatchGuideEntry{
 			ChannelID:     c.ID,
-			ChannelName:   c.Name,
+			ChannelName:   c.displayName(),
 			ChannelNumber: c.Number,
 			ChannelLogo:   c.Logo,
 			TvgName:       c.TvgName,
@@ -1278,7 +1278,7 @@ func (s *Service) CurrentProgrammeForWatch(ctx context.Context, u *core.User, ch
 		// link it to an unambiguously matching live event.
 		entry := &WatchGuideEntry{
 			ChannelID:     c.ID,
-			ChannelName:   c.Name,
+			ChannelName:   c.displayName(),
 			ChannelNumber: c.Number,
 			ChannelLogo:   c.Logo,
 			TvgName:       c.TvgName,
@@ -1290,7 +1290,7 @@ func (s *Service) CurrentProgrammeForWatch(ctx context.Context, u *core.User, ch
 			WatchedAt:     recentWatched[c.ID],
 			Live:          true,
 		}
-		progKey := fmt.Sprintf("%s|channel-only|%s|%s|%s", c.ID, c.Name, c.TvgName, c.Group)
+		progKey := fmt.Sprintf("%s|channel-only|%s|%s|%s", c.ID, rawChannel(c).Name, c.TvgName, c.Group)
 		return entry, progKey, nil
 	}
 	if !s.allowedProgramme(ctx, u, c, &p) {
@@ -1298,7 +1298,7 @@ func (s *Service) CurrentProgrammeForWatch(ctx context.Context, u *core.User, ch
 	}
 	entry := &WatchGuideEntry{
 		ChannelID:     c.ID,
-		ChannelName:   c.Name,
+		ChannelName:   c.displayName(),
 		ChannelNumber: c.Number,
 		ChannelLogo:   c.Logo,
 		TvgName:       c.TvgName,

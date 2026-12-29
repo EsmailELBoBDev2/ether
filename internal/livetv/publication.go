@@ -36,6 +36,18 @@ func headingHidden(ctx context.Context, c Channel) bool {
 //     ShownApps and therefore inherit their group's Apps rule automatically.
 //  4. Default -> true (channels appear in every app unless hidden).
 func (s *Service) publishedTo(ctx context.Context, c Channel) bool {
+	// Admission uses the raw row and never waits for a lineup build.
+	// Only a potential heading needs a policy check. It needs no siblings.
+	if c.Tidy == nil && s.tidyActive.Load() && tidyEligible(c) && !ownerNamed(c) && isHeadingLabel(c.displayName()) && ctx.Value(playingChannelKey{}) != c.ID {
+		p, err := readTidyPolicy(ctx, s.o.DB)
+		if err != nil {
+			return false
+		}
+		plan, err := s.compileTidy(ctx, p, nil, s.o.Now())
+		if err != nil || (!plan.keep[c.ID] && plan.clean.matches(targetFromChannel(c))) {
+			return false
+		}
+	}
 	if headingHidden(ctx, c) {
 		return false
 	}

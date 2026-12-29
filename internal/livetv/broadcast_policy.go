@@ -230,7 +230,7 @@ func (s *Service) loadBroadcastPolicy(ctx, asked context.Context, ss *session, u
 			if len(rawChannel) == 0 {
 				return ctx, core.ErrNotFound
 			}
-			if err := unmarshalStoredChannel(rawChannel, &c); err != nil {
+			if err := json.Unmarshal(rawChannel, &c); err != nil {
 				return ctx, err
 			}
 		} else if !exists {

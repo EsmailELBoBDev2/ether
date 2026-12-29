@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // ChannelTidy records automatic changes separately from owner edits.
 // A nil value is the ordinary imported channel.
 type ChannelTidy struct {
+	DisplayLogo  string `json:"displayLogo,omitempty"`
 	DisplayName  string `json:"displayName,omitempty"`
 	Heading      bool   `json:"heading,omitempty"`
 	CleanName    bool   `json:"cleanName,omitempty"`
@@ -27,60 +30,24 @@ func groupRuleName(name, provider string, t *ChannelTidy) string {
 	return name
 }
 
-func preserveTidyEdit(c *Channel, old Channel, renamed bool) {
-	if old.Tidy == nil {
-		return
-	}
-	t := *old.Tidy
-	if renamed {
-		t.CleanName, t.Heading = false, false
-		if c.Name == old.sourceName() {
-			t.KeepOriginal = true
+// projected channels are never passed to a storage or matching boundary.
+func rawChannel(c Channel) Channel {
+	if t := c.Tidy; t != nil {
+		if t.CleanName {
+			c.Name, c.ProviderName = c.ProviderName, ""
 		}
-	}
-	if c.Logo != old.Logo {
-		t.CleanLogo = false
-	}
-	c.Tidy = t.sparse()
-}
-func (t ChannelTidy) sparse() *ChannelTidy {
-	if t == (ChannelTidy{}) {
-		return nil
-	}
-	return &t
-}
-
-// Older servers interpret a nonempty ProviderName as a permanent owner
-// override. Keep their two fields unchanged and store automatic text only
-// in the optional extension. Never mutate a cached channel's nested state.
-func storedTidyChannel(c Channel) Channel {
-	if automaticName(c.Tidy) && c.ProviderName != "" {
-		t := *c.Tidy
-		t.DisplayName, c.Name, c.ProviderName = c.Name, c.ProviderName, ""
-		c.Tidy = &t
+		if t.CleanLogo {
+			c.Logo, c.LogoMatched = "", false
+		}
+		c.Tidy = nil
 	}
 	return c
 }
-
-func projectTidyName(name, provider *string, t *ChannelTidy) {
-	if t == nil || t.DisplayName == "" {
-		return
+func tidyFlags(c Channel) ChannelTidy {
+	if c.Tidy != nil {
+		return *c.Tidy
 	}
-	if t.CleanName && *provider == "" {
-		*name, *provider = t.DisplayName, *name
-	} else {
-		// A legacy server edited the name without removing the extension.
-		t.CleanName = false
-	}
-	t.DisplayName = ""
-}
-
-func unmarshalStoredChannel(raw []byte, c *Channel) error {
-	if err := json.Unmarshal(raw, c); err != nil {
-		return err
-	}
-	projectTidyName(&c.Name, &c.ProviderName, c.Tidy)
-	return nil
+	return ChannelTidy{}
 }
 
 // Merge top-level editor changes onto a fresh row. An absent property
@@ -116,4 +83,49 @@ func patchImportedChannel(current Channel, changes map[string]json.RawMessage) (
 		return Channel{}, err
 	}
 	return c, nil
+}
+
+// displayName is the only label for new human-facing records. Matching
+// works on rawChannel instead. Historical records keep their original text.
+func (c Channel) displayName() string {
+	if t := c.Tidy; t != nil && t.CleanName {
+		return t.DisplayName
+	}
+	return c.Name
+}
+func (s *Service) cachedDisplayName(c Channel) string {
+	if c.Tidy == nil && s != nil && s.tidyActive.Load() {
+		c = s.tidyIndex.Load().show(c)
+	}
+	return c.displayName()
+}
+
+// Session views are shared with the player. Copy both levels before
+// projecting the station name. Programme titles and saved history stay put.
+func (s *Service) sessionLabel(p *core.PlaySession) *core.PlaySession {
+	if p == nil || p.LiveChannel == nil || !s.tidyActive.Load() {
+		return p
+	}
+	l := s.tidyIndex.Load()
+	if l == nil {
+		return p
+	}
+	t := l.byID[p.LiveChannel.ID]
+	if !automaticName(t) {
+		return p
+	}
+	out, ch := *p, *p.LiveChannel
+	if out.TitleName == ch.Name {
+		out.TitleName = t.DisplayName
+	}
+	ch.Name = t.DisplayName
+	out.LiveChannel = &ch
+	return &out
+}
+func (s *Service) DisplayedSessions() []*core.PlaySession {
+	sessions := s.ViewingSessions()
+	for i, p := range sessions {
+		sessions[i] = s.sessionLabel(p)
+	}
+	return sessions
 }

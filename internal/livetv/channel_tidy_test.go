@@ -1,16 +1,14 @@
 package livetv
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/ramcache"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -119,56 +117,6 @@ func TestTidyGroupRefreshAndRestore(t *testing.T) {
 	}
 }
 
-func TestTidyWriterYieldsAndFencesOwnerEdits(t *testing.T) {
-	ctx := t.Context()
-	s := testService(t, Options{DB: store.OpenTest(t)})
-	var playlist strings.Builder
-	playlist.WriteString("#EXTM3U\n")
-	for n := 1; n <= 95; n++ {
-		fmt.Fprintf(&playlist, "#EXTINF:-1 tvg-id=\"local%d\",UK| Willow %d HD\nhttps://example.invalid/%d\n", n, n, n)
-	}
-	if _, err := s.ImportSource(ctx, Source{ID: "local", Name: "Local", Playlist: playlist.String()}); err != nil {
-		t.Fatal(err)
-	}
-	list, err := s.Channels(ctx)
-	if err != nil || len(list) != 95 {
-		t.Fatal(err, len(list))
-	}
-	last := list[len(list)-1]
-	turns := 0
-	hooked := context.WithValue(ctx, tidyWriterTiming{}, func(held bool) {
-		if held {
-			return
-		}
-		turns++
-		if turns == 1 {
-			last.Name = "My channel"
-			if _, err := s.SaveChannel(ctx, last); err != nil {
-				t.Fatal(err)
-			}
-		}
-	})
-	req := tidyRequest{Action: "clean", All: true}
-	req.Revision = tidyCall(t, s, "preview", req, 200).Revision
-	result, err := s.tidyChannels(hooked, req, true)
-	if !errors.Is(err, ErrChannelChanged) || result.Changed != 32 || turns != 2 {
-		t.Fatalf("fence %+v turns %d err %v", result, turns, err)
-	}
-	req.Revision = ""
-	applyGroupRule(t, s, req)
-	req.Restore = true
-	applyGroupRule(t, s, req)
-	got, err := s.Channel(ctx, last.ID)
-	if err != nil || got.Name != "My channel" {
-		t.Fatal(got.Name, err)
-	}
-	for _, c := range list[:len(list)-1] {
-		restored, err := s.Channel(ctx, c.ID)
-		if err != nil || restored.Name != c.Name || restored.Tidy != nil {
-			t.Fatal(c.ID, restored.Name, err)
-		}
-	}
-}
 func TestTidyUndoReadsFreshValues(t *testing.T) {
 	ctx := t.Context()
 	s := testService(t, Options{})
@@ -231,74 +179,6 @@ func TestTidyPagedGroupCollision(t *testing.T) {
 	}
 }
 
-func TestTidyUndoPageSelection(t *testing.T) {
-	seen := 0
-	for page := range tidyUndoPositions(200000, 128, func(i int) bool { return i%3 == 0 }) {
-		if cap(page) != 128 || len(page) == 0 {
-			t.Fatalf("page len=%d cap=%d", len(page), cap(page))
-		}
-		for _, pos := range page {
-			if pos != 3*seen {
-				t.Fatalf("position %d, want %d", pos, 3*seen)
-			}
-			seen++
-		}
-	}
-	if seen != 66667 {
-		t.Fatalf("selected %d", seen)
-	}
-}
-
-func TestTidyUndoPagesRespectEdits(t *testing.T) {
-	ctx := t.Context()
-	s := testService(t, Options{})
-	var playlist strings.Builder
-	playlist.WriteString("#EXTM3U\n")
-	for n := range 310 {
-		fmt.Fprintf(&playlist, "#EXTINF:-1 tvg-id=\"id%d\" group-title=\"Bay\",UK| Lake %d HD\nhttps://example.invalid/%d\n", n, n, n)
-	}
-	if _, err := s.ImportSource(ctx, Source{ID: "local", Name: "Local", Playlist: playlist.String()}); err != nil {
-		t.Fatal(err)
-	}
-	r := tidyRequest{Action: "clean", Groups: []tidyGroup{{SourceID: "local", Group: "Bay"}}}
-	cs, err := s.Channels(ctx)
-	if err != nil || len(cs) != 310 {
-		t.Fatal(err, len(cs))
-	}
-	r.Exclude = []string{cs[128].ID}
-	applyGroupRule(t, s, r)
-	r.Restore, r.Exclude = true, nil
-	r.Revision = tidyCall(t, s, "preview", r, 200).Revision
-	turns := 0
-	last := cs[309]
-	q := context.WithValue(ctx, tidyWriterTiming{}, func(held bool) {
-		if held {
-			return
-		}
-		turns++
-		if turns == 4 {
-			last.Name = "Owner edit"
-			if _, err := s.SaveChannel(ctx, last); err != nil {
-				t.Fatal(err)
-			}
-		}
-	})
-	got, err := s.tidyChannels(q, r, true)
-	if !errors.Is(err, ErrChannelChanged) || got.Changed != 128 {
-		t.Fatalf("restore fence %+v %v", got, err)
-	}
-	r.Revision = ""
-	applyGroupRule(t, s, r)
-	for i, c := range cs {
-		after, err := s.Channel(ctx, c.ID)
-		if i == 309 {
-			c.Name = last.Name
-		}
-		if err != nil || after.Name != c.Name || (i == 128) != tidyFlags(after).KeepOriginal {
-			t.Fatalf("row %d name=%q exception=%v err=%v", i, after.Name, tidyFlags(after).KeepOriginal, err)
-		}
-	}
-}
 func TestTidyLogoRequests(t *testing.T) {
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -323,6 +203,30 @@ func TestTidyLogoRequests(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("index fetched %d times in one review", calls.Load())
 	}
+	rows, err := s.Channels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rows {
+		if c.Name != "Hills" {
+			continue
+		}
+		if !tidyFlags(c).CleanLogo {
+			t.Fatal("missing automatic logo")
+		}
+		applyGroupRule(t, s, tidyRequest{Action: "clean", All: true, Restore: true})
+		c.Favorite = true
+		body, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved Channel
+		if code := ownerJSON(t, s, "PUT", "/channels/"+c.ID, string(body), &saved); code != 200 || saved.CustomLogo || saved.Logo != "" || saved.Name != "US| Hills HD" || !saved.Favorite {
+			t.Fatal(code, saved)
+		}
+		return
+	}
+	t.Fatal("missing cleaned channel")
 }
 
 func TestTidyOffKeepsExistingQueries(t *testing.T) {
@@ -337,9 +241,9 @@ func TestTidyOffKeepsExistingQueries(t *testing.T) {
 	q, stats := store.WithQueryStats(ctx)
 	// Before cleanup: snapshot generation + channels, one schedule read,
 	// one enabled check and one warm lineup generation check.
-	pre, err := readImportSnapshot(q, s.o.DB, "coast")
-	if err != nil || pre.cleanup != "" {
-		t.Fatal(pre, err)
+	_, err := readImportSnapshot(q, s.o.DB, "coast")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err = s.loadScheduledSources(q); err != nil {
 		t.Fatal(err)
@@ -360,77 +264,10 @@ func TestTidyOffKeepsExistingQueries(t *testing.T) {
 func assertTidyEmpty(t *testing.T, s *Service) {
 	t.Helper()
 	var n int
-	err := s.o.DB.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM livetv_cleanup_job)+(SELECT count(*) FROM livetv_cleanup_rows)+(SELECT count(*) FROM livetv_cleanup_rules)`).Scan(&n)
+	err := s.o.DB.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM livetv_cleanup_rules)`).Scan(&n)
 	if err != nil || n != 0 {
 		t.Fatalf("cleanup rows=%d err=%v", n, err)
 	}
-}
-
-func TestTidyPeerTakeover(t *testing.T) {
-	ctx := t.Context()
-	s := testService(t, Options{})
-	if _, err := s.ImportSource(ctx, Source{ID: "coast", Name: "Coast", Playlist: m3uFixture("a=US| Hills HD")}); err != nil {
-		t.Fatal(err)
-	}
-	peer := testService(t, Options{DB: s.o.DB})
-	if err := peer.resumeTidy(ctx); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := s.channelSummaries(ctx)
-	if err != nil || len(rows) != 1 {
-		t.Fatal(rows, err)
-	}
-	gen, err := tidyGeneration(ctx, s.o.DB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := tidyRequest{Action: "clean", All: true}
-	job := tidyIntent{Request: req, Reviewed: []tidyGroup{{SourceID: "coast", Group: rows[0].Group}}, Generation: gen}
-	if err = s.prepareTidy(ctx, "original", job, rows, func(int) bool { return true }); err != nil {
-		t.Fatal(err)
-	}
-	if err = peer.resumeTidy(ctx); !errors.Is(err, ErrChannelChanged) {
-		t.Fatal("live lease stolen", err)
-	}
-	if _, err = s.o.DB.ExecContext(ctx, "UPDATE livetv_cleanup_job SET until_ms=0"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = peer.loadScheduledSources(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// Observe the commit, not the wake channel the active peer consumes.
-	deadline := time.After(time.Minute)
-	for {
-		pending, err := readTidyPolicy(ctx, s.o.DB)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !pending.Busy {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatal("peer did not reclaim expired job")
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	c, err := s.Channel(ctx, rows[0].ID)
-	if err != nil || c.Name != "Hills" {
-		t.Fatal(c.Name, err)
-	}
-	tx, err := s.beginOwnerGroupWrite(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	err = s.renewTidy(ctx, tx, "original")
-	tx.Rollback()
-	if !errors.Is(err, ErrChannelChanged) {
-		t.Fatal("old holder could write", err)
-	}
-	req.Restore = true
-	applyGroupRule(t, peer, req)
-	assertTidyEmpty(t, s)
 }
 
 func TestTidyStaleEditorAfterUndo(t *testing.T) {
@@ -463,59 +300,148 @@ func TestTidyStaleEditorAfterUndo(t *testing.T) {
 	assertTidyEmpty(t, s)
 }
 
-// Stop the background lane after one real page. A foreground writer must
-// commit before cleanup can start its next page, on apply and on restore.
-func TestTidyForegroundTurn(t *testing.T) {
+func TestTidyRuleProjection(t *testing.T) {
 	ctx := t.Context()
-	db, err := store.Open(ctx, t.TempDir())
+	s := testService(t, Options{})
+	source := Source{ID: "shore", Name: "Shore", Playlist: m3uFixture("h=--- Harbor ---", "w=UK| Willow HD")}
+	if _, err := s.ImportSource(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Channels(ctx)
+	if err != nil || len(rows) != 2 {
+		t.Fatal(err)
+	}
+	h, w := rows[0], rows[1]
+	if h.GuideID != "h" {
+		h, w = w, h
+	}
+	groups := []OwnerGroup{
+		{ID: "number", Name: "First", Rules: []OwnerGroupRule{{Field: "number", Op: "is", Value: h.Number}}},
+		{ID: "name", Name: "Willow", Rules: []OwnerGroupRule{{Field: "name", Op: "is", Value: w.Name}}},
+	}
+	if err := s.SaveOwnerGroups(ctx, groups); err != nil {
+		t.Fatal(err)
+	}
+	rule := tidyRequest{Action: "clean", Groups: []tidyGroup{{OwnerGroupID: "number"}, {OwnerGroupID: "name"}}}
+	preview := tidyCall(t, s, "preview", rule, 200)
+	if _, err := s.ImportSource(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshGuide(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rule.Revision = preview.Revision
+	tidyCall(t, s, "apply", rule, 200)
+	if c, err := s.DisplayChannel(ctx, h.ID); err != nil || !tidyFlags(c).Heading {
+		t.Fatal(c, err)
+	}
+	var saved Channel
+	if status := ownerJSON(t, s, "PATCH", "/channels/"+h.ID, `{"number":"975"}`, &saved); status != 200 || tidyFlags(saved).Heading {
+		t.Fatal(status, saved.Name)
+	}
+	if c, err := s.DisplayChannel(ctx, h.ID); err != nil || tidyFlags(c).Heading {
+		t.Fatal(c, err)
+	}
+	w.Favorite = true
+	payload, _ := json.Marshal(w)
+	if status := ownerJSON(t, s, "PUT", "/channels/"+w.ID, string(payload), &saved); status != 200 || saved.Name != "Willow" || !saved.Favorite {
+		t.Fatal(status, saved.Name, saved.Favorite)
+	}
+	applyGroupRule(t, s, tidyRequest{Action: "clean", All: true})
+	applyGroupRule(t, s, tidyRequest{Action: "clean", Restore: true, Groups: []tidyGroup{{SourceID: w.SourceID, Group: w.Group}}})
+	if c, err := s.DisplayChannel(ctx, w.ID); err != nil || c.Name != "Willow" {
+		t.Fatal(c.Name, err)
+	}
+	if c, err := s.Channel(ctx, w.ID); err != nil || c.Name != w.Name || c.Tidy != nil {
+		t.Fatal("stored channel", c.Name, err)
+	}
+}
+
+func TestTidyNeverRewritesImports(t *testing.T) {
+	ctx := t.Context()
+	s := testService(t, Options{})
+	src := Source{ID: "shore", Name: "Shore"}
+	playlist := func(n int) string {
+		var b strings.Builder
+		b.WriteString("#EXTM3U\n")
+		for i := range n {
+			fmt.Fprintf(&b, "#EXTINF:-1 tvg-id=\"h%d\" group-title=\"Shore\",--- Harbor %02d ---\nhttps://owner.invalid/%d\n", i, i, i)
+		}
+		return b.String()
+	}
+	src.Playlist = playlist(40)
+	if _, err := s.ImportSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.o.DB.ExecContext(ctx, `CREATE TRIGGER forbid_tidy_writes BEFORE UPDATE ON livetv_channels BEGIN SELECT RAISE(ABORT,'unexpected channel rewrite'); END`); err != nil {
+		t.Fatal(err)
+	}
+	for i, restore := range []bool{false, true} {
+		applyGroupRule(t, s, tidyRequest{Action: "clean", All: true, Restore: restore})
+		before, err := tidyGeneration(ctx, s.o.DB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ImportSource(ctx, src); err != nil {
+			t.Fatal(err)
+		}
+		if after, err := tidyGeneration(ctx, s.o.DB); err != nil || after != before {
+			t.Fatal("unchanged refresh", before, after, err)
+		}
+		src.Playlist = playlist(41 + i)
+		if _, err := s.ImportSource(ctx, src); err != nil {
+			t.Fatal(err)
+		}
+		visible, err := s.AllowedChannels(ctx, ownerUser())
+		if err != nil || !restore && len(visible) != 0 || restore && len(visible) != 42 {
+			t.Fatal(restore, len(visible), err)
+		}
+	}
+}
+
+func TestTidyPresentationBoundaries(t *testing.T) {
+	ctx := t.Context()
+	s := testService(t, Options{})
+	source := Source{ID: "local", Name: "Local", Playlist: m3uFixture("a=UK| Willow HD", "b=US| Harbour HD")}
+	if _, err := s.ImportSource(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Channels(ctx)
+	if err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	raw := rows[0]
+	before, err := s.MatchGuides(ctx, GuideMatchRequest{DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
-	s := testService(t, Options{DB: db})
-	var playlist strings.Builder
-	playlist.WriteString("#EXTM3U\n")
-	for i := range 96 {
-		fmt.Fprintf(&playlist, "#EXTINF:-1 tvg-id=\"a%d\",UK| Willow %d HD\nhttps://owner.invalid/live/%d.m3u8\n", i, i, i)
+	applyGroupRule(t, s, tidyRequest{Action: "clean", All: true})
+	after, err := s.MatchGuides(ctx, GuideMatchRequest{DryRun: true})
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal(before, after, err)
 	}
-	if _, err = s.ImportSource(ctx, Source{ID: "shore", Name: "Shore", Playlist: playlist.String()}); err != nil {
-		t.Fatal(err)
+	current, err := s.Channel(ctx, raw.ID)
+	if err != nil || current.Name != raw.Name || current.Tidy != nil || !reflect.DeepEqual(raw.StreamSources, current.StreamSources) {
+		t.Fatal("tuning or backup inputs changed", err)
 	}
-	if _, err = db.ExecContext(ctx, "CREATE TABLE foreground_history(id INTEGER PRIMARY KEY)"); err != nil {
-		t.Fatal(err)
+	shown, err := s.DisplayChannel(ctx, raw.ID)
+	if err != nil || shown.Name == raw.Name || shown.ProviderName != raw.Name {
+		t.Fatal(shown, err)
 	}
-	for idx, restore := range []bool{false, true} {
-		req := tidyRequest{Action: "clean", All: true, Restore: restore}
-		req.Revision = tidyCall(t, s, "preview", req, 200).Revision
-		before := store.BackgroundHoldWaits(ctx, db)
-		var release func()
-		blocked := make(chan struct{})
-		q := context.WithValue(ctx, tidyWriterTiming{}, func(held bool) {
-			if held || release != nil {
-				return
-			}
-			release = store.HoldBackgroundWriters(ctx, db)
-			close(blocked)
-		})
-		done := make(chan error, 1)
-		go func() { _, err := s.tidyChannels(q, req, true); done <- err }()
-		select {
-		case <-blocked:
-		case err := <-done:
-			t.Fatalf("no page committed: %v", err)
-		}
-		deadline := time.Now().Add(time.Minute)
-		for store.BackgroundHoldWaits(ctx, db) == before && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
-		waited := store.BackgroundHoldWaits(ctx, db) > before
-		start := time.Now()
-		_, writeErr := db.ExecContext(ctx, "INSERT INTO foreground_history(id) VALUES(?)", idx)
-		elapsed := time.Since(start)
-		release()
-		if err := <-done; err != nil || writeErr != nil || !waited {
-			t.Fatalf("restore=%v waited=%v cleanup=%v foreground=%v", restore, waited, err, writeErr)
-		}
-		t.Logf("restore=%v foreground write during hold %s", restore, elapsed)
+	if targetFromChannel(shown) != targetFromChannel(raw) {
+		t.Fatal("permissions changed")
+	}
+	if s.cachedDisplayName(current) != shown.Name || ToFrontendChannel(shown).Name != shown.Name {
+		t.Fatal("event or frontend name")
+	}
+	draft := tidyRequest{Action: "clean", All: true, Restore: true}
+	draft.Revision = tidyCall(t, s, "preview", draft, 200).Revision
+	var edited Channel
+	if status := ownerJSON(t, s, "PATCH", "/channels/"+raw.ID, `{"name":"Family"}`, &edited); status != 200 || edited.Name != "Family" {
+		t.Fatal(status, edited.Name)
+	}
+	tidyCall(t, s, "apply", draft, 409)
+	if rule, err := readTidyPolicy(ctx, s.o.DB); err != nil || len(rule.Clean.Groups) == 0 {
+		t.Fatal("conflict saved a rule", err)
 	}
 }

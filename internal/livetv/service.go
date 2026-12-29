@@ -95,8 +95,6 @@ type Service struct {
 	noActivitySources     atomic.Bool
 	hasOnDemand           atomic.Bool
 	sourceWake            chan struct{}
-	tidyWake              chan struct{}
-	tidyWriting           sync.Mutex
 	guideCleanupWake      chan struct{} // old guides to remove (guide_generation.go)
 	guideCleanupCancel    context.CancelFunc
 	guideCleanupDone      chan struct{}
@@ -180,14 +178,16 @@ type Service struct {
 	warmed           map[warmTarget]time.Time
 	vis              broadcastVisibilityState
 
-	reviewLogoMu     sync.Mutex
 	progressMu       sync.Mutex
 	progress         map[string]*progressTracker
+	reviewLogoMu     sync.Mutex
+	tidyIndex        atomic.Pointer[tidyLookup]
+	tidyArt          atomic.Pointer[channelLogoIndex]
+	tidyActive       atomic.Bool
 	lineupMu         sync.Mutex
 	lineupIndex      []ChannelSummary
 	lineupOrders     map[string][]int
 	lineupRev        int64
-	lineupIDsRev     int64 // same membership and number order despite presentation edits
 	guideEnds        atomic.Pointer[guideEnds]
 	guideEndsBusy    sync.Mutex
 	figuresBusy      sync.Mutex
@@ -249,8 +249,8 @@ func New(o Options) (*Service, error) {
 	pluginClient := (&safefetch.Guard{}).Client(o.HTTPClient)
 	o.HTTPClient = sourceHTTPClient(o.HTTPClient)
 	ctx, cancel := liveTVContext()
-	var exists, pending bool
-	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1), (EXISTS(SELECT 1 FROM livetv_cleanup_job) OR EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE data LIKE '%"membershipChange":%'))`).Scan(&exists, &pending); err != nil {
+	var exists, active bool
+	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules)`).Scan(&exists, &active); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -271,6 +271,9 @@ func New(o Options) (*Service, error) {
 		cancel:        cancel,
 		lineupUnix:    o.Now().Unix(),
 	}
+	if observe := o.ObserveSession; observe != nil {
+		s.o.ObserveSession = func(p *core.PlaySession, ended bool, problem string) { observe(s.sessionLabel(p), ended, problem) }
+	}
 	s.pluginStreamClient = pluginClient
 	// Identity and wake channels stay stable across worker restarts. History
 	// loading and background work remain gated on channel existence.
@@ -281,10 +284,6 @@ func New(o Options) (*Service, error) {
 	s.readiness = map[string]channelReadiness{}
 	s.activityWake = make(chan struct{}, 1)
 	s.sourceWake = make(chan struct{}, 1)
-	s.tidyWake = make(chan struct{}, 1)
-	if pending {
-		s.wakeTidyRecovery()
-	}
 	s.vodWake = make(chan struct{}, 1)
 	s.maintainWake = make(chan struct{}, 1)
 	s.personalWake = make(chan struct{}, 1)
@@ -315,6 +314,7 @@ func New(o Options) (*Service, error) {
 	} else {
 		close(s.guideCleanupDone) // PostgreSQL keeps no old guides
 	}
+	s.tidyActive.Store(active)
 	s.hasChannels.Store(exists)
 	s.ReconcileEnabled()
 	go func() {
@@ -357,12 +357,16 @@ func (s *Service) LineupWritten(ctx context.Context) {
 // only when the lineup changed: after a commit on this node (bumpLineup) and
 // when another cluster node reports one (SetBus).
 func (s *Service) enabled(ctx context.Context) bool {
-	var exists, pending bool
-	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1), (EXISTS(SELECT 1 FROM livetv_cleanup_job) OR EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE data LIKE '%"membershipChange":%'))`).Scan(&exists, &pending); err != nil {
+	var exists, active bool
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules)`).Scan(&exists, &active); err != nil {
 		return false
 	}
-	if pending {
-		s.wakeTidyRecovery()
+	if s.tidyActive.Swap(active) != active {
+		if active {
+			s.wakeSourceRefresh()
+		} else {
+			s.tidyArt.Store(nil)
+		}
 	}
 	if s.hasChannels.Swap(exists) != exists {
 		select {
@@ -465,8 +469,7 @@ func (s *Service) ReconcileEnabled() {
 		s.wg.Add(1)
 		go s.showcaseLoop()
 	}
-	s.wg.Add(5)
-	go s.tidyRecoveryLoop()
+	s.wg.Add(4)
 	go s.lengthsLoop()
 	go s.vodLoop()
 	go s.maintain()
@@ -839,7 +842,15 @@ func (s *Service) expireSessions() {
 }
 func (s *Service) Channels(ctx context.Context) ([]Channel, error) {
 	cs, err := s.allChannels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	labels, err := s.currentLabels(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range cs {
+		cs[i] = labels.show(cs[i])
 		cs[i].Health = s.channelHealth(cs[i])
 	}
 	return cs, err
@@ -868,6 +879,20 @@ func channelsWith(ctx context.Context, db store.Querier, shared *channelRecords)
 	sortChannels(out)
 	return out, nil
 }
+
+// Channel is the stored identity for tuning, matching and editing.
+// DisplayChannel resolves what a viewer or the editor sees.
+func (s *Service) DisplayChannel(ctx context.Context, id string) (Channel, error) {
+	c, err := s.Channel(ctx, id)
+	if err != nil || !tidyEligible(c) {
+		return c, err
+	}
+	cs := map[string]Channel{id: c}
+	if err := s.presentLabels(ctx, cs); err != nil {
+		return Channel{}, err
+	}
+	return cs[id], nil
+}
 func (s *Service) Channel(ctx context.Context, id string) (Channel, error) {
 	s.virtualGuide.mu.RLock()
 	entry := s.virtualGuide.entries[id]
@@ -894,7 +919,7 @@ func (s *Service) Channel(ctx context.Context, id string) (Channel, error) {
 	}
 	var c Channel
 	if err == nil {
-		err = unmarshalStoredChannel(b, &c)
+		err = json.Unmarshal(b, &c)
 	}
 	if err == nil {
 		var derived []Channel
@@ -1925,7 +1950,7 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			// and artwork still use the normal programme visibility checks.
 			listCtx := context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
 			if s.allowedProgrammeWithLookup(listCtx, u, check, programme, lookup) {
-				out = append(out, Channel{ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, PINLocked: true})
+				out = append(out, Channel{ID: c.ID, Number: c.Number, Name: c.displayName(), Kind: c.Kind, PINLocked: true})
 			}
 			continue
 		}
@@ -1965,7 +1990,7 @@ func (s *Service) AllowedChannel(ctx context.Context, u *core.User, key string) 
 	if err != nil {
 		return Channel{}, err
 	}
-	c, err := s.Channel(ctx, key)
+	c, err := s.DisplayChannel(ctx, key)
 	if err == nil {
 		return s.allowedChannelRecord(ctx, u, c)
 	}
@@ -1980,7 +2005,7 @@ func (s *Service) AllowedChannel(ctx context.Context, u *core.User, key string) 
 		if summary.Number != key || !summary.Enabled || summary.MergedInto != "" {
 			continue
 		}
-		c, err = s.Channel(ctx, summary.ID)
+		c, err = s.DisplayChannel(ctx, summary.ID)
 		if errors.Is(err, core.ErrNotFound) {
 			continue
 		}
@@ -3340,7 +3365,7 @@ func (s *Service) importSource(whole context.Context, src Source, lease *refresh
 		return src, err
 	}
 	cs, g := fetched.Channels, fetched.Guide
-	fetched.logos = s.matchLogos(ctx, cs)
+	s.matchLogos(ctx, cs)
 	g.Programmes = dedupeProgrammes(g.Programmes)
 	s.enrichImportedArtwork(ctx, g.Programmes)
 	if progress != nil {
@@ -3406,19 +3431,6 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	if err != nil {
 		return src, err
 	}
-	var tidy *tidyPlan
-	if pre.cleanup != "" {
-		var policy tidyPolicy
-		if err = json.Unmarshal([]byte(pre.cleanup), &policy); err != nil {
-			return src, err
-		}
-		if len(policy.Clean.Groups) > 0 {
-			tidy, err = s.compileTidy(ctx, policy, fetched.logos, s.o.Now())
-			if err != nil {
-				return src, err
-			}
-		}
-	}
 	dialect := store.DialectOf(s.o.DB)
 	const batch = 150
 	var savedChannels, savedProgrammes func(int)
@@ -3451,11 +3463,6 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		if err != nil {
 			return src, err
 		}
-		if tidy != nil && !fetched.cachedLineup {
-			if err := tidy.imported(src, stored, g, oldByID); err != nil {
-				return src, err
-			}
-		}
 		src.KeptChannelCount, src.KeptChannels = len(kept), kept[:min(len(kept), maxKeptChannelNames)]
 		if !needsMergeReconcile(stored) && !needsMergeReconcile(old) {
 			ids, encoded, err = encodeImportedChannels(stored)
@@ -3483,15 +3490,11 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		return src, err
 	}
 	defer releaseWriter()
-	tidyGeneration := pre.gen
 	tx, pre, err := s.beginImportLineup(ctx, dialect, src.ID, pre)
 	if err != nil {
 		return src, err
 	}
 	defer tx.Rollback()
-	if pre.gen != tidyGeneration && (tidy != nil || pre.cleanup != "") {
-		return src, errImportLineupChanged
-	}
 	// Bulk edits share this source lock, so refresh cannot restore a stale
 	// enabled/favourite/group snapshot over an edit that already succeeded.
 	if err := s.lockSourceEdits(ctx, tx, []string{src.ID}); err != nil {
@@ -3527,11 +3530,6 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		stored, kept, err = s.prepareImportedChannels(src, fetched, cs, oldByID)
 		if err != nil {
 			return src, err
-		}
-		if tidy != nil && !fetched.cachedLineup {
-			if err := tidy.imported(src, stored, g, oldByID); err != nil {
-				return src, err
-			}
 		}
 		src.KeptChannelCount, src.KeptChannels = len(kept), kept[:min(len(kept), maxKeptChannelNames)]
 	}
@@ -3775,7 +3773,7 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 			}
 			if fetched.cachedLineup {
 				c.Name, c.ProviderName = previous.Name, previous.ProviderName
-			} else if !automaticName(previous.Tidy) && (previous.ProviderName != "" || typedBeforeUpdate(previous, c)) {
+			} else if previous.ProviderName != "" || typedBeforeUpdate(previous, c) {
 				c.Name, c.ProviderName = previous.Name, c.Name
 			}
 			c.Enabled = previous.Enabled
@@ -3818,8 +3816,8 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 					return nil, nil, err
 				}
 				// One channel's inputs must not hold back the whole source.
-				s.logger().Warn("Live TV channel keeps its earlier streams", "source", src.ID, "channel", c.ID, "name", c.Name, "error", err)
-				kept = append(kept, c.Name)
+				s.logger().Warn("Live TV channel keeps its earlier streams", "source", src.ID, "channel", c.ID, "name", s.cachedDisplayName(c), "error", err)
+				kept = append(kept, s.cachedDisplayName(c))
 				keepPrevious()
 				if err := validateImportedInputs(&c); err != nil {
 					return nil, nil, err
@@ -3837,14 +3835,6 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 			c.Logo = previous.Logo
 			c.CustomLogo = true
 			c.LogoMatched = false
-		}
-		if previous, ok := oldByID[c.ID]; ok {
-			c.Tidy = previous.Tidy
-			if !fetched.cachedLineup && previous.Tidy != nil {
-				flags := *previous.Tidy
-				flags.CleanName, flags.CleanLogo = false, false
-				c.Tidy = &flags
-			}
 		}
 		stored = append(stored, c)
 	}
@@ -4152,7 +4142,7 @@ func (s *Service) ImportUpload(ctx context.Context, id, part string, body io.Rea
 	} else {
 		// URL-backed sources do not store their playlist body. Their current
 		// channels are the best available resolver input for a guide upload.
-		stored, err := s.Channels(ctx)
+		stored, err := s.allChannels(ctx)
 		if err != nil {
 			return src, err
 		}

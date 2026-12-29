@@ -176,7 +176,7 @@ func composePersonal(c Channel, old []Programme, picks []core.PersonalPick, now 
 		}
 		if best < 0 {
 			end := at.Add(5 * time.Minute)
-			out = append(out, Programme{ID: fmt.Sprintf("%s-%d", c.ID, at.UnixMilli()), ChannelID: c.ID, Start: at, End: end, Item: Item{Slate: offAirSlate, Title: c.Name, DurationMS: end.Sub(at).Milliseconds()}})
+			out = append(out, Programme{ID: fmt.Sprintf("%s-%d", c.ID, at.UnixMilli()), ChannelID: c.ID, Start: at, End: end, Item: Item{Slate: offAirSlate, Title: c.displayName(), DurationMS: end.Sub(at).Milliseconds()}})
 			at = end
 			continue
 		}
@@ -408,7 +408,7 @@ func personalPreparing(c Channel, now time.Time, old []Programme) Programme {
 	}
 	end := start.Add(time.Hour)
 	return Programme{ID: fmt.Sprintf("%s-%d", c.ID, start.UnixMilli()), ChannelID: c.ID, Start: start, End: end,
-		Item: Item{Slate: offAirSlate, Title: c.Name, DurationMS: end.Sub(start).Milliseconds()}}
+		Item: Item{Slate: offAirSlate, Title: c.displayName(), DurationMS: end.Sub(start).Milliseconds()}}
 }
 
 // personalWanted are the viewers whose plan of a channel is kept current: those who

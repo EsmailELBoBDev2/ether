@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -251,9 +252,8 @@ func unpackChannelRows(rows interface {
 // there; a changed epoch reads them again in the transaction. The decoded
 // list is the import's own, never a shared snapshot.
 type importSnapshot struct {
-	gen     int64
-	cleanup string
-	list    []Channel // as channels() returns them
+	gen  int64
+	list []Channel // as channels() returns them
 	// raw is the stored row of every IPTV channel and of every channel of
 	// the importing source: what the import diffs against and what
 	// duplicate-backup matching decodes afresh.
@@ -264,7 +264,7 @@ func readImportSnapshot(ctx context.Context, db *sql.DB, sourceID string) (*impo
 	p := &importSnapshot{raw: map[string][]byte{}}
 	// The epoch is read before the rows: a write in between leaves an older
 	// epoch on newer rows, which the transaction then reads again.
-	if err := db.QueryRowContext(ctx, `SELECT generation,COALESCE((SELECT data FROM livetv_cleanup_rules WHERE id=1),'') FROM livetv_channel_epoch WHERE id=1`).Scan(&p.gen, &p.cleanup); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&p.gen); err != nil {
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx, `SELECT data FROM livetv_channels ORDER BY id`)
@@ -279,7 +279,7 @@ func readImportSnapshot(ctx context.Context, db *sql.DB, sourceID string) (*impo
 		if err := rows.Scan(&b); err != nil {
 			return nil, err
 		}
-		if err := unmarshalStoredChannel(b, &c); err != nil {
+		if err := json.Unmarshal(b, &c); err != nil {
 			return nil, err
 		}
 		if c.Kind == "iptv" || c.SourceID == sourceID {
@@ -343,7 +343,7 @@ func (p *importSnapshot) iptvAfter(sourceID string, written map[string][]byte) (
 	out := make([]Channel, 0, len(ids))
 	for _, id := range ids {
 		var c Channel
-		if err := unmarshalStoredChannel(byID[id], &c); err != nil {
+		if err := json.Unmarshal(byID[id], &c); err != nil {
 			return nil, err
 		}
 		if c.Kind == "iptv" {

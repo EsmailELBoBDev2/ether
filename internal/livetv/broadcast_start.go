@@ -222,7 +222,7 @@ func (s *Service) screenRequest(c Channel, reason string) core.ClipRequest {
 	if c.Look != nil && c.Look.LookID != "" {
 		lookID = c.Look.LookID
 	}
-	return core.ClipRequest{LookID: lookID, Moment: "screen." + style, ChannelID: c.ID, Bind: map[string]string{"screen.reason": reason, "screen.back": "", "channel.name": c.Name, "channel.number": c.Number, "screen.stationId": station, "screen.generic": generic}}
+	return core.ClipRequest{LookID: lookID, Moment: "screen." + style, ChannelID: c.ID, Bind: map[string]string{"screen.reason": reason, "screen.back": "", "channel.name": c.displayName(), "channel.number": c.Number, "screen.stationId": station, "screen.generic": generic}}
 }
 func (s *Service) openGraphicsDecoder(ctx context.Context, runner transcode.ContinuousRunner, request core.ClipRequest, format transcode.RawFormat, loop bool) (transcode.Decoder, func(), error) {
 	if s.o.Graphics == nil {

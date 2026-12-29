@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
@@ -42,7 +43,8 @@ func RetryWrite(ctx context.Context, timeout time.Duration, apply func(context.C
 		if err == nil || !IsRetryableWrite(err) && !(timedOut && errors.Is(err, sql.ErrTxDone)) {
 			return err
 		}
-		if timedOut {
+		if timedOut && pgconn.Timeout(err) {
+			// On SQLite a longer attempt would keep everybody else's writes waiting.
 			timeout = longerWrite(timeout)
 		}
 		timer := time.NewTimer(delay)

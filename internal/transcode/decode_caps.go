@@ -313,6 +313,22 @@ func (c *decodeProbeCache) request(k decodeKey, probe decodeProbeFunc, budget ti
 	return c.requestWithLegacy(k, k, probe, budget)
 }
 
+// Keep a working mapping (or a current refusal) until the idle
+// worker has checked the changed OpenCL arguments. Expired refusals
+// are display-only and never enter results.
+func (c *decodeProbeCache) priorVerdictLocked(k, legacy decodeKey) (decodeKey, bool) {
+	if k.operation == "hdr-to-sdr" && strings.Contains(k.variant, openCLToneVariant(true)) {
+		for _, old := range []decodeKey{k, legacy} {
+			old.variant = strings.Replace(old.variant, openCLToneVariant(true), "", 1)
+			if _, ok := c.results[old]; ok {
+				return old, true
+			}
+		}
+	}
+	_, ok := c.results[legacy]
+	return legacy, ok
+}
+
 func (c *decodeProbeCache) requestWithLegacy(k, legacy decodeKey, probe decodeProbeFunc, budget time.Duration) (bool, string) {
 	c.mu.Lock()
 	if until, rejected := c.unsupported[k]; rejected && c.now().Before(until) {
@@ -330,8 +346,8 @@ func (c *decodeProbeCache) requestWithLegacy(k, legacy decodeKey, probe decodePr
 		if !known || !ok && k.operation == "" && !strings.HasPrefix(strings.TrimPrefix(reason, "stored: "), decodeFailurePrefix) {
 			// A missing sample encoder or an unverified fixture does not
 			// overturn previously measured decode support.
-			if _, exists := c.results[legacy]; exists {
-				ok, reason = c.results[legacy], c.reasons[legacy]
+			if prior, found := c.priorVerdictLocked(k, legacy); found {
+				ok, reason = c.results[prior], c.reasons[prior]
 			}
 		}
 		c.mu.Unlock()

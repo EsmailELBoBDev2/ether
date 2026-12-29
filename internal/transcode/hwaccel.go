@@ -32,6 +32,7 @@ const DefaultVAAPIDevice = "/dev/dri/renderD128"
 
 // features is what the ffmpeg build offers: encoders, hwaccels, filters.
 type features struct {
+	openCLHelpAnswered  bool
 	openCLPeak          bool // this build exposes both peak and brightest-channel mode
 	openCL              *openCLProbe
 	softwareToneMapOnly bool
@@ -203,7 +204,9 @@ func probeFeatures(ctx context.Context, r Runner, ffmpeg string, probeVideo, pro
 		}
 	}
 	if probeHardware && f.hasFilter("tonemap_opencl") {
-		if help, err := run("-h", "filter=tonemap_opencl"); err == nil && filterHasOption(help, "tonemap_mode") && filterHasOption(help, "peak") {
+		help, err := run("-h", "filter=tonemap_opencl")
+		f.openCLHelpAnswered = err == nil && (filterHasOption(help, "tonemap") || filterHasOption(help, "tonemap_mode") || filterHasOption(help, "peak"))
+		if f.openCLHelpAnswered && filterHasOption(help, "tonemap_mode") && filterHasOption(help, "peak") {
 			for _, line := range strings.Split(string(help), "\n") {
 				if fields := strings.Fields(line); len(fields) > 1 && fields[0] == "max" && fields[1] == "0" {
 					f.openCLPeak = true

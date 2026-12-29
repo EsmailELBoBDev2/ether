@@ -208,8 +208,8 @@ func (c *qsvToneMapCache) status(hw core.HWAccel, f features) (bool, bool) {
 			return supported, true
 		}
 	}
-	supported, known := c.results[legacy]
-	return supported, known
+	prior, known := c.priorVerdictLocked(k.capabilityKey(), legacy)
+	return c.results[prior], known
 }
 
 func (c *qsvToneMapCache) method(hw core.HWAccel, f features, wait bool) qsvToneMapMethod {

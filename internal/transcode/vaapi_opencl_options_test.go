@@ -58,7 +58,7 @@ func TestOpenCLOldBuildOptionsRecheckedIdleOnce(t *testing.T) {
 	if err := WriteCapabilityCache(path, hardwareCacheVersion, key, old); err != nil {
 		t.Fatal(err)
 	}
-	for i := range 2 {
+	for i := range 3 {
 		fr := newFakeRunner()
 		fr.filters += " ... tonemap_opencl V->V Tone map\n"
 		fr.hwaccels += "opencl\n"
@@ -68,6 +68,9 @@ func TestOpenCLOldBuildOptionsRecheckedIdleOnce(t *testing.T) {
 				return errUnhandled
 			}
 			asks.Add(1)
+			if i == 0 {
+				return context.DeadlineExceeded
+			}
 			_, err := io.WriteString(cmd.Stdout, " tonemap_mode <int> mode\n max 0 brightest channel\n peak <double> peak\n")
 			return err
 		}
@@ -78,10 +81,13 @@ func TestOpenCLOldBuildOptionsRecheckedIdleOnce(t *testing.T) {
 		m.StartHardwareDetection()
 		awaitHardwareDetection(t, m)
 		waitForHardwareCache(t, func() bool { return hardwareBaselineComplete(m.currentHardware()) })
+		if m.currentHardware().feat.openCLPeak != (i > 0) {
+			t.Errorf("start %d wrong OpenCL settings", i)
+		}
 		if err := m.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if asks.Load() != int32(1-i) {
+		if asks.Load() != min(1, int32(2-i)) {
 			t.Fatalf("start %d asked for filter help %d times", i, asks.Load())
 		}
 	}
@@ -122,5 +128,60 @@ func TestOpenCLUsesSameCurveAtEveryUpload(t *testing.T) {
 	_, filters, _ = qsvToneMapGraph(true, qsvToneMapVPP, "", 1920, 1080)
 	if strings.Join(filters, ",") != "vpp_qsv=w=1920:h=1080:format=nv12:tonemap=1" {
 		t.Errorf("VPP changed: %v", filters)
+	}
+}
+
+func TestOpenCLUpgrade(t *testing.T) {
+	t.Run("unanswered", testOpenCLHelpNeedsAnAnswer)
+	t.Run("old method", testOpenCLUpgradeKeepsOldMethod)
+}
+func testOpenCLHelpNeedsAnAnswer(t *testing.T) {
+	fr := newFakeRunner()
+	fr.filters += " ... tonemap_opencl V->V Tone map\n"
+	fr.runFunc = func(_ context.Context, cmd Command) error {
+		if argValue(cmd.Args, "-h") == "filter=tonemap_opencl" {
+			return context.DeadlineExceeded
+		}
+		return errUnhandled
+	}
+	f, err := probeFeatures(t.Context(), fr, "ffmpeg", true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.hasFilter("tonemap_opencl") || saveHardwareFeatures(f).OpenCLPeak != nil {
+		t.Fatal("timeout saved as an answer")
+	}
+}
+
+func testOpenCLUpgradeKeepsOldMethod(t *testing.T) {
+	c := newDecodeProbeCache(nil, "", "", "", nil)
+	defer c.close()
+	c.nonblocking = true
+	hw := core.HWAccel{Name: AccelQSV, Device: "/dev/dri/renderD128", Encoders: []string{"h264_qsv"}}
+	f := qsvHDRTestFeatures(&qsvToneMapCache{c})
+	f.decode = c
+	key, _ := sourceQSVToneMapKey(hw, f)
+	key.height = 2160
+	old := key.capabilityKey()
+	c.results[old], c.reasons[old] = true, "stored: "+string(qsvToneMapVPP)+": previous"
+	f.openCLPeak = true
+	if got := qsvToneMethodAt(f, hw, true, 2160); got != qsvToneMapVPP {
+		t.Errorf("first press changed QSV to %s", got)
+	}
+	hw.Name, hw.Encoders = AccelVAAPI, []string{"h264_vaapi"}
+	f.drm = &drmGraphicsFacts{Vendor: "intel"}
+	f.filters["tonemap_vaapi"], f.filters["scale_vaapi"] = true, true
+	k := vaapiToneKey{encoder: "h264_vaapi", source: rangeHDR10, probeHeight: 2160}
+	f.openCLPeak = false
+	variant := vaapiToneVariant(f, hw, k, vaapiToneCandidates(f, hw, k))
+	old = decodeKey{operation: "hdr-to-sdr", accel: AccelVAAPI, device: vaapiDevice(hw), codec: k.encoder, profile: k.source, variant: variant + ":2160p"}
+	c.results[old], c.reasons[old] = true, "stored: "+string(vaapiToneOpenCL)+": previous"
+	f.openCLPeak = true
+	method := newVAAPIToneMapper(c, hwDetector{}, f, hw, "ffprobe", t.TempDir())
+	if got := method(k); got != vaapiToneOpenCL {
+		t.Errorf("first press changed VAAPI to %s", got)
+	}
+	if len(c.observed) != 2 || len(c.pending) != 0 {
+		t.Errorf("wanted two observations and no probes at play: %d/%d", len(c.observed), len(c.pending))
 	}
 }

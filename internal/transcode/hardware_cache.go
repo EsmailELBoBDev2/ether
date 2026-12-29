@@ -99,7 +99,7 @@ func saveHardwareFeatures(f features) cachedHardwareFeatures {
 		X265DolbyVision: f.x265DolbyVisionOption, JellyfinClock: f.jellyfinSegmentClock, InputThreadQueue: f.inputThreadQueue,
 		ProbeDetail: f.probeDetail, DRM: f.drm, SoftwareToneMapOnly: f.softwareToneMapOnly,
 	}
-	if f.hasFilter("tonemap_opencl") {
+	if f.openCLHelpAnswered {
 		s.OpenCLPeak = &f.openCLPeak
 	}
 	if f.openCL != nil && f.openCL.ready.Load() {
@@ -117,6 +117,7 @@ func (s cachedHardwareFeatures) restore() features {
 		x265DolbyVisionOption: s.X265DolbyVision, jellyfinSegmentClock: s.JellyfinClock, inputThreadQueue: s.InputThreadQueue,
 		probeDetail: s.ProbeDetail, drm: s.DRM, softwareToneMapOnly: s.SoftwareToneMapOnly,
 	}
+	f.openCLHelpAnswered = s.OpenCLPeak != nil
 	f.openCLPeak = s.OpenCLPeak != nil && *s.OpenCLPeak
 	if s.OpenCL != nil {
 		f.openCL = &openCLProbe{}

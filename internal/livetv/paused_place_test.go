@@ -1,10 +1,12 @@
 package livetv
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +14,117 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
+
+func TestLivePlaylistResumesAfterSilentPause(t *testing.T) {
+	var elapsed atomic.Int64
+	start := time.Now()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/live.m3u8" {
+			fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\npart.ts\n")
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp2t")
+		fmt.Fprint(w, "live piece")
+	}))
+	defer up.Close()
+	s := testService(t, Options{
+		HTTPClient: up.Client(),
+		Now:        func() time.Time { return start.Add(time.Duration(elapsed.Load())) },
+	})
+	c, err := s.SaveChannel(t.Context(), Channel{
+		ID: "pause", Number: "1", Name: "Pause", Kind: "iptv", Enabled: true,
+		StreamURL: up.URL + "/live.m3u8",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &core.User{ID: 1, IsOwner: true}
+	info, err := s.Tune(t.Context(), u, c.ID, core.ClientCaps{ClientID: "tv", Protocol: "plex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	piece := httptest.NewRecorder()
+	s.ServeRelaySegment(piece, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/relay/0.ts", nil), info.ID, 0, u)
+	if piece.Code != http.StatusOK || piece.Body.String() != "live piece" {
+		t.Fatalf("initial media = %d %q", piece.Code, piece.Body.String())
+	}
+
+	// This player makes no playlist or piece requests while paused.
+	elapsed.Store(int64(31 * time.Second))
+	s.expireSessions()
+	playlist := httptest.NewRecorder()
+	s.ServePlaylist(playlist, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/index.m3u8", nil), info.ID, u)
+	if playlist.Code != http.StatusOK || !strings.Contains(playlist.Body.String(), "#EXTINF:") {
+		t.Fatalf("original play's playlist after pause = %d %q", playlist.Code, playlist.Body.String())
+	}
+}
+
+func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another_viewer=%t", shared), func(t *testing.T) {
+			var elapsed atomic.Int64
+			start := time.Unix(50_000, 0).UTC()
+			s := testService(t, Options{Now: func() time.Time { return start.Add(time.Duration(elapsed.Load())) }})
+			c, err := s.SaveChannel(t.Context(), testChannel())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			b := &broadcast{ctx: ctx, cancel: cancel, segment: 2 * time.Second, providerBacked: true, renditions: map[string]*broadcastRendition{}}
+			h := &stagedChannel{s: s, c: c, now: start, b: b, tag: s.programmePolicy(t.Context(), Programme{Item: c.Items[0]})}
+			index := &stagedIndex{name: "converted"}
+			index.run(h.tag, 0, h.now, 3, 720)
+			r := h.rendition("converted", 720, index)
+			registry := &broadcastRegistry{outputs: map[broadcastKey]*broadcast{{channelID: h.c.ID}: h.b}}
+			attach := func(id string) *session {
+				ss := h.viewer(id, r, core.ClientCaps{})
+				ss.ctx, ss.cancel = context.WithCancel(t.Context())
+				ss.info.StartedAt = h.now
+				ss.broadcast.registry = registry
+				h.s.sessions[id] = ss
+				return ss
+			}
+			paused := attach("paused")
+			var watching *session
+			if shared {
+				watching = attach("watching")
+			}
+			piece := func(ss *session) {
+				t.Helper()
+				w := httptest.NewRecorder()
+				h.s.ServeRelaySegment(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/relay/0.ts", nil), ss.info.ID, 0, &ss.user)
+				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "converted ts") {
+					t.Fatalf("%s media = %d %q", ss.info.ID, w.Code, w.Body.String())
+				}
+			}
+			piece(paused)
+			for second := 10; second <= 120; second += 10 {
+				elapsed.Store(int64(time.Duration(second) * time.Second))
+				if watching != nil {
+					piece(watching)
+				}
+				// A paused client can keep asking for the playlist without
+				// taking any media. The last 2 minutes decide the release.
+				h.s.ServePlaylist(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/index.m3u8", nil), paused.info.ID, &paused.user)
+				h.s.expireSessions()
+			}
+			h.b.mu.Lock()
+			closed, viewers := h.b.closed, h.b.viewers
+			h.b.mu.Unlock()
+			wantViewers := 0
+			if shared {
+				wantViewers = 1
+			}
+			if closed == shared || viewers != wantViewers {
+				t.Fatalf("old converted output: closed=%t, viewers=%d", closed, viewers)
+			}
+			if watching != nil {
+				piece(watching)
+			}
+		})
+	}
+}
 
 // oneStream is a limit of one stream in all, for channels and films alike.
 type oneStream struct {

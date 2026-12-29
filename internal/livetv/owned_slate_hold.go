@@ -156,6 +156,19 @@ func (t *ownedTimeline) prepareHoldLocked() {
 	}
 }
 
+// Only advance the last look on inputs observed sending continuously.
+// An idle socket at the first look can equally be a paced burst. Once
+// the tap learns a burst threshold, that threshold takes precedence.
+func (t *ownedTimeline) observeBytesLocked(at time.Time) {
+	if !at.After(t.lastBytes) {
+		return
+	}
+	if t.lastBytes.IsZero() || at.Sub(t.lastBytes) >= lookMargin {
+		t.steadySince = at
+	}
+	t.lastBytes = at
+}
+
 // holdAtLookLocked is called just before returning the playlist. On the
 // TX1 the next request came after the sound had run dry. Count the cuts
 // still to fetch and the unplayed part of the last fetch, then cover the
@@ -165,9 +178,13 @@ func (t *ownedTimeline) holdAtLookLocked(now time.Time) {
 		return
 	}
 	interval := now.Sub(t.looked)
-	if interval <= 0 || interval > t.target+lookMargin {
-		return
+	if interval <= t.target/2 {
+		t.crowded = now
 	}
+	if !t.crowded.IsZero() && now.Sub(t.crowded) < 2*t.target {
+		interval = max(interval, t.target)
+	}
+	interval = min(interval, 2*t.target)
 	unclaimed := t.elapsed - t.fetchedUntil
 	remaining := max(0, t.fetchedDur-now.Sub(t.fetchedAt))
 	if unclaimed+remaining > interval+lookMargin || t.inHandLocked(now) > interval+lookMargin {
@@ -177,7 +194,11 @@ func (t *ownedTimeline) holdAtLookLocked(now time.Time) {
 		return
 	}
 	h, ok := t.inputHealth()
-	if !ok || !h.silent() || h.ReserveDepth > 0 {
+	if !ok || h.Kind != "ts" || h.ReserveDepth > 0 {
+		return
+	}
+	steady := !t.steadySince.IsZero() && t.lastBytes.Sub(t.steadySince) >= t.target && h.pictureThreshold() <= tapStallAfter
+	if !liveInputOutage(h, t.target) && !(h.silent() && steady) {
 		return
 	}
 	if t.slating == 0 {

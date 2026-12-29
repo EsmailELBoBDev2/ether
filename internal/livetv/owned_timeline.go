@@ -82,12 +82,13 @@ type ownedTimeline struct {
 	// look is how often the app of an Apple player asks for the list (the target when
 	// 0), looked when it last did, foundNew whether that look showed it anything new, and
 	// crowded when two looks last came too close together to be one app's.
-	look            time.Duration
-	looked, crowded time.Time
-	foundNew        bool
-	fetchedDur      time.Duration
-	fetchedUntil    time.Duration // media end of the newest cut fetched by an HLS reader
-	fetchedAt       time.Time
+	look                   time.Duration
+	looked, crowded        time.Time
+	foundNew               bool
+	steadySince, lastBytes time.Time
+	fetchedDur             time.Duration
+	fetchedUntil           time.Duration // media end of the newest cut fetched by an HLS reader
+	fetchedAt              time.Time
 	// startMinMedia, when set, requires the first playlist to hold both
 	// startSegs segments and at least max(startMinMedia, ~2*target) of
 	// media (within startWait) so a player does not stall on a single short
@@ -694,6 +695,9 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		sending, encoderOnly := !quiet, false
 		if t.inputHealth != nil {
 			if health, ok := t.inputHealth(); ok {
+				if t.copyOutputDeadline && health.Kind == "ts" {
+					t.observeBytesLocked(now.Add(-health.DataAge))
+				}
 				quiet = liveInputOutage(health, t.target)
 				sending = !quiet && !health.Stalled
 				// The producer also ends when Ether's own encoder stops.
@@ -1497,7 +1501,12 @@ func (t *ownedTimeline) segment(ctx context.Context, seq int64) (*ownedSegment, 
 		t.trimWindowLocked()
 		if seg := t.segmentLocked(seq); seg != nil {
 			if end := seg.start + seg.dur; t.copyOutputDeadline && end > t.fetchedUntil {
-				t.fetchedUntil, t.fetchedAt, t.fetchedDur = end, t.now(), seg.dur
+				now := t.now()
+				remaining := max(0, t.fetchedDur-now.Sub(t.fetchedAt))
+				if seg.start != t.fetchedUntil {
+					remaining = 0
+				}
+				t.fetchedUntil, t.fetchedAt, t.fetchedDur = end, now, remaining+seg.dur
 			}
 			snapshot := *seg
 			t.mu.Unlock()

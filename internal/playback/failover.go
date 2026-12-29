@@ -1681,7 +1681,6 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	if slowSearch {
 		req.ExcludeReleases = append(slices.Clone(req.ExcludeReleases), s.slowSourceExclusions(slowCurrent)...)
 	}
-	unfiltered := req
 	req = s.sourceSelectionExclusions(ctx, req, pref)
 	exclusions := req.ReleaseExclusions()
 	fetch := m.deps.FetchNZB
@@ -1890,7 +1889,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	if err != nil && ctx.Err() == nil && !exact && isAutoVersionSelector(prefer) && !req.PreferredOnly && len(*tried) == 0 && len(audioRejected) == 0 && !slowSearch &&
 		(errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNoSources)) && core.RetryUnbrokenVersions(ctx) {
 		// Nothing else is left: what this press could not open for a moment may be the only copy.
-		req = s.sourceSelectionExclusions(ctx, unfiltered, pref)
+		// Rebuild only the exclusions. The viewer and recovery choices still apply.
+		req.Exclude = exclude
+		req = s.sourceSelectionExclusions(ctx, req, pref)
 		exclusions = req.ReleaseExclusions()
 		finishRetry := m.velaSelectionStage(ctx, s, "resolver")
 		res, err = resolveWithSearchEvidence(ctx, func(ctx context.Context) (*core.Resolution, error) {

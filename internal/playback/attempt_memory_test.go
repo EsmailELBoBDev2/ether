@@ -332,3 +332,40 @@ func TestASilentCopyIsAskedOncePerPress(t *testing.T) {
 		})
 	}
 }
+
+type pressResolver struct {
+	*fakeResolver
+	requests chan core.ResolveRequest
+}
+
+func (r pressResolver) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+	select {
+	case r.requests <- req:
+	default:
+	}
+	return r.fakeResolver.Resolve(ctx, req)
+}
+
+func TestOnlyCopyRetryKeepsViewer(t *testing.T) {
+	requests := make(chan core.ResolveRequest, 2)
+	h := newHarness(t, []*fakeRelease{mkv("only", 200000, time.Minute)}, []string{"only"}, func(h *harness, _ *Options) {
+		h.testResolver = pressResolver{h.resolver, requests}
+	})
+	viewer := &core.User{ID: 27, Username: "viewer"}
+	ctx := core.WithTriedVersion(core.WithExplicitPlay(t.Context()), "only")
+	ps, err := h.m.Prepare(ctx, viewer, movieKey, defaultCaps("viewer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.m.Stop(ps.ID)
+	if len(requests) != 2 {
+		t.Fatalf("got %d resolver calls, want initial choice and retry", len(requests))
+	}
+	first, retry := <-requests, <-requests
+	if !slices.Contains(first.Exclude, "only") || slices.Contains(retry.Exclude, "only") {
+		t.Fatalf("exclusions %v -> %v", first.Exclude, retry.Exclude)
+	}
+	if first.User == nil || first.User.ID != viewer.ID || retry.User == nil || retry.User.ID != viewer.ID {
+		t.Fatalf("viewer %v -> %v", first.User, retry.User)
+	}
+}

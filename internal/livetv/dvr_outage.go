@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"syscall"
 	"time"
@@ -40,11 +41,24 @@ func (r *dvrRecorder) recordDatabase(ctx context.Context, local bool, work func(
 		return nil
 	}
 	err := r.localDatabaseAttempt(ctx, local, work)
+	if err == nil || errors.Is(err, ErrDVRNotAllowed) {
+		return err
+	}
 	if local && dvrDatabaseError(err) {
 		r.offline.Store(true)
 		return nil
 	}
-	return err
+	return r.interruptDatabase(err)
+}
+
+func (r *dvrRecorder) interruptDatabase(err error) error {
+	if errors.Is(err, dvr.ErrLeaseLost) || errors.Is(err, errDVRWriteInterrupted) {
+		return err
+	}
+	if dvrDatabaseError(err) {
+		r.offline.Store(true)
+	}
+	return fmt.Errorf("%w: %w", errDVRWriteInterrupted, err)
 }
 
 func writeDVRParts(f *os.File, position int64, init, data []byte) error {
@@ -94,8 +108,11 @@ func (r *dvrRecorder) appendWithLease(ctx context.Context, f *os.File, rec *dvr.
 			*rec = saved
 			return nil
 		}
-		if !local || !dvrDatabaseError(err) {
+		if !dvrDatabaseError(err) {
 			return err
+		}
+		if !local {
+			return r.interruptDatabase(err)
 		}
 		r.offline.Store(true)
 		// COMMIT may have reached the database before the connection broke.

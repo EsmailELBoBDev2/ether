@@ -102,6 +102,14 @@ type dvrProgress struct {
 	lastErr  string
 }
 
+func (p *dvrProgress) permissionWithdrawn() {
+	const reason = "the viewer can no longer record Live TV"
+	if p.lastErr != reason {
+		p.gaps++
+		p.lastErr = reason
+	}
+}
+
 func (r *dvrRecorder) run(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	r.mu.Lock()
@@ -176,6 +184,10 @@ func (r *dvrRecorder) run(parent context.Context) {
 	}
 	rec, f, err := r.open(bg)
 	if err != nil {
+		if dvrDatabaseError(err) {
+			r.offline.Store(true)
+			return
+		}
 		log.Warn("dvr cannot write recording", "error", err)
 		if errors.Is(err, errDVRMediaUnavailable) {
 			r.waitForMedia(bg, rec)
@@ -227,7 +239,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 		prog.lastErr = "writing the file failed"
 		log.Warn("dvr write failed", "error", writeErr)
 	}
-	r.finish(parent, rec, prog)
+	r.finish(parent, rec, prog, user)
 }
 
 // waitForMedia lets another node resume on the original volume. Once the
@@ -574,8 +586,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 		if r.offline.Load() && !now.Before(leaseAt) {
 			if err := r.saveOfflineProgress(bg, user, rec, *prog); err != nil {
 				if errors.Is(err, ErrDVRNotAllowed) {
-					prog.lastErr = "the viewer can no longer record Live TV"
-					prog.gaps++
+					prog.permissionWithdrawn()
 					return nil
 				}
 				if !dvrDatabaseError(err) {
@@ -588,8 +599,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 		}
 		if !r.offline.Load() && now.Sub(leaseAt) >= dvrLeaseFor/4 {
 			if err := r.recordDatabase(ctx, local, func(ctx context.Context) error { return s.DVRRecordAccess(ctx, user) }); errors.Is(err, ErrDVRNotAllowed) {
-				prog.lastErr = "the viewer can no longer record Live TV"
-				prog.gaps++
+				prog.permissionWithdrawn()
 				return nil
 			}
 			// Checkpoint the size so storage limits see this recording.
@@ -607,7 +617,10 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				full, err = r.d.diskFull(ctx, r.job.ID, written)
 				return err
 			})
-			if full || err != nil {
+			if err != nil {
+				return err
+			}
+			if full {
 				prog.lastErr = "the disk filled up"
 				prog.gaps++
 				return nil
@@ -731,7 +744,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 						return tx.SaveRecording(rec)
 					})
 				}); err != nil {
-					return err
+					return r.interruptDatabase(err)
 				}
 			}
 
@@ -821,7 +834,7 @@ func (r *dvrRecorder) wait(ctx context.Context, d time.Duration, end time.Time) 
 }
 
 // finish publishes the file and closes both rows while holding the lease.
-func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrProgress) {
+func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrProgress, user *core.User) {
 	log := r.d.s.logger().With("dvrJob", r.job.ID)
 	dir := r.d.settings().Dir
 	if !dvrInside(dir, rec.Path) {
@@ -923,6 +936,13 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 	if !r.d.s.clustered() && expected.Capture != nil {
 		err = r.waitForDatabase(ctx, func(ctx context.Context) error {
 			return r.localDatabaseAttempt(ctx, true, func(ctx context.Context) error {
+				if user != nil && r.offline.Load() {
+					if err := r.d.s.DVRRecordAccess(ctx, user); errors.Is(err, ErrDVRNotAllowed) {
+						prog.permissionWithdrawn()
+					} else if err != nil {
+						return err
+					}
+				}
 				return r.d.store.RenewOwnedLease(ctx, r.lease, dvrLeaseFor, publish)
 			})
 		})
@@ -973,7 +993,7 @@ func (r *dvrRecorder) finishInterrupted(ctx context.Context, rec dvr.Recording) 
 	r.finish(ctx, rec, dvrProgress{
 		duration: time.Duration(rec.DurationMS) * time.Millisecond,
 		gaps:     rec.Gaps + 1, lastErr: "the server stopped during the recording",
-	})
+	}, nil)
 }
 
 func (r *dvrRecorder) finishOrFail(ctx context.Context, reason string) {
@@ -983,7 +1003,7 @@ func (r *dvrRecorder) finishOrFail(ctx context.Context, reason string) {
 		r.finish(ctx, rec, dvrProgress{
 			duration: time.Duration(rec.DurationMS) * time.Millisecond,
 			gaps:     rec.Gaps + 1, lastErr: reason,
-		})
+		}, nil)
 	case errors.Is(err, core.ErrNotFound):
 		r.fail(ctx, reason)
 	default:

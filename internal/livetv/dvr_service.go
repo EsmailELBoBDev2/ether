@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // DVRSettings is the recording configuration the app supplies.
@@ -233,12 +234,21 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 
 	job, start, end, lease, err := d.leaseJob(ctx, id)
 	done := func() {
+		retry := rec.offline.Load()
 		if lease.Generation != "" {
-			_ = d.store.ReleaseClaim(context.WithoutCancel(ctx), lease)
+			release := func(ctx context.Context) error { return d.store.ReleaseClaim(ctx, lease) }
+			if retry {
+				_ = store.RetryWrite(ctx, dvrDatabaseWait, release)
+			} else {
+				_ = release(context.WithoutCancel(ctx))
+			}
 		}
 		d.mu.Lock()
 		delete(d.active, id)
 		d.mu.Unlock()
+		if retry {
+			d.Wake()
+		}
 	}
 	if err != nil || (!job.Status.Pending() && job.Status != dvr.JobRecording) {
 		done()

@@ -121,12 +121,14 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 		name             string
 		outage           time.Duration
 		ends, reserve    bool
+		withdraw         bool
 		silent, thenDrop bool
 	}{
 		{name: "refused for 20 seconds", outage: 20 * time.Second},
 		{name: "refused for one minute", outage: time.Minute},
 		{name: "five minutes and planner ticks first", outage: 5 * time.Minute},
 		{name: "programme ends before return", outage: 20 * time.Second, ends: true},
+		{name: "permission withdrawn after last piece", outage: 20 * time.Second, ends: true, withdraw: true},
 		{name: "disk reserve while disconnected", outage: 20 * time.Second, reserve: true},
 		{name: "silent database", outage: 20 * time.Second, silent: true},
 		{name: "hang followed by refusal", outage: 20 * time.Second, silent: true, thenDrop: true},
@@ -143,10 +145,15 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 			}
 			returnTime := cut.Add(row.outage)
 			reserveAt := cut.Add(6 * time.Second)
-			owner := &core.User{ID: 1, IsOwner: true}
+			owner := &core.User{ID: 1, IsOwner: !row.withdraw}
 			availability := store.NewAvailability(now)
 			s := testService(t, Options{DB: db, Now: now, Database: availability, WorkAllowed: func() bool { return false },
 				DVR: func() DVRSettings { return DVRSettings{Dir: dir} }, InputUser: func(context.Context) (*core.User, error) { return owner, nil }})
+			if row.withdraw {
+				if err := s.SavePolicy(ctx, Policy{UserID: owner.ID, Record: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			id := fmt.Sprintf("outage-%d", i)
 			channel, err := s.SaveChannel(ctx, Channel{ID: id, Name: id, Number: fmt.Sprint(i + 1), Enabled: true,
 				Kind: "iptv", StreamURL: "http://example.invalid/record"})
@@ -228,6 +235,11 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 				}
 				if lost && !recovered && !now().Before(returnTime) {
 					wire.switchTo("")
+					if row.withdraw {
+						if err := s.SavePolicy(ctx, Policy{UserID: owner.ID}); err != nil {
+							t.Fatal(err)
+						}
+					}
 					availability.OK()
 					recovered = true
 					if row.outage > dvrLeaseFor {
@@ -257,6 +269,13 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 			if row.reserve {
 				status = dvr.JobPartial
 				expected = int(reserveAt.Sub(start) / (2 * time.Second))
+			}
+			if row.withdraw {
+				status = dvr.JobPartial
+				job, err := s.recorder.store.Job(ctx, job.ID)
+				if err != nil || job.Reason != "the viewer can no longer record Live TV" {
+					t.Errorf("withdrawn permission: job reason %q, err %v", job.Reason, err)
+				}
 			}
 			var want strings.Builder
 			for n := range expected {

@@ -598,6 +598,8 @@ func buildCodecArgs(s runSpec) []string {
 			input = u.String()
 		}
 	}
+	hevcConfigInput := input != s.Input
+	input = keepTracksInput(s, input)
 	a := findStream(s.Info, d.AudioStream, "audio")
 	if s.SilenceAudio && a != nil {
 		if d.AudioCopy {
@@ -939,7 +941,6 @@ func buildCodecArgs(s runSpec) []string {
 		if d.VideoCopy {
 			args = append(args, "-c:v", "copy")
 			inBandTS := d.Container == ContainerMPEGTS && s.copyInBandHEVC()
-			hevcConfigInput := input != s.Input
 			if container == ContainerMPEGTS && (s.copiesMP4DV8ToHLS() || inBandTS) {
 				// Let TS select its HEVC stream type without inheriting
 				// a MOV sample entry such as dvh1 or dvhe.

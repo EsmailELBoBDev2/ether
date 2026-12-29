@@ -120,6 +120,7 @@ func (t *ownedTimeline) setPicture(info core.MediaInfo, dec core.Decision) {
 }
 
 type slateClip struct {
+	repeat  func(int) []byte // CRA with a fresh picture order count
 	ext     string
 	dur     time.Duration
 	data    []byte

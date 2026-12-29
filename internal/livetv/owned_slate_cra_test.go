@@ -14,7 +14,7 @@ import (
 
 // Use several open GOPs from one encoder so the second cut really starts
 // with a CRA rather than a closed IDR.
-func TestCRAKeepsTheExistingList(t *testing.T) {
+func TestUnreadableCRAKeepsTheExistingList(t *testing.T) {
 	_, ff := steadyBridgeTestManager(t)
 	for _, format := range []string{"mpegts", "fmp4"} {
 		t.Run(format, func(t *testing.T) {
@@ -37,6 +37,13 @@ func TestCRAKeepsTheExistingList(t *testing.T) {
 			}
 			now := time.Unix(1_000_000, 0)
 			data := read("cut1." + ext)
+			// Lose first_slice_segment_in_pic_flag. The picture can no
+			// longer be verified and must keep the previous trim/end path.
+			k := bytes.Index(data, []byte{42, 1})
+			if k < 0 || k+3 >= len(data) {
+				t.Fatal("no CRA")
+			}
+			data[k+2] &= 127
 			key := ""
 			if ext == "m4s" {
 				key = "init"

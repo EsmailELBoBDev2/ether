@@ -958,6 +958,7 @@ func (t *ownedTimeline) publishLocked(seg *ownedSegment, at time.Time) {
 	}
 	t.needDisc = false
 	if t.slating > 0 {
+		t.resumeCRALocked(seg)
 		t.log.Info("owned live timeline rejoined media", "slate_segments", t.slating, "origin", seg.origin)
 	}
 	if seg.disc {
@@ -1419,17 +1420,21 @@ func (t *ownedTimeline) publishSlateLocked() bool {
 	}
 	seg := &ownedSegment{dur: clip.dur, ext: clip.ext, slate: true, origin: "slate"}
 	k := t.slating
+	data := clip.data
+	if clip.repeat != nil {
+		data = clip.repeat(int(k) + 1)
+	}
 	if clip.ext == "m4s" {
 		if t.heldPicture == nil {
 			t.resources[clip.initRes] = ownedResource{data: clip.init, ctype: "video/mp4"}
 		}
 		seg.mapRes = clip.initRes
-		seg.data = shiftFMP4(clip.data, clip.scales, float64(k)*clip.dur.Seconds(), uint32(k+1))
+		seg.data = shiftFMP4(data, clip.scales, float64(k)*clip.dur.Seconds(), uint32(k+1))
 	} else {
 		if t.slateCC == nil {
 			t.slateCC = map[uint16]byte{}
 		}
-		seg.data = shiftTS(clip.data, int64(k)*int64(clip.dur.Seconds()*90000+0.5), t.slateCC)
+		seg.data = shiftTS(data, int64(k)*int64(clip.dur.Seconds()*90000+0.5), t.slateCC)
 	}
 	if k == 0 {
 		if t.heldPicture == nil {

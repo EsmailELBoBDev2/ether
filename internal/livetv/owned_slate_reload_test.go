@@ -185,7 +185,7 @@ func TestHEVCHoldReaders(t *testing.T) {
 // Exercise the published tap threshold with real media clock progress.
 // The provider advances in 100 ms steps or delivers entire bursts.
 func TestHEVCHoldPublishedTap(t *testing.T) {
-	for _, gap := range []time.Duration{100 * time.Millisecond, 2 * time.Second, 4 * time.Second, 6 * time.Second} {
+	for _, gap := range []time.Duration{0, 100 * time.Millisecond, 2 * time.Second, 4 * time.Second, 6 * time.Second} {
 		t.Run(gap.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				g := &inputGrant{ctx: t.Context()}
@@ -198,6 +198,10 @@ func TestHEVCHoldPublishedTap(t *testing.T) {
 				tl.setRelayOutputDeadline(false, true, true)
 				tl.expectStart(1, 2*time.Second)
 				tl.inputHealth = g.snapHealth
+				openingBurst := gap == 0
+				if openingBurst {
+					gap = 100 * time.Millisecond
+				}
 				steady := gap < time.Second
 				stop := 10 * time.Minute
 				if steady {
@@ -208,7 +212,11 @@ func TestHEVCHoldPublishedTap(t *testing.T) {
 					now := time.Now()
 					if at%gap == 0 && (!steady || at <= 8*time.Second) {
 						before := tap.ts.clock
-						tap.ts.clock += int64(gap) * tsClockHz / int64(time.Second)
+						if at == 0 && openingBurst {
+							tap.ts.clock += 8 * tsClockHz
+						} else {
+							tap.ts.clock += int64(gap) * tsClockHz / int64(time.Second)
+						}
 						tap.observeRhythmLocked(now, now.Sub(tap.lastData), before, nil)
 						tap.lastData = now
 						tap.dataAt.Store(now.UnixNano())

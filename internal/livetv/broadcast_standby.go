@@ -155,8 +155,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 	var pause time.Duration
 	var lastStress time.Time
 	var switchedSlow bool
-	var lostInput string
-	var restUntil time.Time
+	rests := make(standbyRests)
 	// Often one login has one place: a backup is refused as long as the silent
 	// input holds it. beside is the input whose backup found no place beside it.
 	var beside *steadyAttempt
@@ -174,7 +173,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		a, sb := p.attempt, p.standby
 		p.mu.Unlock()
 		if a != round.primary {
-			round = standbyRound{primary: a}
+			round = standbyRound{primary: a, rests: rests}
 			supply = standbySupply{}
 			recovery = standbyRecovery{}
 			pause = steadyStarvedAfter
@@ -193,7 +192,14 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			if len(sb.more) > 0 && now.Sub(sb.opened) >= steadyFirstFrameRejoin {
 				// Decide once, at the cutoff. An occupied alternative must
 				// not shorten the only decoder that can actually start.
-				if slices.ContainsFunc(sb.more, func(src StreamSource) bool { return p.standbyRoom(ctx, src) }) {
+				if slices.ContainsFunc(sb.more, func(src StreamSource) bool {
+					rest := rests[src.ID]
+					if rest.tries > 3 || now.Before(rest.next) || !round.failed && now.Before(rest.lostUntil) {
+						return false
+					}
+					// Closing the silent backup gives its own account a place.
+					return providerSourceID(p.channel, src) == providerSourceID(p.channel, sb.src) || p.standbyRoom(ctx, src)
+				}) {
 					limit = steadyFirstFrameRejoin
 				} else {
 					sb.more = nil
@@ -220,6 +226,11 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 				beside, backup = a, sb.src
 			}
 			sb.close(p.s)
+			// Reconsider the other alternatives immediately. Each busy
+			// input still observes its own deadline.
+			if !round.retry.IsZero() {
+				round.retry = now
+			}
 			continue
 		}
 		if a == nil {
@@ -334,7 +345,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			p.mu.Unlock()
 			if retry != nil {
 				if lost {
-					lostInput, restUntil = a.src.ID, now.Add(time.Minute)
+					rests.lost(a.src.ID, now)
 				}
 				if short && !lost {
 					switchedSlow = true
@@ -357,23 +368,16 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 				// is left for the backup, with the decoder that waits for it.
 				if healthy && h.Stalled && h.DataAge > standbyGone && (h.Kind != "hls" || waiting || lost) && p.leaveFor(a, backup) {
 					left = a.src.ID
-					lostInput, restUntil = a.src.ID, now.Add(time.Minute)
+					rests.lost(a.src.ID, now)
 					continue
 				}
 			}
 			// Two inputs with short recurring gaps should not open each
 			// other on every gap. A real outage needs all alternatives now.
-			resting := lostInput
-			if h.Failed || h.Kind == "ts" && !h.LiveSocket || h.DataAge > standbyGone || sinceDecoded > standbyGone || !now.Before(restUntil) {
-				resting = ""
-			}
-			if round.resting != resting {
-				round.resting = resting
-				if resting == "" {
-					round.finished = false
-				}
-			}
-			if sb == nil && !racing && !round.finished && !now.Before(round.retry) {
+			failed := h.Failed || h.Kind == "ts" && !h.LiveSocket || h.DataAge > standbyGone || sinceDecoded > standbyGone
+			urgent := failed && !round.failed
+			round.failed = failed
+			if sb == nil && !racing && !round.finished && (urgent || !now.Before(round.retry)) {
 				serial++
 				p.openStandby(ctx, a.src, left, serial, h, threshold, &round)
 			}
@@ -383,6 +387,9 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		// silence. Require a whole second of delivery or a rebuilt reserve.
 		good := recovery.observe(a.decoder, now, !soundOnly && !waiting && sinceDecoded <= pause)
 		// Only rearm after the same healthy stretch as the input ladder.
+		if good >= time.Minute && len(rests) > 0 {
+			clear(rests)
+		}
 		if good >= steadyDelivered {
 			switchedSlow = false
 			p.mu.Lock()
@@ -396,7 +403,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			if round.tried != nil && !round.finished && round.retry.IsZero() {
 				p.logger().Info("live input kept", "input", a.src.ID, "reason", "primary recovered first")
 			}
-			round = standbyRound{primary: a}
+			round = standbyRound{primary: a, rests: rests}
 		}
 		p.mu.Lock()
 		if recovered && now.Sub(lastStress) >= steadyStandbyLinger && p.attempt == a && p.standby == sb && sb != nil {
@@ -565,16 +572,26 @@ type standbyRound struct {
 	primary   *steadyAttempt
 	tried     map[string]bool
 	lingering string
-	resting   string
+	failed    bool
 	reason    string
 	finished  bool
 	retry     time.Time
-	refusals  map[string]standbyRefusal
+	rests     standbyRests
 }
 
-type standbyRefusal struct {
-	tries int
-	next  time.Time
+// Both delays belong to an input, across short recoveries. Only the
+// delay after a loss can be waived during a complete outage.
+type standbyRests map[string]standbyRest
+type standbyRest struct {
+	lostUntil time.Time
+	tries     int
+	next      time.Time
+}
+
+func (r standbyRests) lost(id string, now time.Time) {
+	v := r[id]
+	v.lostUntil = now.Add(time.Minute)
+	r[id] = v
 }
 
 func (round *standbyRound) retryAt(at time.Time) {
@@ -603,7 +620,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 			round.reason = "no backup"
 		}
 	}
-	candidates := p.s.orderedSourceCandidates(c, primary.ID, left, round.resting)
+	candidates := p.s.orderedSourceCandidates(c, primary.ID, left)
 	eligible := func(src StreamSource) bool {
 		p.mu.Lock()
 		parked := p.ladder.sources[src.ID] != nil && p.ladder.sources[src.ID].parked.After(p.s.o.Now())
@@ -612,16 +629,23 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 	}
 	retrying := !round.retry.IsZero()
 	round.retry = time.Time{}
-	for i, src := range candidates {
+	for _, src := range candidates {
 		if !eligible(src) {
 			continue
 		}
-		refusal := round.refusals[src.ID]
+		refusal := round.rests[src.ID]
+		if refusal.tries > 3 {
+			continue
+		}
+		if !round.failed && time.Now().Before(refusal.lostUntil) {
+			round.retryAt(refusal.lostUntil)
+			continue
+		}
 		if time.Now().Before(refusal.next) {
 			round.retryAt(refusal.next)
 			continue
 		}
-		if retrying && !p.standbyRoom(ctx, src) {
+		if (retrying || refusal.tries > 0) && !p.standbyRoom(ctx, src) {
 			round.retryAt(time.Now().Add(3 * time.Second))
 			continue
 		}
@@ -633,15 +657,12 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 				// pool still refuses. Bound actual opens independently.
 				rests := [...]time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second}
 				if refusal.tries < len(rests) {
-					if round.refusals == nil {
-						round.refusals = make(map[string]standbyRefusal)
-					}
 					refusal.next = time.Now().Add(rests[refusal.tries])
-					refusal.tries++
-					round.refusals[src.ID] = refusal
 					delete(round.tried, src.ID)
 					round.retryAt(refusal.next)
 				}
+				refusal.tries++
+				round.rests[src.ID] = refusal
 				round.reason = "no free connection"
 			} else {
 				round.reason = "backup unavailable"
@@ -650,6 +671,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 			// overlap a capped account.
 			continue
 		}
+		delete(round.rests, src.ID)
 		input, err := p.s.relayInputLive(link.ss)
 		var decoder transcode.Decoder
 		if err == nil {
@@ -664,7 +686,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 		depth, releaseLookahead := transcode.ReserveRawLookahead(p.format, 1, max(1, p.format.FPSNum/p.format.FPSDen/2))
 		sb := startSteadyStandby(ctx, src, link, decoder, depth)
 		sb.releaseLookahead = releaseLookahead
-		for _, other := range candidates[i+1:] {
+		for _, other := range candidates {
 			if eligible(other) {
 				sb.more = append(sb.more, other)
 			}

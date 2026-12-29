@@ -525,3 +525,112 @@ func TestProviderRestFollowsEachReader(t *testing.T) {
 		})
 	}
 }
+
+// A second viewer can leave for a different copy during the fetcher's
+// short recovery. The original viewer keeps the same requests and budget.
+func TestAlternateJoinsRecoveringArticle(t *testing.T) {
+	for _, never := range []bool{false, true} {
+		var baseline int64
+		for _, mode := range []string{"alone", "neither", "second", "late", "both", "after"} {
+			t.Run(fmt.Sprintf("never=%t/%s", never, mode), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const part = 64 << 10
+					want := mkvBytes(41, 8*part)
+					srv := nntptest.Start(t, nntptest.Options{Pipe: true})
+					posted, err := srv.Post(map[string][]byte{"video.mkv": want}, part, nntptest.PostOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					var down atomic.Bool
+					var dials atomic.Int64
+					entered, release := make(chan struct{}), make(chan struct{})
+					fetcher := usenet.New([]config.UsenetProvider{srv.Provider("primary", 4)}, usenet.Options{MinIdle: -1, KeepAlive: -1, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+						if down.Load() {
+							if dials.Add(1) == 1 {
+								close(entered)
+							}
+							select {
+							case <-release:
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							}
+							return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+						}
+						return srv.Dial(ctx, network, addr)
+					}})
+					defer fetcher.Close()
+					e := newTestEngine(t, fetcher, nil, Options{})
+					film := openSource(t, e, "film", posted.NZB).(*source)
+					down.Store(true)
+					fetcher.Redial()
+					start := time.Now()
+					read := func(other bool) <-chan error {
+						done := make(chan error, 1)
+						ctx := core.WithUsenetReadAhead(t.Context(), func() bool { return false })
+						if other {
+							ctx = core.WithUsenetPlaybackDemand(ctx, core.UsenetPlaybackDemand{Elsewhere: func() bool { return true }})
+						}
+						go func() {
+							buf := make([]byte, part)
+							_, err := film.ReadAtContext(ctx, buf, 5*part)
+							if err == nil && !bytes.Equal(buf, want[5*part:6*part]) {
+								t.Error("wrong article bytes")
+							}
+							done <- err
+						}()
+						return done
+					}
+					first := read(mode == "both")
+					<-entered
+					var second <-chan error
+					before := e.coalesced.Load()
+					if mode != "alone" && mode != "late" && mode != "after" {
+						second = read(mode != "neither")
+						synctest.Wait()
+					}
+					if !never {
+						time.AfterFunc(time.Second, func() { down.Store(false) })
+					}
+					close(release)
+					if mode == "late" {
+						time.Sleep(800 * time.Millisecond)
+						second = read(true)
+						synctest.Wait()
+					}
+					if second != nil {
+						if e.coalesced.Load() == before {
+							t.Fatal("article not shared")
+						}
+						if err := <-second; mode == "neither" {
+							if (err != nil) != never {
+								t.Fatalf("second: %v", err)
+							}
+						} else if err == nil || time.Since(start) >= time.Second {
+							t.Fatalf("alternate waited %v: %v", time.Since(start), err)
+						}
+					}
+					err = <-first
+					if mode == "both" {
+						if err == nil || time.Since(start) >= time.Second {
+							t.Fatalf("first: %v", err)
+						}
+						return
+					}
+					if (err != nil) != never {
+						t.Fatalf("opener after %v: %v", time.Since(start), err)
+					}
+					if mode == "alone" {
+						baseline = dials.Load()
+					} else if dials.Load() != baseline {
+						t.Fatalf("%d failed dials instead of %d", dials.Load(), baseline)
+					}
+					if !never && mode == "after" {
+						if err := <-read(true); err != nil {
+							t.Fatalf("reader after recovery: %v", err)
+						}
+					}
+				})
+			})
+		}
+	}
+}

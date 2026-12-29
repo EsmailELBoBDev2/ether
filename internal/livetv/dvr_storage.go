@@ -256,12 +256,12 @@ func (d *dvrRuntime) preflight(ctx context.Context, j dvr.Job) string {
 
 // diskFull is checked while recording: it frees space if it can and
 // reports whether the recording must stop.
-func (d *dvrRuntime) diskFull(ctx context.Context, jobID string, bytesWritten int64) bool {
+func (d *dvrRuntime) diskFull(ctx context.Context, jobID string, bytesWritten int64) (bool, error) {
 	d.storageMu.Lock()
 	defer d.storageMu.Unlock()
 	d.reserved[jobID] = max(0, d.reserved[jobID]-bytesWritten)
 	sp, err := d.cleanStorage(ctx, 0)
-	return err != nil || !sp.FreeKnown || sp.short(0)
+	return err == nil && (!sp.FreeKnown || sp.short(0)), err
 }
 
 // applyRuleRetention deletes the recordings one rule's keep policy no longer

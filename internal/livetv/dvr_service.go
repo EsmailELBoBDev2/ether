@@ -150,7 +150,7 @@ func (s *Service) dvrLoop() {
 			planned = time.Time{}
 		}
 		now := s.o.Now()
-		if planned.IsZero() || now.Sub(planned) >= dvrPlanEvery {
+		if (planned.IsZero() || now.Sub(planned) >= dvrPlanEvery) && d.renewOfflineClaims(ctx) {
 			planned = now
 			steps("dvrPlan", func() {
 				if _, err := d.planner.Run(ForBackgroundGuide(ctx)); err != nil && ctx.Err() == nil {
@@ -186,6 +186,9 @@ func (s *Service) dvrLoop() {
 // startDue starts every pending or interrupted job whose padded window has
 // begun, and finishes jobs a stopped node left recording.
 func (d *dvrRuntime) startDue(ctx context.Context) {
+	if !d.renewOfflineClaims(ctx) {
+		return
+	}
 	now := d.s.o.Now()
 	jobs, err := d.store.DueJobs(ctx, now.Add(dvrStartEarly), 256)
 	if err != nil {
@@ -242,8 +245,8 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 		return
 	}
 
-	rec.job, rec.lease, rec.end = job, lease, end
 	d.mu.Lock()
+	rec.job, rec.lease, rec.end = job, lease, end
 	rec.userID = job.UserID
 	d.mu.Unlock()
 	now := d.s.o.Now()

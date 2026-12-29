@@ -1025,3 +1025,21 @@ func TestPreviewShareTrimmedInSteps(t *testing.T) {
 		})
 	})
 }
+}
+func TestPreviewTrimSkipsBusyEviction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := marginCacheT(t, true, 1000, 0)
+		if err := putPreview(c, "film", 0, 20); err != nil {
+			t.Fatal(err)
+		}
+		setBudget(c, 500)
+		c.evictMu.Lock()
+		c.trimPool()
+		c.evictMu.Unlock()
+		if !c.Has("film", 0) || !allocationFree(c) {
+			t.Fatal("optional trim did not yield")
+		}
+		c.trimPool()
+		noFile(t, c, "film", 0)
+	})
+}

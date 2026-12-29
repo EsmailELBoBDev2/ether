@@ -323,7 +323,7 @@ func (c *Cache) publishFileUsage(retained int64) func() {
 
 func (c *Cache) evictSegmentsBefore(need, soft int64, cutoff time.Time, policy roomPolicy) (int64, error) {
 	if c.shared == nil {
-		if policy.admission {
+		if policy.admission || need == 0 { // trimming only pictures can wait for the next sweep
 			// A local sweep or release removal may be doing disk IO.
 			// Leave the allocation lock available to other writers.
 			if !c.evictMu.TryLock() {

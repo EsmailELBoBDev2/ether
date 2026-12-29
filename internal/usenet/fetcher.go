@@ -870,13 +870,6 @@ const liveStatFanout = 16
 
 type checkStatWidth struct{}
 
-// Account for the early BODY requests only on the provider whose spare
-// connections were measured. Another provider has its own budget.
-type checkShare struct {
-	pool  *pool
-	width int
-}
-
 // ShareCheck starts header reads alongside STAT, keeping one connection
 // for each remaining copy. Count the headers before any goroutine starts.
 func (f *Fetcher) ShareCheck(ctx context.Context, bodies int) (context.Context, int) {
@@ -885,27 +878,9 @@ func (f *Fetcher) ShareCheck(ctx context.Context, bodies int) (context.Context, 
 	if progress == nil || progress.Checks <= 1 || len(pools) == 0 {
 		return ctx, 0
 	}
-	for _, p := range pools {
-		spare := p.spare(core.PriorityLive, time.Time{})
-		if spare == 0 {
-			continue
-		}
-		// If even one line per candidate cannot fit, use the ordinary
-		// fan-out. Otherwise a single worker can take the whole sample.
-		if p.target() < progress.Checks {
-			return ctx, bodies
-		}
-		width := max(1, spare-(progress.Checks-1))
-		early := min(bodies, width-1)
-		// The plan reads its opening article alongside the sample. When
-		// STAT already has fewer workers than usual, start just one
-		// header so that the opening cannot force longer STAT batches.
-		if width-early < min(liveStatFanout, p.target()-1) {
-			early = min(early, 1)
-		}
-		return context.WithValue(ctx, checkStatWidth{}, checkShare{p, width - early}), early
-	}
-	return ctx, 0
+	width := max(1, pools[0].spare(core.PriorityLive, time.Time{})-(progress.Checks-1))
+	early := min(bodies, width-1)
+	return context.WithValue(ctx, checkStatWidth{}, width-early), early
 }
 
 // StatStream checks a set of articles with pipelined STAT, reporting each
@@ -1165,16 +1140,14 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 				run.ctx = ctx
 				// A provider may still count every closed connection. Leave room for
 				// the other copies before sending a question we might have to cancel.
-				if answered != nil && p.target() >= progress.Checks {
+				if answered != nil {
 					// Don't wait for the last answer of a pipelined batch.
 					run.firstAnswer = sync.OnceFunc(func() { answered <- run })
 					run.width = max(1, p.spare(slotPrio, time.Time{})-(progress.Checks-1))
-					if share, ok := ctx.Value(checkStatWidth{}).(checkShare); ok && share.pool == p {
-						run.width = min(run.width, share.width)
+					if width, ok := ctx.Value(checkStatWidth{}).(int); ok {
+						run.width = min(run.width, width)
 					}
-					// On a warm pool leave the tail for the workers
-					// released by the first reply.
-					if run.width < base+extra && p.establishedCount() < base {
+					if run.width < base+extra {
 						// A small tail handed to a new connection on the first
 						// reply can take a full handshake. Let the original
 						// workers carry up to one more pipeline each.

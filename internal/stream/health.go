@@ -910,21 +910,9 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 	// on the first answer or when STAT gives up.
 	early := 0
 	var ready chan struct{}
-	var releaseHeaders func()
 	if progress := core.SourceProgressFrom(ctx); progress != nil && progress.Checks > 1 {
 		if _, ok := e.fetcher.(statStreamer); ok {
 			ready = make(chan struct{})
-			releaseHeaders = sync.OnceFunc(func() { close(ready) })
-			// A pipelined STAT can have several replies still to come.
-			// Let the headers go on the first one on the wire.
-			shared := *progress
-			shared.Answered = func() {
-				releaseHeaders()
-				if progress.Answered != nil {
-					progress.Answered()
-				}
-			}
-			ctx = core.WithSourceProgress(ctx, &shared)
 			if f, ok := e.fetcher.(interface {
 				ShareCheck(context.Context, int) (context.Context, int)
 			}); ok {
@@ -1017,9 +1005,6 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 				} else {
 					err = e.probeSampleBody(ctx, ref, id)
 				}
-				if releaseHeaders != nil && err == nil {
-					releaseHeaders()
-				}
 				events <- event{body: true, ref: ref, missing: isMissing(err), id: id, err: err, dur: time.Since(started), interrupted: err != nil && err == ctx.Err()}
 			}(ref, id, full)
 		default:
@@ -1041,10 +1026,10 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			waiting := releaseHeaders
+			waiting := ready
 			err := streamer.StatStream(ctx, statIDs, func(id string, present bool) bool {
 				if waiting != nil {
-					waiting()
+					close(waiting)
 					waiting = nil
 				}
 				if present {
@@ -1054,13 +1039,13 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 				return ctx.Err() == nil
 			})
 			if waiting != nil {
-				waiting()
+				close(waiting)
 			}
 			events <- event{statDone: true, err: err, interrupted: err != nil && err == ctx.Err()}
 		}()
 	} else {
-		if releaseHeaders != nil {
-			releaseHeaders()
+		if ready != nil {
+			close(ready)
 		}
 		jobs := make(chan string, len(statIDs))
 		for _, id := range statIDs {

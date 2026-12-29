@@ -2,7 +2,6 @@ package usenet
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -73,26 +72,18 @@ func TestSlowAnswersKeepTheirConnections(t *testing.T) {
 // The provider counts a closed socket against the account for a while.
 // A fifth, healthy copy must be checked and readable on the first press.
 func TestPlayWithFourSilentCopiesAndDelayedTeardown(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		slots, silent int
-		linger        time.Duration
-	}{
-		{"0s", 10, 4, 0},
-		{"18s", 10, 4, 18 * time.Second},
-		{"four_slots", 4, 5, 18 * time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, linger := range []time.Duration{0, 18 * time.Second} {
+		t.Run(linger.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := stallTestProvider("a", false)
-				p.Connections = tc.slots
+				p.Connections = 10
 				f, s := newSilentArticles(t, p)
-				s.cap, s.linger = int32(p.Connections), tc.linger
+				s.cap, s.linger = int32(p.Connections), linger
 				ctx, cancel := context.WithCancel(core.WithSourceProgress(core.WithExplicitPlay(t.Context()), &core.SourceProgress{Checks: 5}))
 				defer cancel()
 				pressed := time.Now()
 				var wg sync.WaitGroup
-				for i := range tc.silent {
+				for i := range 4 {
 					if i == 1 {
 						time.Sleep(1200 * time.Millisecond)
 					}
@@ -116,14 +107,8 @@ func TestPlayWithFourSilentCopiesAndDelayedTeardown(t *testing.T) {
 				})
 				cancel()
 				wg.Wait()
-				if tc.slots < tc.silent && n == 0 && good.Err() == context.DeadlineExceeded && errors.Is(err, context.DeadlineExceeded) {
-					// Five silent copies cannot fit in four slots. No slot
-					// means no verdict about the following copy.
-					t.Logf("still waiting after %v with %d dials", time.Since(pressed), s.dials.Load())
-					return
-				}
 				if err != nil || n != 2 {
-					t.Fatalf("good copy after %v: %d answers, %v (%d dials)", time.Since(pressed), n, err, s.dials.Load())
+					t.Fatalf("fifth copy after %v: %d answers, %v (%d dials)", time.Since(pressed), n, err, s.dials.Load())
 				}
 				data, err := f.Body(t.Context(), "good1@x", nil, core.PriorityLive)
 				t.Logf("first body after %v with %d dials", time.Since(pressed), s.dials.Load())

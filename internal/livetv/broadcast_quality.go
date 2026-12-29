@@ -624,7 +624,7 @@ func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pic
 	}
 	busy := r.busy
 	returnReady := false
-	if !b.shared() && busy && !r.health.providerReturnTried {
+	if !b.shared() && busy {
 		// A live feed caps measured speed at about 1x. Only a trial
 		// can show whether the original size will now hold.
 		late := sample.segment > 0 && sample.lag > sample.segment/2
@@ -633,7 +633,13 @@ func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pic
 		} else if r.health.providerRoomSince.IsZero() {
 			r.health.providerRoomSince = now
 		} else {
-			returnReady = min(now.Sub(r.health.providerRoomSince), now.Sub(r.health.healthySince)) >= 5*time.Minute
+			healthy := min(now.Sub(r.health.providerRoomSince), now.Sub(r.health.healthySince))
+			// Once the smaller size has held, a later overload belongs
+			// to a new episode, even after our one return attempt.
+			if healthy >= pictureReturn {
+				r.health.beforeResize = 0
+			}
+			returnReady = !r.health.providerReturnTried && healthy >= 5*time.Minute
 		}
 	}
 	switch {

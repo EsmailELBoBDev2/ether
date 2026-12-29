@@ -70,7 +70,7 @@ func TestAppMediaEventsRegistryCompletedAndTerminated(t *testing.T) {
 		"playback": 18,
 		"livetv":   12,
 		"resolver": 8,
-		"indexer":  6,
+		"indexer":  8, // + account refused and account accepted again (the account rest)
 		"provider": 9,
 		"vault":    5,
 		"cache":    6,

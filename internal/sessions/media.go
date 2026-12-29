@@ -701,10 +701,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	request.QualityPinned = s.opts.QualityPinned
 	// Jellyfin Web reports a bitrate even on Auto. Preserve the planning
 	// and copy admission rules above, but let an already necessary encode
-	// shrink within that budget unless the viewer also chose a size.
+	// shrink within that budget. Device dimensions are ceilings too.
+	// Preserve Infuse presets and explicit switches during playback.
 	if mediaBrowser && s.caps.ExplicitMaxBitrate && dec.EncodesVideo(ps.Info) &&
-		!s.opts.UserSelectedQuality && !qualityChanged && !s.opts.AllowStreamSizeLimit &&
-		s.opts.MaxWidth == 0 && s.opts.MaxHeight == 0 && s.opts.EncodeMaxWidth == 0 && s.opts.EncodeMaxHeight == 0 {
+		!s.opts.UserSelectedQuality && !qualityChanged && !s.opts.AllowStreamSizeLimit {
 		request.QualityPinned = false
 	}
 	request.CopyRecovery = req.CopyRecovery

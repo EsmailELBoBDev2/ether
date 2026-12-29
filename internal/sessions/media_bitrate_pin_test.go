@@ -24,14 +24,14 @@ func TestMediaBrowserBitrateOnlySize(t *testing.T) {
 		{"automatic", "jellyfin", 80000, 0, 0, false, false},
 		{"automatic Emby", "emby", 80000, 0, 0, false, false},
 		{"8 Mbps", "jellyfin", 8000, 0, 0, false, false},
-		{"height", "jellyfin", 80000, 0, 2160, false, true},
-		{"width", "jellyfin", 80000, 3840, 0, false, true},
+		{"height", "jellyfin", 80000, 0, 1080, false, false},
+		{"width", "jellyfin", 80000, 1920, 0, false, false},
 		{"Infuse", "jellyfin", 80000, 0, 0, true, true},
 		{"Vela", "vela", 80000, 0, 0, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := mediaBrowserEncode(t, tc.protocol, tc.kbps, tc.width, tc.height, tc.menu)
-			if got.QualityPinned != tc.pinned || !got.Decision.ToneMap || got.Decision.BitrateKbps > tc.kbps || tc.kbps == 8000 && got.Decision.MaxHeight != 1080 {
+			if got.QualityPinned != tc.pinned || !got.Decision.ToneMap || got.Decision.BitrateKbps > tc.kbps || (tc.kbps == 8000 || tc.width > 0 || tc.height > 0) && got.Decision.MaxHeight != 1080 {
 				t.Fatalf("pinned %t, %dp, %d kbps, tone %t", got.QualityPinned, got.Decision.MaxHeight, got.Decision.BitrateKbps, got.Decision.ToneMap)
 			}
 		})
@@ -91,15 +91,19 @@ func TestMediaBrowserBitrateOpeningSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name                  string
-		threads, kbps, height int
+		name                               string
+		threads, kbps, width, height, want int
 	}{
-		{"Off", 4, 80000, 1080}, {"Off low budget", 4, 8000, 1080}, {"Off weak", 2, 8000, 720},
-		{"fast", 8, 80000, 2160}, {"fast low budget", 8, 8000, 1080},
+		{"Off", 4, 80000, 0, 0, 1080},
+		{"Off UHD profile", 4, 80000, 3840, 2160, 1080},
+		{"Off low budget", 4, 8000, 0, 0, 1080},
+		{"Off weak", 2, 8000, 0, 0, 720},
+		{"fast", 8, 80000, 0, 0, 2160},
+		{"fast low budget", 8, 8000, 0, 0, 1080},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(tc.threads))
-			req := mediaBrowserEncode(t, "jellyfin", tc.kbps, 0, 0, false)
+			req := mediaBrowserEncode(t, "jellyfin", tc.kbps, tc.width, tc.height, false)
 			m, err := transcode.New(config.Transcode{HWAccel: "none", FFmpegPath: exe, FFprobePath: exe, TempDir: t.TempDir()}, slog.New(slog.DiscardHandler), transcode.WithRunner(lazyFilmRunner{}), transcode.WithoutHWDetection())
 			if err != nil {
 				t.Fatal(err)
@@ -111,7 +115,7 @@ func TestMediaBrowserBitrateOpeningSize(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := hs.(core.HLSLadderSession).Rungs()[0]
-			if r.Height != tc.height || r.VideoBitrate > tc.kbps*1000 {
+			if r.Height != tc.want || r.VideoBitrate > tc.kbps*1000 {
 				t.Fatalf("published %+v", r)
 			}
 		})

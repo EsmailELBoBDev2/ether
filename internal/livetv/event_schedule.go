@@ -7,6 +7,7 @@ package livetv
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"time"
@@ -61,6 +62,7 @@ func (s *Service) scheduleLabels(ctx context.Context, list []ChannelSummary, p t
 	if err != nil {
 		return err
 	}
+	var mapped [][2]string
 	for _, row := range list {
 		c := channelFromSummary(rawSummary(row))
 		if row.MergedInto != "" || !tidyEligible(c) || !m.covers(targetFromChannel(c)) {
@@ -78,7 +80,15 @@ func (s *Service) scheduleLabels(ctx context.Context, list []ChannelSummary, p t
 			}
 			out.edges = append(out.edges, e.Start.Add(-time.Hour).Unix(), e.End.Add(15*time.Minute).Unix())
 		}
+		if e.Empty && c.GuideID != "" {
+			mapped = append(mapped, [2]string{guideSource(c), c.GuideID})
+		}
 		out.byID[c.ID] = t
+	}
+	if len(mapped) > 0 {
+		if err := s.slotBoundaries(ctx, mapped, out); err != nil {
+			return err
+		}
 	}
 	sort.Slice(out.edges, func(i, j int) bool { return out.edges[i] < out.edges[j] })
 	return nil
@@ -121,4 +131,31 @@ func (s *Service) gapLabel(c Channel, start, stop time.Time) (Programme, bool) {
 		return Programme{}, false
 	}
 	return Programme{GuideGap: true, ID: fmt.Sprintf("gap:%s:%d", c.ID, start.UnixMilli()), ChannelID: c.ID, Start: start, End: stop, Item: Item{Title: c.displayName(), DurationMS: stop.Sub(start).Milliseconds()}}, true
+}
+
+// Cache only transition times, never titles. A client that cached the
+// lineup before a slot appeared must refresh even without another import.
+func (s *Service) slotBoundaries(ctx context.Context, keys [][2]string, out *tidyLookup) error {
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id,channel_id) AS (`+guideKeySet(s.o.DB)+`)
+ SELECT DISTINCT p.start_ms,p.end_ms FROM ch CROSS JOIN `+form.rows("ch.source_id", "ch.channel_id")+` AND `+form.endsAfter("?2"), string(data), s.o.Now().Add(-15*time.Minute).UnixMilli())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var start, end int64
+		if err := rows.Scan(&start, &end); err != nil {
+			return err
+		}
+		out.edges = append(out.edges, start/1000-3600, start/1000, end/1000, end/1000+900)
+	}
+	return rows.Err()
 }

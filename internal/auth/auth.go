@@ -586,6 +586,11 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 		seen: map[int64]time.Time{}, incarnation: incarnation,
 		receipts: map[uint64]receipt{}, idsByHash: map[string][]uint64{},
 		tokenGen: map[string]uint64{}, refreshFunc: o.RefreshUnknownToken}
+	// A downgraded server can see a token again without clearing its mark.
+	// Start a fresh confirmation window, including for peers sharing this DB.
+	if _, err := db.ExecContext(ctx, `UPDATE auth_tokens SET plex_missing_since=NULL, plex_missing_owner=NULL WHERE plex_missing_since IS NOT NULL`); err != nil {
+		return nil, err
+	}
 	if err := backfillPlexLinks(ctx, db); err != nil {
 		return nil, err
 	}
@@ -1994,13 +1999,18 @@ func init() {
  ALTER TABLE auth_users ADD COLUMN plex_missing_owner BIGINT;`)
 	// Leave legacy rows untouched so upgrade work before listening is constant.
 	store.Register("auth", 20, `ALTER TABLE auth_users ADD COLUMN plex_recheck BIGINT;`)
+	store.Register("auth", 21, `ALTER TABLE auth_tokens ADD COLUMN plex_missing_since BIGINT;
+ ALTER TABLE auth_tokens ADD COLUMN plex_missing_owner BIGINT;`)
 }
 
 // FriendConfirmation returns the earliest outstanding confirmation.
 // A failed confirmation falls back to the regular schedule.
 func (s *Service) FriendConfirmation(ctx context.Context) (time.Time, error) {
 	var since sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT MIN(plex_missing_since) FROM auth_users WHERE plex_shared=1 AND plex_missing_since IS NOT NULL AND plex_missing_owner=(SELECT plex_id FROM auth_users WHERE is_owner=1)`).Scan(&since)
+	err := s.db.QueryRowContext(ctx, `SELECT MIN(plex_missing_since) FROM (
+ SELECT plex_missing_since,plex_missing_owner FROM auth_users WHERE plex_shared=1
+ UNION ALL SELECT plex_missing_since,plex_missing_owner FROM auth_tokens WHERE source='friend'
+ ) AS pending WHERE plex_missing_owner=(SELECT plex_id FROM auth_users WHERE is_owner=1)`).Scan(&since)
 	if err != nil || !since.Valid {
 		return time.Time{}, err
 	}
@@ -2227,25 +2237,55 @@ RETURNING id, username, title, plex_shared, is_owner, is_home`),
 			return err
 		}
 	}
-	tokenRows, err := tx.QueryContext(ctx, `SELECT token_hash,user_id FROM auth_tokens WHERE source=? ORDER BY token_hash`, sourceFriend)
+	tokenRows, err := tx.QueryContext(ctx, `SELECT token_hash,user_id,plex_missing_since,plex_missing_owner FROM auth_tokens WHERE source=? ORDER BY token_hash`, sourceFriend)
 	if err != nil {
 		return err
 	}
-	var removedTokens []string
+	var removedTokens, confirmed, mark, clear []string
 	for tokenRows.Next() {
 		var hash string
 		var uid int64
-		if err := tokenRows.Scan(&hash, &uid); err != nil {
+		var since, owner sql.NullInt64
+		if err := tokenRows.Scan(&hash, &uid, &since, &owner); err != nil {
 			tokenRows.Close()
 			return err
 		}
-		if !protected[uid] && !missing[uid] && !currentTokens[hash] {
+		switch {
+		case protected[uid] || missing[uid] || currentTokens[hash]:
+			if since.Valid {
+				clear = append(clear, hash)
+			}
+		case observed && keep[uid] && uid != ownerLocal:
+			// Only a still-shared friend gets a per-device confirmation.
+			// A confirmed unshare or a local removal takes every token now.
+			if !since.Valid || owner.Int64 != ownerPlexID {
+				mark = append(mark, hash)
+			} else if now-since.Int64 >= 300 {
+				confirmed = append(confirmed, hash)
+			}
+		default:
 			removedTokens = append(removedTokens, hash)
 		}
 	}
 	tokenRows.Close()
 	if err := tokenRows.Err(); err != nil {
 		return err
+	}
+	for _, hash := range clear {
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_tokens SET plex_missing_since=NULL, plex_missing_owner=NULL WHERE source=? AND token_hash=?`, sourceFriend, hash); err != nil {
+			return err
+		}
+	}
+	for _, hash := range mark {
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_tokens SET plex_missing_since=?, plex_missing_owner=? WHERE source=? AND token_hash=?`, now, ownerPlexID, sourceFriend, hash); err != nil {
+			return err
+		}
+	}
+	// A peer may have restarted and cleared the evidence since the read.
+	for _, hash := range confirmed {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM auth_tokens WHERE source=? AND token_hash=? AND plex_missing_owner=? AND plex_missing_since<=?`, sourceFriend, hash, ownerPlexID, now-300); err != nil {
+			return err
+		}
 	}
 	for _, hash := range removedTokens {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM auth_tokens WHERE source=? AND token_hash=?`, sourceFriend, hash); err != nil {

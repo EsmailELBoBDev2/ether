@@ -18,6 +18,9 @@ type Keeper struct {
 	Down, Alone func() bool
 	Now         func() time.Time
 	Window      time.Duration
+	// Patience is how long a request that has a kept yes waits for new answers,
+	// all of them together. Without one it waits as long as for the others.
+	Patience time.Duration
 	// Reach asks the database for a sign of life.
 	Reach func(context.Context) error
 }
@@ -36,7 +39,7 @@ type piece struct {
 	mu                                sync.Mutex
 	play                              *Play
 	old, next                         answers
-	deadline                          func() time.Time
+	began                             func() time.Time // when the first question was asked
 	remote, borrowed, missing, denied bool
 }
 type answer[T any] struct {
@@ -81,26 +84,32 @@ func Ask[T any](ctx context.Context, question any, read func(context.Context) (T
 	var v T
 	err := sql.ErrConnDone
 	kept, ok := p.old.values[question].(answer[T])
-	if !p.Down() {
-		q := ctx
-		if p.usable() {
-			var cancel context.CancelFunc
-			q, cancel = context.WithDeadline(ctx, p.deadline())
-			defer cancel()
-		}
-		v, err = read(q)
+	ask := func(ctx context.Context) (T, error) {
+		v, err := read(ctx)
 		// Many checks say no where they could not read. So a refusal that this
 		// play has not kept yet counts only from a database that answers.
 		if kept.err == nil && p.Reach != nil && err != nil && !store.IsTemporary(err) {
-			if p.Reach(q) != nil {
+			if p.Reach(ctx) != nil {
 				err = sql.ErrConnDone
 			} else {
-				v, err = read(q)
+				v, err = read(ctx)
 			}
 		}
-		if err != nil && q.Err() != nil {
-			err = q.Err()
+		if err != nil && ctx.Err() != nil {
+			err = ctx.Err()
 		}
+		return v, err
+	}
+	switch {
+	case p.Down():
+	case !p.usable():
+		v, err = ask(ctx)
+	case ok && kept.err == nil && p.Patience > 0:
+		v, err = askBriefly(ctx, p, ask)
+	default:
+		q, cancel := context.WithDeadline(ctx, p.began().Add(askFor))
+		v, err = ask(q)
+		cancel()
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -121,6 +130,43 @@ func Ask[T any](ctx context.Context, question any, read func(context.Context) (T
 	return v, err
 }
 
+// askFor bounds the questions of a request whose play has kept answers.
+const askFor = 4 * time.Second
+
+// askBriefly waits for an answer only while the picture can't notice. The
+// question goes on without the request: giving one up costs PostgreSQL the
+// connection, and a no that comes late still ends the kept answers.
+func askBriefly[T any](ctx context.Context, p *piece, ask func(context.Context) (T, error)) (T, error) {
+	var none T
+	wait := time.Until(p.began().Add(p.Patience))
+	if wait <= 0 {
+		return none, sql.ErrConnDone
+	}
+	q, cancel := context.WithDeadline(context.WithoutCancel(ctx), p.began().Add(askFor))
+	done, left := make(chan answer[T]), make(chan struct{})
+	defer close(left)
+	go func() {
+		defer cancel()
+		v, err := ask(q)
+		select {
+		case done <- answer[T]{v, err}:
+		case <-left:
+			if err != nil && !store.IsTemporary(err) {
+				p.play.Forget()
+			}
+		}
+	}()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case a := <-done:
+		return a.value, a.err
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	return none, sql.ErrConnDone
+}
+
 func Check(ctx context.Context, question any, read func(context.Context) error) error {
 	_, err := Ask(ctx, question, func(c context.Context) (bool, error) { return true, read(c) })
 	return err
@@ -131,8 +177,8 @@ func (k *Keeper) begin(s *Play, key [32]byte, remote bool) *piece {
 	defer s.mu.Unlock()
 	return &piece{
 		Keeper: k, play: s, old: s.last, remote: remote,
-		next:     answers{key: key, epoch: s.last.epoch, values: map[any]any{}},
-		deadline: sync.OnceValue(func() time.Time { return time.Now().Add(4 * time.Second) }),
+		next:  answers{key: key, epoch: s.last.epoch, values: map[any]any{}},
+		began: sync.OnceValue(time.Now),
 	}
 }
 
@@ -156,6 +202,7 @@ type response struct {
 	p             *piece
 	ctx           context.Context
 	sent, blocked bool
+	head          bool // it asks less than the media, so it keeps no answers
 }
 
 func (w *response) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -205,7 +252,7 @@ func (w *response) WriteHeader(status int) {
 		w.blocked = true
 		w.Header().Set("Retry-After", "2")
 		status = http.StatusServiceUnavailable
-	case status >= 200 && status < 300 && !changed && complete:
+	case status >= 200 && status < 300 && !changed && complete && !w.head:
 		p.next.at = p.Now()
 		p.play.last = p.next
 		p.play.last.values = maps.Clone(p.next.values)
@@ -228,6 +275,6 @@ func (k Keeper) Serve(next http.Handler, w http.ResponseWriter, r *http.Request,
 		w.WriteHeader(503)
 		return true
 	}
-	next.ServeHTTP(&response{ResponseWriter: w, p: p, ctx: r.Context()}, r.WithContext(context.WithValue(r.Context(), mark{}, p)))
+	next.ServeHTTP(&response{ResponseWriter: w, p: p, ctx: r.Context(), head: r.Method == http.MethodHead}, r.WithContext(context.WithValue(r.Context(), mark{}, p)))
 	return true
 }

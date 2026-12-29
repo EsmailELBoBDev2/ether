@@ -195,6 +195,26 @@ func TestRunningPiece(t *testing.T) {
 			read(503)
 			itemErr, live.allowed = nil, true
 			door.SetReachable(true)
+			// Another server takes the permission away while this one can't read it:
+			// it ends with the first answer, and without one when the window is over.
+			for _, back := range []bool{true, false} {
+				read(200)
+				door.SetReachable(false)
+				itemErr, live.allowed = core.ErrUnauthorized, false
+				now = start.Add(45*time.Second - 1)
+				alone = false
+				read(200)
+				if back {
+					door.SetReachable(true)
+					read(404)
+				} else {
+					now = start.Add(45 * time.Second)
+					read(503)
+					door.SetReachable(true)
+					read(404)
+				}
+				itemErr, live.allowed, alone, now = nil, true, true, start
+			}
 			_, err = rules.EnforceLimits(ctx, viewer, policy, []safety.LimitStream{{ID: "running", Playing: true}}, start.Add(-time.Minute), start)
 			must(err)
 			read(200)

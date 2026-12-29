@@ -831,6 +831,24 @@ func (s *Service) UpsertPinnedItems(ctx context.Context, pluginID, kindKey strin
 	return accepted, err
 }
 
+func (s *Service) InsertImportedItems(ctx context.Context, plugin, kind string, items []core.KindItem) (int, error) {
+	ctx, unlock, err := s.lockKind(ctx, plugin, kind)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	missing := items[:0]
+	for _, it := range items {
+		if _, _, err := s.GetByExternal(ctx, plugin, kind, it.ID); errors.Is(err, core.ErrNotFound) {
+			missing = append(missing, it)
+		} else if err != nil {
+			return 0, err
+		}
+	}
+	stats, err := s.upsertItemsWithStatsLocked(ctx, plugin, kind, missing, s.now().Unix(), true, true, true, true)
+	return stats.Added, err
+}
+
 // UpsertPinnedItemsWithAdded writes items discovered on demand (live search or
 // facet/container expansion), pinning them against missed-walk pruning while
 // returning accepted and newly inserted counts.

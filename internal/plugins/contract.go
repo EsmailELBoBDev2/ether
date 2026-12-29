@@ -1271,6 +1271,7 @@ type KindImportDecl struct {
 	Links []string `json:"links,omitempty"`
 	// Identify: the plugin answers /identify, which file imports need.
 	Identify bool `json:"identify,omitempty"`
+	Library  bool `json:"library,omitempty"`
 }
 
 // KindRelatedDecl names which relation purposes a kind's plugin answers.

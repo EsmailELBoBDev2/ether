@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"sort"
@@ -15,12 +16,14 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/playlistimport"
+	"github.com/braedonsaunders/ether/internal/state"
+	"github.com/google/uuid"
 )
 
 // PluginImporter is a plugin catalogue that imports playlists: it reads
 // playlist links and finds its own items for described tracks.
 type PluginImporter interface {
-	ImportSupport(ctx context.Context, lib core.Library) (links []string, identify bool)
+	ImportSupport(ctx context.Context, lib core.Library) (links []string, identify, exports bool)
 	ImportLink(ctx context.Context, lib core.Library, url string) (core.KindImportResponse, error)
 	IdentifyTracks(ctx context.Context, lib core.Library, tracks []core.ImportTrack) ([]core.ImportMatch, error)
 }
@@ -34,6 +37,8 @@ const (
 )
 
 type importJob struct {
+	progress   *frontend.PlaylistImport
+	finished   chan struct{}
 	mu         sync.Mutex
 	id         string
 	viewer     int64
@@ -82,6 +87,9 @@ func (r *importJobs) put(j *importJob) bool {
 		old.mu.Lock()
 		terminal := old.terminal()
 		old.mu.Unlock()
+		if !terminal && old.progress != nil && j.progress != nil && old.viewer == j.viewer {
+			return false
+		}
 		if !terminal {
 			continue
 		}
@@ -128,23 +136,23 @@ func (s *Service) importer() (PluginImporter, bool) {
 
 // PlaylistImportSupport answers the playlist link sites any library reads
 // and whether files can be imported at all.
-func (s *Service) PlaylistImportSupport(ctx context.Context) ([]string, bool) {
+func (s *Service) PlaylistImportSupport(ctx context.Context) ([]string, bool, bool) {
 	imp, ok := s.importer()
 	if !ok {
-		return nil, false
+		return nil, false, false
 	}
 	libs, err := s.d.PluginLibraries.Libraries(ctx)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	var links []string
-	files := false
+	files, exports := false, false
 	for _, lib := range libs {
-		l, identify := imp.ImportSupport(ctx, lib)
+		l, identify, export := imp.ImportSupport(ctx, lib)
 		if !identify {
 			continue
 		}
-		files = true
+		files, exports = true, exports || export
 		for _, site := range l {
 			if !slices.Contains(links, site) {
 				links = append(links, site)
@@ -152,7 +160,7 @@ func (s *Service) PlaylistImportSupport(ctx context.Context) ([]string, bool) {
 		}
 	}
 	sort.Strings(links)
-	return links, files
+	return links, files, exports
 }
 
 // StartPlaylistImport starts importing a link or file into a library the
@@ -170,7 +178,7 @@ func (s *Service) StartPlaylistImport(ctx context.Context, viewer *core.Viewer, 
 	if err != nil || !v.AllowsLibrary(lib.ID) {
 		return "", core.ErrNotFound
 	}
-	links, identify := imp.ImportSupport(ctx, lib)
+	links, identify, exports := imp.ImportSupport(ctx, lib)
 	if !identify {
 		return "", core.ErrUnsupportedImport
 	}
@@ -182,13 +190,34 @@ func (s *Service) StartPlaylistImport(ctx context.Context, viewer *core.Viewer, 
 		}
 		j.state = "reading"
 	default:
+		name := strings.TrimSuffix(req.FileName, fileExt(req.FileName))
+		groups, err := playlistimport.Export(req.FileFormat, name, req.FileText)
+		if err != nil {
+			return "", core.ErrUnsupportedImport
+		}
+		if len(groups) > 0 {
+			if !exports {
+				return "", core.ErrUnsupportedImport
+			}
+			j.finished = make(chan struct{})
+			j.state = "matching"
+			j.progress = &frontend.PlaylistImport{ID: j.id, Name: name, Applied: new(int)}
+			for _, g := range groups {
+				j.progress.Total += len(g.Tracks)
+			}
+			if !s.importRegistry().put(j) {
+				return "", frontend.ErrPlaylistImportCapacity
+			}
+			go s.runExport(context.WithoutCancel(ctx), imp, j, groups)
+			return j.id, nil
+		}
 		source, err := playlistimport.ParseSource(req.FileFormat, req.FileText)
 		if err != nil {
 			return "", core.ErrUnsupportedImport
 		}
 		j.setSource(source)
 		if j.name == "" {
-			j.name = strings.TrimSuffix(req.FileName, fileExt(req.FileName))
+			j.name = name
 		}
 	}
 	if !s.importRegistry().put(j) {
@@ -354,7 +383,19 @@ func (s *Service) PlaylistImport(ctx context.Context, viewer *core.Viewer, id st
 	if !ok || j.viewer != v.ID {
 		return frontend.PlaylistImport{}, core.ErrNotFound
 	}
+	return s.importResult(ctx, v, j)
+}
+
+func (s *Service) importResult(ctx context.Context, v *core.User, j *importJob) (frontend.PlaylistImport, error) {
 	j.mu.Lock()
+	if j.progress != nil {
+		defer j.mu.Unlock()
+		out := *j.progress
+		out.State, out.Error = j.state, j.errorCode
+		count := *out.Applied
+		out.Applied = &count
+		return out, nil
+	}
 	out := frontend.PlaylistImport{ID: j.id, State: j.state, Name: j.name, Description: j.desc, Total: len(j.tracks), Done: j.done, Error: j.errorCode, Truncated: j.truncated, SourceTotal: j.total}
 	tracks := append([]core.ImportTrack(nil), j.tracks...)
 	matches := make(map[int]core.ImportMatch, len(j.matches))
@@ -426,7 +467,7 @@ func (s *Service) SavePlaylistImport(ctx context.Context, viewer *core.Viewer, i
 	if err != nil {
 		return nil, err
 	}
-	if result.State != "done" {
+	if result.Applied != nil || result.State != "done" {
 		return nil, core.ErrNotAvailable
 	}
 	picked := map[int]core.RatingKey{}
@@ -483,4 +524,131 @@ func linkFromSites(raw string, sites []string) bool {
 		}
 	}
 	return false
+}
+
+func (s *Service) runExport(ctx context.Context, imp PluginImporter, j *importJob, groups []playlistimport.Group) {
+	success := false
+	defer close(j.finished)
+	defer func() {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.state, j.created = "done", time.Now()
+		if !success {
+			j.state, j.errorCode = "failed", "unavailable"
+		}
+	}()
+	var lists map[string]core.Playlist
+	offset := 0
+	for i, g := range groups {
+		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("export/%d/%d/%s/%d/%s", j.viewer, j.library.ID, j.progress.Name, i, g.Playlist))).String()
+		if g.Playlist != "" && lists == nil {
+			lists = make(map[string]core.Playlist)
+			if s.d.Playlists == nil {
+				return
+			}
+			existing, err := s.d.Playlists.List(ctx, j.viewer)
+			if err != nil {
+				return
+			}
+			for _, p := range existing {
+				lists[p.GUID] = p
+			}
+		}
+		playlist := lists[id]
+		remaining := map[core.RatingKey]int{}
+		for _, key := range playlist.Items {
+			remaining[key]++
+		}
+		for batch := range slices.Chunk(g.Tracks, 50) {
+			child := &importJob{state: "done", library: j.library, tracks: batch, matches: map[int]core.ImportMatch{}, unresolved: map[int]string{}}
+			for n, t := range batch {
+				if t.Kind == "missing" || strings.TrimSpace(t.Title) == "" {
+					child.matches[n] = core.ImportMatch{}
+				} else {
+					if t.Kind == "" {
+						t.Kind = "track"
+					}
+					lookup, cancel := context.WithTimeout(ctx, 15*time.Second)
+					matches, err := imp.IdentifyTracks(lookup, j.library, []core.ImportTrack{t})
+					cancel()
+					if err != nil || len(matches) != 1 {
+						child.unresolved[n] = "unavailable"
+					} else {
+						child.matches[n] = matches[0]
+					}
+				}
+				j.mu.Lock()
+				j.progress.Done++
+				j.mu.Unlock()
+			}
+			v, err := s.d.Active(ctx, j.viewer)
+			if err != nil || v == nil || !v.AllowsLibrary(j.library.ID) {
+				return
+			}
+			result, err := s.importResult(ctx, v, child)
+			if err != nil {
+				return
+			}
+			j.mu.Lock()
+			for _, u := range result.Unmatched {
+				u.Index += offset
+				u.Candidates = nil
+				j.progress.Unmatched = append(j.progress.Unmatched, u)
+			}
+			for _, u := range result.Unresolved {
+				u.Index += offset
+				j.progress.Unresolved = append(j.progress.Unresolved, u)
+			}
+			j.mu.Unlock()
+			offset += len(batch)
+			var keys []core.RatingKey
+			for _, m := range result.Matched {
+				key := m.Title.Key
+				if remaining[key] > 0 {
+					remaining[key]--
+					continue
+				}
+				keys = append(keys, key)
+			}
+			if len(keys) == 0 {
+				continue
+			}
+			if g.Playlist == "" {
+				if s.d.IsFavoriteMany == nil {
+					return
+				}
+				flags, err := s.d.IsFavoriteMany(ctx, v, keys)
+				if err != nil || flags == nil {
+					return
+				}
+				for _, key := range keys {
+					if flags[key] {
+						continue
+					}
+					if err = s.SetFavorite(ctx, v, key, true); err != nil {
+						return
+					}
+					flags[key] = true
+					j.mu.Lock()
+					*j.progress.Applied++
+					j.mu.Unlock()
+				}
+			} else {
+				var updated *core.Playlist
+				if playlist.Key == 0 {
+					updated, err = s.CreateViewerPlaylist(state.WithImportGUID(ctx, id), v, g.Playlist, keys)
+				} else {
+					updated, _, err = s.appendPlaylistItems(ctx, v, playlist.Key, keys, frontend.MaxPlaylistEntries)
+				}
+				if err != nil {
+					return
+				}
+				playlist = *updated
+				j.mu.Lock()
+				*j.progress.Applied += len(keys)
+				j.mu.Unlock()
+			}
+		}
+	}
+	success = true
 }

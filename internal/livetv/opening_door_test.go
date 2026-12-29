@@ -482,7 +482,7 @@ func TestAPressWaitsUntilItsInputMayBeAsked(t *testing.T) {
 			s.inputRelay.door.inputs = map[string]*openings{openingKey(c.ID, "first"): {
 				failed: openingBurst, last: time.Now().Add(-tc.rested), why: providerResponseError(http.StatusServiceUnavailable)}}
 			if tc.app == "long" {
-				s.inputRelay.door.inputs[openingKey(c.ID, "first")].failed = openingLong
+				s.inputRelay.door.inputs[openingKey(c.ID, "first")].since = time.Now().Add(-openingLong)
 			}
 			began := time.Now()
 			var pressed sync.WaitGroup
@@ -603,10 +603,11 @@ func TestARestingInputTakesNoTurnOnItsLogin(t *testing.T) {
 // provider is not asked more than its accounts bear, and once it has been away for
 // a while a start asks at once.
 func TestNewStartsAskEarlierNotMore(t *testing.T) {
-	for name, every := range map[string]time.Duration{
-		"nobody": time.Hour, "every 2 s": 2 * time.Second, "every 3 s": 3 * time.Second, "every 5 s": 5 * time.Second,
-		"every 8 s": 8 * time.Second, "every 15 s": 15 * time.Second, "every 17 s": 17 * time.Second, "every 40 s": 40 * time.Second,
-	} {
+	presses := map[string]time.Duration{"nobody": time.Hour}
+	for seconds := 2; seconds <= 40; seconds++ {
+		presses[fmt.Sprintf("every %d s", seconds)] = time.Duration(seconds) * time.Second
+	}
+	for name, every := range presses {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var d openingDoor
@@ -677,7 +678,7 @@ func TestNewStartsAskEarlierNotMore(t *testing.T) {
 			t.Fatal("a start after a long outage waits")
 		}
 		// The next one waits no longer than it did before there were such starts.
-		if at := d.press("c"); time.Until(at) > openingRest || at.IsZero() {
+		if at, _ := d.press("c"); time.Until(at) > openingRest || at.IsZero() {
 			t.Fatalf("the next start waits %s", time.Until(at))
 		}
 		// A backup whose place has just been given up for it does not pay for that.
@@ -686,7 +687,7 @@ func TestNewStartsAskEarlierNotMore(t *testing.T) {
 			if at := d.inputs[key].next(); at.Sub(pressed) > openingGap {
 				t.Fatalf("the backup waits %s", at.Sub(pressed))
 			}
-			d.inputs[key].failed, d.inputs[key].ahead = openingLong, true
+			d.inputs[key].failed, d.inputs[key].ahead = openingBurst, true
 		}
 	})
 }
@@ -734,6 +735,117 @@ func TestAStartWithoutTimeKeepsTheProvidersAnswer(t *testing.T) {
 			if tc.leave && !errors.Is(err, context.Canceled) {
 				t.Errorf("%s: %v", tc.name, err)
 			}
+		})
+	}
+}
+
+// Six channels sharing one login can leave ten to twelve seconds between
+// turns for this input. Only turns the door actually admits reach the provider.
+func TestPressAfterSpacedFailures(t *testing.T) {
+	for _, spacing := range []int{10, 11, 12} {
+		for _, away := range []int{60, 75, 90, 96, 240} {
+			t.Run(fmt.Sprintf("spacing%d/away%d", spacing, away), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var s Service
+					d := &s.inputRelay.door
+					key := openingKey("c", "one")
+					base := time.Now()
+					for sec := 0; sec < away; sec += spacing {
+						time.Sleep(time.Until(base.Add(time.Duration(sec) * time.Second)))
+						if err := d.enter(t.Context(), key); err == nil {
+							d.failed(key, providerResponseError(503))
+						}
+					}
+					time.Sleep(time.Until(base.Add(time.Duration(away+3) * time.Second)))
+					pressed := time.Now()
+					count := d.inputs[key].failed
+					ss := &session{tuneStartedAt: pressed, info: SessionInfo{Channel: Channel{ID: "c"}}}
+					err := s.startWhenOpen(t.Context(), ss, func() error {
+						if e := d.enter(t.Context(), key); e != nil {
+							return Diagnose("upstream_headers", e)
+						}
+						d.plays(key)
+						return nil
+					})
+					if err != nil || time.Since(pressed) != 0 {
+						t.Errorf("after %d openings waited %v: %v", count, time.Since(pressed), err)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestTwoPressesShareOneEarlyTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var d openingDoor
+		key := openingKey("c", "one")
+		for range 5 {
+			if e := d.enter(t.Context(), key); e != nil {
+				t.Fatal(e)
+			}
+			time.Sleep(12 * time.Second)
+		}
+		time.Sleep(1 * time.Second)
+		pressed := time.Now()
+		var calls atomic.Int32
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() {
+				d.press("c")
+				if d.enter(t.Context(), key) == nil {
+					calls.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if calls.Load() != 1 || time.Since(pressed) != 0 {
+			t.Fatalf("provider asked %d times, waited %s", calls.Load(), time.Since(pressed))
+		}
+	})
+}
+
+// One press cannot both advance an opening and retry a dropped backup.
+// At the end of the ordinary rest the backup keeps its own retry.
+func TestEarlyTurnAndDroppedBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+		want  int
+	}{
+		{"early", 0, 1}, {"already due", 3 * time.Second, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var s Service
+				d := &s.inputRelay.door
+				key := openingKey("c", "one")
+				for range 5 {
+					if e := d.enter(t.Context(), key); e != nil {
+						t.Fatal(e)
+					}
+					time.Sleep(12 * time.Second)
+				}
+				time.Sleep(tc.delay)
+				ss := &session{tuneStartedAt: time.Now(), info: SessionInfo{Channel: Channel{ID: "c"}}}
+				calls := 0
+				err := s.startWhenOpen(t.Context(), ss, func() error {
+					calls++
+					if calls > 1 {
+						return nil
+					}
+					if e := d.enter(t.Context(), key); e != nil {
+						t.Fatal(e)
+					}
+					if e := d.enter(t.Context(), openingKey("c", "two")); e != nil {
+						t.Fatal(e)
+					}
+					return &TuneError{Inputs: []TuneInputFailure{{Input: "two", retryAfter: 1}}}
+				})
+				if calls != tc.want || (err == nil) != (tc.want == 2) {
+					t.Fatalf("got %d rounds, want %d: %v", calls, tc.want, err)
+				}
+			})
 		})
 	}
 }

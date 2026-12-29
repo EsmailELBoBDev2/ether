@@ -54,6 +54,7 @@ type openingDoor struct {
 }
 
 type openings struct {
+	since  time.Time // first opening without a picture
 	retry  bool      // last opening was an extra turn, not a new press
 	failed int       // openings in a row that have not brought a picture
 	last   time.Time // the last one, or when it was due if a start had it earlier
@@ -120,6 +121,9 @@ func (d *openingDoor) enterAfter(ctx context.Context, key string, previousAttemp
 	o.failed++
 	o.retry = previousAttempts > 0
 	o.opened = now.Add(max(wait, 0))
+	if o.failed == 1 {
+		o.since = o.opened
+	}
 	o.last = o.opened
 	if rested := previous.last.Add(openingRest); previous.ahead && o.opened.Before(rested) {
 		o.last = rested // it is had once: the one after it stays when it was
@@ -156,30 +160,40 @@ func (o *openings) next() time.Time {
 	return o.last.Add(openingRest)
 }
 
-// openingLong is how many openings without a picture show that the first ones,
-// which come fast, are more than a minute old.
-const openingLong = openingBurst + 4
+// A shared login can space even the first few openings far apart. Wait
+// until the first one has left the minute in which the burst was counted.
+const openingLong = time.Minute
 
 // press gives a new start of channel the next opening of its inputs at once: the
 // provider may be well again, and somebody waits. No opening is added, the next
 // one only comes earlier. Without one to give it returns when there will be.
-func (d *openingDoor) press(channel string) (at time.Time) {
+func (d *openingDoor) press(channel string) (at time.Time, early bool) {
 	now := time.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for key, o := range d.inputs {
-		if !strings.HasPrefix(key, channel+"\x00") || o.failed < openingLong || o.ahead {
+		if !strings.HasPrefix(key, channel+"\x00") || o.failed < openingBurst || o.since.IsZero() || now.Sub(o.since) < openingLong {
+			continue
+		}
+		// A turn already due spends no advance on this press.
+		if !o.last.Add(openingRest).After(now) {
+			continue
+		}
+		if o.ahead {
+			early = true
 			continue
 		}
 		due := o.last
 		if gap := o.opened.Add(openingGap); gap.After(due) {
 			due = gap
 		}
-		if o.ahead = !due.After(now); !o.ahead && (at.IsZero() || due.Before(at)) {
+		if o.ahead = !due.After(now); o.ahead {
+			early = true
+		} else if at.IsZero() || due.Before(at) {
 			at = due
 		}
 	}
-	return at
+	return at, early
 }
 
 // earlyForDoor refuses an opening the door would refuse once the login's queue
@@ -236,7 +250,7 @@ func (d *openingDoor) besideOnly(channel, source string) {
 	d.mu.Lock()
 	for key, o := range d.inputs {
 		if key == openingKey(channel, source) || strings.HasPrefix(key, openingKey(channel, source)+"\x00") {
-			o.failed, o.last, o.ahead = min(o.failed, 1), o.opened, false
+			o.failed, o.since, o.last, o.ahead = min(o.failed, 1), o.opened, o.opened, false
 		}
 	}
 	d.mu.Unlock()
@@ -636,14 +650,17 @@ func (s *Service) startWhenOpen(ctx context.Context, ss *session, start func() e
 		until = ss.tuneStartedAt.Add(linkWaits)
 	}
 	done := func() {}
+	early := false
 	for {
-		sooner := s.inputRelay.door.press(ss.info.Channel.ID)
+		sooner, ahead := s.inputRelay.door.press(ss.info.Channel.ID)
+		// A press can advance an opening or retry a dropped input, never both.
+		early = early || ahead
 		err := func() error {
 			defer done()
 			return start()
 		}()
 		at := askAgainAt(err)
-		if at.IsZero() && err != nil && !opensByLink(ss.caps) && !ss.ephemeral {
+		if !early && at.IsZero() && err != nil && !opensByLink(ss.caps) && !ss.ephemeral {
 			return s.retryDropped(ctx, ss, start, err)
 		}
 		if at.IsZero() || ctx.Err() != nil {

@@ -44,6 +44,7 @@ func TestRussianPackFileSelection(t *testing.T) {
 		files    []string
 		want     string
 	}{
+		{"folder", 70, []string{"Show - 05.mkv", "Season 2/Show - 05.mkv"}, "Season 2/Show - 05.mkv"},
 		{"conflict", 70, []string{"S02E05 (071).mkv", "S02E05 (070).mkv"}, "S02E05 (070).mkv"},
 		{"shows", 0, []string{"Other.S02E05.mkv", "Darkwing.Duck.S02E05.mkv"}, "Darkwing.Duck.S02E05.mkv"},
 		{"season", 0, []string{"S01E05.mkv", "S02E05.mkv"}, "S02E05.mkv"},

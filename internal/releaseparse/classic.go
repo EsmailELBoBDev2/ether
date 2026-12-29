@@ -121,7 +121,9 @@ func ThroughNumberedFile(name string, season, episode, absolute int) bool {
 	name = strings.ReplaceAll(name, "\\", "/")
 	base := path.Base(name)
 	info := Parse(base)
-	if info.FullSeason || AbsoluteConflict(info, absolute) {
+	// An S/E annotation is absolute even in a season folder. A bare
+	// dash number takes its scope from the folder below.
+	if info.FullSeason || (len(info.Seasons) > 0 && AbsoluteConflict(info, absolute)) {
 		return false
 	}
 	if len(info.Seasons) == 0 {

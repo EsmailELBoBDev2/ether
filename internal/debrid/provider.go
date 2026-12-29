@@ -2108,7 +2108,7 @@ func chosenFileMatchesTarget(filePath string, target *core.ReleaseTarget) bool {
 	if target == nil || target.Episode <= 0 || filePath == "" {
 		return true
 	}
-	if target.Season != 0 {
+	if target.Season != 0 && !target.ThroughNumbered {
 		for _, cand := range targetEpisodeCandidates(target) {
 			if classicPackEpisodeMatches(filePath, cand.Season, cand.Episode) {
 				return true

@@ -631,29 +631,45 @@ type openingRetry struct {
 	inputs []string
 }
 
-// retryDropped gives only a first, direct tune on a capped login another
-// chance. The ordinary fetch has already tried all its sources. A later
+func (r openingRetry) previousStatus(input string) int {
+	if r.why != nil {
+		for _, f := range r.why.Inputs {
+			if f.Input == input {
+				return f.UpstreamStatus
+			}
+		}
+	}
+	return 0
+}
+
+// retryDropped gives a direct tune another chance after a dropped capped
+// input or an external line refusal. The ordinary fetch ran first. A later
 // press changes failed, so the original press leaves the next turn to it.
 func (s *Service) retryDropped(ctx context.Context, ss *session, start func() error, err error) error {
 	d := &s.inputRelay.door
 	retried := false
-	for i, delay := range []time.Duration{openingGap, 2 * openingGap, 10500 * time.Millisecond} {
+	for after := 1; after < openingBurst; after++ {
 		var tune *TuneError
 		if !errors.As(err, &tune) || ctx.Err() != nil {
 			return err
 		}
-		retry := openingRetry{after: i + 1, why: tune, until: ss.tuneStartedAt.Add(12 * time.Second)}
-		at := ss.tuneStartedAt.Add(delay)
+		retry := openingRetry{after: after, why: tune, until: ss.tuneStartedAt.Add(12 * time.Second)}
+		at := ss.tuneStartedAt.Add(time.Duration(after) * openingGap)
 		if len(tune.Inputs) == 1 && tune.Inputs[0].retryAfter > retry.after {
 			continue
 		}
 		d.mu.Lock()
 		for _, f := range tune.Inputs {
-			if f.retryAfter != retry.after {
+			if f.retryAfter != retry.after || after == 4 && f.UpstreamStatus != http.StatusOK {
 				continue
 			}
 			o := d.inputs[openingKey(ss.info.Channel.ID, f.Input)]
 			if o != nil && (!retried || o.retry) && o.failed == retry.after && !o.opened.Before(ss.tuneStartedAt) {
+				// Only consecutive text refusals take the fourth and fifth
+				// openings at the ordinary gap. A dropped input ends at four.
+				if after == 3 && f.UpstreamStatus != http.StatusOK {
+					at = later(at, ss.tuneStartedAt.Add(10500*time.Millisecond))
+				}
 				retry.inputs = append(retry.inputs, f.Input)
 				at = later(at, o.next())
 			}

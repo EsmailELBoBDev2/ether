@@ -1487,6 +1487,10 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		// with the provider URL or headers on their command line.
 		var spent, openingWait time.Duration
 		admissionStarted := time.Now()
+		priorStatus := retry.previousStatus(src.ID)
+		if (priorStatus == http.StatusOK || priorStatus == 509) && s.inputRelay.taps.inUse(providerSourceID(c, src)) > 0 {
+			return retry.why
+		}
 		if retry.after > 0 && (admissionStarted.After(retry.until) || s.inputRelay.taps.queued(providerSourceID(c, src), admissionStarted) > 0) {
 			return retry.why
 		}
@@ -1591,6 +1595,8 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 				continue
 			}
 		}
+		// Keep the provider answer before lineInUse translates it for the viewer.
+		reply := Diagnose("source_start", err)
 		err = s.lineInUse(ctx, c, src, err)
 		attempt := Diagnose("source_start", err)
 		if opened == nil && !attempt.early && !errors.Is(err, ErrProviderBusy) {
@@ -1605,7 +1611,18 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		if openingGrant != nil {
 			openingGrant.early.record(&failure, attempt)
 		}
-		if !attempt.early && connectionLost(attempt) {
+		// The provider can still be counting a line held outside Ether.
+		// Never add to a turn given by the core or ask on a held account.
+		account := providerSourceID(c, src)
+		_, hadTurn := asks.next[account]
+		// A 509 after a dropped opening ends that retry as before.
+		repeated := retry.after == 0 || priorStatus == reply.UpstreamStatus
+		fullReply := refusedInText(reply) || reply.UpstreamStatus == 509 && retry.after < 2
+		if fullReply && repeated && !reply.early && !hadTurn && unseen == nil && s.inputRelay.taps.inUse(account) == 0 {
+			failure = inputFailure(src.ID, reply)
+			failure.retryAfter = retry.after + 1
+		}
+		if retry.after < 3 && !attempt.early && connectionLost(attempt) {
 			id := providerSourceID(c, src)
 			entry, lookup := s.sourceEntry(ctx, id)
 			if lookup == nil && entry.limit > 0 && entry.perHour == 0 && entry.gap <= openingGap {

@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -48,6 +49,8 @@ func TestChannelSaveKeepsViewers(t *testing.T) {
 		s.mu.Lock()
 		s.sessions[tc.name] = viewer
 		s.mu.Unlock()
+		// The viewer and guide still use the saved order.
+		c.Items = slices.Clone(c.Items)
 		tc.edit(&c)
 		if c, err = s.SaveChannel(t.Context(), c); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)

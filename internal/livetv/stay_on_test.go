@@ -480,7 +480,8 @@ func TestAMergedChannelKeepsItsViewers(t *testing.T) {
 // the new order counts from there.
 func TestANewOrderWaitsForTheNextProgramme(t *testing.T) {
 	now := time.Date(2026, 12, 28, 20, 0, 0, 0, time.UTC)
-	s := testService(t, Options{DB: store.OpenTest(t), Now: func() time.Time { return now }})
+	clock := &testClock{now: now}
+	s := testService(t, Options{DB: store.OpenTest(t), Now: clock.Now})
 	ctx := t.Context()
 	c := Channel{ID: "films", Name: "Films", Number: "7", Kind: "virtual", Enabled: true, Epoch: now.Add(-10 * time.Minute),
 		Items: []Item{{Key: core.MovieKey(1), Title: "One", DurationMS: time.Hour.Milliseconds()}, {Key: core.MovieKey(2), Title: "Two", DurationMS: time.Hour.Milliseconds()}}}
@@ -508,6 +509,7 @@ func TestANewOrderWaitsForTheNextProgramme(t *testing.T) {
 		s.broadcasts.mu.Unlock()
 	}()
 
+	c.Items = slices.Clone(c.Items)
 	c.Items[0], c.Items[1] = c.Items[1], c.Items[0]
 	if _, err := s.SaveChannel(ctx, c); err != nil {
 		t.Fatal(err)
@@ -527,6 +529,7 @@ func TestANewOrderWaitsForTheNextProgramme(t *testing.T) {
 		t.Fatalf("after the save: %+v", held)
 	}
 	now = on.End
+	clock.Set(now)
 	if later := p.afterHeld(ctx, plan(), now, now.Add(2*time.Hour)); len(later) == 0 || later[0].Item.Key != plan()[0].Item.Key || p.held != nil {
 		t.Fatalf("after its end: %+v", later)
 	}

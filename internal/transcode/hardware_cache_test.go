@@ -981,3 +981,97 @@ func TestMissingFingerprintIsLogged(t *testing.T) {
 		t.Fatalf("%s, logged %q", m.HWAccel().Name, logged.String())
 	}
 }
+
+// The first check and a restart with no usable encoder cannot depend on
+// every viewer leaving. A refusal that outlasts that one check waits for idle.
+func TestBusyCardBesideViewers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		restart bool
+		busy    time.Duration
+	}{
+		{"fresh", false, time.Second}, {"restart", true, 30 * time.Second},
+		{"fresh long refusal", false, 5 * time.Minute}, {"restart long refusal", true, 5 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := CapabilityCachePath(dir, "hardware.json")
+			synctest.Test(t, func(t *testing.T) {
+				var quiet atomic.Bool
+				var calls atomic.Int32
+				start := func(busy time.Duration) *Manager {
+					begin := time.Now()
+					fr := newFakeRunner()
+					fr.runFunc = func(ctx context.Context, c Command) error {
+						if argValue(c.Args, "-c:v") == "h264_videotoolbox" {
+							calls.Add(1)
+							if time.Since(begin) < busy {
+								return syscall.EAGAIN
+							}
+						}
+						return errUnhandled
+					}
+					m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path), testHardwareIdentity("GPU:driver1"), WithHardwareProbeIdle(quiet.Load))
+					m.StartHardwareDetection()
+					return m
+				}
+				if tc.restart {
+					m := start(5 * time.Minute)
+					time.Sleep(3 * time.Minute)
+					if m.HWAccel().Name != AccelNone || calls.Load() != 1 {
+						t.Fatalf("before restart: %v, %d calls", m.HWAccel(), calls.Load())
+					}
+					if err := m.Close(); err != nil {
+						t.Fatal(err)
+					}
+					calls.Store(0)
+				}
+				m := start(tc.busy)
+				if tc.restart {
+					time.Sleep(quietPatience - time.Second)
+					if calls.Load() != 0 {
+						t.Fatal("retried before the quiet minute elapsed")
+					}
+				}
+				time.Sleep(time.Hour)
+				t.Logf("after an hour: %s, %d H.264 checks", m.HWAccel().Name, calls.Load())
+				if calls.Load() != 1 || (m.HWAccel().Name == AccelVideoToolbox) != (tc.busy < quietPatience) {
+					t.Fatal("expected one check beside viewers")
+				}
+				quiet.Store(true)
+				time.Sleep(5 * time.Minute)
+				if m.HWAccel().Name != AccelVideoToolbox {
+					t.Fatal("card still missing after quiet")
+				}
+			})
+		})
+	}
+}
+
+func TestCleanLegacyHardwareWaitsForIdle(t *testing.T) {
+	dir := t.TempDir()
+	path := makeSavedHardware(t, dir)
+	key, old, err := ReadCapabilityCache[hardwareCacheResult](path, hardwareCacheVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.CheckedRefusals = false
+	if err := WriteCapabilityCache(path, hardwareCacheVersion, key, old); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var idle atomic.Bool
+		fr := newFakeRunner()
+		m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path), testHardwareIdentity("GPU:driver1"), WithHardwareProbeIdle(idle.Load))
+		m.StartHardwareDetection()
+		time.Sleep(time.Hour)
+		if fr.commands() != 0 || len(m.HWAccel().Encoders) != 2 {
+			t.Fatal("clean legacy result disturbed a viewer")
+		}
+		idle.Store(true)
+		time.Sleep(time.Minute)
+		if fr.commands() == 0 || len(m.HWAccel().Encoders) != 2 {
+			t.Fatal("legacy result not checked after viewing ended")
+		}
+	})
+}

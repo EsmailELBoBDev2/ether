@@ -38,6 +38,7 @@ type hardwareState struct {
 	// at the next start: no graphics card found, the configured one missing, or
 	// a test that ended without an answer.
 	unsettled      bool
+	idleRefresh    bool              // clean saved result missing information added by an update
 	encoderAnswers map[string]string // non-nil while an encoder or OpenCL check is open
 	alternatives   []*hardwareState
 	original       *hardwareState // shared by copies retaining this device snapshot
@@ -393,7 +394,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 
 		prev := m.currentHardware()
 		unconfirmed := prev.pending || prev.unsettled || prev.hw.Name == AccelNone && m.graphicsEnabled(cfg)
-		if unconfirmed && epoch != w.quietEpoch && prev.encoderAnswers == nil {
+		if unconfirmed && epoch != w.quietEpoch {
 			// A film never starts this minute over, and neither does the
 			// second run after the graphics changed.
 			switch epoch {
@@ -439,7 +440,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 				// runs beside it and corrects what has changed.
 				m.hardwareKeys.Store(nil)
 			}
-			matched := current && compatible != "" && compatible == keys.compatible && keys.full == w.savedKey && !prev.unsettled && !forceDecode
+			matched := current && compatible != "" && compatible == keys.compatible && keys.full == w.savedKey && !prev.unsettled && !prev.idleRefresh && !forceDecode
 			m.mu.Unlock()
 			if !current {
 				cancel()

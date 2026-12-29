@@ -60,7 +60,7 @@ func (m *Manager) HardwareRetestEpoch() uint64 {
 
 type hardwareCacheResult struct {
 	CheckedRefusals           bool // older results also treated temporary refusals as final
-	OpenChecks                bool // resume incomplete encoder detection only when idle
+	OpenChecks                bool // an encoder or OpenCL check had no answer
 	Compatibility             string
 	FFmpeg, FFprobe, DoviTool string
 	Version, Family, Reason   string
@@ -218,18 +218,16 @@ func (m *Manager) restoreHardware(path *hardwareState, cfg config.Transcode, f f
 	st := states[0]
 	st.reason, st.configuredEncoderFamily = record.Reason, record.Family
 	st.videoEncoderUnavailable = record.Unavailable && !cfg.VideoEncodeBlocked()
-	st.alternatives, st.unsettled = states[1:], record.Unsettled || !record.CheckedRefusals && graphics
+	st.alternatives, st.unsettled = states[1:], record.Unsettled || record.OpenChecks && graphics
+	// A missing field after an update is not a failed detection. Only a
+	// genuinely doubtful result needs a deadline on a continuously busy server.
+	st.idleRefresh = graphics && !record.CheckedRefusals
 	// Keep the old graph available immediately. The existing idle
 	// worker checks option support once for this FFmpeg build.
 	for _, device := range record.Devices {
 		if graphics && device.Features.Filters["tonemap_opencl"] && device.Features.OpenCLPeak == nil {
-			st.unsettled = true
+			st.idleRefresh = true
 		}
-	}
-	if graphics && (record.OpenChecks || !record.CheckedRefusals) {
-		// Never reuse probe answers across process starts.
-		st.encoderAnswers = map[string]string{}
-		st.unsettled = true
 	}
 	return st, hardwareInputKeys{full: key, compatible: record.Compatibility}
 }

@@ -111,7 +111,8 @@ type StreamSourceStatus struct {
 
 type streamSourceHealth struct {
 	StreamSourceStatus
-	gone bool // the provider's last answer (streamGone)
+	unclassified bool // a stored failure from before plugin denials were separated
+	gone         bool // the provider's last answer (streamGone)
 	// An input that stopped while it played (noteStop): since when it had played, and when
 	// it stopped.
 	playingSince time.Time
@@ -444,10 +445,25 @@ func sourceHealthKey(channelID string, src StreamSource) string {
 	return stableID(channelID, src.ID, src.URL)
 }
 
+func (src StreamSource) liveTVRef() bool {
+	if src.streamOpenURL != "" {
+		return isLiveTVRefStreamURL(src.streamOpenURL)
+	}
+	return isLiveTVRefStreamURL(src.URL)
+}
+
+func (h streamSourceHealth) forInput(src StreamSource) streamSourceHealth {
+	if h.unclassified && src.liveTVRef() {
+		return streamSourceHealth{StreamSourceStatus: StreamSourceStatus{LastPlayed: h.LastPlayed}}
+	}
+	return h
+}
+
 func (s *Service) sourceStatus(channelID string, src StreamSource) StreamSourceStatus {
 	s.sourceMu.Lock()
 	h := s.sourceHealth[sourceHealthKey(channelID, src)]
 	s.sourceMu.Unlock()
+	h = h.forInput(src)
 	h.ID = src.ID
 	switch {
 	case !src.Enabled:
@@ -620,6 +636,7 @@ func (s *Service) recordSourceHealth(channelID string, src StreamSource, err err
 	if src.ID == "" || strings.HasPrefix(channelID, directChannelPrefix) || errors.Is(err, context.Canceled) ||
 		errors.Is(err, core.ErrStreamLimit) || errors.Is(err, transcode.ErrTooManyTranscodes) ||
 		errors.Is(err, ErrProviderPaced) || errors.Is(err, ErrProviderAccountInactive) || errors.Is(err, errStreamDestination) ||
+		errors.Is(err, errPluginLiveAccess) ||
 		errors.Is(err, core.ErrVideoTranscodingDisabled) || errors.Is(err, transcode.ErrEncoderCapacity) ||
 		errors.Is(err, transcode.ErrNoChannelCapacity) || errors.Is(err, transcode.ErrStartupOutput) ||
 		errors.As(err, &executable) || errors.Is(err, syscall.ENOSPC) {
@@ -633,7 +650,7 @@ func (s *Service) recordSourceHealth(channelID string, src StreamSource, err err
 		s.sourceHealth = map[string]streamSourceHealth{}
 	}
 	key := sourceHealthKey(channelID, src)
-	h := s.sourceHealth[key]
+	h := s.sourceHealth[key].forInput(src)
 	h.ID, h.LastChecked = src.ID, s.o.Now()
 	h.gone = streamGone(err)
 	h.noteStop(s.o.Now(), err, played)

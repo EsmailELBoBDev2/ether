@@ -1982,20 +1982,15 @@ func (c *Cache) evictLocalTarget(watermarked, forceFloor bool, need, soft int64,
 	return evictedBytes, err
 }
 
-// Idle previews go first. A live preview within the share goes only after
-// every ordinary candidate, including whole files, has had its turn,
-// and only to meet the hard limit, never the low watermark. excess is what
-// goes because the previews are over their share.
+// Idle previews go first. Even a playing film gives up unused pictures
+// before media for a hard shortage. A low watermark alone spares its share.
 func (c *Cache) dropForRoomLocked(target, lastLimit, liveTarget, excess int64, cutoff time.Time, prot map[string]bool, victims []*entry) []*entry {
 	if used := c.previewUsed.Load(); used > 0 {
 		victims = c.dropPreviewsLocked(max(excess, c.used-target), false, victims)
-		victims = c.dropPreviewsLocked(excess-(used-c.previewUsed.Load()), true, victims)
+		remaining := excess - (used - c.previewUsed.Load())
+		victims = c.dropPreviewsLocked(max(remaining, c.used-liveTarget), true, victims)
 	}
-	victims = c.dropOrdinaryLocked(target, lastLimit, cutoff, prot, victims)
-	if cutoff.IsZero() && c.used > liveTarget {
-		victims = c.dropPreviewsLocked(c.used-liveTarget, true, victims)
-	}
-	return victims
+	return c.dropOrdinaryLocked(target, lastLimit, cutoff, prot, victims)
 }
 
 // A watermarked pass keeps the last piece if it fits the hard limit.

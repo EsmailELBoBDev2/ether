@@ -283,7 +283,7 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 	}()
 	for _, file := range files {
 		if used > 0 && !separate {
-			reclaimed, err := c.evictSegmentsBefore(shortage, shortage, file.LastUsed, policy)
+			reclaimed, err := c.evictSegmentsBefore(shortage, soft, file.LastUsed, policy)
 			if err != nil {
 				return err
 			}

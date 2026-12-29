@@ -939,8 +939,9 @@ func TestPreviewIdleFilmsGoFirst(t *testing.T) {
 					putPicture(t, c, "idle", i, 1)
 				}
 				before, want := c.Metrics().EvictedBytes, int64(120)
-				if name == "play" && !pooled {
-					want += 987
+				keepLive := name != "play" || pooled
+				if !keepLive {
+					want += 10 + 987 // even the live picture goes before the ordinary piece
 					c.evictMu.Lock() // the sweep comes later
 					defer func() { c.evictMu.Unlock(); synctest.Wait() }()
 				}
@@ -948,7 +949,7 @@ func TestPreviewIdleFilmsGoFirst(t *testing.T) {
 					t.Fatal(err)
 				}
 				went := c.Metrics().EvictedBytes - before
-				if went != want || c.ReleaseBytes("idle") != 0 || !c.Has("film", 0) {
+				if went != want || c.ReleaseBytes("idle") != 0 || c.Has("film", 0) != keepLive {
 					t.Errorf("%d bytes went, %d idle and %d ordinary are left", went, c.ReleaseBytes("idle"), c.ReleaseBytes("old"))
 				}
 			})

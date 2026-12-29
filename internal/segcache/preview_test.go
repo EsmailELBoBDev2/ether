@@ -402,7 +402,8 @@ func TestPreviewPlayingFilmSurvivesWrites(t *testing.T) {
 	previewModes(t, func(t *testing.T, pooled bool) {
 		synctest.Test(t, func(t *testing.T) {
 			c := previewCacheT(t, pooled, 2000)
-			for i := range 98 {
+			// Leave room for the first write. Later sweeps are optional.
+			for i := range 97 {
 				mustPut(t, c, "old", i, make([]byte, 10))
 			}
 			if err := c.Pin("film", livePlaybackPin); err != nil {
@@ -422,21 +423,19 @@ func TestPreviewPlayingFilmSurvivesWrites(t *testing.T) {
 	})
 }
 
-func TestPreviewWholeFileBeforePlayingFilm(t *testing.T) {
+func TestPreviewBeforeWholeFile(t *testing.T) {
 	c := previewCacheT(t, false, 1000)
 	if err := c.Pin("film", livePlaybackPin); err != nil {
 		t.Fatal(err)
 	}
 	putPicture(t, c, "film", 0, 1)
-	c.SetFilePool(&fixedFilePool{accounted: 990})
+		mustPut(t, c, "film", 1, make([]byte, 10))
+	c.SetFilePool(&fixedFilePool{accounted: 980})
 	evicted := false
-	if err := c.MakeFileRoom(990, 0, 10, func() ([]FileCandidate, error) {
-		return []FileCandidate{{LastUsed: time.Unix(1, 0), Evict: func() (int64, error) { evicted = true; return 990, nil }}}, nil
-	}); err != nil || !evicted || !c.Has("film", 0) {
+	if err := c.MakeFileRoom(980, 0, 1, func() ([]FileCandidate, error) {
+		return []FileCandidate{{LastUsed: time.Unix(1, 0), Evict: func() (int64, error) { evicted = true; return 980, nil }}}, nil
+	}); err != nil || evicted || c.Has("film", 0) || !c.Has("film", 1) {
 		t.Fatalf("file eviction %v: %v", evicted, err)
-	}
-	if err := c.MakeFileRoom(990, 0, 10, nil); err != nil || c.Has("film", 0) {
-		t.Fatalf("last resort: %v", err)
 	}
 }
 
@@ -556,7 +555,7 @@ func TestPreviewLiveShareAtWatermark(t *testing.T) {
 							t.Fatal(err)
 						}
 						mustPut(t, c, "held", 0, make([]byte, 20*tc.percent))
-						mustPut(t, c, "old", 0, make([]byte, 2000-20*tc.percent-10*tc.pictures))
+						mustPut(t, c, "old", 0, make([]byte, 1998-20*tc.percent-10*tc.pictures))
 						for i := range tc.pictures {
 							putPicture(t, c, "film", i+1, 1)
 						}

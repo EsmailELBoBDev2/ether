@@ -147,10 +147,13 @@ func ocClassify(status int, e ocError) error {
 	msg := e.Error
 	lower := strings.ToLower(msg)
 	switch {
-	case strings.EqualFold(msg, "NOAUTH") || strings.Contains(lower, "not authorized") || strings.Contains(lower, "unauthorized") ||
+	case status == http.StatusUnauthorized || strings.EqualFold(msg, "NOAUTH") ||
 		strings.Contains(lower, "log in") || strings.Contains(lower, "logged in") || strings.Contains(lower, "api key") ||
 		strings.Contains(lower, "apikey") || strings.Contains(lower, "premium"):
 		return fmt.Errorf("offcloud: %s: %w", msg, ErrAuth)
+	case (status == http.StatusOK || status == http.StatusForbidden) && unauthorizedWording(msg):
+		// Offcloud also sends file refusals inside HTTP 200 responses.
+		return statusError("offcloud", http.StatusForbidden, msg)
 	case strings.Contains(lower, "too many") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "slow down") ||
 		strings.Contains(lower, "ip address") || strings.Contains(lower, "ip blocked") || strings.Contains(lower, "temporarily blocked") ||
 		strings.Contains(lower, "temporary block") || strings.Contains(lower, "address blocked"):

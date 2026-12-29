@@ -264,3 +264,41 @@ func TestPassingDebridgeQuotaWithdrawnByAccount(t *testing.T) {
 		t.Fatalf("renewed quota ignored after 20 days, stream requests %d: %v", streams, err)
 	}
 }
+
+func TestPassingOffcloudAuthorizationScope(t *testing.T) {
+	const refusal = "not authorized to download this file"
+	now := time.Unix(1000, 0)
+	for _, tc := range []struct {
+		name    string
+		status  int
+		message string
+		pause   bool
+	}{
+		{"file403", http.StatusForbidden, refusal, false},
+		{"file200", http.StatusOK, refusal, false},
+		{"unauthorized403", http.StatusForbidden, "Unauthorized", false},
+		{"unauthorized200", http.StatusOK, "Unauthorized", false},
+		{"noauth", http.StatusOK, "NOAUTH", true},
+		{"401", http.StatusUnauthorized, refusal, true},
+		{"key", http.StatusForbidden, "Invalid API key", true},
+		{"login", http.StatusOK, "Please log in", true},
+		{"premium", http.StatusOK, "Premium required", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &entry{}
+			e.cfg.Store(&config.DebridProvider{ID: "offcloud"})
+			err := ocClassify(tc.status, ocError{Error: tc.message})
+			want := errBareForbidden
+			if tc.pause {
+				want = ErrAuth
+			}
+			if !errors.Is(err, want) {
+				t.Errorf("classified %q as %v, want %v", tc.message, err, want)
+			}
+			e.observe(now, err)
+			if got := e.blocked(now); (got != nil) != tc.pause {
+				t.Errorf("after one reply blocked = %v, want pause = %t", got, tc.pause)
+			}
+		})
+	}
+}

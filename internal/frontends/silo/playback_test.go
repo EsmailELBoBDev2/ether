@@ -530,6 +530,14 @@ func TestOnNowChannelStartsLivePlayback(t *testing.T) {
 }
 
 func TestOnNowLiveCardFullAppleTVSequence(t *testing.T) {
+	testAppleTVLiveStop(t, false)
+}
+
+func TestAppleTVLiveStopWithFinalSample(t *testing.T) {
+	testAppleTVLiveStop(t, true)
+}
+
+func testAppleTVLiveStop(t *testing.T, finalSample bool) {
 	viewer := &frontend.Viewer{ID: 7}
 	channelID, err := ids.StringGUID(ids.Channel, "news")
 	if err != nil {
@@ -609,6 +617,10 @@ func TestOnNowLiveCardFullAppleTVSequence(t *testing.T) {
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:3\n"))
+		},
+		// The broker has no progress receipts for a live channel.
+		ReportSampleFunc: func(context.Context, frontend.SessionAccess, string, frontend.ProgressSample) (frontend.ReportOutcome, error) {
+			return "", frontend.ErrNotAvailable
 		},
 		ReportFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, tl frontend.Timeline) error {
 			reported = tl
@@ -827,9 +839,13 @@ func TestOnNowLiveCardFullAppleTVSequence(t *testing.T) {
 	}
 	progRes := call("POST", "/api/v2/playback/"+sessionID+"/progress", `{"installation_id":"`+capDoc.InstallationID+`","sequence":1,"position":5,"is_paused":false}`)
 	if progRes.Code != http.StatusOK || reported.Sequence != 1 {
-		t.Fatalf("live progress: %d %s", progRes.Code, progRes.Body.String())
+		t.Errorf("live progress: %d %s", progRes.Code, progRes.Body.String())
 	}
-	stopRes := call("DELETE", "/api/v2/playback/"+sessionID, `{"installation_id":"`+capDoc.InstallationID+`","stop_id":"stop-live-1"}`)
+	body := `{"installation_id":"` + capDoc.InstallationID + `","stop_id":"stop-live-1"`
+	if finalSample {
+		body += `,"sequence":2,"position":6,"is_paused":true`
+	}
+	stopRes := call("DELETE", "/api/v2/playback/"+sessionID, body+"}")
 	if stopRes.Code != http.StatusOK || stopped != sessionID {
 		t.Fatalf("live stop: %d %s", stopRes.Code, stopRes.Body.String())
 	}

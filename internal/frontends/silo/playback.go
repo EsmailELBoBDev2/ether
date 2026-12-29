@@ -906,6 +906,24 @@ func (i *instance) applyProgress(w http.ResponseWriter, r *http.Request, v *fron
 		}
 		i.forgetPlaybackPlan(sessionID, access)
 		outcome = frontend.ReportApplied
+	} else if plan, ok := i.rememberedPlan(sessionID); ok && plan.live && plan.viewerID == v.ID && plan.deviceID == access.Device.ID {
+		// Live channels have no resume point or progress receipt. A final
+		// sample still carries the player's stop.
+		if stop {
+			unlockPlan := i.lockPlaybackPlan(sessionID)
+			defer unlockPlan()
+			err = i.host.Sessions.Stop(r.Context(), access, sessionID)
+		} else {
+			state := "playing"
+			if sample.Paused {
+				state = "paused"
+			}
+			err = i.host.Sessions.Report(r.Context(), access, sessionID, frontend.Timeline{
+				PlaybackID: sessionID, ClientSessionID: sample.InstallationID, State: state,
+				Position: time.Duration(sample.PositionSeconds * float64(time.Second)), Sequence: sample.Sequence,
+			})
+		}
+		outcome = frontend.ReportApplied
 	} else if reporter, ok := i.host.Sessions.(frontend.SampleReporter); ok {
 		if stop {
 			unlockPlan := i.lockPlaybackPlan(sessionID)

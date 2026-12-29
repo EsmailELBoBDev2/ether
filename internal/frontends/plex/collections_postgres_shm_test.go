@@ -4,12 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"strings"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -39,7 +38,7 @@ func (r postgresCollectionRecommender) HomeHubs(ctx context.Context, _ *core.Use
 func TestPostgresCollectionsSharedMemory(t *testing.T) {
 	mode := os.Getenv("ETHER_TEST_PG_COLLECTION_SHM")
 	if mode == "" {
-		t.Skip("requires a dedicated PostgreSQL container (ETHER_TEST_PG_COLLECTION_SHM=tiny, retry, default, or baseline)")
+		t.Skip("requires a dedicated PostgreSQL container (ETHER_TEST_PG_COLLECTION_SHM=tiny, retry, or default)")
 	}
 	tiny := mode == "tiny" || mode == "retry"
 	ctx := t.Context()
@@ -48,14 +47,39 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 	if err := seed.QueryRowContext(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
 		t.Fatal(err)
 	}
-	const titleCount, collectionCount, members = 60000, 1052, 224
+	titleCount := 60000
+	if count := os.Getenv("ETHER_TEST_PG_COLLECTION_TITLES"); count != "" {
+		var err error
+		titleCount, err = strconv.Atoi(count)
+		if err != nil || titleCount < 100 {
+			t.Fatal("ETHER_TEST_PG_COLLECTION_TITLES must be an integer of at least 100")
+		}
+	}
+	// The fixture has thousands of title-specific trigger locks. Keep each
+	// seed transaction below PostgreSQL's lock table capacity.
+	for first := 1; first <= titleCount; first += 1000 {
+		last := min(first+999, titleCount)
+		if _, err := seed.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,released_ts,browsable,content_rating,enforcement_rating)
+			SELECT CAST(? AS BIGINT)+i,'movie',i,'Fictional Film '||i,'fictional film '||i,1600000000,1,
+				CASE WHEN i%2=0 THEN 'PG' ELSE 'R' END, CASE WHEN i%2=0 THEN 'PG' ELSE 'R' END
+			FROM generate_series(CAST(? AS INTEGER),CAST(? AS INTEGER)) i`, core.MovieKey(0), first, last); err != nil {
+			t.Fatalf("seed titles %d to %d: %v", first, last, err)
+		}
+		for _, query := range []string{
+			`INSERT INTO catalog_genres(key,genre) SELECT key,'Fictional Genre '||tmdb_id%10 FROM catalog_titles WHERE key BETWEEN ? AND ?`,
+			`INSERT INTO catalog_studios(key,studio) SELECT key,'Fictional Studio '||tmdb_id%20 FROM catalog_titles WHERE key BETWEEN ? AND ?`,
+			`INSERT INTO catalog_countries(key,country) SELECT key,CASE WHEN tmdb_id%2=0 THEN 'CA' ELSE 'GB' END FROM catalog_titles WHERE key BETWEEN ? AND ?`,
+		} {
+			if _, err := seed.ExecContext(ctx, query, core.MovieKey(int64(first)), core.MovieKey(int64(last))); err != nil {
+				t.Fatalf("seed facets %d to %d: %v", first, last, err)
+			}
+		}
+	}
+	const collectionCount, members = 1052, 224
 	for _, step := range []struct {
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,released_ts,browsable)
-			SELECT CAST(? AS BIGINT)+i,'movie',i,'Fictional Film '||i,'fictional film '||i,1600000000,1 FROM generate_series(1,?) i`,
-			[]any{core.MovieKey(0), titleCount}},
 		{`INSERT INTO collections_specs(id,spec_json,browse_type,browse_mode,last_built_at,build_hash,item_count)
 			SELECT i, json_build_object('name','Fictional Set '||i,'mediaType','movie','sources',json_build_array(json_build_object('kind','catalog')),
 				'refresh','daily','browseInApps',true,'limit',225)::text,'movie',2,1600000000,'fixture',?
@@ -69,7 +93,7 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 		{`ANALYZE collections_members`, nil},
 	} {
 		if _, err := seed.ExecContext(ctx, step.sql, step.args...); err != nil {
-			t.Fatal(err)
+			t.Fatalf("seed collections: %v", err)
 		}
 	}
 	dsn, err := url.Parse(os.Getenv(store.TestPostgresEnv))
@@ -81,26 +105,11 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 	if tiny {
 		q.Set("max_parallel_workers_per_gather", "2")
 		q.Set("max_parallel_maintenance_workers", "3")
-		q.Set("parallel_setup_cost", "0")
-		q.Set("parallel_tuple_cost", "0")
-		q.Set("min_parallel_table_scan_size", "0")
-		q.Set("min_parallel_index_scan_size", "0")
-		q.Set("work_mem", "24MB")
 	}
 	dsn.RawQuery = q.Encode()
 	db, _, err := store.OpenWith(ctx, store.Options{URL: dsn.String()})
 	if err != nil {
-		var pg *pgconn.PgError
-		if !tiny || !errors.As(err, &pg) || pg.Code != "53100" {
-			t.Fatal(err)
-		}
-		t.Errorf("startup: %v", err)
-		// The seed connection already migrated the schema. Let the app
-		// exercise the same driver even when startup hit the limit.
-		db, err = sql.Open(store.PostgresDriverName, dsn.String())
-		if err != nil {
-			t.Fatal(err)
-		}
+		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	cfg := config.Catalog{HideFranchiseCollections: true}
@@ -112,7 +121,14 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	active := func(context.Context, int64) (*core.User, error) { return &ownerUser, nil }
+	limited := friendUser
+	limited.MaxContentRating = "PG-13"
+	active := func(_ context.Context, id int64) (*core.User, error) {
+		if id == limited.ID {
+			return &limited, nil
+		}
+		return &ownerUser, nil
+	}
 	recommend := &postgresCollectionRecommender{catalog: cat}
 	exp := experience.NewDirectService(experience.ServiceDeps{
 		Active: active, Catalog: cat, Collections: cols, Franchises: cat, CollectionMemberCounts: cat.CollectionMemberCounts,
@@ -120,191 +136,128 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 		Libraries:   []experience.Library{{ID: 1, Type: core.TypeMovie}},
 		Visibility:  experience.Visibility{SectionFor: func(core.MediaType) (int, bool) { return 1, true }},
 	})
-	f := newFixture(func(d *testServerDeps) { d.Experience = exp })
+	f := newFixture(func(d *testServerDeps) {
+		d.Experience = exp
+		setDepsAuth(d, &fakeAuth{users: map[string]core.User{ownerToken: ownerUser, friendToken: limited}})
+	})
 	t.Cleanup(func() { _ = f.srv.Close() })
 
-	// Observe connection settings independently of HTTP error handling.
-	for _, pool := range []struct {
+	pools := []struct {
 		name string
 		db   *sql.DB
 	}{
 		{"primary", db},
 		{"background", store.BackgroundDB(db)},
 		{"catalogue", store.CatalogueReader(store.WithCatalogueRead(ctx), db)},
-	} {
-		for _, setting := range []string{"max_parallel_workers_per_gather", "max_parallel_maintenance_workers"} {
+	}
+	checkWorkers := func(want int) {
+		t.Helper()
+		for _, pool := range pools {
 			var n int
-			if err := pool.db.QueryRowContext(ctx, "SHOW "+setting).Scan(&n); err != nil {
-				t.Errorf("%s %s: %v", pool.name, setting, err)
-				continue
+			if err := pool.db.QueryRowContext(ctx, "SHOW max_parallel_workers_per_gather").Scan(&n); err != nil || n != want {
+				t.Errorf("%s query workers = %d, want %d: %v", pool.name, n, want, err)
 			}
-			t.Logf("%s %s=%d", pool.name, setting, n)
-			switch setting {
-			case "max_parallel_workers_per_gather":
-				if mode != "baseline" && n != 0 {
-					t.Errorf("%s %s=%d, want 0", pool.name, setting, n)
-				}
-			case "max_parallel_maintenance_workers":
-				if tiny && n != 3 {
-					t.Errorf("%s %s=%d, want the configured 3", pool.name, setting, n)
+			if tiny {
+				if err := pool.db.QueryRowContext(ctx, "SHOW max_parallel_maintenance_workers").Scan(&n); err != nil || n != 3 {
+					t.Errorf("%s maintenance workers = %d, want 3: %v", pool.name, n, err)
 				}
 			}
+		}
+	}
+	checkWorkers(2)
+	if mode == "retry" {
+		checkPostgresIndexSharedMemoryRetry(t, db)
+		checkWorkers(2)
+		return
+	}
+
+	if tiny {
+		for _, pool := range pools {
+			forceParallelFixturePlans(t, pool.db)
 		}
 	}
 
-	paths := []struct{ label, path string }{
-		{"collections-30", "/library/sections/1/collections?includeCollections=1&X-Plex-Container-Start=0&X-Plex-Container-Size=30"},
-		{"collections-0", "/library/sections/1/collections?includeCollections=1&X-Plex-Container-Start=0&X-Plex-Container-Size=0"},
-		{"home", "/hubs/promoted"},
-		{"library", "/library/sections/1/all?X-Plex-Container-Start=0&X-Plex-Container-Size=30"},
-		{"search", "/hubs/search?query=Fictional%20Film%202023"},
+	paths := []struct {
+		label, path, token string
+		count              int
+	}{
+		{"collections-30", "/library/sections/1/collections?includeCollections=1&X-Plex-Container-Start=0&X-Plex-Container-Size=30", ownerToken, 30},
+		{"collections-0", "/library/sections/1/collections?includeCollections=1&X-Plex-Container-Start=0&X-Plex-Container-Size=0", ownerToken, 0},
+		{"genre", "/library/sections/1/genre", friendToken, -1},
+		{"studio", "/library/sections/1/studio", friendToken, -1},
+		{"country", "/library/sections/1/country", friendToken, -1},
+		{"home", "/hubs/promoted?contentDirectoryID=1&count=12", ownerToken, -2},
 	}
-	for _, route := range paths {
-		if tiny && route.label != "collections-30" && route.label != "collections-0" {
-			continue
-		}
-		t.Run(route.label, func(t *testing.T) {
-			rounds := 3
-			if tiny {
-				rounds = 1
-			}
-			for round := range rounds {
-				var group sync.WaitGroup
-				begin := make(chan struct{})
-				for i := 0; i < 3; i++ {
-					group.Go(func() {
-						<-begin
-						ctx, stats := store.WithQueryStats(t.Context())
-						stats.TrackAllStatements()
-						req := httptest.NewRequestWithContext(ctx, "GET", route.path, nil)
-						req.RemoteAddr = "192.168.1.50:51000"
-						req.Header.Set("X-Plex-Token", ownerToken)
-						req.Header.Set("X-Plex-Client-Identifier", "client-1")
-						req.Header.Set("Accept", "application/json")
-						response := httptest.NewRecorder()
-						start := time.Now()
-						f.srv.ServeHTTP(response, req)
-						elapsed := time.Since(start).Round(time.Millisecond)
-						t.Logf("round=%d status=%d elapsed=%s db=%s statements=%d dbrows=%d bytes=%d", round, response.Code,
-							elapsed, stats.DBTime().Round(time.Millisecond), stats.Queries(), stats.Rows(), response.Body.Len())
-						if route.label == "collections-30" && i == 0 {
-							statements := stats.Statements()
-							for _, statement := range statements[:min(len(statements), 2)] {
-								t.Logf("round=%d DB statement %s, %d rows: %.100s", round, statement.Time.Round(time.Millisecond),
-									statement.Rows, strings.Join(strings.Fields(statement.SQL), " "))
-							}
-						}
-						if response.Code != 200 {
-							t.Errorf("request failed: HTTP %d", response.Code)
-							return
-						}
-						mc := decodeShelfContainer(t, response.Body.Bytes())
-						switch route.label {
-						case "collections-30", "collections-0":
-							want := 30
-							if route.label == "collections-0" {
-								want = 0
-							}
-							if mc.TotalSize == nil || *mc.TotalSize != collectionCount || len(mc.Metadata) != want {
-								t.Errorf("wrong collection total or page length (cards=%d, want %d)", len(mc.Metadata), want)
-							}
-						case "home", "search":
-							if len(mc.Hub) == 0 {
-								t.Error("no hubs")
-							}
-						case "library":
-							if len(mc.Metadata) != 30 {
-								t.Errorf("library cards=%d, want 30", len(mc.Metadata))
-							}
-						}
-					})
+	for round := range 15 {
+		var group sync.WaitGroup
+		begin := make(chan struct{})
+		for i, route := range paths {
+			group.Go(func() {
+				<-begin
+				ctx, stats := store.WithQueryStats(t.Context())
+				req := httptest.NewRequestWithContext(ctx, "GET", route.path, nil)
+				req.RemoteAddr = "192.168.1.50:51000"
+				req.Header.Set("X-Plex-Token", route.token)
+				req.Header.Set("X-Plex-Client-Identifier", "fixture-"+strconv.Itoa(i))
+				req.Header.Set("Accept", "application/json")
+				response := httptest.NewRecorder()
+				start := time.Now()
+				f.srv.ServeHTTP(response, req)
+				t.Logf("titles=%d round=%d %s HTTP %d elapsed=%s db=%s statements=%d",
+					titleCount, round, route.label, response.Code, time.Since(start).Round(time.Millisecond),
+					stats.DBTime().Round(time.Millisecond), stats.Queries())
+				if response.Code != 200 {
+					t.Errorf("%s: HTTP %d", route.label, response.Code)
+					return
 				}
-				close(begin)
-				group.Wait()
-			}
-		})
+				mc := decodeShelfContainer(t, response.Body.Bytes())
+				if route.count == -2 {
+					if len(mc.Hub) == 0 {
+						t.Error("home: expected a promoted hub")
+					}
+				} else if route.count == -1 {
+					if len(mc.Directory) == 0 {
+						t.Errorf("%s: expected visible filter choices", route.label)
+					}
+				} else if mc.TotalSize == nil || *mc.TotalSize != collectionCount || len(mc.Metadata) != route.count {
+					t.Errorf("%s: wrong collection total or page length (cards=%d, want %d)", route.label, len(mc.Metadata), route.count)
+				}
+			})
+		}
+		close(begin)
+		group.Wait()
 	}
-	if mode != "baseline" {
-		measurePostgresCollectionMaintenance(t, db, dsn.String(), collectionCount*members, tiny)
-	}
-	if mode == "retry" {
-		checkPostgresIndexSharedMemoryRetry(t, db)
+	if tiny {
+		checkWorkers(0)
 	}
 }
 
-func measurePostgresCollectionMaintenance(t *testing.T, db *sql.DB, dsn string, memberCount int, tiny bool) {
+// Apply the fixture's eager planner settings to page connections only.
+// Migrations use the normal planner, including their own transactions.
+func forceParallelFixturePlans(t *testing.T, db *sql.DB) {
 	t.Helper()
-	ctx := t.Context()
-	if _, err := db.ExecContext(ctx, `ALTER TABLE collections_members SET (parallel_workers = 2)`); err != nil {
-		t.Fatal(err)
-	}
-
-	// Reproduce the previous policy in a private connection that no other
-	// request uses, with the same data and server caches as the serial run.
-	baseline, err := sql.Open(store.PostgresDriverName, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer baseline.Close()
-	baseline.SetMaxOpenConns(1)
-	previous, err := baseline.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer previous.Close()
-	if _, err := previous.ExecContext(ctx, `SET max_parallel_workers_per_gather = 2`); err != nil {
-		t.Fatal(err)
-	}
-	serial, err := store.BackgroundDB(db).Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer serial.Close()
-
-	check := func(label string, err error) {
-		t.Helper()
-		var pg *pgconn.PgError
-		if err != nil && label == "parallel" && errors.As(err, &pg) && pg.Code == "53100" && pg.File == "dsm_impl.c" {
-			t.Logf("%s SQLSTATE %s: %s", label, pg.Code, pg.Message)
-			return
+	places := min(db.Stats().MaxOpenConnections, 6)
+	db.SetMaxOpenConns(places)
+	db.SetMaxIdleConns(places)
+	var conns []*sql.Conn
+	defer func() {
+		for _, conn := range conns {
+			conn.Close()
 		}
+	}()
+	for range places {
+		conn, err := db.Conn(t.Context())
 		if err != nil {
-			t.Errorf("%s: %v", label, err)
+			t.Fatal(err)
 		}
-	}
-	join := `SELECT COUNT(*) FROM collections_members m JOIN catalog_titles t ON m.key=t.key`
-	for trial := range 3 {
-		for _, entry := range []struct {
-			label string
-			conn  *sql.Conn
-		}{{"parallel", previous}, {"serial", serial}} {
-			start := time.Now()
-			var n int
-			err := entry.conn.QueryRowContext(ctx, join).Scan(&n)
-			t.Logf("background %s round=%d elapsed=%s count=%d", entry.label, trial, time.Since(start).Round(time.Millisecond), n)
-			check(entry.label, err)
-			if err == nil && n != memberCount {
-				t.Errorf("%s background count=%d, want %d", entry.label, n, memberCount)
-			}
-		}
-	}
-	for trial := range 3 {
-		for _, entry := range []struct {
-			label string
-			conn  *sql.Conn
-		}{{"parallel", previous}, {"serial", serial}} {
-			index := fmt.Sprintf("fixture_upgrade_%s_%d", entry.label, trial)
-			start := time.Now()
-			err := store.BuildPostgresIndex(ctx, entry.conn, index, "collections_members (key, spec_id)")
-			t.Logf("upgrade index %s round=%d elapsed=%s", entry.label, trial, time.Since(start).Round(time.Millisecond))
-			check(entry.label, err)
-			if _, err := entry.conn.ExecContext(ctx, "DROP INDEX IF EXISTS "+index); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if tiny {
-			// One index build per setting is enough for the small-memory run.
-			break
+		conns = append(conns, conn)
+		if _, err := conn.ExecContext(t.Context(), `SET parallel_setup_cost = 0;
+			SET parallel_tuple_cost = 0;
+			SET min_parallel_table_scan_size = 0;
+			SET min_parallel_index_scan_size = 0;
+			SET work_mem = '24MB';
+			DISCARD PLANS`); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -325,6 +278,7 @@ func checkPostgresIndexSharedMemoryRetry(t *testing.T, db *sql.DB) {
 			t.Fatal(err)
 		}
 	}
+	exec("SET min_parallel_table_scan_size = 0; SET min_parallel_index_scan_size = 0")
 	const index = "fixture_retry_index"
 	const definition = "collections_members (key, spec_id)"
 	_, err = conn.ExecContext(ctx, "CREATE INDEX CONCURRENTLY "+index+" ON "+definition)

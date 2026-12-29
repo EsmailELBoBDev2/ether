@@ -2513,6 +2513,9 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 // Both MediaBrowser dialects resolve tune failures with a native playback code.
 func (i *instance) liveTuneError(w http.ResponseWriter, r *http.Request, err error) {
 	detail := frontend.DiagnoseLiveTV("tune", err, r.Header.Get("Accept-Language"))
+	if detail.UpstreamStatus >= 300 || detail.Code == "source_cooldown" { // the number is for the owner, in the history
+		detail.Message = frontend.LiveTVChannelUnavailableMessage(r.Header.Get("Accept-Language"))
+	}
 	var serverLimit *frontend.ServerStreamLimitError
 	serverFull := errors.As(err, &serverLimit)
 	code := "NoCompatibleStream"

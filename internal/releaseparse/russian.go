@@ -105,3 +105,41 @@ func transliterateRussian(s string, foldYo bool) string {
 	}
 	return b.String()
 }
+
+// RussianSeries reports a Cyrillic release with TV numbering. The byte
+// check skips the Unicode scan on ASCII scene names.
+func RussianSeries(name string, info *core.ReleaseInfo) bool {
+	return (len(info.Seasons) != 0 || len(info.Episodes) != 0) &&
+		(strings.IndexByte(name, 0xd0) >= 0 || strings.IndexByte(name, 0xd1) >= 0) &&
+		strings.ContainsFunc(name, func(r rune) bool { return unicode.Is(unicode.Cyrillic, r) })
+}
+
+var russianYears = regexp.MustCompile(`\[(19\d\d|20\d\d)(?:-(19\d\d|20\d\d))?,|\((19\d\d|20\d\d)-(19\d\d|20\d\d)\)|/\s*(19\d\d|20\d\d)-(19\d\d|20\d\d)\s*/`)
+
+// EpisodeSeriesYearFor preserves the normal year check. Metadata after
+// numbering can describe the season, so it can only confirm the show.
+func EpisodeSeriesYearFor(rel *core.Release, want int) int {
+	year := EpisodeSeriesYear(rel.Name, rel.Info.Year)
+	if year != 0 || want == 0 || !RussianSeries(rel.Name, &rel.Info) {
+		return year
+	}
+	if _, err := strconv.Atoi(strings.TrimSpace(rel.Info.Title)); err == nil {
+		return 0
+	}
+	if m := russianYears.FindStringSubmatch(rel.Name); m != nil {
+		for i := 1; i < len(m); i += 2 {
+			if m[i] != "" {
+				start, _ := strconv.Atoi(m[i])
+				end, _ := strconv.Atoi(m[i+1])
+				if start == want && (end == 0 || end >= start) {
+					return want
+				}
+				return 0
+			}
+		}
+	}
+	if rel.Info.Year == 0 && rel.IndexerYear == want {
+		return want
+	}
+	return 0
+}

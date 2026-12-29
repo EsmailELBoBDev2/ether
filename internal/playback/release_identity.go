@@ -408,7 +408,7 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	if (rel.OpensOnDemand() || addonEpisode) && season > 0 && !title.IsAnime() && addonEpisodeSeriesConflict(info.Title, title, rel.Target) {
 		return "addon_series_title"
 	}
-	year := releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year)
+	year := releaseparse.EpisodeSeriesYearFor(&rel, title.ShowYear)
 	dailyMatch := daily && (releaseparse.TitleMatchesAny(info, title.ShowTitle, title.ShowAlternativeTitles) ||
 		releaseparse.TitleMatchesAny(info, title.ShowOriginalTitle, []string{title.ShowEnglishTitle}) ||
 		(rel.Target != nil && releaseparse.TitleMatchesAny(info, title.ShowTitle, rel.Target.ShowTitles)) ||

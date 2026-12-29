@@ -247,6 +247,8 @@ type Release struct {
 	StreamUncached bool `json:"streamUncached,omitempty"`
 	// AddonSubtitles contains sealed references for sidecars offered with this file.
 	AddonSubtitles []AddonSubtitle `json:"addonSubtitles,omitempty"`
+	// IndexerYear may confirm a series but can also describe its season.
+	IndexerYear int `json:"indexerYear,omitempty"`
 	// IndexerSubtitles are the subtitle languages the indexer lists for the
 	// release (the Newznab "subs" attribute), as release language names.
 	// Empty means the indexer said nothing, not that there are none (additive).

@@ -22,7 +22,7 @@ func TestAbandonedPreparationReportsTheAppsOwnWait(t *testing.T) {
 	}{
 		{"left at once", 200 * time.Millisecond, "", core.AppStoppedWaiting},
 		{"left after a while", 3 * time.Second, "", core.AppStoppedWaiting},
-		{"left over from the title before", 200 * time.Millisecond, "tv", ""},
+		{"first try at a film while an episode is open", 200 * time.Millisecond, "tv", core.AppStoppedWaiting},
 		{"gave up and chose another", 3 * time.Second, "tv", core.AppStoppedWaiting},
 		{"another device plays", 200 * time.Millisecond, "tablet", core.AppStoppedWaiting},
 	} {

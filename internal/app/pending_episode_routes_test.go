@@ -129,9 +129,6 @@ func checkEpisodeRoutes(t *testing.T, publisher string) {
 					read = core.WithPublicationWaitScope(read, func(wait func() error) error {
 						if phase == "cancel" {
 							cancel()
-						} else if publisher == "stremio" {
-							timer := time.AfterFunc(5*time.Second, release)
-							defer timer.Stop()
 						} else {
 							release()
 						}

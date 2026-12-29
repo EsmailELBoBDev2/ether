@@ -52,6 +52,16 @@ func (s *Service) FieldValues(ctx context.Context, q FieldValuesQuery) (FieldVal
 	if limit > maxFieldValuesLimit {
 		limit = maxFieldValuesLimit
 	}
+	if own, err := s.own(ctx, q.LibraryID); err != nil {
+		return FieldValuesPage{}, err
+	} else if own {
+		page, err := s.FacetCollections(ctx, FacetCollectionsQuery{LibraryID: q.LibraryID, Level: q.Level, FieldKey: fieldKey, Order: q.Order, Query: q.Query, Offset: q.Offset, Limit: limit})
+		out := FieldValuesPage{More: page.More}
+		for _, row := range page.Items {
+			out.Values = append(out.Values, FacetCount{Value: row.Label, Count: row.Count})
+		}
+		return out, err
+	}
 	offset := max(q.Offset, 0)
 	level := strings.TrimSpace(q.Level)
 	orderByName := strings.EqualFold(strings.TrimSpace(q.Order), "name")

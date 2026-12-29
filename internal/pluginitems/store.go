@@ -3200,16 +3200,27 @@ func (s *Service) PluginItemCount(ctx context.Context, pluginID string) (int, er
 }
 
 func (s *Service) LibraryTally(ctx context.Context, libraryID core.LibraryID) (map[string]int, error) {
-	query, args := `SELECT level, n FROM plugin_item_tally WHERE library_id = ?`, []any{int64(libraryID)}
+	return s.ListedTally(ctx, libraryID, nil)
+}
+func (s *Service) ListedTally(ctx context.Context, libraryID core.LibraryID, stored map[string]int) (map[string]int, error) {
 	if own, err := s.own(ctx, libraryID); err != nil {
 		return nil, err
-	} else if own {
-		query, args, err = s.groupKept(ctx, BrowseQuery{LibraryID: libraryID, AnyLevel: true}, "", "")
-		if err != nil {
-			return nil, err
+	} else if !own {
+		if stored != nil {
+			return stored, nil
 		}
+		return s.StoredTally(ctx, libraryID)
 	}
-	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
+	query, args, err := s.groupKept(ctx, BrowseQuery{LibraryID: libraryID, AnyLevel: true}, "", "")
+	if err != nil {
+		return nil, err
+	}
+	return readLevels(s.catalogueReader(ctx).QueryContext(ctx, query, args...))
+}
+func (s *Service) StoredTally(ctx context.Context, libraryID core.LibraryID) (map[string]int, error) {
+	return readLevels(s.catalogueReader(ctx).QueryContext(ctx, `SELECT level, n FROM plugin_item_tally WHERE library_id = ?`, int64(libraryID)))
+}
+func readLevels(rows *sql.Rows, err error) (map[string]int, error) {
 	if err != nil {
 		return nil, err
 	}

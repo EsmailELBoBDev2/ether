@@ -195,6 +195,11 @@ func (s *Service) PreviewVisibility(ctx context.Context, library core.Library, s
 		return nil, err
 	}
 	scope, scopeArgs := policy.PluginCatalogueScope()
+	if own, err := s.own(ctx, lib); err != nil {
+		return nil, err
+	} else if own {
+		scope = "(" + scope + ") AND i.item_ref IN (" + keptRefs + ")"
+	}
 	shownQuery := BrowseQuery{LibraryID: lib, Level: level, Policy: policy, Limit: 12}
 	var shownTotal int
 	// A level tally covers the whole level. Catalogue selections and browse's
@@ -407,14 +412,14 @@ func compileKindPolicy(decl plugins.MediaKindMeta, specs []core.LibraryExclusion
 // Start with activity keys, then follow at most two indexed parent links.
 // The outer library filter scopes the references; viewer IDs never leave SQL.
 var keptRefs = fmt.Sprintf(`WITH RECURSIVE activity(k) AS (
- SELECT rating_key FROM state_watch WHERE view_count>0 OR view_offset_ns>0 OR last_viewed_at>0 OR user_rating>0
- UNION SELECT rating_key FROM state_history_rank WHERE user_id=0 AND lifetime_views>0
- UNION SELECT item_key FROM watchlist_items
- UNION SELECT rating_key FROM state_playlist_items
- UNION SELECT CAST(subject_id AS BIGINT) FROM favorites_items WHERE kind='title'
+ SELECT rating_key FROM state_watch WHERE rating_key>%[1]d AND rating_key<%[2]d AND (view_count>0 OR view_offset_ns>0 OR last_viewed_at>0 OR user_rating>0)
+ UNION SELECT rating_key FROM state_history_rank WHERE rating_key>%[1]d AND rating_key<%[2]d AND user_id=0 AND lifetime_views>0
+ UNION SELECT item_key FROM watchlist_items WHERE item_key>%[1]d AND item_key<%[2]d
+ UNION SELECT rating_key FROM state_playlist_items WHERE rating_key>%[1]d AND rating_key<%[2]d
+ UNION SELECT CAST(subject_id AS BIGINT) FROM favorites_items WHERE kind='title' AND CAST(subject_id AS BIGINT)>%[1]d AND CAST(subject_id AS BIGINT)<%[2]d
 ), family(item_ref,depth) AS (
  SELECT (SELECT p.item_ref FROM plugin_items p WHERE p.seq=k-%[1]d),0
- FROM activity WHERE k>%[1]d AND k<%[2]d
+ FROM activity
  UNION ALL SELECT (SELECT p.parent_ref FROM plugin_items p WHERE p.item_ref=f.item_ref),depth+1
  FROM family f WHERE depth<2 AND item_ref<>'')
  SELECT DISTINCT item_ref FROM family WHERE item_ref<>''`, core.PluginKeyOffset, core.PluginKeyOffset+core.PluginKeyMaxSeq)

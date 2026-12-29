@@ -1651,7 +1651,7 @@ func (s *Service) queryPersonTallyCounts(ctx context.Context, libraryID core.Lib
 }
 
 func (s *Service) listKept(ctx context.Context, q BrowseQuery) (bool, error) {
-	if q.opened || q.ParentRef != "" || core.DiscoveryRulesWaived(ctx) {
+	if q.opened || strings.TrimSpace(string(q.ParentRef)) != "" || core.DiscoveryRulesWaived(ctx) {
 		return false, nil
 	}
 	return s.own(ctx, q.LibraryID)
@@ -4249,6 +4249,7 @@ func (s *Service) groupKept(ctx context.Context, q BrowseQuery, field, extra str
 	case "":
 	case "year", "rating", "released":
 		value = "CAST(k." + field + " AS TEXT)"
+		from += " WHERE k." + field + map[bool]string{true: "<>0", false: ">0"}[field == "released"]
 	default:
 		from += " CROSS JOIN plugin_item_fields f WHERE f.item_ref=k.item_ref AND f.field=? AND f.v_text<>''"
 		value = "f.v_text"

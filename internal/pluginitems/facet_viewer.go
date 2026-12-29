@@ -50,7 +50,11 @@ type viewerFacet struct {
 // when that is not asked for, or when the library is small enough to look at everything.
 func (s *Service) limitedFacet(ctx context.Context, rec KindRecord, q viewerFacet, scoped bool, where string, args []any) (out []viewerFacetValue, ok bool, err error) {
 	if q.kept {
-		sql, bind, err := s.groupKept(ctx, BrowseQuery{LibraryID: rec.LibraryID, Level: q.level, ProjectedVisibility: where, ProjectedVisibilityArgs: args}, q.field, ",MIN(k.item_ref)")
+		extra := ",MIN(k.item_ref),0"
+		if q.people {
+			extra = ",MIN(k.item_ref),MIN(f.v_int)"
+		}
+		sql, bind, err := s.groupKept(ctx, BrowseQuery{LibraryID: rec.LibraryID, Level: q.level, ProjectedVisibility: where, ProjectedVisibilityArgs: args}, q.field, extra)
 		if err != nil {
 			return nil, true, err
 		}
@@ -61,7 +65,7 @@ func (s *Service) limitedFacet(ctx context.Context, rec KindRecord, q viewerFace
 		defer rows.Close()
 		for rows.Next() {
 			var v viewerFacetValue
-			if err = rows.Scan(&v.text, &v.count, &v.ref); err != nil {
+			if err = rows.Scan(&v.text, &v.count, &v.ref, &v.person); err != nil {
 				return nil, true, err
 			}
 			if len(q.terms) == 0 || foldedWordsMatch(v.text, q.terms) {

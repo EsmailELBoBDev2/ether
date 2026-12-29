@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,8 +27,8 @@ func demoLibrary(t *testing.T) (*kindTestHarness, core.Library, func(string)) {
 		"capabilities": []string{"catalog_provider", "kind_resolver"},
 		"settings":     map[string]any{"type": "object", "properties": map[string]any{"size": map[string]any{"type": "string", "default": "standard"}}},
 		"contributes": map[string]any{"mediaKinds": []any{map[string]any{"key": "music", "label": "Music", "media": "music",
-			"fields":  []map[string]any{{"key": "genre", "type": "string", "label": "Genre", "indexed": true}},
-			"browse":  map[string]any{"sorts": []string{"added", "title"}, "facets": []string{"genre"}},
+			"fields":  []map[string]any{{"key": "genre", "type": "string", "label": "Genre", "indexed": true}, {"key": "guests", "type": "people", "label": "Guests", "indexed": true}},
+			"browse":  map[string]any{"sorts": []string{"added", "title"}, "facets": []string{"genre", "guests", "year"}},
 			"present": map[string]any{"vela": map[string]any{"type": "shows"}, "mediaBrowser": map[string]any{"collectionType": "music"}},
 			"library": map[string]any{"name": "Music", "shelves": []map[string]any{{"key": "demo", "label": "Demo albums", "level": "album", "sort": "added", "direction": "desc"}}, "keptOnly": map[string]string{"setting": "size", "value": "own"}},
 			"levels":  []any{map[string]any{"key": "artist", "label": "Artist", "container": true}, map[string]any{"key": "album", "parent": "artist", "label": "Album", "container": true}, map[string]any{"key": "track", "parent": "album", "label": "Track", "playable": true}},
@@ -127,6 +129,14 @@ func TestKeptProjection(t *testing.T) {
  CASE WHEN i<=150 OR i>10150 THEN '' WHEN i>5650 OR i<=650 THEN 'pk:community.example.demo:music:'||(1+i%150) ELSE 'pk:community.example.demo:music:'||(151+(i-651)/10) END,
  CASE WHEN i<=150 OR i>10150 THEN 'artist' WHEN i>5650 OR i<=650 THEN 'album' ELSE 'track' END,'Demo '||i,'demo '||i,1,1,1 FROM n`, lib.ID)
 	exec("INSERT INTO state_watch(user_id,rating_key,view_count) SELECT 1+seq%2,seq+?,1 FROM plugin_items WHERE level='track'", core.PluginKeyOffset)
+	for start := 0; start < 1000000; start += 5000 {
+		exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+ INSERT INTO state_watch(user_id,rating_key,view_count) SELECT 1+i%1000,i+?,1 FROM n`, start)
+	}
+	exec("INSERT INTO state_playlists(id,user_id,title) VALUES(1,1,'Demo')")
+	exec(`INSERT INTO state_playlist_items(playlist_id,position,rating_key) SELECT 1,rating_key,rating_key FROM state_watch WHERE rating_key<=50000`)
+	exec("ANALYZE state_watch")
+	exec("ANALYZE state_playlist_items")
 	exec("ANALYZE plugin_items")
 	for _, mode := range []string{"standard", "own"} {
 		set(mode)
@@ -141,7 +151,7 @@ func TestKeptProjection(t *testing.T) {
 			}
 		}
 	}
-	exec("DELETE FROM state_watch")
+	exec("DELETE FROM state_watch WHERE rating_key>?", core.PluginKeyOffset)
 	exec("INSERT INTO state_watch(user_id,rating_key,view_count) SELECT 1+seq%2,seq+?,1 FROM plugin_items WHERE level='album'", core.PluginKeyOffset)
 	exec("INSERT INTO plugin_item_fields(item_ref,field,v_text) SELECT item_ref,'genre','Style '||(seq%20) FROM plugin_items WHERE level='album'")
 	for range 3 {
@@ -154,6 +164,23 @@ func TestKeptProjection(t *testing.T) {
 		start = time.Now()
 		genres, err := h.catalog.FacetsAtLevel(ctx, lib, "album", "genre")
 		t.Logf("5000 albums grouped=%d elapsed=%v", len(genres), time.Since(start))
+		started := time.Now()
+		var total int
+		for _, level := range []string{"album", "track"} {
+			q := pluginitems.BrowseQuery{LibraryID: lib.ID, Level: level, Limit: 500, NoTotal: true}
+			for {
+				pg, e := h.items.Browse(ctx, q)
+				if e != nil {
+					t.Fatal(e)
+				}
+				total += len(pg.Items)
+				if pg.NextCursor == "" {
+					break
+				}
+				q.Cursor = pg.NextCursor
+			}
+		}
+		t.Logf("Subsonic browse loop rows=%d elapsed=%v", total, time.Since(started))
 		if err != nil || len(genres) != 20 || genres[0].Count != 250 {
 			t.Fatalf("%v %v", genres, err)
 		}
@@ -193,9 +220,15 @@ func TestKeptListingMatrix(t *testing.T) {
 	h.users[2] = &core.User{ID: 2, Username: "guest", AllowedLibraries: []core.LibraryID{lib.ID}}
 	for _, name := range []string{"Day", "Night"} {
 		b, _ := json.Marshal(name)
+		year := 0
+		if name == "Day" {
+			year = 2020
+		}
+		guest, _ := json.Marshal([]string{"Guest " + name})
 		if _, err := h.items.KindUpsert(ctx, keptID, "music", []core.KindItem{
-			{ID: "act" + name, Level: "artist", Title: name},
-			{ID: name, ParentID: "act" + name, Level: "album", Title: name, Fields: map[string]json.RawMessage{"genre": b}},
+			{ID: "act" + name, Level: "artist", Title: name, Fields: map[string]json.RawMessage{"genre": b}},
+			{ID: name, ParentID: "act" + name, Level: "album", Title: name, Year: year, Fields: map[string]json.RawMessage{"genre": b}},
+			{ID: "song" + name, ParentID: name, Level: "track", Playable: true, Title: name, Recording: "isrc:ZZAAA0000001", Fields: map[string]json.RawMessage{"guests": guest}},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -215,10 +248,14 @@ func TestKeptListingMatrix(t *testing.T) {
 		mode string
 		save int
 		want int
-	}{{"standard", 0, 2}, {"own", 0, 0}, {"own", 1, 1}, {"standard", 0, 2}, {"own", 0, 1}, {"own", -1, 0}} {
+	}{{"standard", 0, 2}, {"own", 0, 0}, {"own", 1, 1}, {"standard", 0, 2}, {"own", 0, 1}, {"own", 2, 2}, {"own", -1, 0}} {
 		set(step.mode)
 		if step.save == 1 {
-			if _, err := h.db.Exec("INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at) SELECT 1,'title',CAST(seq+? AS TEXT),1 FROM plugin_items WHERE external_id='Day'", core.PluginKeyOffset); err != nil {
+			if _, err := h.db.Exec("INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at) SELECT 1,'title',CAST(seq+? AS TEXT),1 FROM plugin_items WHERE external_id='songDay'", core.PluginKeyOffset); err != nil {
+				t.Fatal(err)
+			}
+		} else if step.save == 2 {
+			if _, err := h.db.Exec("INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at) SELECT 1,'title',CAST(seq+? AS TEXT),1 FROM plugin_items WHERE external_id='songNight'", core.PluginKeyOffset); err != nil {
 				t.Fatal(err)
 			}
 		} else if step.save < 0 {
@@ -244,8 +281,102 @@ func TestKeptListingMatrix(t *testing.T) {
 			check("root count", n, err)
 			tally, err := h.items.LibraryTally(ctx, lib.ID)
 			check("album tally", tally["album"], err)
+			groups, total, err := h.items.Duplicates(ctx, lib.ID, 0, 10)
+			if err != nil || len(groups) != step.want/2 || total != len(groups) || len(groups) == 1 && (groups[0].Count != 2 || len(groups[0].Items) != 2) {
+				t.Errorf("duplicate groups %d total %d want %d err %v", len(groups), total, step.want/2, err)
+			}
 			levels, _, err := h.items.ConsoleTallies(ctx, []core.Library{lib})
-			check("console", levels[lib.ID]["album"], err)
+			if err != nil || levels[lib.ID]["album"] != 2 {
+				t.Fatal("storage", levels, err)
+			}
+			listed, err := h.items.ListedTally(ctx, lib.ID, levels[lib.ID])
+			check("console", listed["album"], err)
+			raw, err := h.items.StoredTally(ctx, lib.ID)
+			if err != nil || raw["track"] != 2 {
+				t.Fatal(raw, err)
+			}
+			visible, pending, err := h.items.ConsoleHasVisible(ctx, lib, "artist")
+			if err != nil || pending && step.mode == "own" || !pending && visible != (step.want > 0) {
+				t.Error("console visible", visible, err)
+			}
+			q.ParentRef = " "
+			page, err = h.items.Browse(ctx, q)
+			check("blank parent", len(page.Items), err)
+			q.ParentRef = ""
+			_, skipped, _, err := h.items.SkipBrowse(ctx, q, 10)
+			check("skip", skipped, err)
+			rank, err := h.items.TitleBrowseRank(ctx, q, core.SortTitle, nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = h.db.QueryRow("SELECT COUNT(*) FROM ("+rank.MembershipSQL+") r", rank.MembershipArgs...).Scan(&n)
+			check("rank", n, err)
+			rated, err := h.items.HasRatedItems(ctx, q)
+			if err != nil || rated != (step.want > 0) {
+				t.Error("presence", rated, err)
+			}
+			preview, err := h.items.PreviewVisibility(ctx, lib, nil, "show")
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("preview", preview.(map[string]any)["visible"].(int), err)
+			batch := q
+			batch.NoTotal = true
+			pages, err := h.items.BrowseBatch(ctx, []pluginitems.BrowseQuery{batch, batch})
+			if err != nil || len(pages) != 2 {
+				t.Fatal(err)
+			}
+			check("batch", len(pages[1].Items), err)
+			pages, err = h.items.BrowseShelfPages(ctx, "demo", true, false, []pluginitems.BrowseQuery{batch})
+			if err != nil || len(pages) != 1 {
+				t.Fatal(err)
+			}
+			check("shelf", len(pages[0].Items), err)
+			batch.Level = "artist"
+			acts, err := h.items.BrowseMusicArtists(ctx, batch, " ", core.SortTitle, false, "album", 0)
+			check("music artists", len(acts.Items), err)
+			rec, err := h.items.GetKindByLibrary(ctx, lib.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			buckets, err := h.items.ShelfFacetBuckets(ctx, lib, rec, "genre", 10)
+			check("shelf genres", len(buckets), err)
+			buckets, err = h.items.FacetBuckets(ctx, lib.ID, "album", nil, "genre")
+			check("genre buckets", len(buckets), err)
+			fields, err := h.items.FieldValues(ctx, pluginitems.FieldValuesQuery{LibraryID: lib.ID, Level: "album", FieldKey: "genre"})
+			check("field values", len(fields.Values), err)
+			year, err := h.items.Facets(ctx, lib.ID, "album", "year", 20)
+			if err != nil || len(year.Values) != min(step.want, 1) || len(year.Values) > 0 && year.Values[0].Value != "2020" {
+				t.Error("year", year, err)
+			}
+			dates, err := h.items.FacetCollections(ctx, pluginitems.FacetCollectionsQuery{LibraryID: lib.ID, Level: "album", FieldKey: "year"})
+			if err != nil || len(dates.Items) != min(step.want, 1) || len(dates.Items) > 0 && dates.Items[0].Label != "2020" {
+				t.Error("years", dates, err)
+			}
+			guests, err := h.items.FacetPeople(ctx, pluginitems.FacetPeopleQuery{LibraryID: lib.ID, Level: "track", FieldKey: "guests", Query: " "})
+			check("people list", len(guests.Items), err)
+			if step.want == 1 && len(guests.Items) > 0 && (guests.Items[0].Name != "Guest Day" || guests.Items[0].Count != 1) {
+				t.Errorf("guest %+v", guests.Items)
+			}
+			peopleSearch, err := h.items.FacetPeople(ctx, pluginitems.FacetPeopleQuery{LibraryID: lib.ID, Level: "track", FieldKey: "guests", Query: "Night"})
+			if err != nil || len(peopleSearch.Items) != 1 {
+				t.Error("explicit guest search", peopleSearch, err)
+			}
+			check("people count", guests.Total, err)
+			people, err := h.items.SearchPeople(ctx, lib.ID, nil, "  ", 10, 10)
+			check("people", len(people), err)
+			_, found, err := h.items.FindPersonID(ctx, lib.ID, nil, func(_ int64, name string) bool { return name == "Guest Night" })
+			if err != nil || found != (step.want == 2) {
+				t.Error("find person", found, err)
+			}
+			people, err = h.items.SearchPeople(ctx, lib.ID, nil, "Night", 10, 10)
+			if err != nil || len(people) != 1 {
+				t.Error("people search", people, err)
+			}
+			_, found, err = h.items.FindFacetValue(ctx, lib.ID, "album", "genre", func(v string) bool { return v == "Night" })
+			if err != nil || found != (step.want == 2) {
+				t.Error("find genre", found, err)
+			}
 			for _, label := range []string{"Night", "Day"} {
 				found, err := h.items.HasFacetValue(ctx, lib.ID, "album", "genre", label)
 				if err != nil || found != (step.want == 2 || step.want == 1 && label == "Day") {
@@ -287,5 +418,35 @@ func TestKeptListingMatrix(t *testing.T) {
 				check("Home "+u.Username, count, err)
 			}
 		})
+	}
+}
+
+// Every new Service method requires a decision. Keep exceptions named so
+// even a new method returning an existing page or a plain int fails here.
+func TestKeptSurface(t *testing.T) {
+	groups := map[string]string{
+		"TestKeptListingMatrix": `Browse BrowseBatch BrowseMusicArtists BrowseMusicParents BrowseShelfPages ConsoleHasVisible ConsoleTallies Duplicates FacetBuckets FacetCollections FacetPeople Facets FieldValues FindFacetValue FindPersonID HasFacetValue HasRatedItems LibraryTally ListedTally PreviewVisibility SearchPeople ShelfFacetBuckets SkipBrowse StoredTally TitleBrowseRank`,
+		"TestKeptLibrary exercises explicit search and opened children": `Search Children`,
+		"explicit item, person or recording lookup":                     `ActivityItem GetByExternal GetByKey GetByKeys GetByKeysWithoutArt GetByRef GetByRefs GetByRefsWithoutArt LookupPersonFacetByName LookupPersonFacetsByID PersonByID RecordingItems ShelfArtwork`,
+		"opened containers and their members":                           `ArtistReleases ChildrenCountAndFreshness ChildrenFreshness CountMembersMany CountPartsMany DescendantPage GrantedPlaylistOrderedPage GrantedPlaylistPage MemberKeysAfter MembersPage ParentCountsMany ReadDisplayMembers ReadSpokenChildren ReadSpokenHomeFacts ShelfItemCounts SkipDisplayMembers StoredChildrenAfter`,
+		"explicit search ranks and projections":                         `LiveSearchItemsStored OrderStoredSearchRanks StoredCollectionSearchRanks StoredContainerSearchRanks StoredPeopleSearchRanks StoredSearchCollectionItems StoredSearchRanks`,
+		"storage inspection, matching and sync inventory":               `ConsoleSyncStates CountKindItems GetFacetExpansion GetKind GetKindByLibrary IsSyncRunning KindBackends KindItems KindItemsByID ListKinds ListMatches MaxItemsFor MetadataSources PluginItemCount SyncStateOf`,
+		"playback, history and source selection":                        `BestMatch CollectionPart GetPartByKey GetPartCandidates GetPartCandidatesForMetadata GetPartResolution GetPartResolutionForOpen GetPartsByKeys GetResolution ListParts LoadItemHistory LoadTitleHistory MatchItem WatchActivity`,
+		"permissions and metadata for specified keys":                   `ApplyDiscoveryScope BlockedByAncestor CollectionCardLibraryPolicy CollectionCardRank CollectionKindLibraries CompilePolicy DiscoveryPolicy FilterDiscoveredRefs FilterVisibleIDs FilterVisibleRefs HasShelfAdmissionWhere HasUnlisted HideGenres ItemHidden LibraryPolicy PluginBrowseReleaseBoundary PreviewPolicy ProjectedBrowseVisibility ProjectedListingVisibility TitleProjectionReady UnlistedStatus`,
+		"service lifecycle, settings, revisions":                        `Close CollectionRevision CommittedCatalogueRevision Generation Now SetCaller SetGenresUnknown SetHealth SetJobTracker SetMetadataObserver SetOnSyncEvent SyncGeneration WithConsoleKinds WithLibraryKinds WriteGen`,
+		"writes and background work":                                    `AppendPartCandidates BumpGeneration CancelKindSync ClearManualMatch DeleteItems EnsurePartsFromHints FinishFacetExpansion InsertImportedItems InvalidateExactResolution InvalidatePartResolution InvalidateResolution KeepExistingItems KindDelete KindDeleteUntouched KindUpsert KindUpsertWithStats KindUpsertWithUndo MarkFacetExpansionRunning PinItem PinItemAsync PinMatch PruneShelfPublications PruneViewerShelfLibraries PublishCandidateParts PublishShelfAdmission PurgeKind PurgePlugin QueueLibraryOpen ReindexIdle RemoveShelfAdmissionViewer ReplaceCollectionItemsTx ReplaceCollectionPicksTx SaveMatches SaveNegativePartResolution SaveNegativeResolution SavePartCandidates SavePartResolution SaveParts SaveResolution SaveTrackPartMiss SeedPartCandidates StageCollectionPicksTx StartKindSync StartManualSync StopKindSync StopPluginSync SyncKind UpsertItems UpsertItemsWithAdded UpsertItemsWithStats UpsertKind UpsertPinnedItems UpsertPinnedItemsWithAdded`,
+	}
+	covered := map[string]string{}
+	for why, names := range groups {
+		for _, name := range strings.Fields(names) {
+			covered[name] = why
+		}
+	}
+	service := reflect.TypeOf((*pluginitems.Service)(nil))
+	for i := 0; i < service.NumMethod(); i++ {
+		name := service.Method(i).Name
+		if covered[name] == "" {
+			t.Errorf("classify Service.%s and exercise it in the listing matrix if applicable", name)
+		}
 	}
 }

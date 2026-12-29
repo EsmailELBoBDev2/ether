@@ -127,7 +127,7 @@ func (t *Thumbnails) waitForPreviewPlayback(ctx context.Context, src core.Trickp
 			cancel()
 		}
 	}
-	ready, release, err := t.waitForPlayback(wait)
+	ready, release, err := t.waitForPlayback(wait, pointedAt(src))
 	if err != nil {
 		cancel()
 		return nil, nil, err

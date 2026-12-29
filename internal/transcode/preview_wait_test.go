@@ -173,7 +173,10 @@ func TestPreviewAdmissionLeavesPlaceForLocalPicture(t *testing.T) {
 				store := NewThumbnails(ThumbOptions{
 					Runner: runner, FFmpeg: "ffmpeg", OnDemand: true,
 					Converting: func() bool { return pointed },
-					WaitForPlayback: func(ctx context.Context) (context.Context, func(), error) {
+					WaitForPlayback: func(ctx context.Context, gotPointed bool) (context.Context, func(), error) {
+						if gotPointed != pointed {
+							t.Errorf("pointed admission = %v, want %v", gotPointed, pointed)
+						}
 						close(waiting)
 						<-ctx.Done()
 						close(left)
@@ -242,7 +245,7 @@ func TestPreviewAdmissionRetryKeepsPlace(t *testing.T) {
 				}
 				return false
 			},
-			WaitForPlayback: func(ctx context.Context) (context.Context, func(), error) {
+			WaitForPlayback: func(ctx context.Context, _ bool) (context.Context, func(), error) {
 				waits++
 				if waits == 1 {
 					close(waiting)

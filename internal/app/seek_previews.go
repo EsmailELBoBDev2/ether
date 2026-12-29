@@ -10,12 +10,21 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-func (a *App) waitForPreviewCapacity(ctx context.Context) (context.Context, func(), error) {
+// waitForPreviewCapacity waits until previews may read and decode. The one picture
+// somebody points at only waits for a play that is starting: it takes no place among
+// the conversions, which a film can keep for hours.
+func (a *App) waitForPreviewCapacity(ctx context.Context, pointed bool) (context.Context, func(), error) {
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		if !a.playback.PreviewPlaybackBusy() {
-			job, release, err := a.transcoder.AcquireTranscodeSlot(ctx, transcode.SlotBackground)
-			if err != nil {
-				return nil, nil, err
+			job, release := ctx, func() {}
+			if !pointed {
+				var err error
+				if job, release, err = a.transcoder.AcquireTranscodeSlot(ctx, transcode.SlotBackground); err != nil {
+					return nil, nil, err
+				}
 			}
 			if !a.playback.PreviewPlaybackBusy() {
 				job, cancel := context.WithCancel(job)

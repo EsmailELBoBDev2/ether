@@ -58,7 +58,7 @@ type Thumbnails struct {
 	demand              bool
 	cacheDir            string
 	previewDisk         *PreviewDisk
-	waitForPlayback     func(context.Context) (context.Context, func(), error)
+	waitForPlayback     func(ctx context.Context, pointed bool) (context.Context, func(), error)
 	converting          func() bool
 	pointed             chan struct{} // the place of the picture somebody points at while a film converts
 	previewInput        func(context.Context, string) (string, func(), error)
@@ -79,11 +79,13 @@ const thumbReadBehind = 30 * time.Second
 // ThumbOptions tunes a Thumbnails store. Runner and FFmpeg are required;
 // zero limits take the defaults documented on each field.
 type ThumbOptions struct {
-	CacheDir        string
-	PreviewDisk     *PreviewDisk // optional shared admission for the node-local preview directory
-	OnDemand        bool
-	Disabled        bool
-	WaitForPlayback func(context.Context) (context.Context, func(), error)
+	CacheDir    string
+	PreviewDisk *PreviewDisk // optional shared admission for the node-local preview directory
+	OnDemand    bool
+	Disabled    bool
+	// WaitForPlayback returns when a preview may be made. pointed is the one
+	// picture somebody points at, which takes no place among the conversions.
+	WaitForPlayback func(ctx context.Context, pointed bool) (context.Context, func(), error)
 	// Converting reports that the processor converts a film. Previews wait then,
 	// all but the one picture somebody points at.
 	Converting          func() bool

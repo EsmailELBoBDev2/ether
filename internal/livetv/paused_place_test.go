@@ -46,7 +46,7 @@ func (o *oneStream) EndChannel(id string) {
 func TestAPausedChannelGivesWay(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "#EXTM3U\n#EXTINF:4,\npart.ts\n") }))
 	defer up.Close()
-	for _, limit := range []string{"one connection at the provider", "one connection, Silo reports", "one connection, the app reports", "one stream on the server", "one stream for the viewer"} {
+	for _, limit := range []string{"Silo before first piece", "one connection at the provider", "one connection, Silo reports", "one connection, the app reports", "one stream on the server", "one stream for the viewer"} {
 		t.Run(limit, func(t *testing.T) {
 			report := func(string, string) {} // Vela says what it does all the time
 			var passed atomic.Int64
@@ -56,7 +56,7 @@ func TestAPausedChannelGivesWay(t *testing.T) {
 			restarting := func(bool) {}         // Ether waits for its restart
 			film := func() error { return nil } // somebody starts a film
 			switch limit {
-			case "one connection at the provider", "one connection, Silo reports", "one connection, the app reports":
+			case "Silo before first piece", "one connection at the provider", "one connection, Silo reports", "one connection, the app reports":
 				connections = 1
 			case "one stream for the viewer":
 				viewer.StreamLimit = 1
@@ -78,7 +78,7 @@ func TestAPausedChannelGivesWay(t *testing.T) {
 			}
 			tune := func(device string, channel int) (string, error) {
 				caps := core.ClientCaps{ClientID: device}
-				if limit == "one connection, Silo reports" {
+				if limit == "one connection, Silo reports" || limit == "Silo before first piece" {
 					caps.Protocol = "silo"
 				}
 				info, err := s.Tune(t.Context(), viewer, channels[channel].ID, caps)
@@ -120,6 +120,27 @@ func TestAPausedChannelGivesWay(t *testing.T) {
 				return id
 			}
 
+			if limit == "Silo before first piece" {
+				id, err := tune("first", 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for seq := uint64(1); seq <= 12; seq++ {
+					passed.Add(int64(10 * time.Second))
+					s.ServePlaylist(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/index.m3u8", nil), id, viewer)
+					ctx := core.WithLiveApp(t.Context(), "silo")
+					err = s.TouchLiveSession(core.WithVelaLivePlayback(ctx, core.VelaLivePlayback{State: "paused", Sequence: seq}), viewer, id)
+					if seq <= 3 && err != nil {
+						t.Fatal(err)
+					}
+					s.expireSessions()
+				}
+				if _, err = s.getSession(t.Context(), id, viewer); err == nil {
+					t.Fatal("pause without a piece held the only line")
+				}
+				watch("second", 1)
+				return
+			}
 			first := watch("first", 0)
 			pause(first, 20*time.Second)
 			if _, err := tune("second", 1); !errors.Is(err, core.ErrStreamLimit) {

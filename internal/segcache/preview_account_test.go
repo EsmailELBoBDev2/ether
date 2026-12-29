@@ -129,3 +129,33 @@ func TestPlaybackSkipsOnlyPieceBeingDiscarded(t *testing.T) {
 	noFile(t, c, "film", 0)
 	mustPut(t, c, "film", 0, []byte("play"))
 }
+
+func TestPreviewCloseDuringDiscard(t *testing.T) {
+	writeModes(t, func(t *testing.T, pooled bool) {
+		c := marginCacheT(t, pooled, 1000, 0)
+		whileRenaming(t, c, func() { setBudget(c, 400) })
+		var next *Cache
+		done := make(chan error, 1)
+		c.beforeUnlink = func() {
+			go func() { done <- c.Close() }()
+			synctest.Wait()
+			if len(done) != 0 {
+				next = openT(t, c.dir, 1000)
+				mustPut(t, next, "film", 0, []byte("play"))
+			}
+		}
+		if putPreview(c, "film", 0, 10) == nil {
+			t.Fatal("accepted picture")
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if next == nil {
+			next = openT(t, c.dir, 1000)
+			mustPut(t, next, "film", 0, []byte("play"))
+		}
+		if got, ok := next.Get("film", 0); !ok || string(got) != "play" {
+			t.Fatalf("replacement lost: %q", got)
+		}
+	})
+}

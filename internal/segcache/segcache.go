@@ -103,6 +103,7 @@ type Cache struct {
 	previews           map[previewKey]*previewFilm
 	temps              tempOwner
 	previewWrites      []*previewWrite
+	previewUnlinks     sync.WaitGroup
 	previewPending     int64 // temporary payloads that already need disk space
 	previewMargin      int64
 	previewBars        map[string]int // releases being removed; no picture of them may begin
@@ -1286,6 +1287,7 @@ func (c *Cache) Close() error {
 	sources := c.cancelPreviewsLocked("")
 	c.mu.Unlock()
 	removeSources(sources)
+	c.previewUnlinks.Wait()
 	if c.evictStop != nil {
 		c.evictStopOnce.Do(func() {
 			close(c.evictStop)

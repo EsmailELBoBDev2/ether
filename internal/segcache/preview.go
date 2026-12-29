@@ -223,6 +223,7 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 	if c.blocked(id) {
 		return core.ErrPreviewFull
 	}
+	path := filepath.Join(p.rel.dir, segName(p.seg))
 	st := c.segmentLock(id, p.seg)
 	if !st.TryLock() {
 		return core.ErrPreviewBusy
@@ -234,15 +235,13 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 	if err == nil {
 		p.source = tmp
 	}
-	c.mu.Unlock()
-	path := filepath.Join(p.rel.dir, segName(p.seg))
 	if err == nil && stuck {
 		// Link cannot replace the unindexed file. Retry its failed unlink.
 		err = c.discardPicture(st, p, path, true)
 		c.mu.Lock()
 		generation = p.rel.unlinkGeneration
-		c.mu.Unlock()
 	}
+	c.mu.Unlock()
 	st.Unlock()
 	if err != nil {
 		return err
@@ -287,7 +286,6 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 		err = core.ErrPreviewBusy
 	}
 	if err != nil {
-		c.mu.Unlock()
 		return errors.Join(err, c.discardPicture(st, p, path, false))
 	}
 	now := c.now().UnixNano()
@@ -299,11 +297,13 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 	return nil
 }
 
-// discardPicture is called with the piece locked and returns with it
-// locked. Keep the key registered, but let playback pass during the unlink.
+// discardPicture consumes mu and returns with the piece locked.
+// Keep the key registered, but let playback pass during the unlink.
 // The deleting count also keeps a directory scan from adopting the file.
 func (c *Cache) discardPicture(st keyLock[segmentKey], p *previewWrite, path string, retry bool) error {
-	c.mu.Lock()
+	// Register under mu before Close can hand this path to a new cache.
+	c.previewUnlinks.Add(1)
+	defer c.previewUnlinks.Done()
 	r := p.rel
 	if r.deleting == nil {
 		r.deleting = make(map[int]int)

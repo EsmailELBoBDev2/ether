@@ -83,6 +83,23 @@ func TestInfuseLibraryBeforeCatchUp(t *testing.T) {
 	if len(other.Items) != 24 || other.Items[0].Type != "Series" {
 		t.Fatal("other Jellyfin clients lost their series results")
 	}
+	var excluded result
+	request("GET", path+"&excludeItemTypes=Episode", "Infuse-Direct", &excluded)
+	if excluded.TotalRecordCount != 32 || len(excluded.Items) != 24 {
+		t.Fatalf("excluding episodes: %d of %d", len(excluded.Items), excluded.TotalRecordCount)
+	}
+	series, episodes := 0, 0
+	for _, item := range excluded.Items {
+		if item.Type == "Series" && item.IsFolder {
+			series++
+		}
+		if item.Type == "Episode" {
+			episodes++
+		}
+	}
+	if episodes != 0 || series != 24 {
+		t.Fatalf("excluding episodes returned %d episodes and %d series folders", episodes, series)
+	}
 	if first.TotalRecordCount != 32 || next.TotalRecordCount != 32 || len(first.Items) != 24 || len(next.Items) != 8 {
 		t.Fatalf("pages %d/%d and %d/%d", len(first.Items), first.TotalRecordCount, len(next.Items), next.TotalRecordCount)
 	}

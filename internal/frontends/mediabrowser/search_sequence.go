@@ -117,7 +117,8 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 	includeMedia := !hints || queryBool(r, "IncludeMedia", true)
 	// Infuse opens mixed search hits directly. Return playable airings
 	// after the library instead of routing it through catch-up folders.
-	libraryFirst := i.protocol == "jellyfin" && !hints && len(q.Types) == 0 && len(q.UnservedTypes) == 0 && isInfuseRequest(r)
+	libraryFirst := i.protocol == "jellyfin" && !hints && len(q.Types) == 0 &&
+		len(q.UnservedTypes) == 0 && len(q.ExcludedTypes) == 0 && isInfuseRequest(r)
 	var liveRead <-chan liveSearchFound
 	if includeMedia && !personsEndpoint && !onlyPeople {
 		sources := planLiveSearch(r, q)

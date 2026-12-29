@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -88,6 +89,10 @@ func (d *openingDoor) enter(ctx context.Context, key string) error {
 }
 
 func (d *openingDoor) enterAfter(ctx context.Context, key string, previousAttempts int) error {
+	return d.enterMarked(ctx, key, previousAttempts, nil)
+}
+
+func (d *openingDoor) enterMarked(ctx context.Context, key string, previousAttempts int, used *openingTurn) error {
 	now := time.Now()
 	d.mu.Lock()
 	for k, o := range d.inputs {
@@ -144,7 +149,36 @@ func (d *openingDoor) enterAfter(ctx context.Context, key string, previousAttemp
 		}
 		return ctx.Err()
 	}
+	if used != nil && mine.After(at) {
+		due := mine
+		used.CompareAndSwap(nil, &due)
+	}
 	return nil
+}
+
+// An offer is shared. Only the caller actually admitted before its turn
+// spends it. Remember when this opening would otherwise have been due.
+type openingTurn struct{ atomic.Pointer[time.Time] }
+
+// advancedStart marks a failed start that actually used an early opening.
+// It cannot also take extra attempts for a dropped backup.
+type advancedStart struct{ *TuneError }
+
+func (e *advancedStart) Unwrap() error { return e.TuneError }
+
+func (turn *openingTurn) failure(detail *TuneError) error {
+	if turn.Load() != nil {
+		return &advancedStart{detail}
+	}
+	return detail
+}
+
+// A temporary refusal before the ordinary turn must not cost the viewer
+// that turn. The door still enforces spacing and the next rest.
+func (turn *openingTurn) record(f *TuneInputFailure, why *TuneError) {
+	if due := turn.Load(); due != nil && !why.early && connectionLost(why) {
+		f.askAt = *due
+	}
 }
 
 // next is when an input may be opened again.
@@ -167,7 +201,7 @@ const openingLong = time.Minute
 // press gives a new start of channel the next opening of its inputs at once: the
 // provider may be well again, and somebody waits. No opening is added, the next
 // one only comes earlier. Without one to give it returns when there will be.
-func (d *openingDoor) press(channel string) (at time.Time, early bool) {
+func (d *openingDoor) press(channel string) (at time.Time) {
 	now := time.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -180,20 +214,17 @@ func (d *openingDoor) press(channel string) (at time.Time, early bool) {
 			continue
 		}
 		if o.ahead {
-			early = true
 			continue
 		}
 		due := o.last
 		if gap := o.opened.Add(openingGap); gap.After(due) {
 			due = gap
 		}
-		if o.ahead = !due.After(now); o.ahead {
-			early = true
-		} else if at.IsZero() || due.Before(at) {
+		if o.ahead = !due.After(now); !o.ahead && (at.IsZero() || due.Before(at)) {
 			at = due
 		}
 	}
-	return at, early
+	return at
 }
 
 // earlyForDoor refuses an opening the door would refuse once the login's queue
@@ -652,14 +683,14 @@ func (s *Service) startWhenOpen(ctx context.Context, ss *session, start func() e
 	done := func() {}
 	early := false
 	for {
-		sooner, ahead := s.inputRelay.door.press(ss.info.Channel.ID)
-		// A press can advance an opening or retry a dropped input, never both.
-		early = early || ahead
+		sooner := s.inputRelay.door.press(ss.info.Channel.ID)
 		err := func() error {
 			defer done()
 			return start()
 		}()
 		at := askAgainAt(err)
+		var advanced *advancedStart
+		early = early || errors.As(err, &advanced)
 		if !early && at.IsZero() && err != nil && !opensByLink(ss.caps) && !ss.ephemeral {
 			return s.retryDropped(ctx, ss, start, err)
 		}

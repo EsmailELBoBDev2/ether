@@ -153,6 +153,7 @@ type inputGrant struct {
 	// original source entry, not the resolved URL); immutable.
 	histChannel   string
 	histSrc       StreamSource
+	turn          openingTurn
 	retryAfter    atomic.Int32 // one extra opening after normal startup retries
 	lineRetry     atomic.Int32 // active fetches waiting for a provider line after HTTP 509
 	backupWaiting atomic.Bool  // a converted channel still needs a place for its standby
@@ -1772,7 +1773,7 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		door, opening := &s.inputRelay.door, ""
 		if !segment && g.opens(raw) {
 			opening = g.openingKey(raw)
-			if err := door.enterAfter(ctx, opening, previous); err != nil {
+			if err := door.enterMarked(ctx, opening, previous, &g.turn); err != nil {
 				// The opening burst can end a retry before another
 				// request goes out. Keep the provider's last answer.
 				if refusedKey != "" && ctx.Err() == nil {

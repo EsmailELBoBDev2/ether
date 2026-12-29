@@ -1249,6 +1249,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 	// finds no free connection, that is our own first one still closing.
 	var opened *TuneError
 	var failures []TuneInputFailure
+	var used openingTurn
 	if len(candidates) == 0 {
 		candidates, resting = resting, nil
 	}
@@ -1357,7 +1358,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			// Asking an add-on for the address of an input that rests is paced
 			// like an opening.
 			if isPluginStreamURL(src.URL) && s.sourceStatus(c.ID, src).RetryAfter.After(s.o.Now()) {
-				err = s.inputRelay.door.enter(resolveCtx, openingKey(c.ID, src.ID)+"\x00address")
+				err = s.inputRelay.door.enterMarked(resolveCtx, openingKey(c.ID, src.ID)+"\x00address", 0, &used)
 			}
 			if err == nil {
 				if !ss.ephemeral {
@@ -1434,14 +1435,12 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		// Provider pacing and slot contention have their own budgets.
 		var openingGrant *inputGrant
 		if err == nil {
-			if g := s.sessionGrant(ss); g != nil && soleInput && ctx.Value(dvrTuneKey{}) == nil {
-				g.firstStart.Store(true)
+			openingGrant = s.sessionGrant(ss)
+			if openingGrant != nil && soleInput && ctx.Value(dvrTuneKey{}) == nil {
+				openingGrant.firstStart.Store(true)
 			}
-			if retry.after > 0 {
-				openingGrant = s.sessionGrant(ss)
-				if openingGrant != nil {
-					openingGrant.retryAfter.Store(int32(retry.after))
-				}
+			if retry.after > 0 && openingGrant != nil {
+				openingGrant.retryAfter.Store(int32(retry.after))
 			}
 			_, err = s.paceSessionInput(ctx, ss)
 			if retry.after > 0 && errors.Is(err, ErrProviderPaced) {
@@ -1495,6 +1494,11 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			log.Info("live source ready", readyAttrs...)
 			return nil
 		}
+		if openingGrant != nil {
+			if due := openingGrant.turn.Load(); due != nil {
+				used.CompareAndSwap(nil, due)
+			}
+		}
 		h, known := s.inputHealth(ss)
 		ss.owned.close()
 		ss.owned = nil
@@ -1525,6 +1529,9 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		}
 		last = attempt
 		failure := inputFailure(src.ID, last)
+		if openingGrant != nil {
+			openingGrant.turn.record(&failure, attempt)
+		}
 		if !attempt.early && connectionLost(attempt) {
 			id := providerSourceID(c, src)
 			entry, lookup := s.sourceEntry(ctx, id)
@@ -1558,7 +1565,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		detail.ownerCause = firstOpeningError
 	}
 	detail.Inputs = failures
-	return &detail
+	return used.failure(&detail)
 }
 
 // endedByOurLimit reports a failed start that says nothing against an input

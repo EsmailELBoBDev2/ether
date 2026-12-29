@@ -678,7 +678,7 @@ func TestNewStartsAskEarlierNotMore(t *testing.T) {
 			t.Fatal("a start after a long outage waits")
 		}
 		// The next one waits no longer than it did before there were such starts.
-		if at, _ := d.press("c"); time.Until(at) > openingRest || at.IsZero() {
+		if at := d.press("c"); time.Until(at) > openingRest || at.IsZero() {
 			t.Fatalf("the next start waits %s", time.Until(at))
 		}
 		// A backup whose place has just been given up for it does not pay for that.
@@ -834,18 +834,261 @@ func TestEarlyTurnAndDroppedBackup(t *testing.T) {
 					if calls > 1 {
 						return nil
 					}
-					if e := d.enter(t.Context(), key); e != nil {
+					var used openingTurn
+					if e := d.enterMarked(t.Context(), key, 0, &used); e != nil {
 						t.Fatal(e)
 					}
 					if e := d.enter(t.Context(), openingKey("c", "two")); e != nil {
 						t.Fatal(e)
 					}
-					return &TuneError{Inputs: []TuneInputFailure{{Input: "two", retryAfter: 1}}}
+					why := providerResponseError(403)
+					first := inputFailure("one", why)
+					used.record(&first, why)
+					return used.failure(&TuneError{Inputs: []TuneInputFailure{first, {Input: "two", retryAfter: 1}}})
 				})
 				if calls != tc.want || (err == nil) != (tc.want == 2) {
 					t.Fatalf("got %d rounds, want %d: %v", calls, tc.want, err)
 				}
 			})
 		})
+	}
+}
+
+// Two viewers ask before the ordinary turn. One gets a transient refusal,
+// the other one did not reach the provider. Only one can open at 63.
+func TestProviderReturnsBeforeOriginalTurn(t *testing.T) {
+	for _, viewers := range []int{1, 2} {
+		t.Run(fmt.Sprint(viewers), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var s Service
+				d := &s.inputRelay.door
+				key := openingKey("c", "one")
+				base := time.Now()
+				for range 5 {
+					if err := d.enter(t.Context(), key); err != nil {
+						t.Fatal(err)
+					}
+					time.Sleep(12 * time.Second)
+				}
+				var mu sync.Mutex
+				var asks []time.Duration
+				var ready bool
+				var wg sync.WaitGroup
+				for n := range viewers {
+					wg.Go(func() {
+						ss := &session{tuneStartedAt: time.Now(), info: SessionInfo{ID: fmt.Sprint(n), Channel: Channel{ID: "c"}}}
+						err := s.startWhenOpen(t.Context(), ss, func() error {
+							mu.Lock()
+							defer mu.Unlock()
+							if ready {
+								return nil
+							}
+							var used openingTurn
+							if err := d.enterMarked(t.Context(), key, 0, &used); err != nil {
+								return Diagnose("upstream_headers", err)
+							}
+							at := time.Since(base)
+							asks = append(asks, at)
+							if at >= 62*time.Second {
+								ready = true
+								d.plays(key)
+								return nil
+							}
+							refused := providerResponseError(503)
+							refused.Inputs = []TuneInputFailure{inputFailure("one", refused)}
+							used.record(&refused.Inputs[0], refused)
+							d.failed(key, refused)
+							return used.failure(refused)
+						})
+						if err != nil {
+							t.Errorf("viewer %d: %v", n, err)
+						}
+					})
+					synctest.Wait()
+				}
+				wg.Wait()
+				if len(asks) != 2 || asks[0] != 60*time.Second || asks[1] != 63*time.Second {
+					t.Fatalf("provider openings %v", asks)
+				}
+			})
+		})
+	}
+}
+
+func TestWhoUsesTheEarlyTurn(t *testing.T) {
+	for _, mode := range []string{"disabled", "delayed", "other press", "address"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var s Service
+				d := &s.inputRelay.door
+				key := openingKey("c", "one")
+				if mode == "address" {
+					key += "\x00address"
+				}
+				for i := range 5 {
+					if err := d.enter(t.Context(), key); err != nil {
+						t.Fatal(err)
+					}
+					if i == 4 {
+						time.Sleep(11900 * time.Millisecond)
+					} else {
+						time.Sleep(12 * time.Second)
+					}
+				}
+				reverse := mode == "other press" || mode == "address"
+				if !reverse {
+					time.Sleep(100 * time.Millisecond)
+				}
+				ss := &session{tuneStartedAt: time.Now(), info: SessionInfo{ID: "1", Channel: Channel{ID: "c"}}}
+				var asks int
+				resolve, resume := make(chan struct{}), make(chan struct{})
+				result := make(chan error, 1)
+				go func() {
+					result <- s.startWhenOpen(t.Context(), ss, func() error {
+						asks++
+						if asks == 2 {
+							return nil
+						}
+						if reverse {
+							close(resolve)
+							<-resume
+						}
+						if mode == "delayed" {
+							time.Sleep(3 * time.Second)
+						}
+						var failures []TuneInputFailure
+						var used openingTurn
+						if mode != "disabled" {
+							if err := d.enterMarked(t.Context(), key, 0, &used); err != nil {
+								return err
+							}
+							why := providerResponseError(403)
+							f := inputFailure("one", why)
+							used.record(&f, why)
+							failures = append(failures, f)
+						}
+						if err := d.enter(t.Context(), openingKey("c", "two")); err != nil {
+							return err
+						}
+						return used.failure(&TuneError{Inputs: append(failures, TuneInputFailure{Input: "two", retryAfter: 1})})
+					})
+				}()
+				if reverse {
+					<-resolve
+					time.Sleep(100 * time.Millisecond)
+					ctx, cancel := context.WithCancel(t.Context())
+					other := &session{tuneStartedAt: time.Now(), info: SessionInfo{ID: "2", Channel: Channel{ID: "c"}}}
+					_ = s.startWhenOpen(ctx, other, func() error { cancel(); return ctx.Err() })
+					time.Sleep(100 * time.Millisecond)
+					close(resume)
+				}
+				err := <-result
+				if reverse && (err == nil || asks != 1) || !reverse && (err != nil || asks != 2) {
+					t.Fatalf("backup asked %d times: %v", asks, err)
+				}
+			})
+		})
+	}
+}
+
+// A transient refusal can leave a viewer waiting for the old turn. Count
+// real admissions, including simultaneous waiters and repeated presses.
+func TestRepeatedPressesDuringTransientFailures(t *testing.T) {
+	for seconds := 2; seconds <= 40; seconds++ {
+		t.Run(fmt.Sprint(seconds), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var s Service
+				d := &s.inputRelay.door
+				key := openingKey("c", "one")
+				base := time.Now()
+				var mu sync.Mutex
+				var asked []time.Time
+				var wg sync.WaitGroup
+				for n := 0; n < 660; n += seconds {
+					time.Sleep(time.Until(base.Add(time.Duration(n) * time.Second)))
+					wg.Go(func() {
+						ss := &session{tuneStartedAt: time.Now(), info: SessionInfo{ID: fmt.Sprint(n), Channel: Channel{ID: "c"}}}
+						_ = s.startWhenOpen(t.Context(), ss, func() error {
+							var used openingTurn
+							v, _ := d.retries.Load(ss.info.ID)
+							retry, _ := v.(openingRetry)
+							if err := d.enterMarked(t.Context(), key, retry.after, &used); err != nil {
+								return Diagnose("upstream_headers", err)
+							}
+							mu.Lock()
+							asked = append(asked, time.Now())
+							mu.Unlock()
+							why := providerResponseError(503)
+							f := inputFailure("one", why)
+							f.retryAfter = retry.after + 1
+							used.record(&f, why)
+							why.Inputs = []TuneInputFailure{f}
+							d.failed(key, why)
+							return used.failure(why)
+						})
+					})
+				}
+				wg.Wait()
+				for i, at := range asked {
+					if i >= 8 && at.Sub(asked[i-8]) < time.Minute || i >= 25 && at.Sub(asked[i-25]) < 5*time.Minute {
+						t.Fatalf("too many calls at %s: %v", at.Sub(base), asked[:i+1])
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestImportedInputRecoversAtOriginalTurn(t *testing.T) {
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/media.ts" {
+			w.Write(makeValidTSPacket())
+			return
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(503)
+			return
+		}
+		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nmedia.ts\n")
+	}))
+	t.Cleanup(up.Close)
+	s := testService(t, Options{HTTPClient: up.Client()})
+	_, err := s.ImportSource(t.Context(), Source{ID: "in", Name: "Source", MaxConnections: 1, Playlist: "#EXTM3U\n#EXTINF:-1 tvg-id=\"a\",A\n" + up.URL + "/a\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := s.Channels(t.Context())
+	if err != nil || len(cs) != 1 || len(cs[0].StreamSources) != 1 {
+		t.Fatalf("import: %+v %v", cs, err)
+	}
+	c := cs[0]
+	key := openingKey(c.ID, c.StreamSources[0].ID)
+	now := time.Now()
+	last := now.Add(-12 * time.Second)
+	d := &s.inputRelay.door
+	d.mu.Lock()
+	d.inputs = map[string]*openings{key: {failed: 5, since: now.Add(-time.Minute), last: last, opened: last, why: providerResponseError(503)}}
+	d.mu.Unlock()
+	user := &core.User{ID: 1, IsOwner: true}
+	info, err := s.Tune(t.Context(), user, c.ID, core.ClientCaps{ClientID: "screen"})
+	if err != nil {
+		t.Fatalf("after %d calls: %v", calls.Load(), err)
+	}
+	s.Stop(t.Context(), info.ID, user)
+	if calls.Load() != 2 {
+		t.Fatalf("got %d calls, want two", calls.Load())
+	}
+}
+
+func TestEarlyOpeningPreservesDiagnosis(t *testing.T) {
+	var turn openingTurn
+	due := time.Now().Add(3 * time.Second)
+	turn.Store(&due)
+	for _, original := range []*TuneError{providerResponseError(403), providerResponseError(503), Diagnose("source_start", ErrProviderBusy)} {
+		err := turn.failure(original)
+		if got := Diagnose("tune", err); got != original || err.Error() != original.Error() || errors.Is(err, ErrProviderBusy) != errors.Is(original, ErrProviderBusy) {
+			t.Errorf("changed diagnosis for %s: %v", original.Code, got)
+		}
 	}
 }

@@ -354,8 +354,16 @@ func streamedPreviewBroker(provider core.TrickplayProvider) (*Broker, *core.Play
 
 func TestStreamedFrameRequestWaitsForExactFrame(t *testing.T) {
 	at := 95 * time.Second
+	// The server lends its provider, which must not lose the wait.
+	lent := &coarseFirstTrickplay{exactAfter: 3}
+	owner := trickplay.New(lent)
+	defer owner.Close()
+	b, play := streamedPreviewBroker(owner.Borrow())
+	if !b.SourceTrickplay(t.Context(), play, true, &at) || lent.looks.Load() != 3 {
+		t.Errorf("a lent provider: returned after %d looks, want the exact frame at look 3", lent.looks.Load())
+	}
 	provider := &coarseFirstTrickplay{exactAfter: 3}
-	b, play := streamedPreviewBroker(provider)
+	b, play = streamedPreviewBroker(provider)
 	if !b.SourceTrickplay(t.Context(), play, true, &at) || provider.looks.Load() != 3 {
 		t.Fatalf("returned after %d looks, want the exact frame at look 3", provider.looks.Load())
 	}

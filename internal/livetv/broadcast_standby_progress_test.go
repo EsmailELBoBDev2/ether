@@ -113,7 +113,7 @@ func TestStandbyProgress(t *testing.T) {
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "shared holder", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
+	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "shared holder", "both held", "joins later", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
 		t.Run(kind, func(t *testing.T) {
 			var times []time.Duration
 			info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", FrameRate: 2, Width: 64, Height: 36}}}
@@ -205,27 +205,41 @@ func TestStandbyProgress(t *testing.T) {
 						return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
 					})}
 				}
-				checkLine := kind == "busy last" || kind == "frees later" || kind == "earlier busy" || kind == "shared slot" || kind == "shared holder"
+				checkLine := kind == "busy last" || kind == "frees later" || kind == "earlier busy" || kind == "shared slot" || kind == "shared holder" || kind == "both held" || kind == "joins later"
 				var free func()
 				if checkLine {
 					if kind != "earlier busy" {
 						p.channel.StreamSources[2].AuthSourceID = "account"
 					}
-					if kind == "shared slot" || kind == "shared holder" || kind == "earlier busy" {
+					if kind == "both held" || kind == "shared slot" || kind == "shared holder" || kind == "earlier busy" {
 						p.channel.StreamSources[1].AuthSourceID = "account"
 					}
 					s.o.DB = owner.o.DB
-					s.setSourceEntry("account", authEntry{limit: 1, at: time.Now()})
+					limit := 1
+					if kind == "both held" {
+						limit = 2
+					}
+					if kind == "joins later" {
+						p.channel.StreamSources = append(p.channel.StreamSources[:1], p.channel.StreamSources[2])
+					}
+					s.setSourceEntry("account", authEntry{limit: limit, at: time.Now()})
 					var err error
 					key := "other"
-					if kind == "shared holder" {
+					if kind == "shared holder" || kind == "both held" {
 						key = providerInputKey(a.URL, nil, a.Headers)
 					}
-					free, err = s.acquireProviderInput(ctx, "account", key, 1)
+					free, err = s.acquireProviderInput(ctx, "account", key, limit)
 					if err != nil {
 						t.Fatal(err)
 					}
 					defer free()
+					if kind == "both held" {
+						drop, err := s.acquireProviderInput(ctx, "account", providerInputKey(b.URL, nil, b.Headers), limit)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer drop()
+					}
 					if kind == "shared slot" {
 						free()
 					}
@@ -294,7 +308,7 @@ func TestStandbyProgress(t *testing.T) {
 							d.delay = 6 * time.Second
 						case "slow":
 							d.delay = 3 * time.Second
-						case "shared slot", "silent", "all silent", "recovered", "lingering":
+						case "both held", "shared slot", "silent", "all silent", "recovered", "lingering":
 							d.delay = time.Hour
 						case "failed", "all failed":
 							d.closed = true
@@ -337,7 +351,15 @@ func TestStandbyProgress(t *testing.T) {
 					l := &hlsList{target: 2 * time.Second}
 					hls := &hlsInput{g: x.reader.g, lists: map[string]*hlsList{"primary": l}}
 					for tick := 0; tick < 800; tick++ {
-						if tick == 400 && kind != "shared holder" || kind == "earlier busy" && tick == 300 {
+						if tick == 250 && kind == "joins later" {
+							free()
+							drop, err := s.acquireProviderInput(ctx, "account", providerInputKey(b.URL, nil, b.Headers), 1)
+							if err != nil {
+								t.Fatal(err)
+							}
+							defer drop()
+						}
+						if tick == 400 && kind != "shared holder" && kind != "both held" || kind == "earlier busy" && tick == 300 {
 							free()
 						}
 						if tick%200 == 0 {
@@ -354,7 +376,7 @@ func TestStandbyProgress(t *testing.T) {
 					}
 					synctest.Wait()
 					t.Logf("switched %q at %v asks %v", chosen, switched, asks)
-					if kind == "shared slot" && (chosen != "b" || switched > 11*time.Second) || kind == "earlier busy" && (chosen != "a" || switched > 11*time.Second) {
+					if (kind == "both held" || kind == "joins later" || kind == "shared slot") && (chosen != "b" || switched > 11*time.Second) || kind == "earlier busy" && (chosen != "a" || switched > 11*time.Second) {
 						t.Error("available alternative missed the four-second cutoff")
 					}
 					if (kind == "busy last" || kind == "shared holder") && (chosen != "a" || switched > 12*time.Second || asks["a"] != 1 || asks["b"] != 0) {

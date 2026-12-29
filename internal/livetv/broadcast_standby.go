@@ -613,11 +613,27 @@ func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSo
 			ref = grant.inputRef
 		}
 	}
+	// A full account can still share an existing upstream. Derive the
+	// grant key only for a direct URL, without contacting a resolver.
+	var join providerInputRef
+	if src.streamOpenURL == "" && validHTTP(src.URL) {
+		if headers, err := p.s.upstreamHeaders(ctx, p.channel, src); err == nil {
+			join = providerInputRef{account, providerInputKey(src.URL, headers, src.Headers)}
+		}
+	}
 	// A viewer or recording can share the exact same logical input.
 	// Closing this standby helps only if its grant owns the last reference.
 	r := &p.s.inputRelay.taps
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if join.key != "" {
+		if r.retiringInputs[join] {
+			return false
+		}
+		if r.inputs[account][join.key] > 0 {
+			return true
+		}
+	}
 	used := r.inUseLocked(account)
 	return used < limit || used == limit && ref.source == account && r.inputs[account][ref.key] == 1
 }

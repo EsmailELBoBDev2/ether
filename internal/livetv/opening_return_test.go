@@ -256,7 +256,7 @@ func TestIndependentOpening(t *testing.T) {
 	}
 }
 func TestImportedChannelOpening(t *testing.T) {
-	for _, mode := range []string{"return", "cancel", "switch", "uncapped cancel", "uncapped switch"} {
+	for _, mode := range []string{"return", "cancel", "switch", "uncapped cancel", "uncapped switch", "late switch", "hourly", "long gap", "long gap 60"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			var calls atomic.Int32
@@ -284,7 +284,17 @@ func TestImportedChannelOpening(t *testing.T) {
 			if strings.HasPrefix(mode, "uncapped") {
 				limit = 0
 			}
-			_, err := s.ImportSource(t.Context(), Source{ID: "in", Name: "Source", MaxConnections: limit, Playlist: "#EXTM3U\n#EXTINF:-1 tvg-id=\"a\",A\n" + up.URL + "/a\n#EXTINF:-1 tvg-id=\"b\",B\n" + up.URL + "/b\n"})
+			hour, gap := 0, 0
+			if mode == "hourly" {
+				hour = 2
+			}
+			if strings.HasPrefix(mode, "long gap") {
+				gap = 20
+				if mode == "long gap 60" {
+					gap = 60
+				}
+			}
+			_, err := s.ImportSource(t.Context(), Source{ID: "in", Name: "Source", TunesPerHour: hour, TuneGapSeconds: gap, MaxConnections: limit, Playlist: "#EXTM3U\n#EXTINF:-1 tvg-id=\"a\",A\n" + up.URL + "/a\n#EXTINF:-1 tvg-id=\"b\",B\n" + up.URL + "/b\n"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -312,6 +322,15 @@ func TestImportedChannelOpening(t *testing.T) {
 			case <-first:
 			case err := <-done:
 				t.Fatal(err)
+			}
+			if strings.HasPrefix(mode, "long gap") {
+				if e := <-done; e == nil || calls.Load() != 1 {
+					t.Fatalf("long gap: %d, %v", calls.Load(), e)
+				}
+				return
+			}
+			if mode == "hourly" || mode == "late switch" {
+				time.Sleep(2 * time.Second)
 			}
 			time.Sleep(250 * time.Millisecond)
 			if strings.HasSuffix(mode, "cancel") {
@@ -384,5 +403,64 @@ func TestCountedOpeningMinute(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A probe reads the returned root before the relay reloads it on the same grant.
+func TestOpeningRetryEndsAtRoot(t *testing.T) {
+	for _, master := range []bool{false, true} {
+		for _, down := range []time.Duration{3 * time.Second, 8 * time.Second} {
+			t.Run(fmt.Sprintf("master=%v/%v", master, down), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const raw = "http://provider.invalid/root.m3u8"
+					base := time.Now()
+					var reads int
+					client := &http.Client{Transport: lifecycleTransport(func(req *http.Request) (*http.Response, error) {
+						reads++
+						body := "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nmedia.ts\n"
+						if master {
+							body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1500000\nmedia.m3u8\n"
+						}
+						return &http.Response{StatusCode: 200, Header: http.Header{}, Request: req, Body: io.NopCloser(strings.NewReader(body))}, nil
+					})}
+					s := &Service{o: Options{HTTPClient: client}}
+					ss := &session{tuneStartedAt: base, info: SessionInfo{ID: "viewer", Channel: Channel{ID: "c"}}}
+					d := &s.inputRelay.door
+					err := s.startWhenOpen(t.Context(), ss, func() error {
+						v, _ := d.retries.Load(ss.info.ID)
+						r, _ := v.(openingRetry)
+						if time.Since(base) < down {
+							if e := d.enterAfter(t.Context(), openingKey("c", "one"), r.after); e != nil {
+								return e
+							}
+							failed := providerResponseError(503)
+							failed.Inputs = []TuneInputFailure{{Input: "one", retryAfter: r.after + 1}}
+							return failed
+						}
+						g := &inputGrant{histChannel: "c", histSrc: StreamSource{ID: "one"}, headers: http.Header{}}
+						g.retryAfter.Store(int32(r.after))
+						for range 2 {
+							ctx, cancel := context.WithCancel(t.Context())
+							res, e := s.fetchRelayUpstream(ctx, cancel, g, raw, &http.Request{}, false)
+							if e != nil {
+								cancel()
+								return e
+							}
+							_, e = io.ReadAll(res.Body)
+							res.Body.Close()
+							cancel()
+							if e != nil {
+								return e
+							}
+							g.hlsState()
+						}
+						return nil
+					})
+					if err != nil || reads != 2 {
+						t.Fatalf("root reads %d: %v", reads, err)
+					}
+				})
+			})
+		}
 	}
 }

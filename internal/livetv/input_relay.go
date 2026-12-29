@@ -548,6 +548,12 @@ func (s *Service) paceGrant(ctx context.Context, g *inputGrant) (time.Duration, 
 	if err != nil || wait <= 0 {
 		return 0, err
 	}
+	if g.retryAfter.Load() != 0 {
+		// Another tune booked the gap between the check and admission.
+		s.inputRelay.taps.giveBack(g.source, e.gap, booked, time.Now())
+		g.paced.Store(false)
+		return 0, ErrProviderPaced
+	}
 	if g.log != nil {
 		g.log.Info("live provider tune gap", "wait", wait)
 	}
@@ -1708,8 +1714,13 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 	// A provider that sells connections counts every attempt; it gets one,
 	// apart from paced retries for a connection-limit refusal.
 	attempts := 3
-	previous := int(g.retryAfter.Load())
-	once := previous > 0 && !segment
+	// Only the first root request belongs to the retry. Once the input
+	// becomes HLS the same grant may load that playlist again.
+	previous := 0
+	if !segment && g.retryAfter.Load() != 0 && g.opens(raw) {
+		previous = int(g.retryAfter.Swap(0))
+	}
+	once := previous > 0
 	if cached || once || g.admitting.Load() && !segment {
 		attempts = 1
 	} else if segment {

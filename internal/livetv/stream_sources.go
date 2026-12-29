@@ -1411,11 +1411,17 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		// with the provider URL or headers on their command line.
 		var spent, openingWait time.Duration
 		admissionStarted := time.Now()
+		if retry.after > 0 && (admissionStarted.After(retry.until) || s.inputRelay.taps.queued(providerSourceID(c, src), admissionStarted) > 0) {
+			return retry.why
+		}
 		if admitted != nil {
 			admitted = nil
 		} else {
 			in := fullInput{candidate: candidates[index], src: src, grant: grantSrc, headers: headers}
 			err = s.withProviderCapacity(noWait, c, src, func(admitCtx context.Context) error { return grantInput(admitCtx, in) })
+			if retry.after > 0 && errors.Is(err, ErrProviderBusy) {
+				return retry.why
+			}
 			if errors.Is(err, ErrProviderBusy) && !waited && ctx.Err() == nil {
 				relaySeed.close(s)
 				relaySeed = nil
@@ -1426,20 +1432,25 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			}
 		}
 		// Provider pacing and slot contention have their own budgets.
+		var openingGrant *inputGrant
 		if err == nil {
 			if g := s.sessionGrant(ss); g != nil && soleInput && ctx.Value(dvrTuneKey{}) == nil {
 				g.firstStart.Store(true)
 			}
+			if retry.after > 0 {
+				openingGrant = s.sessionGrant(ss)
+				if openingGrant != nil {
+					openingGrant.retryAfter.Store(int32(retry.after))
+				}
+			}
 			_, err = s.paceSessionInput(ctx, ss)
+			if retry.after > 0 && errors.Is(err, ErrProviderPaced) {
+				return retry.why
+			}
 		}
 		admissionElapsed := time.Since(admissionStarted)
 		if err == nil {
 			probeStarted := time.Now()
-			openingGrant := s.sessionGrant(ss)
-			// Limit opening retries without reserving a line for a steady standby.
-			if openingGrant != nil && retry.after > 0 {
-				openingGrant.retryAfter.Store(int32(retry.after))
-			}
 			err = s.startIPTVSource(ctx, ss, sniffBudget, probeBudget, !only && index < primaryCount, only, func() bool {
 				if index == len(candidates)-1 && (waited || len(full) == 0) {
 					lastTried = true
@@ -1514,11 +1525,15 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		}
 		last = attempt
 		failure := inputFailure(src.ID, last)
-		if !attempt.early && connectionLost(attempt) && s.sourceConnectionLimit(ctx, providerSourceID(c, src)) > 0 {
-			failure.retryAfter = retry.after + 1
-			// A text reply can already have used a turn before the final 503.
-			if only {
-				failure.retryAfter += refused
+		if !attempt.early && connectionLost(attempt) {
+			id := providerSourceID(c, src)
+			entry, lookup := s.sourceEntry(ctx, id)
+			if lookup == nil && entry.limit > 0 && entry.perHour == 0 && s.inputRelay.taps.queued(id, time.Now()) <= openingGap {
+				failure.retryAfter = retry.after + 1
+				// A text reply can already have used a turn before the final 503.
+				if only {
+					failure.retryAfter += refused
+				}
 			}
 		}
 		failures = append(failures, failure)

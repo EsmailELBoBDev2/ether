@@ -556,6 +556,8 @@ func connectionLost(e *TuneError) bool {
 }
 
 type openingRetry struct {
+	why    *TuneError
+	until  time.Time
 	after  int
 	inputs []string
 }
@@ -571,7 +573,7 @@ func (s *Service) retryDropped(ctx context.Context, ss *session, start func() er
 		if !errors.As(err, &tune) || ctx.Err() != nil {
 			return err
 		}
-		retry := openingRetry{after: i + 1}
+		retry := openingRetry{after: i + 1, why: tune, until: ss.tuneStartedAt.Add(12 * time.Second)}
 		at := ss.tuneStartedAt.Add(delay)
 		if len(tune.Inputs) == 1 && tune.Inputs[0].retryAfter > retry.after {
 			continue
@@ -588,7 +590,7 @@ func (s *Service) retryDropped(ctx context.Context, ss *session, start func() er
 			}
 		}
 		d.mu.Unlock()
-		until := ss.tuneStartedAt.Add(12 * time.Second)
+		until := retry.until
 		if len(retry.inputs) == 0 || at.After(until) {
 			return err
 		}

@@ -70,7 +70,7 @@ func (s *Service) makesRoom(ctx context.Context, n need) (again, waited bool) {
 		}
 	}
 	if wakingLive(ctx) {
-		return false
+		return false, false
 	}
 	tx, stream := pressOf(ctx), n.ofViewer()
 	if tx == nil || recorderOf(ctx) != nil {

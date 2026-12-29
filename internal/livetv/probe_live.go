@@ -31,6 +31,13 @@ func (s *Service) probeLiveInput(ctx context.Context, input string) (*core.Media
 	return s.probeLiveCached(ctx, input, input, input)
 }
 
+func grantProbeKey(ss *session, g *inputGrant) string {
+	if g != nil && g.copyInput != nil {
+		return stableID("copy-first", g.copyInput.key.upstream, variantClass(g.variantCaps))
+	}
+	return probeCacheKey(ss)
+}
+
 // probeSessionInput probes the session's input through its relay grant. The
 // cache stays keyed by the upstream URL and headers, not the per-tune token.
 func (s *Service) probeSessionInput(ctx context.Context, ss *session) (*core.MediaInfo, error) {
@@ -38,11 +45,8 @@ func (s *Service) probeSessionInput(ctx context.Context, ss *session) (*core.Med
 	if err != nil {
 		return nil, err
 	}
-	key := probeCacheKey(ss)
 	g := s.sessionGrant(ss)
-	if g != nil && g.copyInput != nil {
-		key = stableID("copy-first", g.copyInput.key.upstream, variantClass(g.variantCaps))
-	}
+	key := grantProbeKey(ss, g)
 	ss.mu.Lock()
 	channelID, src := ss.info.Channel.ID, ss.inputSource
 	ss.mu.Unlock()

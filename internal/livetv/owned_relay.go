@@ -2059,6 +2059,16 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 		if ctx.Err() != nil {
 			return
 		}
+		// The URL can stay the same across a program change. Let the next
+		// tune inspect the restored stream even if this recovery fails.
+		if src.ID == cur.ID {
+			if g := p.s.sessionGrant(ss); g != nil {
+				key := grantProbeKey(ss, g)
+				p.s.probeMu.Lock()
+				delete(p.s.probeCache, key)
+				p.s.probeMu.Unlock()
+			}
+		}
 		err := p.switchSource(ctx, ss, c, src, src.ID != cur.ID)
 		if refusedInText(err) && src.ID != cur.ID {
 			// The place of the input that was just left is not free at once.

@@ -1553,13 +1553,14 @@ func liveTuneCaps(caps frontend.ClientCaps) frontend.ClientCaps {
 	if len(caps.HLSContainers) == 0 && strings.EqualFold(caps.Product, "Plex Web") {
 		caps.HLSContainers = []string{"fmp4"}
 	}
-	// Plex for Android and Plex for LG (webOS) Live TV players expect MPEG-TS
-	// HLS segments matching the mpegts container advertised in
-	// liveSessionMetadata. Without an explicit TS target, HEVC channels fall
-	// into Apple's fMP4 default and stall without starting playback.
+	// Live TV advertises MPEG-TS in both Media and Part. On Apple TV the
+	// film profile can already name Matroska. Override it for live tunes
+	// or copied HEVC falls back to fMP4 and playback stops after piece 0.
+	player := &Request{Product: caps.Product, Platform: caps.Platform}
 	productLower := strings.ToLower(strings.TrimSpace(caps.Product))
 	platformLower := strings.ToLower(strings.TrimSpace(caps.Platform))
-	if len(caps.HLSContainers) == 0 && (strings.HasPrefix(productLower, "plex for android") || productLower == "plex for lg" || platformLower == "webos") {
+	defaultTS := strings.HasPrefix(productLower, "plex for android") || productLower == "plex for lg" || platformLower == "webos"
+	if plexAppleTVClient(player) || (len(caps.HLSContainers) == 0 && defaultTS) {
 		caps.HLSContainers = []string{"mpegts"}
 	}
 	return caps

@@ -52,7 +52,7 @@ func (a *App) previewsAhead(c config.Config) transcode.PreviewAhead {
 	return transcode.PreviewAhead{
 		Spacing: previewsAheadSpacing(c),
 		MayWork: func(video *core.StreamInfo) bool {
-			return !a.playback.PreviewPlaybackBusy() && a.transcoder.MayPreviewAhead(video)
+			return !a.playback.PreviewAheadPlaybackBusy() && a.transcoder.MayPreviewAhead(video)
 		},
 		WatchPlayback: a.playback.WatchPreviewAhead,
 		HeldParts:     func(input string) int { return a.playback.HeldParts(input) },

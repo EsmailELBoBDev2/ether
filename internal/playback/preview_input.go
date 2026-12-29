@@ -191,6 +191,34 @@ func (m *Manager) PreviewPlaybackBusy() bool {
 	return false
 }
 
+// PreviewAheadPlaybackBusy is stricter than the admission for previews a
+// viewer requests. Speculative work waits for the first delivered picture
+// and yields again while a play refills its buffer.
+func (m *Manager) PreviewAheadPlaybackBusy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.previewAheadPlaybackBusyLocked()
+}
+
+func (m *Manager) previewAheadPlaybackBusyLocked() bool {
+	if m.pendingN != 0 || m.pendingVersionSwitches != 0 || m.closed || m.draining {
+		return true
+	}
+	now := m.now()
+	for _, s := range m.sessions {
+		s.mu.Lock()
+		active := !s.closed && !s.preparedOnly && !s.stoppedBySurface && s.stopAt.IsZero() &&
+			s.viewerState != "paused" && s.viewerState != "stopped"
+		busy := active && (!s.startupMediaDeliveredLocked() || s.viewerState == "buffering" ||
+			s.exp.stalled || s.exp.loading(now, s.viewerPosition) || now.Before(s.directFillUntil))
+		s.mu.Unlock()
+		if busy {
+			return true
+		}
+	}
+	return false
+}
+
 type previewAheadWatch struct{ cancel context.CancelFunc }
 
 // WatchPreviewAhead ends speculative preview work as soon as a play reserves
@@ -201,7 +229,7 @@ func (m *Manager) WatchPreviewAhead(parent context.Context) (context.Context, co
 	m.mu.Lock()
 	m.cancelPreviewAheadLocked()
 	m.previewAheadWatch = watch
-	if m.pendingN != 0 || m.pendingVersionSwitches != 0 || m.closed || m.draining {
+	if m.previewAheadPlaybackBusyLocked() {
 		cancel()
 	}
 	m.mu.Unlock()

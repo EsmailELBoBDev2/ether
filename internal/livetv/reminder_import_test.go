@@ -84,3 +84,44 @@ func TestReminderNodes(t *testing.T) {
 		t.Fatal(id)
 	}
 }
+
+func TestReminderGuideRemap(t *testing.T) {
+	var now atomic.Int64
+	now.Store(guideTestNow.UnixMilli())
+	s, u, p := reminderFixture(t, &now)
+	ctx := t.Context()
+	stamp := func(at time.Time) string { return at.Format("20060102150405 -0700") }
+	refresh := func(source string, offset time.Duration) {
+		guide := `<tv><channel id="remote"><display-name>News</display-name></channel><programme channel="remote" start="` + stamp(p.Start.Add(offset)) + `" stop="` + stamp(p.End.Add(offset)) + `"><title>Episode</title><episode-num system="xmltv_ns">1.2.</episode-num></programme></tv>`
+		if _, err := s.ImportSource(ctx, Source{ID: source, Name: source, Guide: guide}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remap := func(source string) {
+		c, err := s.Channel(ctx, p.ChannelID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.GuideSourceID, c.GuideID = source, "remote"
+		if _, err = s.SaveChannel(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh("first", 0)
+	refresh("second", 0)
+	remap("first")
+	out, err := s.Reminders(ctx, u, frontend.ReminderRequest{Action: "put", ProgrammeID: p.ID, Mode: "switch", Device: "tv"})
+	if err != nil || out.Mark.ID == "" {
+		t.Fatal(out, err)
+	}
+	for n, source := range []string{"second", "first"} {
+		remap(source)
+		offset := time.Duration(n+1) * time.Minute
+		refresh(source, offset)
+		state, err := readReminders(ctx, s.o.DB, u.ID)
+		m := state.marks[out.Mark.ID]
+		if err != nil || m.Uncertain || !m.Start.Equal(p.Start.Add(offset)) || m.Device != "tv" || m.Mode != "switch" {
+			t.Fatal(source, m, err)
+		}
+	}
+}

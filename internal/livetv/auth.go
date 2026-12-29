@@ -1007,7 +1007,7 @@ func (s *Service) upstreamHeaders(ctx context.Context, c Channel, input StreamSo
 
 func (s *Service) resetReminders(ctx context.Context) {
 	var exists bool
-	err := s.o.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM livetv_reminders WHERE source_id>'')").Scan(&exists)
+	err := s.o.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM livetv_reminders WHERE expires_ms>0)").Scan(&exists)
 	s.hasReminders.Store(err != nil || exists)
 }
 func (s *Service) wakeReminders(viewer int64) {

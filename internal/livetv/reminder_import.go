@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Event channels supply a timed occurrence, stable fixture ID and explicit
@@ -17,24 +18,33 @@ func reminderOccurrence(c Channel, id string) (Programme, string, bool) {
 
 func (s *Service) followReminders(ctx context.Context, source string) error {
 	now := s.o.Now()
-	rows, err := s.o.DB.QueryContext(ctx, "SELECT DISTINCT viewer_id FROM livetv_reminders WHERE source_id=? AND expires_ms>?", source, now.UnixMilli())
+	// Resolve the current mapping by channel primary key. A channel can move
+	// between external guides while a reminder is pending.
+	d := store.DialectOf(s.o.DB)
+	mapping := "coalesce(nullif(" + store.JSONText(d, "c.data", "guideSourceId") + ",'')," + store.JSONText(d, "c.data", "sourceId") + ")"
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT DISTINCT viewer_id,channel_id FROM livetv_reminders r
+ WHERE expires_ms>? AND (SELECT `+mapping+` FROM livetv_channels c WHERE c.id=r.channel_id)=?`, now.UnixMilli(), source)
 	if err != nil {
 		return err
 	}
-	var viewers []int64
+	viewers := make(map[int64]map[string]bool)
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var channel string
+		if err := rows.Scan(&id, &channel); err != nil {
 			rows.Close()
 			return err
 		}
-		viewers = append(viewers, id)
+		if viewers[id] == nil {
+			viewers[id] = make(map[string]bool)
+		}
+		viewers[id][channel] = true
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, id := range viewers {
+	for id, channels := range viewers {
 		for {
 			state, err := readReminders(ctx, s.o.DB, id)
 			if err != nil {
@@ -43,7 +53,7 @@ func (s *Service) followReminders(ctx context.Context, source string) error {
 			var remove []string
 			var save []reminderMark
 			for _, m := range state.marks {
-				if m.Source != source || !m.expires().After(now) {
+				if !channels[m.ChannelID] || !m.expires().After(now) {
 					continue
 				}
 				c, err := s.DisplayChannel(ctx, m.ChannelID)
@@ -53,7 +63,7 @@ func (s *Service) followReminders(ctx context.Context, source string) error {
 				if err != nil {
 					return err
 				}
-				if guideSource(c) != source && c.SourceID != source {
+				if guideSource(c) != source {
 					continue
 				}
 				p, ok, cancel, err := s.followReminder(ctx, c, m, now)

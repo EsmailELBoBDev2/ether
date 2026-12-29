@@ -33,7 +33,7 @@ func (s *Service) newReminder(ctx context.Context, u *core.User, id string) (rem
 	}
 	original := dvrProgramme(p, "")
 	original.Summary, original.Thumb = "", ""
-	return reminderMark{ID: randomID(), Source: guideSource(c), Occurrence: key, ProgrammeID: id, ChannelID: c.ID, Start: p.Start.UTC(), End: p.End.UTC(), Original: original, Key: p.Item.Key, EnforcementRating: p.Item.EnforcementRating}, nil
+	return reminderMark{ID: randomID(), Occurrence: key, ProgrammeID: id, ChannelID: c.ID, Start: p.Start.UTC(), End: p.End.UTC(), Original: original, Key: p.Item.Key, EnforcementRating: p.Item.EnforcementRating}, nil
 }
 
 // A replacement may be visible even when the original is now restricted.

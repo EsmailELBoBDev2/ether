@@ -16,9 +16,9 @@ import (
 func init() {
 	store.Register("livetv_reminders", 1, `CREATE TABLE livetv_reminders(
  viewer_id INTEGER NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL,
- source_id TEXT NOT NULL, expires_ms INTEGER NOT NULL, data TEXT NOT NULL,
+ channel_id TEXT NOT NULL, expires_ms INTEGER NOT NULL, data TEXT NOT NULL,
  PRIMARY KEY(viewer_id,id));
- CREATE INDEX livetv_reminder_sources ON livetv_reminders(source_id,expires_ms,viewer_id);`)
+ CREATE INDEX livetv_reminder_channels ON livetv_reminders(expires_ms,channel_id,viewer_id);`)
 }
 
 // The empty id is the viewer's preferences and revision, even after the last answer.
@@ -29,13 +29,13 @@ type reminderState struct {
 }
 
 type reminderMark struct {
-	ID, ProgrammeID, ChannelID, Source, Device, Mode, Occurrence string
-	Revision                                                     int64
-	Start, End                                                   time.Time
-	Original                                                     dvr.Programme
-	Key                                                          core.RatingKey
-	EnforcementRating                                            string
-	Uncertain                                                    bool
+	ID, ProgrammeID, ChannelID, Device, Mode, Occurrence string
+	Revision                                             int64
+	Start, End                                           time.Time
+	Original                                             dvr.Programme
+	Key                                                  core.RatingKey
+	EnforcementRating                                    string
+	Uncertain                                            bool
 }
 
 func (m reminderMark) expires() time.Time {
@@ -147,7 +147,7 @@ func (s *reminderState) commitBefore(ctx context.Context, db *sql.DB, viewer int
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO livetv_reminders VALUES(?,?,?,?,?,?)
- ON CONFLICT(viewer_id,id) DO UPDATE SET revision=excluded.revision, source_id=excluded.source_id, expires_ms=excluded.expires_ms,data=excluded.data`, viewer, m.ID, m.Revision, m.Source, m.expires().UnixMilli(), string(b)); err != nil {
+ ON CONFLICT(viewer_id,id) DO UPDATE SET revision=excluded.revision, channel_id=excluded.channel_id, expires_ms=excluded.expires_ms,data=excluded.data`, viewer, m.ID, m.Revision, m.ChannelID, m.expires().UnixMilli(), string(b)); err != nil {
 			return err
 		}
 	}

@@ -39,13 +39,9 @@ func (m *Manager) recordDeliveredRelease(ctx context.Context, s *session, g *gen
 	user := s.user
 	s.mu.Unlock()
 	if auto {
-		if observer, ok := m.deps.Resolver.(interface {
-			RecordDeliveredAuto(context.Context, core.ResolveRequest, *core.Resolution)
-		}); ok {
-			user = m.effectiveResolveUser(s.stopCtx, user)
-			req.User = &user
-			observer.RecordDeliveredAuto(s.stopCtx, req, g.res)
-		}
+		user = m.effectiveResolveUser(s.stopCtx, user)
+		req.User = &user
+		m.recordAuto(s.stopCtx, req, g.res)
 	}
 }
 

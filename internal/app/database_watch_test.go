@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,13 +13,17 @@ import (
 // slowDatabase answers after a quarter of a second, and opens a connection with six
 // answers. A question that is given up takes its connection with it.
 type slowDatabase struct {
-	halt    time.Time // it answers nobody before
+	mu      sync.Mutex // guards halt and refused across the test and the watcher
+	halt    time.Time  // it answers nobody before
 	refused bool
-	open    bool
+	open    bool // used only by the watcher
 }
 
 func (d *slowDatabase) ping(ctx context.Context) error {
-	if d.refused {
+	d.mu.Lock()
+	halt, refused := d.halt, d.refused
+	d.mu.Unlock()
+	if refused {
 		d.open = false
 		return errors.New("connection refused")
 	}
@@ -26,7 +32,7 @@ func (d *slowDatabase) ping(ctx context.Context) error {
 		need *= 7
 	}
 	select {
-	case <-time.After(max(time.Until(d.halt), 0) + need):
+	case <-time.After(max(time.Until(halt), 0) + need):
 		d.open = true
 		return nil
 	case <-ctx.Done():
@@ -35,15 +41,17 @@ func (d *slowDatabase) ping(ctx context.Context) error {
 	}
 }
 
-func watched(t *testing.T, d *slowDatabase, steps func(reachable *bool)) {
+func watched(t *testing.T, d *slowDatabase, steps func(reachable func() bool)) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
-		reachable, done := true, make(chan struct{})
+		var reachable atomic.Bool
+		reachable.Store(true)
+		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			watchDatabase(ctx, d.ping, func(err error) { reachable = err == nil })
+			watchDatabase(ctx, d.ping, func(err error) { reachable.Store(err == nil) })
 		}()
-		steps(&reachable)
+		steps(reachable.Load)
 		stop()
 		<-done
 	})
@@ -52,26 +60,30 @@ func watched(t *testing.T, d *slowDatabase, steps func(reachable *bool)) {
 // A slow database that halts for a moment stays within reach.
 func TestASlowDatabaseIsBackAfterAHalt(t *testing.T) {
 	d := &slowDatabase{open: true}
-	watched(t, d, func(reachable *bool) {
+	watched(t, d, func(reachable func() bool) {
 		time.Sleep(10*time.Second + time.Millisecond)
+		d.mu.Lock()
 		d.halt = time.Now().Add(1100 * time.Millisecond)
+		d.mu.Unlock()
 		for range 60 {
 			time.Sleep(time.Second)
 			synctest.Wait()
-			if !*reachable {
+			if !reachable() {
 				t.Fatal("a halt of a second counts as an outage")
 			}
 		}
 		// After a real outage, too, it is found again.
+		d.mu.Lock()
 		d.halt = time.Now().Add(30 * time.Second)
+		d.mu.Unlock()
 		time.Sleep(29 * time.Second)
 		synctest.Wait()
-		if *reachable {
+		if reachable() {
 			t.Fatal("the outage isn't seen")
 		}
 		time.Sleep(11 * time.Second)
 		synctest.Wait()
-		if !*reachable {
+		if !reachable() {
 			t.Fatal("it answers for ten seconds and counts as gone")
 		}
 	})
@@ -84,12 +96,14 @@ func TestADatabaseThatIsGoneIsSeenSoon(t *testing.T) {
 		"refused": func(d *slowDatabase) { d.refused = true },
 	} {
 		d := &slowDatabase{open: true}
-		watched(t, d, func(reachable *bool) {
+		watched(t, d, func(reachable func() bool) {
 			time.Sleep(10*time.Second + time.Millisecond)
+			d.mu.Lock()
 			gone(d)
+			d.mu.Unlock()
 			time.Sleep(4 * time.Second)
 			synctest.Wait()
-			if *reachable {
+			if reachable() {
 				t.Errorf("%s: not seen after four seconds", name)
 			}
 		})

@@ -2,7 +2,9 @@ package trakt
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -85,6 +87,7 @@ func (c *Client) drainImports(ctx context.Context) error {
 	if c.db == nil || !c.Enabled() {
 		return nil
 	}
+	args := []any{nil} // claim cutoff, then viewers resting during this drain
 	for {
 		if !c.Enabled() {
 			return nil
@@ -109,54 +112,28 @@ func (c *Client) drainImports(ctx context.Context) error {
 		// Pass over viewers whose token is resting: claiming and
 		// releasing their rows every drain would write for nothing,
 		// and stopping at the first would hold up everybody else.
-		rows, err := c.db.QueryContext(ctx, `SELECT q.id,q.user_id,q.event_json,q.username,t.username FROM trakt_import_queue q JOIN trakt_tokens t ON t.user_id=q.user_id
-			WHERE q.claimed_by='' OR q.claimed_at<? ORDER BY q.id LIMIT 64`, stale)
+		args[0] = stale
+		query := `SELECT q.id,q.user_id,q.event_json,q.username,t.username FROM trakt_import_queue q JOIN trakt_tokens t ON t.user_id=q.user_id
+			WHERE (q.claimed_by='' OR q.claimed_at<?)`
+		if len(args) > 1 {
+			query += " AND q.user_id NOT IN (" + store.Placeholders(len(args)-1) + ")"
+		}
+		var userID int64
+		err := c.db.QueryRowContext(ctx, query+" ORDER BY q.id LIMIT 1", args...).Scan(&id, &userID, &raw, &account, &currentAccount)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		type pending struct {
-			id      int64
-			userID  int64
-			raw     string
-			account string
-			current string
-		}
-		var candidates []pending
-		for rows.Next() {
-			var p pending
-			if err := rows.Scan(&p.id, &p.userID, &p.raw, &p.account, &p.current); err != nil {
-				rows.Close()
-				return err
-			}
-			candidates = append(candidates, p)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		resting := map[int64]bool{}
-		var chosen *pending
-		for i := range candidates {
-			p := &candidates[i]
-			if p.account == p.current {
-				rest, seen := resting[p.userID]
-				if !seen {
-					if tokens, connected, terr := c.Tokens(ctx, p.userID); terr == nil && connected {
-						_, _, rest = c.restUntil(tokens.AccessToken, false)
-					}
-					resting[p.userID] = rest
-				}
-				if rest {
+		if account == currentAccount {
+			if tokens, connected, err := c.Tokens(ctx, userID); err == nil && connected {
+				if _, _, resting := c.restUntil(tokens.AccessToken, false); resting {
+					args = append(args, userID)
 					continue
 				}
 			}
-			chosen = p
-			break
 		}
-		if chosen == nil {
-			return nil // only resting viewers are waiting; no writes
-		}
-		id, raw, account, currentAccount = chosen.id, chosen.raw, chosen.account, chosen.current
 		// Claim the record; if another node claimed it first, pick again.
 		res, err := c.db.ExecContext(ctx, `UPDATE trakt_import_queue SET claimed_by=?, claimed_at=? WHERE id=? AND (claimed_by='' OR claimed_at<?)`,
 			c.claimID, now, id, stale)

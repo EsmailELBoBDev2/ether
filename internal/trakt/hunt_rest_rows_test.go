@@ -33,6 +33,11 @@ func TestWatchedMarkThatEarnsThe429IsDeferred(t *testing.T) {
 // marks, and must not claim and release rows while only resting
 // viewers are left.
 func TestRestingViewerDoesNotBlockImportQueue(t *testing.T) {
+	t.Run("one mark", func(t *testing.T) { checkRestingViewer(t, 1) })
+	t.Run("large history", func(t *testing.T) { checkRestingViewer(t, 100) })
+}
+
+func checkRestingViewer(t *testing.T, waiting int) {
 	ctx := context.Background()
 	f := &fakeTrakt{}
 	c, clock := newRetryClient(t, f)
@@ -44,7 +49,9 @@ func TestRestingViewerDoesNotBlockImportQueue(t *testing.T) {
 	ev := func(user int64) state.Event {
 		return state.Event{Kind: state.EventScrobble, UserID: user, Key: core.MovieKey(949), At: clock.now()}
 	}
-	c.enqueueImport(ev(1))
+	for range waiting {
+		c.enqueueImport(ev(1))
+	}
 	c.enqueueImport(ev(2))
 	c.noteRest("acc1", false, time.Hour, nil)
 	if err := c.drainImports(ctx); err != nil {
@@ -63,8 +70,8 @@ func TestRestingViewerDoesNotBlockImportQueue(t *testing.T) {
 	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM trakt_import_queue WHERE claimed_by<>''`).Scan(&claimed); err != nil {
 		t.Fatal(err)
 	}
-	if rows != 1 || claimed != 0 {
-		t.Fatalf("queue rows %d claimed %d, want the resting row left untouched", rows, claimed)
+	if rows != waiting || claimed != 0 {
+		t.Fatalf("queue rows %d claimed %d, want %d resting rows left untouched", rows, claimed, waiting)
 	}
 }
 

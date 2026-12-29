@@ -11,22 +11,33 @@ func (s *Service) newReminder(ctx context.Context, u *core.User, id string) (rem
 	if strings.HasPrefix(id, "gap:") {
 		return reminderMark{}, core.ErrNotFound
 	}
-	p, c, err := s.guideAiring(ctx, u, id)
-	if err != nil {
-		return reminderMark{}, err
-	}
-	event, key, cancel := reminderOccurrence(c, id)
-	if cancel {
-		return reminderMark{}, core.ErrNotFound
-	}
-	if key != "" {
-		if event.ID != id {
+	var p Programme
+	var c Channel
+	var err error
+	var key string
+	if raw, event := strings.CutPrefix(id, "event:"); event {
+		cut := strings.LastIndexByte(raw, ':')
+		if cut <= 0 {
 			return reminderMark{}, core.ErrNotFound
 		}
-		if !s.allowedProgramme(ctx, u, c, &event) {
+		c, err = s.AllowedChannel(ctx, u, raw[:cut])
+		if err != nil {
+			return reminderMark{}, err
+		}
+		p, key, _ = reminderOccurrence(c, id)
+		if p.ID != id || !s.eventListed(ctx, c) || !s.allowedProgramme(ctx, u, c, &p) {
 			return reminderMark{}, core.ErrNotFound
 		}
-		p = event
+		if _, covered, err := s.programmeAt(ctx, c, p.Start); err != nil {
+			return reminderMark{}, err
+		} else if covered {
+			return reminderMark{}, core.ErrNotFound
+		}
+	} else {
+		p, c, err = s.guideAiring(ctx, u, id)
+		if err != nil {
+			return reminderMark{}, err
+		}
 	}
 	if p.ID != id || strings.TrimSpace(p.Item.Title) == "" || !p.End.After(p.Start) || p.standIn {
 		return reminderMark{}, core.ErrNotFound
@@ -54,6 +65,12 @@ func (s *Service) reminderChannel(ctx context.Context, u *core.User, m *reminder
 	}
 	if ok && !s.allowedProgramme(ctx, u, c, &p) {
 		return Channel{}, core.ErrNotFound
+	}
+	if m.Occurrence != "" {
+		event, key, _ := reminderOccurrence(c, m.Occurrence)
+		if key != m.Occurrence || event.ID != m.ProgrammeID || !event.Start.Equal(m.Start) || ok {
+			m.Uncertain = true
+		}
 	}
 	if !m.Uncertain && m.Occurrence == "" && (!ok || !m.sameSlot(dvrProgramme(p, ""))) {
 		m.Uncertain = true

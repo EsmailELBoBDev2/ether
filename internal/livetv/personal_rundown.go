@@ -605,15 +605,9 @@ func (s *Service) pickLengths(ctx context.Context, picks []core.PersonalPick) ma
 
 // personalPlanned tells a viewer's apps that the plan of a personal channel changed.
 func (s *Service) personalPlanned(viewer int64, now time.Time) {
-	s.personalMu.Lock()
-	if s.personalLineup == nil {
-		s.personalLineup = map[int64]time.Time{}
-	}
-	if !now.After(s.personalLineup[viewer]) {
-		now = s.personalLineup[viewer].Add(time.Second)
-	}
-	s.personalLineup[viewer] = now
-	s.personalMu.Unlock()
+	s.mu.Lock()
+	s.advanceLineupLocked(viewer, now.Unix())
+	s.mu.Unlock()
 	s.noteGuideWarmed("")
 	if s.o.PersonalChanged != nil {
 		s.o.PersonalChanged(viewer)

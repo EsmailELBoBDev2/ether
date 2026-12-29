@@ -21,6 +21,7 @@ import {
   SlidersHorizontal,
   Trash2,
   Tv,
+  X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -41,6 +42,7 @@ import { MoveChannelDialog } from "./MoveChannelDialog";
 import { GuideTabsDrawer } from "./SourceGroups";
 import { ManageOwnerGroupsDrawer, OwnerGroupDrawer } from "./OwnerGroupDrawer";
 import {
+  clock,
   hasListings,
   channelVisibleInApp,
   compressOwnerGroupMembers,
@@ -1281,18 +1283,26 @@ export function ChannelsWorkspace({
   };
   const selectionBar =
     selectedApp === "all" && (!picked || picked.size > 0) && !review ? (
-      <div className="sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-surface p-2 text-sm shadow-lg [&>button]:px-2">
-        <strong>
-          {picked ? tn(picked.size, "{count} selected", "{count} selected") : t("All groups")}
-        </strong>
+      <div className="sticky bottom-0 z-10 mt-auto grid gap-1.5 rounded-xl border border-border bg-surface p-2 text-sm shadow-lg [&>button]:w-full [&>button]:px-2">
+        <div className="flex items-center justify-between gap-2">
+          <strong>
+            {picked ? tn(picked.size, "{count} selected", "{count} selected") : t("All groups")}
+          </strong>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="size-7 p-0"
+            aria-label={t("Cancel")}
+            onClick={() => setPicked(new Map())}
+          >
+            <X size={15} />
+          </Button>
+        </div>
         <GroupActions
           {...controls}
           groups={picked ? [...picked.values()] : null}
           disabled={busy || groupBusy}
         />
-        <Button size="sm" variant="ghost" onClick={() => setPicked(new Map())}>
-          {t("Cancel")}
-        </Button>
       </div>
     ) : null;
   const renderGroupsTree = (onPickScope?: () => void) => (
@@ -2315,6 +2325,15 @@ const ChannelListRow = memo(function ChannelListRow({
   ) => void;
   onMoveToPosition: (channel: ChannelSummary) => void;
 }) {
+  const event = c.tidy?.event;
+  const when = event?.start ? Date.parse(event.start) : 0;
+  const status = event
+    ? event.empty || !when || (event.end && Date.parse(event.end) + 900000 <= Date.now())
+      ? t("Hidden now")
+      : when > Date.now()
+        ? clock(new Date(when))
+        : ""
+    : "";
   const providerLabel = c.group || (c.kind === "virtual" ? t("Virtual") : "");
   const ownerGroupNames = memberGroups?.map((g) => g.name).join(", ") ?? "";
   const archiveDays = c.archiveDays ?? 0;
@@ -2426,7 +2445,14 @@ const ChannelListRow = memo(function ChannelListRow({
               {providerLabel}
               {providerLabel && ownerGroupNames ? " · " : ""}
               {ownerGroupNames ? <span className="text-fg">{ownerGroupNames}</span> : null}
-              {!covered ? (
+              {event ? (
+                status && (
+                  <>
+                    {providerLabel || ownerGroupNames ? " · " : ""}
+                    {status}
+                  </>
+                )
+              ) : !covered ? (
                 <>
                   {providerLabel || ownerGroupNames ? " · " : ""}
                   <span className="font-medium text-warning">{t("needs a guide")}</span>

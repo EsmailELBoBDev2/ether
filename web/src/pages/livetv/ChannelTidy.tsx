@@ -1,7 +1,8 @@
+import { SourceOrder } from "./SourceOrder";
 import { Button, Checkbox, toast } from "@braedonsaunders/appkit-ui";
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
-import { formatNumber } from "../../lib/format";
+import { formatDateTime, formatNumber } from "../../lib/format";
 import type { Channel, ChannelSummary } from "./model";
 import {
   editRule,
@@ -35,7 +36,8 @@ export function useGroupPolicies(channels: ChannelSummary[] | null) {
     return () => controller.abort();
   }, [channels, retry]);
   const active = useMemo(() => new Set(rule?.groups?.map(groupKey)), [rule]);
-  return { rule, active, failed, reload: () => setRetry((n) => n + 1) };
+  const scheduled = useMemo(() => new Set(rule?.schedule?.map(groupKey)), [rule]);
+  return { rule, scheduled, active, failed, reload: () => setRetry((n) => n + 1) };
 }
 
 export type GroupControls = {
@@ -44,9 +46,17 @@ export type GroupControls = {
 };
 
 export function GroupState({ rules, group }: { rules: GroupControls["rules"]; group: TidyGroup }) {
-  return rules.active.has(groupKey(group)) ? (
-    <span className="block text-xs text-primary">{t("Clean up on")}</span>
-  ) : null;
+  return (
+    <>
+      {" "}
+      {rules.active.has(groupKey(group)) ? (
+        <span className="block text-xs text-primary">{t("Clean up on")}</span>
+      ) : null}{" "}
+      {rules.scheduled.has(groupKey(group)) && (
+        <span className="block text-xs text-primary">{t("Event schedule on")}</span>
+      )}{" "}
+    </>
+  );
 }
 
 export function GroupActions({
@@ -59,6 +69,9 @@ export function GroupActions({
   disabled: boolean;
 }) {
   if (rules.failed) return <Button onClick={rules.reload}>{t("Try again")}</Button>;
+  const canStop = groups
+    ? groups.some((g) => rules.scheduled.has(groupKey(g)))
+    : rules.scheduled.size > 0;
   const canRestore = groups
     ? groups.some((g) => rules.active.has(groupKey(g)))
     : rules.active.size || Object.keys(rules.rule?.keep ?? {}).length;
@@ -77,6 +90,20 @@ export function GroupActions({
           </Button>
         ),
       )}
+      {[false, true].map((restore) =>
+        restore && !canStop ? null : (
+          <Button
+            key={"events" + restore}
+            size="sm"
+            variant="outline"
+            disabled={disabled || !rules.rule || groups?.length === 0}
+            onClick={() => review({ events: true, groups: groups ?? undefined, restore })}
+          >
+            {restore ? t("Turn off schedule") : t("Event schedule")}
+          </Button>
+        ),
+      )}
+      {groups?.length === 1 && <SourceOrder group={groups[0]!} disabled={disabled} />}
     </>
   );
 }
@@ -95,7 +122,7 @@ export function TidyPreview({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [retry, setRetry] = useState(0);
-  const selectable = !request.channel && !request.restore;
+  const selectable = !request.events && !request.channel && !request.restore;
   function fail(e: unknown) {
     setError(
       (e as { status?: number })?.status === 409
@@ -109,7 +136,7 @@ export function TidyPreview({
     setPage(undefined);
     if (!draft) {
       tidy
-        .rule(signal, selectable && !request.groups)
+        .rule(signal, !request.restore && !request.channel && !request.groups, request.events)
         .then((rule) => {
           if (!signal.aborted) setDraft(editRule(rule, request));
         })
@@ -184,7 +211,14 @@ export function TidyPreview({
               <span className="text-xs tabular-nums text-fg-muted">{row.number}</span>
               <span className="grid min-w-0 flex-1 gap-1 text-start [overflow-wrap:anywhere] lg:grid-cols-2">
                 <span className="text-fg-muted">{row.name}</span>
-                <span>{row.hidden ? t("Hidden") : row.nextName}</span>
+                <span>
+                  {row.hidden ? t("Hidden") : row.nextName}
+                  {row.startsAt && (
+                    <span className="block text-xs text-fg-muted">
+                      {formatDateTime(new Date(row.startsAt).toISOString())}
+                    </span>
+                  )}
+                </span>
               </span>
             </label>
           ))
@@ -194,7 +228,14 @@ export function TidyPreview({
         {page && !error && (
           <>
             <strong>
-              {request.restore ? t("Restore") : t("Clean up")} · {formatNumber(page.changed)}
+              {request.events
+                ? request.restore
+                  ? t("Turn off schedule")
+                  : t("Event schedule")
+                : request.restore
+                  ? t("Restore")
+                  : t("Clean up")}{" "}
+              · {formatNumber(page.changed)}
             </strong>
             {selectable && (originals || Object.keys(draft?.keep ?? {}).length > 0) && (
               <Button
@@ -280,6 +321,7 @@ export function ChannelExceptions({
         }}
       />
     );
+  if (state?.event) return <span>{t("Event schedule on")}</span>;
   if (!state?.keepOriginal && !state?.heading && !state?.cleanName) return null;
   return (
     <div className="text-xs text-fg-muted [overflow-wrap:anywhere]">

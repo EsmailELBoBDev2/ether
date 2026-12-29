@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Event windows adapted from Sports & Live Events (src/plugin.ts,
+// 151d3b8, retained at 4eafec77), copyright (C) 2026 Kakasanti (drondeseries) and Sports &
+// Live Events contributors. Modified for Ether's channel schedule
+// on 2026-12-29. See LICENSE and THIRD_PARTY_NOTICES.md.
+package livetv
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
+)
+
+// ChannelEvent identifies one use of a rotating slot. An empty slot has no
+// window. Unknown labels have no ChannelEvent and remain ordinary channels.
+type ChannelEvent struct {
+	Key           string    `json:"key,omitempty"`
+	Title         string    `json:"title,omitempty"`
+	FirstSeen     time.Time `json:"firstSeen,omitempty"`
+	Start         time.Time `json:"start,omitempty"`
+	End           time.Time `json:"end,omitempty"`
+	Empty         bool      `json:"empty,omitempty"`
+	Estimated     bool      `json:"estimated,omitempty"`
+	InferredStart bool      `json:"inferredStart,omitempty"`
+}
+
+// ListedAt applies only to new viewer requests. Existing inputs, recordings
+// and the owner editor keep access to the underlying slot.
+func (e *ChannelEvent) ListedAt(at time.Time) bool {
+	return e.inWindow(at, time.Hour, 15*time.Minute)
+}
+
+// Daily playlists need tonight's channels at the morning refresh. A
+// finished slot drops out on the next fetch. Playback IDs do not change.
+func listingWindow(ctx context.Context) (ahead, after time.Duration) {
+	switch core.LiveApp(ctx) {
+	case "m3u", "xtream":
+		return 24 * time.Hour, 0
+	default:
+		return time.Hour, 15 * time.Minute
+	}
+}
+func (e *ChannelEvent) inWindow(at time.Time, ahead, after time.Duration) bool {
+	return e == nil || (!e.Empty && !e.Start.After(at.Add(ahead)) && e.End.After(at.Add(-after)))
+}
+
+func scheduledLabel(c Channel, since int64) *ChannelEvent {
+	raw := c.sourceName()
+	if c.EventSeen != 0 {
+		since = c.EventSeen
+	}
+	at := time.Unix(since, 0).UTC()
+	zone := time.UTC
+	if c.Timezone != "" {
+		if z, err := time.LoadLocation(c.Timezone); err == nil {
+			zone = z
+		}
+	}
+	label := readChannelLabel(raw, at, zone)
+	if !label.Empty && label.Start.IsZero() {
+		return nil
+	}
+	return eventFromLabel(label, raw, nil, at)
+}
+
+func (s *Service) scheduleLabels(ctx context.Context, list []ChannelSummary, p tidyPolicy, out *tidyLookup) error {
+	if len(p.Schedule) == 0 {
+		return nil
+	}
+	out.scheduled = true
+	m, err := s.compileTidy(ctx, tidyPolicy{Groups: p.Schedule})
+	if err != nil {
+		return err
+	}
+	var mapped [][2]string
+	for _, row := range list {
+		c := channelFromSummary(rawSummary(row))
+		if row.MergedInto != "" || !tidyEligible(c) || !m.covers(targetFromChannel(c)) {
+			continue
+		}
+		e := scheduledLabel(c, p.ScheduleSince)
+		if e == nil {
+			continue
+		}
+		t := &ChannelTidy{Event: e}
+		if !e.Empty {
+			if !row.ownerLabel {
+				t.DisplayName = e.Title
+				t.CleanName = true
+			}
+			out.edges = append(out.edges, e.Start.Add(-time.Hour).Unix(), e.End.Add(15*time.Minute).Unix())
+		}
+		if e.Empty && c.GuideID != "" {
+			mapped = append(mapped, [2]string{guideSource(c), c.GuideID})
+		}
+		out.byID[c.ID] = t
+	}
+	if len(mapped) > 0 {
+		if err := s.slotBoundaries(ctx, mapped, out); err != nil {
+			return err
+		}
+	}
+	sort.Slice(out.edges, func(i, j int) bool { return out.edges[i] < out.edges[j] })
+	return nil
+}
+
+func (l *tidyLookup) lastBoundary(now time.Time) int64 {
+	if l != nil {
+		i := sort.Search(len(l.edges), func(i int) bool { return l.edges[i] > now.Unix() })
+		if i > 0 {
+			return l.edges[i-1]
+		}
+	}
+	return 0
+}
+func pinLabel(c Channel) string {
+	if c.Tidy != nil && c.Tidy.Event != nil {
+		return "PPV " + c.Number
+	}
+	return c.displayName()
+}
+
+// Only discovery and guide presentation use this filter. DVR planning
+// needs the provider airings even for slots missing from a viewer list.
+func (s *Service) eventListed(ctx context.Context, c Channel) bool {
+	if c.Tidy == nil || c.Tidy.Event == nil || frontend.ProviderAirings(ctx) {
+		return true
+	}
+	ahead, after := listingWindow(ctx)
+	return c.Tidy.Event.inWindow(s.availabilityNow(ctx), ahead, after)
+}
+
+// A guide label has no airing identity. Fill only uncovered time, before
+// filtering real programmes, so a blocked title never turns into a gap.
+func (s *Service) gapLabel(c Channel, start, stop time.Time) (Programme, bool) {
+	l := s.tidyIndex.Load()
+	if l == nil || !l.scheduled || c.Kind != "iptv" || c.PINLocked || len(c.PINLockedTitles) > 0 {
+		return Programme{}, false
+	}
+	id := ""
+	if c.Tidy != nil && c.Tidy.Event != nil {
+		e := c.Tidy.Event
+		start, stop = maxTime(start, e.Start), minTime(stop, e.End)
+		// Only the segment at kickoff can be marked. Other gaps and DVR
+		// lookups must never acquire a programme identity.
+		if start.Equal(e.Start) && e.Key != "" && !e.InferredStart {
+			id = eventReminderID(c, e)
+		}
+	}
+	if !stop.After(start) {
+		return Programme{}, false
+	}
+	if id == "" {
+		id = fmt.Sprintf("gap:%s:%d", c.ID, start.UnixMilli())
+	}
+	return Programme{GuideGap: true, ID: id, ChannelID: c.ID, Start: start, End: stop, Item: Item{Title: c.displayName(), DurationMS: stop.Sub(start).Milliseconds()}}, true
+}
+
+// Cache only transition times, never titles. A client that cached the
+// lineup before a slot appeared must refresh even without another import.
+func (s *Service) slotBoundaries(ctx context.Context, keys [][2]string, out *tidyLookup) error {
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id,channel_id) AS (`+guideKeySet(s.o.DB)+`)
+ SELECT DISTINCT p.start_ms,p.end_ms FROM ch CROSS JOIN `+form.rows("ch.source_id", "ch.channel_id")+` AND `+form.endsAfter("?2"), string(data), s.o.Now().Add(-15*time.Minute).UnixMilli())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var start, end int64
+		if err := rows.Scan(&start, &end); err != nil {
+			return err
+		}
+		out.edges = append(out.edges, start/1000-3600, start/1000, end/1000, end/1000+900)
+	}
+	return rows.Err()
+}

@@ -151,6 +151,9 @@ type inputGrant struct {
 	moved          atomic.Bool // the owner changed the input
 	// histChannel/histSrc name the source in its history (the session's
 	// original source entry, not the resolved URL); immutable.
+	radio         bool
+	grantedAt     time.Time
+	sampleAfter   atomic.Int64
 	histChannel   string
 	histSrc       StreamSource
 	early         openingTurn             // the opening it had before its turn
@@ -380,6 +383,7 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 		}
 	}
 	g := &inputGrant{policy: policy, finite: ss.archiveInput, variantCaps: core.ClientCaps{MaxHeight: ss.caps.MaxHeight, MaxBitrateKbps: ss.caps.MaxBitrateKbps}, login: lease, provider: providerForInput(entry, src, lease), reserve: reserve, lead: lead, steady: steady, service: s, direct: direct, directGen: directGen, histChannel: c.ID, histSrc: histSrc,
+		grantedAt: s.clockNow(), radio: readChannelLabel(c.sourceName(), time.Time{}, time.UTC).Radio,
 		log:   s.sessionLog(ss).With("input", src.ID),
 		token: base64.RawURLEncoding.EncodeToString(b[:]), origin: relayOrigin(u), headers: headers.Clone(), mediaHeaders: redirectMediaHeaders(src.Headers),
 		ctx: grantCtx, cancel: cancel, releaseSlot: release, inputRef: providerInputRef{source, inputKey}, slots: make(chan struct{}, relayConcurrency), source: source,

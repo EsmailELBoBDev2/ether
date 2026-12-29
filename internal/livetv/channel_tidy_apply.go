@@ -21,6 +21,8 @@ func ownerNamed(c Channel) bool {
 }
 
 type tidyLookup struct {
+	scheduled  bool
+	edges      []int64
 	generation int64
 	byID       map[string]*ChannelTidy
 	groups     map[tidyGroup]*groupEvidence
@@ -117,7 +119,7 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, p ti
 			out.groups[k] = previous.groups[k]
 			for _, i := range rows {
 				id := list[i].ID
-				if t := previous.byID[id]; t != nil {
+				if t := previous.byID[id]; t != nil && t.Event == nil {
 					out.byID[id] = t
 				}
 			}
@@ -149,6 +151,9 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, p ti
 			out.byID[c.ID] = t
 		}
 	}
+	if err := s.scheduleLabels(ctx, list, p, out); err != nil {
+		return nil, err
+	}
 	out.buildTime = time.Since(start)
 	return out, nil
 }
@@ -179,6 +184,15 @@ func (s *Service) presentLabels(ctx context.Context, cs map[string]Channel) erro
 	}
 	p, err := readTidyPolicy(ctx, s.o.DB)
 	if err != nil {
+		return err
+	}
+	if len(p.Schedule) > 0 {
+		l, err = s.currentLabels(ctx)
+		if err == nil {
+			for id, c := range cs {
+				cs[id] = l.show(c)
+			}
+		}
 		return err
 	}
 	m, err := s.compileTidy(ctx, p)

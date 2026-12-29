@@ -692,7 +692,22 @@ func (s *Server) liveGuideMetadataCapture(r *http.Request, captured *[]frontend.
 	gridKey := strings.Join(q["channelGridKey"], ",")
 	programmeID := s.movedProgrammeID(chi.URLParam(r, "programme"))
 	detailID, noGuideDetail := strings.CutPrefix(programmeID, noGuideProgrammePrefix)
-	if id := detailID; id != "" {
+	// Display labels have a separate ID space. Re-read the scoped guide
+	// so a newly arrived airing or a closed event invalidates an old card.
+	gapID, gapDetail := strings.CutPrefix(programmeID, "gap:")
+	if gapDetail {
+		split := strings.LastIndexByte(gapID, ':')
+		if split <= 0 {
+			return nil, frontend.ErrNotFound
+		}
+		ms, err := strconv.ParseInt(gapID[split+1:], 10, 64)
+		if err != nil {
+			return nil, frontend.ErrNotFound
+		}
+		gridKey = gapID[:split]
+		from = time.UnixMilli(ms)
+		until = from.Add(24 * time.Hour)
+	} else if id := detailID; id != "" {
 		dash := strings.LastIndexByte(id, '-')
 		if dash <= 0 {
 			return nil, frontend.ErrNotFound
@@ -746,7 +761,7 @@ func (s *Server) liveGuideMetadataCapture(r *http.Request, captured *[]frontend.
 			byID[c.ID] = c
 		}
 	} else {
-		cs, err := s.svc().liveTV.AllChannels(r.Context())
+		cs, err := s.svc().liveTV.AllChannels(r.Context(), FromContext(r.Context()).User)
 		if err != nil {
 			return nil, err
 		}
@@ -780,7 +795,7 @@ func (s *Server) liveGuideMetadataCapture(r *http.Request, captured *[]frontend.
 		c := byID[p.ChannelID]
 		md := s.liveProgrammeMetadata(c, p, liveProgrammeOnAir(p, now), s.liveGuideLogo(r, c))
 		out = append(out, md)
-		if captured != nil && !strings.HasPrefix(p.ID, noGuideProgrammePrefix) {
+		if captured != nil && !p.GuideGap && !strings.HasPrefix(p.ID, noGuideProgrammePrefix) {
 			*captured = append(*captured, p)
 		}
 	}
@@ -805,7 +820,7 @@ func (s *Server) liveNoGuideProgrammes(r *http.Request, programmes []frontend.Li
 	}
 	ids := make([]string, 0, len(channels))
 	for id, channel := range channels {
-		if channel.Kind == "iptv" && channel.Enabled && !withGuide[id] {
+		if channel.Kind == "iptv" && channel.Enabled && !channel.EventSlot && !withGuide[id] {
 			ids = append(ids, id)
 		}
 	}
@@ -818,7 +833,6 @@ func (s *Server) liveNoGuideProgrammes(r *http.Request, programmes []frontend.Li
 		return nil, err
 	}
 	slices.Sort(ids)
-	label := frontend.LiveTVNoGuideMessage(pr.Language)
 	out := make([]frontend.LiveTVProgramme, 0, len(permitted))
 	for _, id := range ids {
 		channel, ok := permitted[id]
@@ -827,9 +841,9 @@ func (s *Server) liveNoGuideProgrammes(r *http.Request, programmes []frontend.Li
 		}
 		for day := from.UTC().Truncate(24 * time.Hour); day.Before(until); day = day.Add(24 * time.Hour) {
 			out = append(out, frontend.LiveTVProgramme{
-				ID:        fmt.Sprintf("%s%s-%d", noGuideProgrammePrefix, id, day.UnixMilli()),
+				GuideGap: true, ID: fmt.Sprintf("%s%s-%d", noGuideProgrammePrefix, id, day.UnixMilli()),
 				ChannelID: id, Start: day, End: day.Add(24 * time.Hour),
-				Item: frontend.LiveTVItem{Title: label, ShowTitle: channel.Name},
+				Item: frontend.LiveTVItem{Title: frontend.LiveTVNoGuideMessage(pr.Language), ShowTitle: channel.Name},
 			})
 		}
 	}

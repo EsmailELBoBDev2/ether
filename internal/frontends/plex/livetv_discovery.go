@@ -211,7 +211,7 @@ func (s *Server) buildLiveDiscovery(ctx context.Context, viewer *frontend.User) 
 		}
 		for _, p := range batch.programmes {
 			c, ok := channels[p.ChannelID]
-			if !ok || !p.End.After(now) {
+			if !ok || p.GuideGap || !p.End.After(now) {
 				continue
 			}
 			if !p.Start.After(now) {

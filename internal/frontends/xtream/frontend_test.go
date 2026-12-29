@@ -622,6 +622,7 @@ func TestArchiveReExport(t *testing.T) {
 			}
 			return []frontend.LiveProgramme{
 				{ID: "expired", ChannelID: "archived", Start: now.Add(-49 * time.Hour), End: now.Add(-47 * time.Hour)},
+				{ID: "gap", GuideGap: true, ChannelID: "archived", Start: now.Add(-4 * time.Hour), End: now.Add(-2 * time.Hour)},
 				{ID: "past", ChannelID: "archived", Start: now.Add(-48 * time.Hour), End: now.Add(-47 * time.Hour)},
 				{ID: "airing", ChannelID: "archived", Start: now.Add(-time.Hour), End: now.Add(time.Hour)},
 			}, nil
@@ -646,8 +647,8 @@ func TestArchiveReExport(t *testing.T) {
 			HasArchive int    `json:"has_archive"`
 		} `json:"epg_listings"`
 	}
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response.Listings) != 3 {
-		t.Fatal("expected three guide rows")
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response.Listings) != 4 {
+		t.Fatal("expected four guide rows")
 	}
 	for _, row := range response.Listings {
 		want := 0

@@ -67,6 +67,7 @@ type LiveChannel struct {
 	Images                               []Image
 }
 type LiveProgramme struct {
+	GuideGap                        bool `json:"guideGap,omitempty"`
 	ArchiveDays                     int
 	Genres                          []string
 	MediaType                       string
@@ -286,6 +287,7 @@ type LiveTVItem struct {
 
 // LiveTVChannel is the frontend boundary representation of a Live TV channel.
 type LiveTVChannel struct {
+	EventSlot     bool `json:"-"`
 	Health        string
 	ID            string
 	Number        string
@@ -304,6 +306,7 @@ type LiveTVChannel struct {
 
 // LiveTVProgramme is the frontend boundary representation of a guide airing.
 type LiveTVProgramme struct {
+	GuideGap  bool `json:"guideGap,omitempty"`
 	ID        string
 	ChannelID string
 	Start     time.Time
@@ -362,7 +365,7 @@ type LiveTV interface {
 	AllowedChannel(ctx context.Context, u *User, id string) (LiveTVChannel, error)
 	Channel(ctx context.Context, id string) (LiveTVChannel, error)
 	ChannelForViewer(ctx context.Context, u *User, id string) (LiveTVChannel, error)
-	AllChannels(ctx context.Context) ([]LiveTVChannel, error)
+	AllChannels(ctx context.Context, viewer *User) ([]LiveTVChannel, error)
 	ChannelPermitted(ctx context.Context, u *User, id string) (bool, error)
 	PermittedChannels(ctx context.Context, u *User, ids []string) (map[string]LiveTVChannel, error)
 	LineupChangedFor(u *User) time.Time

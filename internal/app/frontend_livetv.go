@@ -564,7 +564,10 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 }
 
 func rawLiveProgramme(p livetv.Programme, archiveDays int) frontend.LiveProgramme {
-	return frontend.LiveProgramme{ArchiveDays: archiveDays, ID: p.ID, ChannelID: p.ChannelID, Start: p.Start, End: p.End, Item: p.Item.Key, MediaType: p.Item.MediaType, Title: p.Item.Title, Summary: p.Item.Summary, Rating: p.Item.Rating, ShowTitle: p.Item.ShowTitle, EpisodeTitle: p.Item.EpisodeTitle, Season: p.Item.Season, Episode: p.Item.Episode, Live: p.Item.Live, Premiere: p.Item.Premiere, Genres: p.Item.Genres}
+	if p.GuideGap {
+		archiveDays = 0
+	}
+	return frontend.LiveProgramme{GuideGap: p.GuideGap, ArchiveDays: archiveDays, ID: p.ID, ChannelID: p.ChannelID, Start: p.Start, End: p.End, Item: p.Item.Key, MediaType: p.Item.MediaType, Title: p.Item.Title, Summary: p.Item.Summary, Rating: p.Item.Rating, ShowTitle: p.Item.ShowTitle, EpisodeTitle: p.Item.EpisodeTitle, Season: p.Item.Season, Episode: p.Item.Episode, Live: p.Item.Live, Premiere: p.Item.Premiere, Genres: p.Item.Genres}
 }
 
 func fingerprintLiveProgramme(encoder *json.Encoder, item frontend.LiveProgramme, p livetv.Programme) error {
@@ -1019,12 +1022,12 @@ func (s surfaceLiveTV) ChannelForViewer(ctx context.Context, u *frontend.User, i
 	}
 	return h.ChannelForViewer(ctx, u, id)
 }
-func (s surfaceLiveTV) AllChannels(ctx context.Context) ([]frontend.LiveTVChannel, error) {
+func (s surfaceLiveTV) AllChannels(ctx context.Context, viewer *frontend.User) ([]frontend.LiveTVChannel, error) {
 	h := s.host()
 	if h == nil {
 		return nil, core.ErrNotAvailable
 	}
-	return h.AllChannels(ctx)
+	return h.AllChannels(s.withApp(ctx), viewer)
 }
 func (s surfaceLiveTV) PermittedChannels(ctx context.Context, u *frontend.User, ids []string) (map[string]frontend.LiveTVChannel, error) {
 	h := s.host()

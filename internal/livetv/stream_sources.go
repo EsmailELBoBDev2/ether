@@ -98,13 +98,15 @@ func validInputHeader(name, value string) bool {
 }
 
 type StreamSourceStatus struct {
-	ID          string    `json:"id"`
-	State       string    `json:"state"`
-	Failures    int       `json:"failures"`
-	LastChecked time.Time `json:"lastChecked,omitempty"`
-	LastPlayed  time.Time `json:"lastPlayed,omitempty"`
-	RetryAfter  time.Time `json:"retryAfter,omitempty"`
-	LastError   string    `json:"lastError,omitempty"`
+	Sample      *playedMedia `json:"sample,omitempty"`
+	First       bool         `json:"first,omitempty"`
+	ID          string       `json:"id"`
+	State       string       `json:"state"`
+	Failures    int          `json:"failures"`
+	LastChecked time.Time    `json:"lastChecked,omitempty"`
+	LastPlayed  time.Time    `json:"lastPlayed,omitempty"`
+	RetryAfter  time.Time    `json:"retryAfter,omitempty"`
+	LastError   string       `json:"lastError,omitempty"`
 	// Learned is what the source's history says about its media.
 	Learned *LearnedSourceHealth `json:"learned,omitempty"`
 }
@@ -535,20 +537,40 @@ func (s *Service) sourceStopped(channelID string, src StreamSource) bool {
 // only orders them: a cooling-down source still appears, after every source
 // that is not, so recovery never waits out a cooldown while any input remains.
 // An order the owner gave counts: only an input that is failing now, or that stopped
-// while it played (noteStop), steps back from its place. Otherwise the channel's own healthy or unchecked primary inputs
-// always precede automatic duplicate backups, and automatic backups rank by
-// measured stall history, resolution closeness and source affinity. exclude skips source IDs (typically the one that just failed).
+// while it played (noteStop), steps back from its place. With recent playback evidence, compare health and measured
+// quality. Otherwise keep the existing fallback order. Exclude skips source IDs.
 func (s *Service) orderedSourceCandidates(c Channel, exclude ...string) []StreamSource {
+	// Read by ID even for a standby whose planner predates a lineup edit.
+	// Keep the caller's copy only as a fallback, and retain session-only plugin expansions.
+	if c.ID != "" && c.Kind == "iptv" && s.o.DB != nil {
+		if current, err := s.storedChannelSoon(s.serviceContext(), c.ID); err == nil && current.Kind == c.Kind && current.SourceID == c.SourceID {
+			if c.tuneInputs {
+				current.StreamSources, current.StreamURL = c.StreamSources, c.StreamURL
+			}
+			c = current
+		}
+	}
+	return s.rankInputs(c, s.orders.Load().preference(c), exclude...)
+}
+
+func (s *Service) rankInputs(c Channel, pref string, exclude ...string) []StreamSource {
+	manual := c.OwnerStreamSources || len(c.OwnerInputOrder) > 0
+	now := s.clockNow()
+	motion := pref == "motion" || (!manual && len(c.StreamSources) > 1 && pref != "resolution" && readChannelLabel(c.sourceName(), now, time.UTC).EventTitle != "")
 	if err := normalizeStreamSources(&c); err != nil {
 		return nil
 	}
 	type ranked struct {
-		src    StreamSource
-		band   int
-		retry  time.Time
-		played time.Time
+		src     StreamSource
+		band    int
+		retry   time.Time
+		played  time.Time
+		history SourceHistory
+		quality inputQuality
 	}
 	var out []ranked
+	primary, _ := s.sourceHistory(c.ID, c.StreamSources[0])
+	measured := !manual && len(c.StreamSources) > 1 && measuredInput(primary, now).height > 0
 	for _, src := range c.StreamSources {
 		if !src.Enabled || slices.Contains(exclude, src.ID) || !s.autoDonorActive(src.AutoFrom) {
 			continue
@@ -558,17 +580,22 @@ func (s *Service) orderedSourceCandidates(c Channel, exclude ...string) []Stream
 		switch st.State {
 		case "available":
 			band = 0
-			if !c.OwnerStreamSources && src.AutoFrom != "" {
+			if !manual && src.AutoFrom != "" {
 				band = 2
 			}
 		case "unchecked":
 			band = 1
-			if !c.OwnerStreamSources && src.AutoFrom != "" {
+			if !manual && src.AutoFrom != "" {
 				band = 2
 			}
 		case "retry_ready":
+			// After its rest, an unmeasured primary gets the first turn again.
+			if !measured && !manual && src.ID == c.StreamSources[0].ID && src.AutoFrom == "" && !s.sourceStopped(c.ID, src) {
+				band = 1
+				break
+			}
 			band = 3
-			if !c.OwnerStreamSources && s.o.Now().Sub(st.LastChecked) > sourceOpenMemory && !s.sourceStopped(c.ID, src) {
+			if !manual && s.o.Now().Sub(st.LastChecked) > sourceOpenMemory && !s.sourceStopped(c.ID, src) {
 				band = 1
 				if src.AutoFrom != "" {
 					band = 2
@@ -577,27 +604,56 @@ func (s *Service) orderedSourceCandidates(c Channel, exclude ...string) []Stream
 		case "cooling_down":
 			band = 4
 		}
-		if c.OwnerStreamSources && (band < 3 || band == 3 && s.o.Now().Sub(st.LastChecked) >= sourceFailureCounts) {
+		if manual && (band < 3 || band == 3 && s.o.Now().Sub(st.LastChecked) >= sourceFailureCounts) {
 			band = 0
 			if s.sourceStopped(c.ID, src) {
 				band = 3
 			}
 		}
-		out = append(out, ranked{src: src, band: band, retry: st.RetryAfter, played: st.LastPlayed})
+		var h SourceHistory
+		var q inputQuality
+		if measured && band < 3 {
+			h = s.autoBackupHistory(c.ID, src)
+			q = measuredInput(h, now)
+			if src.AutoFrom != "" && h.RetryAfter.After(now) {
+				band = 4
+				st.RetryAfter = h.RetryAfter
+			} else if src.AutoFrom != "" && h.Failures > 0 {
+				band = 3
+			}
+		}
+		out = append(out, ranked{history: h, quality: q, src: src, band: band, retry: st.RetryAfter, played: st.LastPlayed})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].band != out[j].band {
-			return out[i].band < out[j].band
+		a, b := out[i], out[j]
+		if measured && a.band < 3 && b.band < 3 {
+			// A missing measurement (for example HLS) says nothing about health.
+			silentA, silentB := a.quality.height > 0 && a.quality.channels == 0, b.quality.height > 0 && b.quality.channels == 0
+			if silentA != silentB {
+				return !silentA
+			}
+			if d := compareAutoBackupHealth(a.history, b.history); d != 0 {
+				return d < 0
+			}
+			if (a.quality.height > 0) != (b.quality.height > 0) {
+				return a.quality.height > 0
+			}
+			if a.quality.height > 0 {
+				return a.quality.compare(b.quality, motion) < 0
+			}
 		}
-		if !c.OwnerStreamSources && out[i].band == 3 && (out[i].src.AutoFrom == "") != (out[j].src.AutoFrom == "") {
+		if a.band != b.band {
+			return a.band < b.band
+		}
+		if !manual && out[i].band == 3 && (out[i].src.AutoFrom == "") != (out[j].src.AutoFrom == "") {
 			return out[i].src.AutoFrom == ""
 		}
-		if !c.OwnerStreamSources && out[i].band < 4 && out[i].src.AutoFrom != "" && out[j].src.AutoFrom != "" {
+		if !manual && out[i].band < 4 && out[i].src.AutoFrom != "" && out[j].src.AutoFrom != "" {
 			if cmp := s.compareRuntimeAutoBackups(c, out[i].src, out[j].src); cmp != 0 {
 				return cmp < 0
 			}
 		}
-		if !c.OwnerStreamSources && out[i].band == 0 && !out[i].played.Equal(out[j].played) {
+		if !manual && out[i].band == 0 && !out[i].played.Equal(out[j].played) {
 			return out[i].played.After(out[j].played)
 		}
 		return out[i].band == 4 && out[i].retry.Before(out[j].retry)
@@ -622,10 +678,14 @@ func (s *Service) StreamSourceStatuses(ctx context.Context, channelID string) ([
 	if err := normalizeStreamSources(&c); err != nil {
 		return nil, err
 	}
+	order := s.orderedSourceCandidates(c)
 	out := make([]StreamSourceStatus, 0, len(c.StreamSources))
 	for _, src := range c.StreamSources {
 		st := s.sourceStatus(c.ID, src)
+		st.First = len(order) > 0 && order[0].ID == src.ID
 		st.Learned = s.learnedHealth(c.ID, src)
+		h, _ := s.sourceHistory(c.ID, src)
+		st.Sample = h.Played
 		out = append(out, st)
 	}
 	return out, nil
@@ -1222,13 +1282,8 @@ func liveInputHasAudio(info *core.MediaInfo) bool {
 func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyLink) error {
 	ctx = withStartRefusals(ctx)
 	c := ss.info.Channel
-	if !ss.ephemeral {
-		if err := normalizeStreamSources(&c); err != nil {
-			return err
-		}
-	}
 	inputs := c.StreamSources
-	if !ss.ephemeral && c.OwnerStreamSources {
+	if !ss.ephemeral {
 		inputs = s.orderedSourceCandidates(c)
 	}
 	// An input that failed a moment ago is asked after all others, but it is
@@ -1248,17 +1303,6 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			continue
 		}
 		candidates = append(candidates, src)
-	}
-	// Without an owner's order, fresh tunes ask the configured primary first
-	// unless it failed a moment ago; only automatic backups are ranked by learned health.
-	if !ss.ephemeral && !c.OwnerStreamSources {
-		sort.SliceStable(candidates, func(i, j int) bool {
-			a, b := candidates[i], candidates[j]
-			if a.AutoFrom == "" || b.AutoFrom == "" {
-				return a.AutoFrom == "" && b.AutoFrom != ""
-			}
-			return s.compareRuntimeAutoBackups(c, a, b) < 0
-		})
 	}
 	var last error = core.ErrNotAvailable
 	var firstOpeningError error

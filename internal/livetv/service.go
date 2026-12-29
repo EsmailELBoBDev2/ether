@@ -124,7 +124,6 @@ type Service struct {
 	personalDirty         map[int64]uint64
 	personalRecipes       map[personalKey]string
 	personalMu            sync.Mutex
-	personalLineup        map[int64]time.Time
 	personalSeen          map[personalKey]time.Time     // when the viewer last looked (planPersonal)
 	personalChecked       map[personalKey]time.Time     // when the plan was last brought up to date
 	personalPlans         map[personalKey]*personalPlan // being made now
@@ -168,6 +167,9 @@ type Service struct {
 	policyReads           atomic.Uint64
 	mu                    sync.Mutex
 	lineupUnix            int64
+	lineupBoundary        int64
+	personalLineup        map[int64]int64
+	latestPersonal        int64
 	onChange              func()
 	sessions              map[string]*session
 	deviceSwitches        map[string]*deviceSwitch
@@ -187,6 +189,8 @@ type Service struct {
 	progress         map[string]*progressTracker
 	labelWake        chan struct{}
 	tidyIndex        atomic.Pointer[tidyLookup]
+	orderMu          sync.Mutex
+	orders           atomic.Pointer[groupOrders]
 	tidyActive       atomic.Bool
 	summaryMu        sync.Mutex
 	summaryList      []ChannelSummary
@@ -257,8 +261,8 @@ func New(o Options) (*Service, error) {
 	pluginClient := (&safefetch.Guard{}).Client(o.HTTPClient)
 	o.HTTPClient = sourceHTTPClient(o.HTTPClient)
 	ctx, cancel := liveTVContext()
-	var exists, active bool
-	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE id=1)`).Scan(&exists, &active); err != nil {
+	var exists, active, ordered bool
+	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE id=1),EXISTS(SELECT 1 FROM livetv_source_order)`).Scan(&exists, &active, &ordered); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -279,6 +283,10 @@ func New(o Options) (*Service, error) {
 		cancel:        cancel,
 		lineupUnix:    o.Now().Unix(),
 	}
+	if err := s.loadOrders(ctx, ordered); err != nil {
+		cancel()
+		return nil, err
+	}
 	if observe := o.ObserveSession; observe != nil {
 		s.o.ObserveSession = func(p *core.PlaySession, ended bool, problem string) { observe(s.sessionLabel(p), ended, problem) }
 	}
@@ -287,6 +295,7 @@ func New(o Options) (*Service, error) {
 	// loading and background work remain gated on channel existence.
 	s.history.s = s
 	s.history.wake = make(chan struct{}, 1)
+	s.history.samples = make(chan channelSample)
 	s.history.pg = store.DialectOf(o.DB) == store.Postgres
 	s.readinessWake = make(chan struct{}, 1)
 	s.readiness = map[string]channelReadiness{}
@@ -369,9 +378,12 @@ func (s *Service) LineupWritten(ctx context.Context) {
 // only when the lineup changed: after a commit on this node (bumpLineup) and
 // when another cluster node reports one (SetBus).
 func (s *Service) enabled(ctx context.Context) bool {
-	var exists, active bool
-	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE id=1)`).Scan(&exists, &active); err != nil {
+	var exists, active, ordered bool
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE id=1),EXISTS(SELECT 1 FROM livetv_source_order)`).Scan(&exists, &active, &ordered); err != nil {
 		return false
+	}
+	if err := s.loadOrders(ctx, ordered); err != nil {
+		s.o.Logger.Warn("load source order", "error", err)
 	}
 	s.tidyActive.Store(active)
 	if active && s.tidyIndex.Load() != nil {
@@ -1527,12 +1539,43 @@ func (s *Service) SetOnChange(fn func()) {
 // LineupChanged is the DVR refreshedAt clients poll. It moves whenever the
 // channel set changes, including twice in the same wall-clock second.
 func (s *Service) LineupChanged() time.Time {
+	return s.LineupChangedFor(nil)
+}
+
+// Every visible change uses the same clock under mu. Personal plans
+// advance only their viewer. The next shared change must pass even the
+// furthest personal revision, without walking the viewers.
+func (s *Service) advanceLineupLocked(viewer, at int64) {
+	stamp := max(s.lineupUnix+1, at)
+	if viewer == 0 {
+		s.lineupUnix = max(stamp, s.latestPersonal+1)
+		return
+	}
+	if s.personalLineup == nil {
+		s.personalLineup = make(map[int64]int64)
+	}
+	stamp = max(stamp, s.personalLineup[viewer]+1)
+	s.personalLineup[viewer] = stamp
+	s.latestPersonal = max(s.latestPersonal, stamp)
+}
+
+func (s *Service) LineupChangedFor(u *core.User) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lineupUnix == 0 {
 		return time.Time{}
 	}
-	return time.Unix(s.lineupUnix, 0).UTC()
+	// A burst of saves can put refreshedAt ahead of wall time. Compare
+	// event transitions with each other and advance the same stamp once.
+	if edge := s.tidyIndex.Load().lastBoundary(s.o.Now()); edge > s.lineupBoundary {
+		s.lineupBoundary = edge
+		s.advanceLineupLocked(0, edge)
+	}
+	stamp := s.lineupUnix
+	if u != nil {
+		stamp = max(stamp, s.personalLineup[u.ID])
+	}
+	return time.Unix(stamp, 0).UTC()
 }
 
 func (s *Service) bumpLineup() {
@@ -1546,11 +1589,7 @@ func (s *Service) bumpLineup() {
 	default:
 	}
 	s.mu.Lock()
-	now := s.o.Now().Unix()
-	if now <= s.lineupUnix {
-		now = s.lineupUnix + 1
-	}
-	s.lineupUnix = now
+	s.advanceLineupLocked(0, s.o.Now().Unix())
 	fn := s.onChange
 	s.mu.Unlock()
 	if fn != nil {
@@ -1904,6 +1943,9 @@ func (s *Service) filterAllowedChannels(ctx context.Context, u *core.User, pol P
 // logos, when supplied, records the full current-airing check required for
 // image grants even when the viewer has no channel rating limit.
 func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs []Channel, logos map[string]bool, guide bool) ([]Channel, error) {
+	if err := s.wakeSlots(ctx, u, cs); err != nil {
+		return nil, err
+	}
 	rated := pol.needsProgramme(u)
 	now := s.availabilityNow(ctx)
 	var guided []Channel
@@ -1914,7 +1956,7 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 		if ctx.Value(pinChannelListKey{}) == true && c.PINLocked {
 			channelCtx = context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
 		}
-		audience[i] = s.audienceAllowed(channelCtx, u, c)
+		audience[i] = s.eventListed(ctx, c) && s.audienceAllowed(channelCtx, u, c)
 		if audience[i] && (rated || c.Kind == "virtual" || logos != nil || len(c.PINLockedTitles) > 0) {
 			guided = append(guided, c)
 			positions = append(positions, i)
@@ -1956,7 +1998,7 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			// and artwork still use the normal programme visibility checks.
 			listCtx := context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
 			if s.allowedProgrammeWithLookup(listCtx, u, check, programme, lookup) {
-				out = append(out, Channel{ID: c.ID, Number: c.Number, Name: c.displayName(), Kind: c.Kind, PINLocked: true})
+				out = append(out, Channel{ID: c.ID, Number: c.Number, Name: pinLabel(c), Kind: c.Kind, PINLocked: true})
 			}
 			continue
 		}
@@ -2000,7 +2042,7 @@ func (s *Service) lookupAllowedChannel(ctx context.Context, u *core.User, key st
 	if err != nil {
 		return Channel{}, err
 	}
-	lookup := s.DisplayChannel
+	lookup := func(ctx context.Context, id string) (Channel, error) { return s.viewerSlot(ctx, u, id) }
 	if tune {
 		lookup = s.Channel
 	}
@@ -2521,7 +2563,7 @@ func channelFromSummary(c ChannelSummary) Channel {
 		hidden = c.HiddenApps
 	}
 	return Channel{
-		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, inputsKey: c.inputsKey, Tidy: c.Tidy, ProviderName: c.ProviderName, labelChecked: c.labelChecked,
+		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, inputsKey: c.inputsKey, EventSeen: c.EventSeen, Timezone: c.Timezone, Tidy: c.Tidy, ProviderName: c.ProviderName, labelChecked: c.labelChecked,
 		PINLocked: c.PINLocked, PINLockedTitles: c.PINLockedTitles,
 		Private: c.Private, Enabled: c.Enabled, Favorite: c.Favorite, HiddenApps: hidden, ShownApps: c.ShownApps,
 		Rating: c.Rating, Logo: c.Logo, SourceID: c.SourceID,
@@ -2655,6 +2697,9 @@ func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until tim
 }
 
 func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until time.Time, cs []Channel, export bool) ([]Programme, error) {
+	if err := s.wakeSlots(ctx, u, cs); err != nil {
+		return nil, err
+	}
 	if until.Sub(from) > time.Second && !export {
 		s.wantPersonal(ctx, u, cs)
 	}
@@ -2696,7 +2741,7 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 			return nil, err
 		}
 		for i, c := range cs {
-			if !s.audienceAllowed(ctx, u, c) {
+			if !s.eventListed(ctx, c) || !s.audienceAllowed(ctx, u, c) {
 				continue
 			}
 			if at[i] >= 0 {
@@ -2727,7 +2772,7 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 	var preparing map[string]bool
 	waited := false
 	for _, c := range cs {
-		if !s.audienceAllowed(ctx, u, c) {
+		if !s.eventListed(ctx, c) || !s.audienceAllowed(ctx, u, c) {
 			continue
 		}
 		orderIndex[c.ID] = len(orderIndex)
@@ -2762,17 +2807,31 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 	if err != nil {
 		return nil, err
 	}
-	for k, ps := range perKey {
-		for _, c := range byKey[k] {
-			for _, p := range ps {
-				p.ChannelID = c.ID
-				p.guideArtworkSource = k.source
-				p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
-				if export || s.allowedProgramme(ctx, u, c, &p) {
-					out = append(out, p)
-				}
+	for _, c := range cs {
+		if _, ok := orderIndex[c.ID]; !ok || c.Kind == "virtual" {
+			continue
+		}
+		k := guideKey{guideSource(c), c.GuideID}
+		cursor := from
+		gap := func(end time.Time) {
+			if frontend.ProviderAirings(ctx) {
+				return
+			}
+			if p, ok := s.gapLabel(c, cursor, end); ok && (export || s.allowedProgramme(ctx, u, c, &p)) {
+				out = append(out, p)
 			}
 		}
+		for _, p := range perKey[k] {
+			gap(minTime(until, p.Start))
+			cursor = maxTime(cursor, p.End)
+			p.ChannelID = c.ID
+			p.guideArtworkSource = k.source
+			p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
+			if export || s.allowedProgramme(ctx, u, c, &p) {
+				out = append(out, p)
+			}
+		}
+		gap(until)
 	}
 	if export {
 		policy := newSearchPolicyCache(s)
@@ -2958,12 +3017,15 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 		end := min(start+size, len(cs))
 		// A sparse lineup can widen the next batch without changing the order.
 		size = min(guideChunk, 2*size)
+		if err := s.wakeSlots(ctx, u, cs[start:end]); err != nil {
+			return nil, nil, err
+		}
 		chunk := make([]Channel, 0, end-start)
 		for _, c := range cs[start:end] {
 			if maxCandidates > 0 && candidates == maxCandidates {
 				break
 			}
-			if s.audienceAllowed(ctx, u, c) {
+			if s.eventListed(ctx, c) && s.audienceAllowed(ctx, u, c) {
 				candidates++
 				chunk = append(chunk, c)
 			}
@@ -3860,6 +3922,12 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 				}
 			}
 		}
+		previous := oldByID[c.ID]
+		if previous.sourceName() == c.sourceName() || previous.ID != "" && normalizedSlotText(previous.sourceName()) == normalizedSlotText(c.sourceName()) {
+			c.EventSeen = previous.EventSeen
+		} else if eventClockHint.MatchString(c.sourceName()) {
+			c.EventSeen = src.UpdatedAt.Unix()
+		}
 		if guide, ok := g.Channels[c.GuideID]; ok && c.Logo == "" {
 			c.Logo = guide.Logo
 		}
@@ -4279,7 +4347,7 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 	if err := deleteSourceFigures(ctx, tx, id); err != nil {
 		return err
 	}
-	for _, q := range []string{`DELETE FROM livetv_channels WHERE ` + store.JSONText(d, "data", "sourceId") + `=?`, `DELETE FROM livetv_sources WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id='` + unsignalledGuides + `'||?`, `DELETE FROM xtream_vod WHERE provider=?`, `DELETE FROM xtream_vod_refresh WHERE provider=?`,
+	for _, q := range []string{`DELETE FROM livetv_channels WHERE ` + store.JSONText(d, "data", "sourceId") + `=?`, `DELETE FROM livetv_source_order WHERE source_id=?`, `DELETE FROM livetv_sources WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id='` + unsignalledGuides + `'||?`, `DELETE FROM xtream_vod WHERE provider=?`, `DELETE FROM xtream_vod_refresh WHERE provider=?`,
 		`UPDATE livetv_channels SET data=` + store.JSONRemove(d, "data", "guideSourceId") + ` WHERE ` + store.JSONText(d, "data", "guideSourceId") + `=?`} {
 		if _, err = tx.ExecContext(ctx, q, id); err != nil {
 			return err

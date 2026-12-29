@@ -53,11 +53,12 @@ const (
 // SourceHistory is the learned evidence for one stream source. Counters
 // cover roughly the last historyWindow of media received.
 type SourceHistory struct {
-	TuneFacts *tuneFacts `json:"tuneFacts,omitempty"`
-	Key       string     `json:"key"`
-	ChannelID string     `json:"channelId"`
-	SourceID  string     `json:"sourceId"`
-	Updated   time.Time  `json:"updated"`
+	Played    *playedMedia `json:"played,omitempty"`
+	TuneFacts *tuneFacts   `json:"tuneFacts,omitempty"`
+	Key       string       `json:"key"`
+	ChannelID string       `json:"channelId"`
+	SourceID  string       `json:"sourceId"`
+	Updated   time.Time    `json:"updated"`
 
 	// Availability, from every open of the source.
 	Failures     int       `json:"failures,omitempty"`     // consecutive failed opens
@@ -139,6 +140,7 @@ type SourceEvidence struct {
 func (e SourceEvidence) empty() bool { return e == SourceEvidence{} }
 
 type sourceHistoryStore struct {
+	samples chan channelSample
 	s       *Service
 	entries sync.Map // key -> *SourceHistory, immutable once stored
 	count   atomic.Int64
@@ -542,6 +544,8 @@ func (h *sourceHistoryStore) loop(db *sql.DB) {
 		select {
 		case <-h.s.serviceContext().Done():
 			return
+		case sample := <-h.samples:
+			h.checkSample(sample)
 		case <-h.wake:
 			if !armed {
 				flush.Reset(historyFlushEvery)

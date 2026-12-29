@@ -1088,7 +1088,7 @@ function StreamSources({
                   menuClassName="w-64"
                 />
               ) : null}
-              <div className="flex w-full min-w-0 flex-1 items-center gap-2 sm:w-auto sm:min-w-[18rem]">
+              <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:min-w-[18rem] sm:flex-1">
                 <Input
                   value={x.url}
                   onChange={(e) => update(i, { url: e.currentTarget.value })}
@@ -1129,11 +1129,50 @@ function StreamSources({
                   </>
                 ) : null}
               </div>
+              <PlaybackSample sample={status.get(x.id)?.sample} />
             </div>
           );
         }}
       />
     </section>
+  );
+}
+
+function PlaybackSample({ sample: m }: { sample?: SourceStatus["sample"] }) {
+  if (!m) return <span className="w-full text-xs text-fg-muted">{t("Not measured")}</span>;
+  const when = new Date(m.at);
+  const audio = m.audio
+    ? [m.audio.toUpperCase(), m.channels && tn(m.channels, "{count} channel", "{count} channels")]
+        .filter(Boolean)
+        .join(" · ")
+    : t("Sound: not heard in the sample");
+  return (
+    <div className="w-full min-w-0 space-y-2 border-t border-border pt-2 text-xs text-fg-muted">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="font-medium text-fg">
+          {m.width} × {m.height} · {t("{rate} fps", { rate: String(m.rate) })} ·{" "}
+          {m.video.toUpperCase()}
+        </span>
+        <span>{audio}</span>
+        <time className="ml-auto" dateTime={m.at} title={when.toLocaleString(getLocale())}>
+          {t("played {when}", { when: relativeTime(m.at) })}
+        </time>
+      </div>
+      {m.previous && m.station && m.changed && (
+        <div className="break-words rounded-lg bg-warning/10 px-3 py-2 text-warning">
+          {t("Station name changed: {previous} → {station}, {date}", {
+            previous: m.previous,
+            station: m.station,
+            date: new Date(m.changed)
+              .toLocaleDateString(getLocale() === "en" ? "en-GB" : getLocale(), {
+                day: "numeric",
+                month: "short",
+              })
+              .replaceAll(" ", "\u00a0"),
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1184,6 +1223,7 @@ function SourceHealth({ status }: { status?: SourceStatus }) {
         h.className,
       )}
     >
+      {status.first ? t("First choice") + " · " : ""}
       {h.label}
     </span>
   );

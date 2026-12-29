@@ -1581,6 +1581,26 @@ You can still search for the provider name.
 removes that group from cleanup. Other groups and your individual choices
 stay in effect. **All groups › Restore** clears both.
 
+### Event schedule
+
+In **Live TV › Channels**, select groups under **Providers** or **Your groups**.
+Choose **Event schedule**, check the names and start times, then choose **Apply**.
+**All groups** includes the groups you have now. New channels in those groups
+follow the schedule. The channels keep their numbers and stay in their groups.
+
+A slot such as **PPV 01: Otters @ Comets 13:00–15:00 UTC** appears as
+**Otters at Comets** from noon until 15:15 UTC. Apps see the change when they
+refresh. Ether uses the channel time zone or UTC when the title has no offset.
+Check the preview carefully for times without a date. Ether uses the nearest
+start to the time it first saw the title. An end time can be an estimate.
+
+Empty slots stay editable in the console. Titles without a clear start time
+stay on the list. While a schedule is on, a channel name fills empty guide
+space. These labels cannot be recorded. Real programmes keep their listings.
+
+Select the groups and choose **Turn off schedule** to preview and apply the
+change. Other selected groups and **Clean up** keep working.
+
 ### Channel logos from your own network
 
 Ether loads a channel logo from the internet or from the channel's own source.

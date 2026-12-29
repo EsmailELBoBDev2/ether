@@ -87,7 +87,7 @@ func readChannelLabel(raw string, now time.Time, zone *time.Location) channelLab
 	if l.Quality == "" {
 		body = name
 	}
-	if !l.Radio && !l.Continuous && readEventSlot(&l, name, body) && (l.Empty || l.EventTitle != "" || eventRepeat.MatchString(body) || eventClockHint.MatchString(body)) {
+	if !l.Radio && !l.Continuous && readEventSlot(&l, name, body, now, zone) && (l.Empty || l.EventTitle != "" || eventRepeat.MatchString(body) || eventClockHint.MatchString(body)) {
 		return l
 	}
 	if body != "" {

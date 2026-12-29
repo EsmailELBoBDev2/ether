@@ -481,6 +481,20 @@ func TestProviderRestFollowsEachReader(t *testing.T) {
 				first := make(chan error, 1)
 				go func() { _, err := film.ReadAtContext(ctx, make([]byte, part), 5*part); first <- err }()
 				<-entered
+				// Read-ahead may have dialed first. Let the live read register
+				// its own article before the other viewer can take ownership.
+				synctest.Wait()
+				e.mu.Lock()
+				live := 0
+				for k, fl := range e.flights {
+					if k.priority == core.PriorityLive {
+						live += fl.liveWaiters
+					}
+				}
+				e.mu.Unlock()
+				if live != 1 {
+					t.Fatalf("live readers before join: %d", live)
+				}
 				got := make([]byte, part)
 				second := make(chan error, 1)
 				read := func(ctx context.Context) { _, err := film.ReadAtContext(ctx, got, 5*part); second <- err }

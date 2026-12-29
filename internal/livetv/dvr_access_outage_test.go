@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -28,22 +27,7 @@ func TestDVRClusterAccessOutageKeepsFileFenced(t *testing.T) {
 	}
 	defer db.Close()
 	defer wire.switchTo("")
-	var schema string
-	if err := db.QueryRowContext(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
-		t.Fatal(err)
-	}
-	endpoint, err := url.Parse(rawURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := endpoint.Query()
-	q.Set("search_path", schema)
-	endpoint.RawQuery = q.Encode()
-	peerDB, err := store.OpenPostgresMonitor(endpoint.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer peerDB.Close()
+	peerDB := dvrOutagePeerPool(t, db, rawURL)
 
 	now, advance := dvrTestClock()
 	start := now()

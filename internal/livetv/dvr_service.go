@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -48,9 +49,10 @@ type dvrRuntime struct {
 	mu     sync.Mutex
 	active map[string]*dvrRecorder
 
-	storageMu     sync.Mutex
-	reserved      map[string]int64
-	watchedCursor map[string]dvr.Recording
+	storageMu        sync.Mutex
+	diskReservations dvrDiskReservations
+	reserved         map[string]int64
+	watchedCursor    map[string]dvr.Recording
 
 	// tune opens the live session a job records; tests replace it.
 	tune func(context.Context, *core.User, string, core.ClientCaps, string) (SessionInfo, error)
@@ -59,7 +61,9 @@ type dvrRuntime struct {
 	watched dvr.WatchedFunc
 	// changed is told when a recording finishes or is deleted, so the
 	// recordings library follows.
-	changed atomic.Pointer[func()]
+	changed       atomic.Pointer[func()]
+	bufferedBytes atomic.Int64
+	bufferLimit   int64
 }
 
 // SetDVRRecordingsChanged registers the callback the recordings library
@@ -93,9 +97,20 @@ func newDVRRuntime(s *Service) *dvrRuntime {
 	}
 	st := dvr.NewStore(s.o.DB, s.o.Now)
 	d := &dvrRuntime{s: s, store: st, holder: randomID(), wake: make(chan struct{}, 1), replan: make(chan struct{}, 1), active: map[string]*dvrRecorder{}, watchedCursor: map[string]dvr.Recording{}, reserved: map[string]int64{}}
+	if s.clustered() {
+		capacity := hoststat.ResolveMemoryCapacity("", hoststat.PhysicalMemory()).Effective()
+		d.bufferLimit = dvrClusterBufferLimit(capacity)
+	}
 	d.planner = &dvr.Planner{Store: st, Guide: dvrGuide{s}, Location: time.Local, Now: s.o.Now}
 	d.tune = s.tuneWithSession
 	return d
+}
+
+func dvrClusterBufferLimit(capacity uint64) int64 {
+	if capacity == 0 {
+		return dvrBufferPerRecording
+	}
+	return int64(min(capacity/4, dvrBufferMax))
 }
 
 func (d *dvrRuntime) settings() DVRSettings {
@@ -213,7 +228,9 @@ func (d *dvrRuntime) leaseJob(ctx context.Context, id string) (dvr.Job, time.Tim
 	}
 	job, err := d.store.Job(ctx, id)
 	if err != nil {
-		_ = d.store.ReleaseClaim(context.WithoutCancel(ctx), lease)
+		_ = dvrDatabaseAttempt(context.WithoutCancel(ctx), func(ctx context.Context) error {
+			return d.store.ReleaseClaim(ctx, lease)
+		})
 		return dvr.Job{}, time.Time{}, time.Time{}, dvr.Lease{}, err
 	}
 	start, end := job.Window()
@@ -237,10 +254,12 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 		retry := rec.retryRelease
 		if lease.Generation != "" {
 			release := func(ctx context.Context) error { return d.store.ReleaseClaim(ctx, lease) }
+			var err error
 			if retry {
-				_ = store.RetryWrite(ctx, dvrDatabaseWait, release)
-			} else {
-				_ = release(context.WithoutCancel(ctx))
+				err = store.RetryWrite(ctx, dvrDatabaseWait, release)
+			}
+			if !retry || err != nil && ctx.Err() != nil {
+				_ = dvrDatabaseAttempt(context.WithoutCancel(ctx), release)
 			}
 		}
 		d.mu.Lock()

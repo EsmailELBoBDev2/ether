@@ -16,10 +16,12 @@ type Lease struct {
 	JobID      string
 	Holder     string
 	Generation string
+	SentAt     time.Time
 }
 
 // ClaimLease starts a new attempt. Only an expired lease may be replaced.
 func (s *Store) ClaimLease(ctx context.Context, jobID, holder string, duration time.Duration) (Lease, error) {
+	sent := s.now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Lease{}, err
@@ -28,7 +30,7 @@ func (s *Store) ClaimLease(ctx context.Context, jobID, holder string, duration t
 	if err := s.lockJobLease(ctx, tx, jobID); err != nil {
 		return Lease{}, err
 	}
-	lease := Lease{JobID: jobID, Holder: holder, Generation: newID()}
+	lease := Lease{JobID: jobID, Holder: holder, Generation: newID(), SentAt: sent}
 	now, err := store.ClockMillis(ctx, store.DialectOf(s.db), tx)
 	if err != nil {
 		return Lease{}, err
@@ -64,9 +66,10 @@ func (s *Store) ReleaseClaim(ctx context.Context, lease Lease) error {
 
 // LeaseTx exposes the writes a recorder can pair with local file operations.
 type LeaseTx struct {
-	tx  *sql.Tx
-	ctx context.Context
-	now time.Time
+	tx      *sql.Tx
+	ctx     context.Context
+	now     time.Time
+	dialect store.Dialect
 }
 
 func (t LeaseTx) UpdateJob(j *Job) error {
@@ -79,6 +82,21 @@ func (t LeaseTx) SaveRecording(r *Recording) error {
 
 func (t LeaseTx) DeleteRecording(id string) error {
 	return deleteRecording(t.ctx, t.tx, id)
+}
+
+// StorageCleanupLock keeps cleanup separate from shared buffered writes.
+const StorageCleanupLock = "livetv-dvr-recording-volume"
+
+// LockRecordingVolume serializes shared flushes and their free-space checks.
+func (t LeaseTx) LockRecordingVolume() error {
+	return store.LockKey(t.ctx, t.dialect, t.tx, StorageCleanupLock)
+}
+
+// CheckRecordingVolume verifies that this transaction still has its session
+// before another buffered file operation starts.
+func (t LeaseTx) CheckRecordingVolume() error {
+	_, err := t.tx.ExecContext(t.ctx, "SELECT 1")
+	return err
 }
 
 // WithLease holds the lease row's write lock through the mutation. A takeover
@@ -134,7 +152,7 @@ WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`
 		}
 	}
 	if fn != nil {
-		if err := fn(LeaseTx{tx: tx, ctx: ctx, now: s.now()}); err != nil {
+		if err := fn(LeaseTx{tx: tx, ctx: ctx, now: s.now(), dialect: store.DialectOf(s.db)}); err != nil {
 			return err
 		}
 	}

@@ -270,6 +270,14 @@ func (s *Store) Totals(ctx context.Context, userID int64) (RecordingTotals, erro
 	return t, err
 }
 
+// RecordingFolderBytes includes committed media pending removal.
+func (s *Store) RecordingFolderBytes(ctx context.Context) (int64, error) {
+	var size int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT bytes FROM livetv_dvr_totals WHERE user_id=0),0)
+		+ COALESCE((SELECT SUM(size_bytes) FROM livetv_dvr_removals),0)`).Scan(&size)
+	return size, err
+}
+
 // DeleteRecording removes the row. The caller deletes the file.
 func (s *Store) DeleteRecording(ctx context.Context, id string) error {
 	return deleteRecording(ctx, s.db, id)

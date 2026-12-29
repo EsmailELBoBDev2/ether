@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 type relayOutputKey struct {
@@ -47,6 +49,33 @@ func outputKey(ss *session, caps core.ClientCaps, dec core.Decision, cut time.Du
 	}
 	ss.mu.Unlock()
 	return key
+}
+
+// The producer keeps its original session even when its first viewer leaves.
+// A new viewer must accept its future audio choices, not just today's track.
+func acceptsRelayAudio(running, viewer core.ClientCaps, out core.MediaInfo) bool {
+	if viewer.ConvertSurroundAudio && !running.ConvertSurroundAudio ||
+		viewer.TranscodeAACMaxChannels > 0 && (running.TranscodeAACMaxChannels == 0 || viewer.TranscodeAACMaxChannels < running.TranscodeAACMaxChannels) {
+		return false
+	}
+	for _, limit := range viewer.AudioLimits {
+		if !slices.Contains(running.AudioLimits, limit) {
+			return false
+		}
+	}
+	for _, list := range [][]string{running.AudioCodecs, running.TranscodeAudioCodecs} {
+		for _, codec := range list {
+			if !viewer.SupportsAudio(codec) || !transcode.SegmentedAudioCopyOK(viewer, codec) {
+				return false
+			}
+		}
+	}
+	for _, a := range out.Streams {
+		if a.Type == "audio" {
+			return a.Codec != "" && a.Channels > 0 && !transcode.AudioNeedsConversion(a, viewer)
+		}
+	}
+	return false
 }
 
 // A recovering output can outlive its input grant. Use its probe only
@@ -94,6 +123,20 @@ func (s *Service) joinRecoveringRelay(ss *session, src StreamSource, headers htt
 		}
 		caps := relayCaps(ss.caps)
 		key := outputKey(ss, caps, dec, cut)
+		out := liveRelayInfo(info, dec)
+		if !slices.Equal(p.caps.AudioCodecs, caps.AudioCodecs) {
+			if !acceptsRelayAudio(p.caps, caps, out) {
+				continue
+			}
+			// Look up and later release the original lease. All other fields
+			// still have to match, including the decision and audio filters.
+			key.audio = strings.Join(p.caps.AudioCodecs, ",")
+		}
+		// The producer keeps its own video capabilities on every replan.
+		// An extra ability on the joining player cannot change that output.
+		if !p.caps.DolbyVision {
+			key.dv = false
+		}
 		// Planning can overlap a recovery or its last viewer leaving.
 		p.tl.mu.Lock()
 		state.mu.Lock()
@@ -112,7 +155,6 @@ func (s *Service) joinRecoveringRelay(ss *session, src StreamSource, headers htt
 		}
 		ss.inputSource, ss.inputURL, ss.inputHeaders = src, src.URL, headers.Clone()
 		ss.owned = s.sharedRelayLease(key, sh)
-		out := liveRelayInfo(info, dec)
 		ss.info.MediaInfo, ss.relayInfo, ss.info.ActiveSourceID = &info, &out, src.ID
 		return true
 	}

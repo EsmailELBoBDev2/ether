@@ -147,3 +147,75 @@ func TestPressDuringSharedRecovery(t *testing.T) {
 		t.Fatal("second viewer took the first one down")
 	}
 }
+
+func TestRecoveringRelayAudioLists(t *testing.T) {
+	box := []string{"aac", "mp3"}
+	tv := []string{"aac", "ac3", "eac3", "mp3"}
+	for _, tc := range []struct {
+		name, codec                        string
+		first, second                      []string
+		stereo, join, runningDV, joiningDV bool
+	}{
+		{"wider audio and DV", "aac", box, tv, false, true, false, true},
+		{"narrower audio and DV", "aac", tv, box, false, false, true, false},
+		{"wider audio without required DV", "aac", box, tv, false, false, true, false},
+		{"box first", "aac", box, tv, false, true, false, false},
+		{"Google first", "aac", tv, box, false, false, false, false},
+		{"surround", "ac3", tv, box, false, false, false, false},
+		{"stereo only", "aac", box, tv, true, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testService(t, Options{Transcoder: &compatibilityTranscoder{}})
+			src := StreamSource{ID: "one", URL: "http://one.invalid/live", Enabled: true}
+			c := Channel{ID: "news", Kind: "iptv", Enabled: true, StreamSources: []StreamSource{src}}
+			viewer := func(audio []string) *session {
+				return &session{ctx: t.Context(), info: SessionInfo{Channel: c}, inputSource: src, inputURL: src.URL, caps: core.ClientCaps{Protocol: "jellyfin", Platform: "Android TV", Product: "Jellyfin for Android TV", VideoCodecs: []string{"h264", "hevc"}, AudioCodecs: audio, MaxBitrateKbps: 100000, HDR10: true}}
+			}
+			owner := viewer(tc.first)
+			second := viewer(tc.second)
+			owner.caps.DolbyVision, second.caps.DolbyVision = tc.runningDV, tc.joiningDV
+			channels := 2
+			if tc.stereo {
+				channels = 6
+				second.caps.ConvertSurroundAudio = true
+			}
+			info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "hevc", Width: 1280, Height: 720}, {Type: "audio", Codec: tc.codec, Channels: channels, SampleRate: 48000, BitrateKbps: 84}}}
+			dec, cut, steady := s.relayPlan(owner, info)
+			if steady || !dec.VideoCopy || !dec.AudioCopy {
+				t.Fatalf("expected copy: %+v", dec)
+			}
+			caps := relayCaps(owner.caps)
+			key := outputKey(owner, caps, dec, cut)
+			p := s.newRelayProducer(owner, info, caps, dec, cut)
+			p.shared = true
+			p.tl.window = []*ownedSegment{{dur: cut, ext: "m4s", data: []byte("last")}}
+			p.tl.inputFailed = true
+			p.tl.lastAt = time.Now().Add(-10 * time.Second)
+			sh := &sharedRelay{p: p, refs: 1, stop: func() {}}
+			s.direct.relays = map[relayOutputKey]*sharedRelay{key: sh}
+			first := s.sharedRelayLease(key, sh)
+			joined := s.joinRecoveringRelay(second, src, nil)
+			if joined != tc.join {
+				t.Fatalf("joined=%v want %v", joined, tc.join)
+			}
+			if !joined {
+				first.close()
+				return
+			}
+			for _, codec := range []string{"ac3", "eac3"} {
+				if codec == "eac3" {
+					first.close()
+				}
+				updated, next := p.reopenPlan(mediaFormat{known: true, audio: []audioFormat{{codec: codec, channels: 6, rate: 48000}}})
+				switched, _, _ := s.relayPlan(p.sess.Load(), updated)
+				if p.sess.Load() != owner || next.AudioCopy || next.AudioCodec != "aac" || switched.AudioCopy || switched.AudioCodec != "aac" {
+					t.Fatalf("%s format %+v switch %+v", codec, next, switched)
+				}
+			}
+			second.owned.close()
+			if len(s.direct.relays) != 0 {
+				t.Fatal("last viewer did not release original key")
+			}
+		})
+	}
+}

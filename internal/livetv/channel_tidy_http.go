@@ -42,6 +42,8 @@ type tidyResult struct {
 func (s *Service) tidyRoutes(r chi.Router) {
 	r.Get("/tidy", func(w http.ResponseWriter, r *http.Request) {
 		p, err := readTidyPolicy(r.Context(), s.o.DB)
+		p.Busy = p.Busy || p.MembershipChange != ""
+		p.MembershipChange = ""
 		ownerResult(w, p, err)
 	})
 	handle := func(save bool) http.HandlerFunc {
@@ -78,7 +80,8 @@ func (s *Service) runTidy(ctx context.Context, req tidyRequest, save, resume boo
 	if err := req.validate(); err != nil {
 		return result, err
 	}
-	if save && !resume && req.Revision == "" {
+	refresh := req.membershipChange != ""
+	if save && !resume && !refresh && req.Revision == "" {
 		return result, ErrChannelChanged
 	}
 	// The activation check must not replay our own in-flight request.
@@ -118,7 +121,16 @@ func (s *Service) runTidy(ctx context.Context, req tidyRequest, save, resume boo
 		}
 		defer s.releaseTidy(ctx, token)
 	}
-	policy.change(req)
+	if refresh {
+		if !resume && req.membershipChange != policy.MembershipChange {
+			return result, ErrChannelChanged
+		}
+		if req.membershipChange == policy.MembershipChange {
+			policy.MembershipChange = ""
+		}
+	} else {
+		policy.change(req)
+	}
 	selected := tidyScope{All: req.All, Groups: req.Groups}
 	if resume && req.All && !req.Restore {
 		selected = tidyScope{Groups: pending.Reviewed}
@@ -129,13 +141,16 @@ func (s *Service) runTidy(ctx context.Context, req tidyRequest, save, resume boo
 	}
 	for _, g := range req.Groups {
 		if g.OwnerGroupID != "" && owners[g.OwnerGroupID] == nil {
-			if !resume {
+			if !resume && !refresh {
 				return result, core.ErrNotFound
 			}
 			policy.change(tidyRequest{Groups: []tidyGroup{g}, Restore: true})
 			policy.Notice = "groupRemoved"
 			result.Notice = policy.Notice
 		}
+	}
+	if len(policy.ownerRules()) == 0 {
+		policy.MembershipChange = ""
 	}
 	match := compileTidyScope(selected, owners)
 	// An all-group undo with no other rule only needs the stable order
@@ -232,7 +247,7 @@ func (s *Service) runTidy(ctx context.Context, req tidyRequest, save, resume boo
 		// Membership may have changed since apply. Include orphaned
 		// decorations, preserving any rule that still covers this row.
 		orphan := false
-		if t := c.Tidy; t != nil && req.Restore && !req.All && len(ids) == 0 {
+		if t := c.Tidy; t != nil && (req.Restore || refresh) && !req.All && len(ids) == 0 {
 			orphan = (t.Heading || t.CleanLogo || t.CleanName) && !plan.clean.matches(target)
 		}
 		return orphan || ids[c.ID] || match.matches(target)
@@ -253,7 +268,7 @@ func (s *Service) runTidy(ctx context.Context, req tidyRequest, save, resume boo
 		}
 		groups[tidyGroup{SourceID: c.SourceID, Group: c.Group}] = true
 	}
-	if !resume && (result.Total == 0 || len(ids) > 0 && len(ids) != result.Total) {
+	if !resume && !refresh && (result.Total == 0 || len(ids) > 0 && len(ids) != result.Total) {
 		return result, core.ErrNotFound
 	}
 	peer := func(i int) tidyPeer {
@@ -306,7 +321,7 @@ func (s *Service) runTidy(ctx context.Context, req tidyRequest, save, resume boo
 	if save && !resume {
 		token = randomID()
 		defer s.releaseTidy(ctx, token)
-		job := tidyIntent{Request: intent, Generation: gen}
+		job := tidyIntent{Request: intent, Generation: gen, MembershipChange: req.membershipChange}
 		if req.All && !req.Restore {
 			job.Reviewed = policy.Clean.Groups
 		}

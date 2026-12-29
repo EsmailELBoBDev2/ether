@@ -20,11 +20,12 @@ func init() {
 }
 
 type tidyIntent struct {
-	Request    tidyRequest
-	Generation int64
-	Reviewed   []tidyGroup
-	Phase      string `json:"-"`
-	Holder     string `json:"-"`
+	MembershipChange string
+	Request          tidyRequest
+	Generation       int64
+	Reviewed         []tidyGroup
+	Phase            string `json:"-"`
+	Holder           string `json:"-"`
 }
 
 func (s *Service) tidyClock() string {
@@ -258,7 +259,14 @@ func (s *Service) wakeTidyRecovery() {
 }
 func (s *Service) resumeTidy(ctx context.Context) error {
 	p, err := readTidyPolicy(ctx, s.o.DB)
-	if err != nil || p.Pending == nil {
+	if err != nil {
+		return err
+	}
+	if p.Pending == nil {
+		if p.MembershipChange == "" || len(p.ownerRules()) == 0 {
+			return nil
+		}
+		_, err = s.runTidy(ctx, tidyRequest{Action: "clean", Groups: p.ownerRules(), membershipChange: p.MembershipChange}, true, false)
 		return err
 	}
 	if p.Pending.Phase == "apply" {

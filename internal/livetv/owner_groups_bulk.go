@@ -54,7 +54,7 @@ func writeOwnerGroups(ctx context.Context, tx *sql.Tx, groups []OwnerGroup) erro
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_owner_groups(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, raw); err != nil {
+	if err := saveGroupsAndScheduleCleanup(ctx, tx, raw); err != nil {
 		return err
 	}
 	return saveGroupVisibility(ctx, tx, normalized)

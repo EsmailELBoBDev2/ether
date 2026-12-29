@@ -462,3 +462,59 @@ func TestTidyStaleEditorAfterUndo(t *testing.T) {
 	}
 	assertTidyEmpty(t, s)
 }
+
+// Stop the background lane after one real page. A foreground writer must
+// commit before cleanup can start its next page, on apply and on restore.
+func TestTidyForegroundTurn(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := testService(t, Options{DB: db})
+	labels := make([]string, 96)
+	for i := range labels {
+		labels[i] = fmt.Sprintf("a%d=UK| Willow %d HD", i, i)
+	}
+	if _, err = s.ImportSource(ctx, Source{ID: "shore", Name: "Shore", Playlist: m3uFixture(labels...)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "CREATE TABLE foreground_history(id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	for idx, restore := range []bool{false, true} {
+		req := tidyRequest{Action: "clean", All: true, Restore: restore}
+		req.Revision = tidyCall(t, s, "preview", req, 200).Revision
+		before := store.BackgroundHoldWaits(ctx, db)
+		var release func()
+		blocked := make(chan struct{})
+		q := context.WithValue(ctx, tidyWriterTiming{}, func(held bool) {
+			if held || release != nil {
+				return
+			}
+			release = store.HoldBackgroundWriters(ctx, db)
+			close(blocked)
+		})
+		done := make(chan error, 1)
+		go func() { _, err := s.tidyChannels(q, req, true); done <- err }()
+		select {
+		case <-blocked:
+		case err := <-done:
+			t.Fatalf("no page committed: %v", err)
+		}
+		deadline := time.Now().Add(time.Minute)
+		for store.BackgroundHoldWaits(ctx, db) == before && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		waited := store.BackgroundHoldWaits(ctx, db) > before
+		start := time.Now()
+		_, writeErr := db.ExecContext(ctx, "INSERT INTO foreground_history(id) VALUES(?)", idx)
+		elapsed := time.Since(start)
+		release()
+		if err := <-done; err != nil || writeErr != nil || !waited {
+			t.Fatalf("restore=%v waited=%v cleanup=%v foreground=%v", restore, waited, err, writeErr)
+		}
+		t.Logf("restore=%v foreground write during hold %s", restore, elapsed)
+	}
+}

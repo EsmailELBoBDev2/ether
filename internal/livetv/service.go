@@ -250,7 +250,7 @@ func New(o Options) (*Service, error) {
 	o.HTTPClient = sourceHTTPClient(o.HTTPClient)
 	ctx, cancel := liveTVContext()
 	var exists, pending bool
-	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1), EXISTS(SELECT 1 FROM livetv_cleanup_job)`).Scan(&exists, &pending); err != nil {
+	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1), (EXISTS(SELECT 1 FROM livetv_cleanup_job) OR EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE data LIKE '%"membershipChange":%'))`).Scan(&exists, &pending); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -358,7 +358,7 @@ func (s *Service) LineupWritten(ctx context.Context) {
 // when another cluster node reports one (SetBus).
 func (s *Service) enabled(ctx context.Context) bool {
 	var exists, pending bool
-	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1), EXISTS(SELECT 1 FROM livetv_cleanup_job)`).Scan(&exists, &pending); err != nil {
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1), (EXISTS(SELECT 1 FROM livetv_cleanup_job) OR EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE data LIKE '%"membershipChange":%'))`).Scan(&exists, &pending); err != nil {
 		return false
 	}
 	if pending {
@@ -3412,9 +3412,11 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		if err = json.Unmarshal([]byte(pre.cleanup), &policy); err != nil {
 			return src, err
 		}
-		tidy, err = s.compileTidy(ctx, policy, fetched.logos, s.o.Now())
-		if err != nil {
-			return src, err
+		if len(policy.Clean.Groups) > 0 {
+			tidy, err = s.compileTidy(ctx, policy, fetched.logos, s.o.Now())
+			if err != nil {
+				return src, err
+			}
 		}
 	}
 	dialect := store.DialectOf(s.o.DB)

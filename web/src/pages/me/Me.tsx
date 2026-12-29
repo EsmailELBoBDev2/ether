@@ -514,7 +514,8 @@ export default function Me() {
   const inviting = Boolean(inviteSecret);
   const resetting = Boolean(resetSecret);
   // The password is the viewer's to choose, so the owner's view skips that step.
-  const settingUp = !inviting && !resetting && !ownerView && Boolean(token && viewer?.needsSignInSetup);
+  const settingUp =
+    !inviting && !resetting && !ownerView && Boolean(token && viewer?.needsSignInSetup);
   const signedIn = !inviting && !resetting && !settingUp && Boolean(token && viewer);
   const detail = approved ? approvalDetail(approved.device ?? "", approved.app ?? "") : "";
   const heading = inviting
@@ -541,7 +542,8 @@ export default function Me() {
           : tvFlow
             ? t("Sign in, then enter the code shown on your TV.")
             : t("Your viewer page: settings, devices and watch history.");
-  const pageTitle = inviting || resetting || settingUp || signedIn || tvFlow ? heading : t("Sign in");
+  const pageTitle =
+    inviting || resetting || settingUp || signedIn || tvFlow ? heading : t("Sign in");
 
   useRouteDocumentTitle({ matched: true, parts: [pageTitle] });
 

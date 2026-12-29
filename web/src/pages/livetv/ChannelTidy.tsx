@@ -291,6 +291,7 @@ export function ChannelExceptions({
       <Button
         size="sm"
         variant="ghost"
+        className="max-sm:flex max-sm:-ms-3"
         disabled={dirty}
         onClick={() => setRequest({ channel: channel.id, restore: !state.keepOriginal })}
       >

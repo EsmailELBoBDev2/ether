@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -97,6 +98,7 @@ func pressRow(t *testing.T, f *fixture) *httptest.ResponseRecorder {
 // pluginitems does), the unobserved read is exact, and the resolve
 // whose answer is played is never the observed one.
 func TestPluginShelfRowPlaysAtOnceWholeWhileBuilding(t *testing.T) {
+	t.Run("overlapping presses", playableShelfDuringAnotherShelfProbe)
 	base := testServerDeps{}
 	exp := &pluginShelfTestExperience{
 		kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
@@ -359,5 +361,48 @@ func TestStoredHomeRowPlaysBeforeSecondOpening(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A missing shelf's pending-work probe must not supply the ordinary read
+// for a different shelf in the same library.
+func playableShelfDuringAnotherShelfProbe(t *testing.T) {
+	probing, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	base := testServerDeps{}
+	exp := &revisionedPluginShelfExperience{revision: "known", pluginShelfTestExperience: &pluginShelfTestExperience{
+		kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
+		read: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, view, _ string) ([]frontend.Row, error) {
+			if core.HomePageWorkObserved(ctx) {
+				once.Do(func() { close(probing) })
+				<-release
+				frontend.ReportHomeWorkPending(ctx)
+				return nil, nil
+			}
+			// A truncated scan supplies the shelf but leaves no saved fallback.
+			return []frontend.Row{{ID: "plugin:" + view + ":shelf:featured", Title: "Featured", ScanTruncated: true, Items: kindClipItems()}}, nil
+		},
+	}}
+	srv := newTestServer(testServerDeps{Experience: exp})
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	done := make(chan struct{})
+	defer func() { cancel(); close(release); <-done }()
+	press := func(name string) ([]frontend.RatingKey, error) {
+		pr := &Request{User: &ownerUser, Format: model.JSON, ClientID: "tv"}
+		return srv.expandURIWith(withRequest(ctx, pr), pr, "/hubs/items?identifier=plugin:9:shelf:"+name+"&contentDirectoryID=9", true, func(_ context.Context, k frontend.RatingKey) ([]frontend.RatingKey, error) {
+			return []frontend.RatingKey{k}, nil
+		})
+	}
+	go func() { defer close(done); _, _ = press("removed") }()
+	select {
+	case <-probing:
+	case <-ctx.Done():
+		t.Fatal("missing shelf did not start a probe")
+	}
+	keys, err := press("featured")
+	clips := kindClipItems()
+	if err != nil || !slices.Equal(keys, []frontend.RatingKey{clips[0].Key, clips[1].Key}) {
+		t.Fatalf("play during probe: %v, %v", keys, err)
 	}
 }

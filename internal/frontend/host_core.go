@@ -601,6 +601,9 @@ func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
 	return core.WithHomeWorkPending(ctx, pending)
 }
 
+// HomePageWorkObserved reports whether a builder may omit unfinished inputs.
+func HomePageWorkObserved(ctx context.Context) bool { return core.HomePageWorkObserved(ctx) }
+
 // WithRowsJudgedAgain marks a read of rows whose caller judges them again
 // (core.WithRowsJudgedAgain).
 func WithRowsJudgedAgain(ctx context.Context) context.Context { return core.WithRowsJudgedAgain(ctx) }

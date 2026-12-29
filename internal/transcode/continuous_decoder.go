@@ -21,8 +21,9 @@ import (
 )
 
 type decoderBuffer struct {
-	data  []byte
-	video *rawVideoBuffer
+	arrived time.Time
+	data    []byte
+	video   *rawVideoBuffer
 }
 
 type continuousDecoder struct {
@@ -313,6 +314,9 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 					frame.ReleaseVideo()
 					return
 				}
+				if video && r.Live {
+					b.arrived = time.Now()
+				}
 				d.reads[i].Add(1)
 				select {
 				case ch <- b:
@@ -389,7 +393,11 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 			frame.PCM, frame.SourcePTS, frame.SourcePTSValid = a, stamp, r.Live && stamp >= 0
 			out := []RawFrame{frame}
 			if r.Live {
-				out = fill.next(frame, time.Now())
+				at := time.Now()
+				if fill.synthetic && !v.arrived.IsZero() {
+					at = v.arrived
+				}
+				out = fill.next(frame, at)
 				d.fillSkipped.Store(int64(fill.skipped))
 				d.lastPTS.Store(int64(stamp))
 			}
@@ -1043,6 +1051,7 @@ type liveFill struct {
 	since     time.Time
 	skipping  bool
 	last      time.Time
+	afterGap  int
 	synthetic bool // opening silence supplied here, not by the decoder
 	skipped   int
 }
@@ -1051,8 +1060,25 @@ func (l *liveFill) next(frame RawFrame, now time.Time) []RawFrame {
 	// Silence we made while waiting for the first samples says nothing
 	// about missing source media. That wait also bunches genuine pictures.
 	paced := now.Sub(l.last) >= 4*time.Second/(5*time.Duration(max(1, l.fps)))
+	// With no source audio, require a decoder pause longer than even
+	// our five-second sound catch-up budget. Decoder reordering and
+	// filter queues may release several distinct pre-gap frames first.
+	// Keep them all. Look for one run of duplicates in the first
+	// second of pictures, and stop on a change or normal pacing.
+	if l.synthetic && !l.last.IsZero() && now.Sub(l.last) > 5*time.Second {
+		l.afterGap = l.fps
+	} else if !l.synthetic || paced {
+		l.afterGap = 0
+	}
 	l.last = now
-	filler := !l.synthetic && l.prev.Video != nil && silentPCM(frame.PCM) && bytes.Equal(frame.Video, l.prev.Video)
+	filler := (!l.synthetic || l.afterGap > 0) && l.prev.Video != nil && silentPCM(frame.PCM) && bytes.Equal(frame.Video, l.prev.Video)
+	if l.afterGap > 0 && !filler {
+		if l.skipping || len(l.pending) > 0 {
+			l.afterGap = 0
+		} else {
+			l.afterGap--
+		}
+	}
 	if filler {
 		// Identical silent ticks still carry their own audio and timestamps.
 		frame.SetVideoFrom(l.prev)

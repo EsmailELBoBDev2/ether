@@ -17,14 +17,33 @@ import (
 // Leave each one-byte response open until its caller drains it. With
 // no wall clock or real network a parked fifth request is observable.
 func TestStreamingTransportWaitsForReuse(t *testing.T) {
+	testStreamingTransport(t, "reuse")
+}
+
+func TestStreamingTransportLateIdle(t *testing.T) {
+	for _, scenario := range []string{"late", "delayed", "restored"} {
+		t.Run(scenario, func(t *testing.T) { testStreamingTransport(t, scenario) })
+	}
+}
+
+func TestStreamingTransportReducedCapBesideAnotherHost(t *testing.T) {
+	for _, scenario := range []string{"ordinary", "reduced"} {
+		t.Run(scenario, func(t *testing.T) { testStreamingTransport(t, scenario) })
+	}
+}
+
+func testStreamingTransport(t *testing.T, scenario string) {
 	synctest.Test(t, func(t *testing.T) {
 		const addr = "media.invalid:80"
 		c := newConnCap(defaultHostConnections)
-		var dials, sweeps atomic.Int32
+		var dials, sweeps, otherDials atomic.Int32
 		transport := func() *http.Transport {
 			tr := newStreamingTransport(c)
 			tr.Proxy = nil
-			tr.DialContext = c.wrap(func(context.Context, string, string) (net.Conn, error) {
+			tr.DialContext = c.wrap(func(_ context.Context, _, target string) (net.Conn, error) {
+				if target == "other.invalid:80" {
+					otherDials.Add(1)
+				}
 				dials.Add(1)
 				client, server := net.Pipe()
 				go func() {
@@ -58,7 +77,7 @@ func TestStreamingTransportWaitsForReuse(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			return tr.RoundTrip(r)
+			return (capTransport{tr, c}).RoundTrip(r)
 		}
 		open := func(tr *http.Transport) io.ReadCloser {
 			t.Helper()
@@ -75,9 +94,100 @@ func TestStreamingTransportWaitsForReuse(t *testing.T) {
 				t.Fatalf("read %d: %v", n, err)
 			}
 		}
+		if scenario != "reuse" {
+			// A hedge can pass both checks before competing dials fill the
+			// transport or a later reset reduces the cap.
+			gate := newHostGate(c)
+			if !c.hedgeAllowed(addr) {
+				t.Fatal("hedge refused before competing dials")
+			}
+			release, ok := gate.tryAcquire(addr)
+			if !ok {
+				t.Fatal("no hedge grant")
+			}
+			defer release()
+		}
+		if scenario == "ordinary" || scenario == "reduced" {
+			held := []io.ReadCloser{open(primary)}
+			if scenario == "reduced" {
+				c.reduce(addr)
+			} else {
+				for len(held) < defaultHostConnections {
+					held = append(held, open(primary))
+				}
+			}
+			waiting := make(chan *http.Response, 1)
+			go func() { r, _ := request(t.Context(), hedge); waiting <- r }()
+			synctest.Wait()
+
+			for range 180 {
+				req, err := http.NewRequestWithContext(t.Context(), "GET", "http://other.invalid/movie", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := (capTransport{primary, c}).RoundTrip(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				drain(r.Body)
+				time.Sleep(time.Second)
+			}
+			other := otherDials.Load()
+			t.Logf("180 reads, %d connections, %d sweeps", other, sweeps.Load())
+			if other != 1 || sweeps.Load() != 1 {
+				t.Error("frequent idle sweeps on unrelated host")
+			}
+			for _, body := range held {
+				drain(body)
+			}
+			r := <-waiting
+			if r == nil {
+				t.Fatal("hedge failed")
+			}
+			drain(r.Body)
+			return
+		}
 		var held []io.ReadCloser
 		for range defaultHostConnections {
 			held = append(held, open(primary))
+		}
+		if scenario != "reuse" {
+			if scenario == "restored" {
+				c.reduce(addr)
+			}
+			// The hedge asks for idle sockets while all are busy. A new
+			// primary request then enables keep-alive again before the
+			// responses return. No further request will wake the hedge.
+			waiting := make(chan *http.Response, 1)
+			go func() { r, _ := request(t.Context(), hedge); waiting <- r }()
+			synctest.Wait()
+			if sweeps.Load() != 1 {
+				t.Fatal("hedge did not ask for idle connections")
+			}
+			if scenario == "restored" {
+				time.Sleep(resetCooldown + 100*time.Millisecond)
+			}
+			if scenario == "delayed" {
+				time.Sleep(3800 * time.Millisecond)
+			}
+			reuse := make(chan *http.Response, 1)
+			go func() { r, _ := request(t.Context(), primary); reuse <- r }()
+			synctest.Wait()
+			for _, body := range held {
+				drain(body)
+			}
+			drain((<-reuse).Body)
+			synctest.Wait()
+			start := time.Now()
+			r := <-waiting
+			if r == nil {
+				t.Fatal("hedge failed")
+			}
+			drain(r.Body)
+			if took := time.Since(start); took > time.Second {
+				t.Errorf("hedge waited %v after primary went idle", took)
+			}
+			return
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		result := make(chan error, 1)

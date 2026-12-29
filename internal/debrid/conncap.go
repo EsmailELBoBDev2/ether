@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,45 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
+
+// A new request can re-enable keep-alive after a full host's first
+// sweep. Returning a response to the other transport then makes a
+// socket idle without releasing its dial slot. Only ask again when
+// that host has finished a response and a dial is still blocked.
+type capTransport struct {
+	http.RoundTripper
+	cap *connCap
+}
+
+func (tr capTransport) CloseIdleConnections() {
+	if t, ok := tr.RoundTripper.(interface{ CloseIdleConnections() }); ok {
+		t.CloseIdleConnections()
+	}
+}
+
+func (tr capTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := tr.RoundTripper.RoundTrip(req)
+	if err != nil {
+		return resp, err
+	}
+	addr := dialAddr(strings.ToLower(req.URL.Scheme + "://" + req.URL.Host))
+	if resp.Body == http.NoBody {
+		tr.cap.responseDone(addr)
+	} else {
+		resp.Body = &providerBody{ReadCloser: resp.Body, release: func() { tr.cap.responseDone(addr) }}
+	}
+	return resp, nil
+}
+
+func (c *connCap) responseDone(addr string) {
+	c.mu.Lock()
+	lim, _ := c.limitLocked(addr)
+	sweep := len(c.waiters[addr]) > 0 && c.open[addr] >= lim && c.closeIdle != nil
+	c.mu.Unlock()
+	if sweep {
+		c.closeIdle()
+	}
+}
 
 // Keep a conservative shared ceiling across primary and hedge pools. TorBox
 // recommends at most four connections, while other providers may impose

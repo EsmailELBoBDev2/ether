@@ -175,7 +175,7 @@ func (c *Cache) trimFloor() error {
 func (c *Cache) localUsed() (int64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.used + c.pendingUnlinkBytes, nil
+	return c.used + c.pendingUnlinkBytes + c.writtenPreviewsLocked(), nil
 }
 
 // sharedUsed is the shared pool's usage plus the bytes any node has evicted

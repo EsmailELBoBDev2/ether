@@ -169,7 +169,9 @@ func TestPreviewWritesAreInvisibleToPlayback(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			c := marginCacheT(t, pooled, 1000, 20)
 			pin(t, c, "film", livePlaybackPin)
-			volume := &fakeVolume{total: 2000, cache: func() int64 { used, _ := c.SegmentUsage(); return used }}
+			// Keep the physical floor clear here. Temporary bytes can bind
+			// that floor independently of the budget (TestPreviewTemporaryDiskSpace).
+			volume := &fakeVolume{total: 2400, cache: func() int64 { used, _ := c.SegmentUsage(); return used }}
 			volume.other.Store(700)
 			c.SetDiskUsage(volume.usage)
 			let, done := make(chan struct{}), make(chan error, maxPreviewWriters)

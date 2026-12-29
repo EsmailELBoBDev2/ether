@@ -34,6 +34,12 @@ func TestPreviewTemporaryDiskSpace(t *testing.T) {
 		if err := c.makeRoom(0, 0, 11, nil, policy); !errors.Is(err, ErrPoolFull) {
 			t.Errorf("temporary file missing from disk admission: %v", err)
 		}
+		// A fresh measurement sees ten bytes free above the reserve.
+		disk := func() (int64, int64, error) { return 1000, 60, nil }
+		limit, err := c.measureFileRoom(disk, c.files, false)
+		if err != nil || limit.bytes != 20 {
+			t.Errorf("temporary file counted twice: %+v %v", limit, err)
+		}
 	})
 	if err != nil {
 		t.Fatal(err)

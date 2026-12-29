@@ -565,7 +565,7 @@ func TestRetriedFillFollowsOwnerPreference(t *testing.T) {
 
 type shelfQuotaCache struct{ Cache }
 
-func (shelfQuotaCache) ReleaseBytes(string) int64       { return 60 }
+func (shelfQuotaCache) ReleaseBytes(string) int64      { return 60 }
 func (shelfQuotaCache) KeptBytes(string, ...int) int64 { return 50 }
 
 func TestPreviewDoesNotDisplaceShelfTitle(t *testing.T) {

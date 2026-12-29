@@ -50,13 +50,14 @@ func (c *Cache) blocked(id string) bool {
 // A preview publishes by linking its finished temporary file. Link never
 // overwrites a play's file. Removing the source cancels a pending link.
 type previewWrite struct {
-	key    previewKey
-	seg    int
-	size   int64 // 0 once it is entered
-	rel    *release
-	files  FilePool // of its first check
-	gone   bool     // its release was removed or the cache closed
-	source string   // only while publication is possible
+	key     previewKey
+	seg     int
+	size    int64 // 0 once it is entered
+	rel     *release
+	files   FilePool // of its first check
+	gone    bool     // its release was removed or the cache closed
+	written bool     // a fresh free-space reading already excludes it
+	source  string   // only while publication is possible
 }
 
 // PreviewRoom goes by the last measurement. It reserves no bytes.
@@ -115,7 +116,7 @@ func (c *Cache) previewOpenLocked(p *previewWrite) error {
 	return nil
 }
 
-// checkPreviewLocked is asked before p has a file, and again before its rename.
+// Check before writing and on both sides of publication.
 func (c *Cache) checkPreviewLocked(p *previewWrite, margin int64) error {
 	if err := c.previewOpenLocked(p); err != nil {
 		return err
@@ -154,8 +155,11 @@ func (c *Cache) PutPreviewParts(ctx context.Context, id string, seg int, tag [8]
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp)
+	c.mu.Lock()
+	p.written = true
+	c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	return c.placePreview(p, tmp)
@@ -188,9 +192,22 @@ func (c *Cache) endPreview(p *previewWrite) {
 	c.releaseUseLocked(p.rel)
 }
 
+// A fresh sample of free space already excludes finished temporaries.
+// Add those to its base, as for resident segments. Admission still counts
+// every pending picture, including any started after the sample.
+func (c *Cache) writtenPreviewsLocked() (bytes int64) {
+	for _, p := range c.previewWrites {
+		if p.written {
+			bytes += p.size
+		}
+	}
+	return bytes
+}
+
 // A play can replace a linked picture even before we take the piece lock
 // again. In that case its index entry and file both belong to the play.
 func (c *Cache) placePreview(p *previewWrite, tmp string) error {
+	defer os.Remove(tmp)
 	id := p.key.id
 	c.mu.Lock()
 	err := c.previewOpenLocked(p)
@@ -279,9 +296,9 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 	}
 	now := c.now().UnixNano()
 	c.markPreviewLocked(c.indexEntryLocked(p.rel, p.seg, p.size, now), p.key)
-	wake = c.shouldWakeEvictLocked(now)
 	c.previewPending -= p.size
 	p.size = 0
+	wake = c.shouldWakeEvictLocked(now)
 	c.mu.Unlock()
 	return nil
 }

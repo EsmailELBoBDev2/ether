@@ -208,10 +208,10 @@ type release struct {
 	previews         map[int]*previewFilm
 	parts            map[int]int64 // of bytes, those outside part 0 (core.SegmentPart); nil without any
 	lastUsed         int64
-	deleting         map[int]int // count of in-flight unlinks per key; never rediscover before unlink completes
+	deleting         map[int]int    // count of in-flight unlinks per key; never rediscover before unlink completes
 	latestDrop       map[int]*entry // only for overlapping deletions of one path
-	unlinkGeneration uint64      // detects unlinks during an unlocked stat
-	users            int         // callers holding the record across unlocked I/O
+	unlinkGeneration uint64         // detects unlinks during an unlocked stat
+	users            int            // callers holding the record across unlocked I/O
 	historyLoaded    bool
 	metaOK           bool // directory and release.json exist on disk
 	listed           bool // the index holds all that is in the directory (listed.go)

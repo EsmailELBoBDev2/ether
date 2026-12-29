@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,12 +56,14 @@ func TestDVRClusterShutdownWithBufferedPieces(t *testing.T) {
 	peerDB := dvrOutagePeerPool(t, db, rawURL)
 	mockDVRFreeSpace(t)
 	for _, row := range []struct {
-		name                string
-		withdraw, regranted bool
+		name                                                  string
+		withdraw, regranted, stopWhileWaiting, dropDuringStop bool
 	}{
 		{name: "peer continues after shutdown"},
 		{name: "permission withdrawn during shutdown", withdraw: true},
 		{name: "permission restored during session close", withdraw: true, regranted: true},
+		{name: "explicit stop while replay waits", stopWhileWaiting: true},
+		{name: "explicit stop waits for SQL to return", stopWhileWaiting: true, dropDuringStop: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			now, advance := dvrTestClock()
@@ -89,10 +93,13 @@ func TestDVRClusterShutdownWithBufferedPieces(t *testing.T) {
 			job := dvr.Job{ID: id, UserID: viewer.ID, Programme: dvr.Programme{
 				ID: id, ChannelID: channel.ID, Title: "Programme", Start: start, End: start.Add(8 * time.Second),
 			}}
+			if row.stopWhileWaiting {
+				job.Programme.End = start.Add(2 * time.Minute)
+			}
 			if err := first.recorder.store.InsertJob(ctx, &job); err != nil {
 				t.Fatal(err)
 			}
-			runCtx, cancel := context.WithCancel(ctx)
+			runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
 			defer wire.switchTo("")
 			tl := newOwnedTimeline("DVR shutdown", first.logger(), now, 0, nil)
@@ -104,9 +111,17 @@ func TestDVRClusterShutdownWithBufferedPieces(t *testing.T) {
 					start.Add(time.Duration(n)*2*time.Second))
 			}
 			publish("first|", 1)
-			var completedPhase int
+			var completedPhase, tunes int
+			var releaseVolume func()
+			var droppedDuringStop, restoredDuringStop atomic.Bool
+			stopReturned := make(chan struct{})
 			tune := func(s *Service) {
 				s.recorder.tune = func(ctx context.Context, _ *core.User, _ string, caps core.ClientCaps, client string) (SessionInfo, error) {
+					tunes++
+					if row.stopWhileWaiting && tunes > 1 {
+						cancel()
+						return SessionInfo{}, ErrDVRNotAllowed
+					}
 					if s == first {
 						s.recorder.mu.Lock()
 						r := s.recorder.active[id]
@@ -129,8 +144,51 @@ func TestDVRClusterShutdownWithBufferedPieces(t *testing.T) {
 										t.Error(err)
 									}
 								}
-								if !row.regranted {
+								if row.stopWhileWaiting {
+									unlock, acquired, err := store.TrySessionLock(t.Context(), peerDB, dvr.StorageCleanupLock)
+									if err != nil || !acquired {
+										t.Errorf("hold the volume through replay: %v, %v", acquired, err)
+										cancel()
+									} else {
+										releaseVolume = sync.OnceFunc(unlock)
+										go func() {
+											defer close(stopReturned)
+											deadline := time.Now().Add(time.Second)
+											for time.Now().Before(deadline) {
+												var waiting bool
+												err := peerDB.QueryRowContext(t.Context(), `SELECT EXISTS (
+SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted AND objsubid=1
+AND ((CAST(classid AS BIGINT)<<32)|CAST(objid AS BIGINT))=?)`, store.LockHash(dvr.StorageCleanupLock)).Scan(&waiting)
+												if err == nil && waiting {
+													if _, err := first.DVRCancelJob(t.Context(), viewer, id); err != nil {
+														t.Errorf("Stop failed during replay: %v", err)
+													}
+													advance(t.Context(), dvrBufferFor)
+													if row.dropDuringStop {
+														wire.switchTo("refused")
+														droppedDuringStop.Store(true)
+													}
+													return
+												}
+												time.Sleep(10 * time.Millisecond)
+											}
+											t.Error("the recorder did not wait for the volume")
+											cancel()
+										}()
+									}
+								} else if !row.regranted {
 									cancel()
+								}
+							default:
+								// Capture uses the cancelled recorder context.
+								// Finalizing an explicit stop retries on the
+								// still-live service context.
+								if ctx.Err() == nil && droppedDuringStop.Load() && !restoredDuringStop.Swap(true) {
+									// A disconnected SQL session can stay
+									// blocked until the peer releases the lock.
+									releaseVolume()
+									wire.switchTo("")
+									first.o.Database.OK()
 								}
 							}
 							completedPhase++
@@ -155,6 +213,28 @@ func TestDVRClusterShutdownWithBufferedPieces(t *testing.T) {
 			tune(peer)
 			first.recorder.startJob(runCtx, id)
 			first.wg.Wait()
+			if row.stopWhileWaiting {
+				if releaseVolume != nil {
+					<-stopReturned
+					releaseVolume()
+				}
+				if row.dropDuringStop && !restoredDuringStop.Load() {
+					wire.switchTo("")
+					t.Fatal("the stopped recorder did not retry finalization after losing SQL")
+				}
+				first.recorder.startDue(runCtx)
+				first.wg.Wait()
+				j, err := first.recorder.store.Job(ctx, id)
+				if err != nil || tunes != 1 || j.Status != dvr.JobPartial {
+					t.Fatalf("Stop left job %s after %d tunes: %v", j.Status, tunes, err)
+				}
+				rec, err := first.recorder.store.RecordingForJob(ctx, id)
+				data, readErr := os.ReadFile(rec.Path)
+				if err != nil || readErr != nil || string(data) != "first|" || rec.SizeBytes != int64(len(data)) {
+					t.Fatalf("Stop wrote beyond the saved checkpoint: %q, %d, %v and %v", data, rec.SizeBytes, err, readErr)
+				}
+				return
+			}
 			if completedPhase < 2 {
 				t.Fatal("the first node did not hold a piece through the outage")
 			}

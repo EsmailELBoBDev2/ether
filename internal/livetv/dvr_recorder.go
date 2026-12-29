@@ -203,10 +203,10 @@ func (r *dvrRecorder) run(parent context.Context) {
 			r.finishOrFail(bg, reason.Error())
 			return
 		}
-		if errors.Is(err, dvr.ErrLeaseLost) || errors.Is(err, errDVRStorageBusy) {
+		if errors.Is(err, dvr.ErrLeaseLost) {
 			return
 		}
-		if dvrDatabaseError(err) {
+		if errors.Is(err, errDVRStorageBusy) || dvrDatabaseError(err) {
 			r.retryRelease = true
 			return
 		}
@@ -236,7 +236,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 	}
 	writeErr := r.pull(ctx, user, f, &rec, &prog, log)
 	if writeErr == nil && !r.buffer.until.IsZero() {
-		writeErr = r.waitForDatabase(parent, func(ctx context.Context) error {
+		writeErr = r.waitForDatabase(ctx, func(ctx context.Context) error {
 			return r.saveOfflineProgress(ctx, user, f, &rec, prog)
 		})
 	}
@@ -268,12 +268,14 @@ func (r *dvrRecorder) run(parent context.Context) {
 	if errors.Is(writeErr, dvr.ErrLeaseLost) {
 		return
 	}
-	if errors.Is(writeErr, errDVRWriteInterrupted) {
+	if errors.Is(writeErr, errDVRWriteInterrupted) && !r.stopRequested() {
 		log.Warn("dvr could not checkpoint the next piece", "error", writeErr)
 		return
 	}
 	if writeErr != nil && r.buffer.bytes != 0 {
 		prog = r.buffer.start
+	} else if errors.Is(writeErr, context.Canceled) && r.stopRequested() {
+		writeErr = nil
 	}
 	if errors.Is(writeErr, ErrDVRNotAllowed) {
 		prog.permissionWithdrawn()
@@ -1065,8 +1067,18 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 	if local {
 		withLease = r.d.store.RenewOwnedLease
 	}
+	stopping := r.stopRequested()
 	attempt := func(ctx context.Context) error {
 		return dvrFileDatabaseAttempt(ctx, time.Time{}, func(ctx context.Context, fileIO dvrFileStep) error {
+			if stopping && r.checkFileLease() != nil {
+				// A stopped recorder can renew only its own attempt.
+				// Commit that renewal before touching the file.
+				sent := r.d.s.o.Now()
+				if err := r.d.store.RenewOwnedLease(ctx, r.lease, dvrLeaseFor, nil); err != nil {
+					return err
+				}
+				r.leaseSent = sent
+			}
 			if local && user != nil && r.offline.Load() {
 				if err := r.d.s.DVRRecordAccess(ctx, user); errors.Is(err, ErrDVRNotAllowed) {
 					prog.permissionWithdrawn()
@@ -1079,7 +1091,7 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 			})
 		})
 	}
-	if local && ctx.Err() == nil {
+	if (local || stopping) && ctx.Err() == nil {
 		err = r.waitForDatabase(ctx, attempt)
 	} else {
 		err = attempt(ctx)

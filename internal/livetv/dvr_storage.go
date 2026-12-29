@@ -28,7 +28,10 @@ const (
 // dvrDiskUsage reads the volume holding the recordings; tests replace it.
 var dvrDiskUsage = datafs.Usage
 
-var errDVRStorageBusy = errors.New("recording storage is in use")
+var (
+	errDVRStorageBusy         = errors.New("recording storage is in use")
+	errDVRFileUnavailableHere = errors.New("the recording file is unavailable on this node")
+)
 
 // In a standalone runtime, outstanding file appends share the free-space
 // reserve while SQL is unavailable.
@@ -146,13 +149,20 @@ func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, er
 	return d.cleanStorageHeld(ctx, need)
 }
 
-func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64) (dvrSpace, error) {
-	set := d.settings()
+func (d *dvrRuntime) recordingSpace(ctx context.Context, set DVRSettings) (dvrSpace, error) {
 	used, err := d.store.RecordingFolderBytes(ctx)
 	if err != nil {
 		return dvrSpace{}, err
 	}
-	sp := d.diskSpace(set, used)
+	return d.diskSpace(set, used), nil
+}
+
+func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64) (dvrSpace, error) {
+	set := d.settings()
+	sp, err := d.recordingSpace(ctx, set)
+	if err != nil {
+		return sp, err
+	}
 	removed := 0
 	for _, watchedFirst := range []bool{true, false} {
 		if watchedFirst && d.watched == nil {
@@ -178,9 +188,22 @@ func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64) (dvrSpace
 				if seen, _ := dvr.WatchedState(d.watched, rec); seen != watchedFirst {
 					continue
 				}
-				if d.removeRecording(ctx, set.Dir, rec, "space was needed", false, nil) == nil {
+				err := d.removeRecording(ctx, set.Dir, rec, "space was needed", false, nil)
+				if err == nil {
 					removed++
 					sp = d.diskSpace(set, sp.Used-rec.SizeBytes)
+					continue
+				}
+				if errors.Is(err, core.ErrNotFound) || errors.Is(err, errDVRFileUnavailableHere) {
+					_, err := d.store.Recording(ctx, rec.ID)
+					if errors.Is(err, core.ErrNotFound) {
+						// A peer removed this candidate. Its bytes may
+						// already be enough for this cleanup to stop.
+						sp, err = d.recordingSpace(ctx, set)
+					}
+					if err != nil {
+						return sp, err
+					}
 				}
 			}
 		}
@@ -199,7 +222,7 @@ func (d *dvrRuntime) removeRecording(ctx context.Context, dir string, r dvr.Reco
 		_, finalErr := root.Lstat(rel)
 		_, partialErr := root.Lstat(rel + dvrPartialSuffix)
 		if os.IsNotExist(finalErr) && os.IsNotExist(partialErr) {
-			return errors.New("the recording file is unavailable on this node")
+			return errDVRFileUnavailableHere
 		}
 	}
 	committed, err := d.store.DeleteRecordingFile(ctx, r, owner, policy, func() error {
@@ -294,7 +317,43 @@ func (d *dvrRuntime) retryRecordingRemovals(ctx context.Context) error {
 // preflight makes room for a job about to start. It returns a reason when
 // the job cannot record at all.
 func (d *dvrRuntime) preflight(ctx context.Context, j dvr.Job) error {
-	d.storageMu.Lock()
+	_, end := j.Window()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !d.s.o.Now().Before(end) {
+			return dvrPreflightFailure("the recording time has passed")
+		}
+		err := d.preflightAttempt(ctx, j)
+		if !errors.Is(err, errDVRStorageBusy) {
+			return err
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			// The scheduler releases and immediately tries again,
+			// without reserving storage or waiting for its usual tick.
+			return err
+		}
+		delay := 250 * time.Millisecond
+		if !j.Created.IsZero() && d.s.o.Now().Sub(j.Created) >= 5*time.Second {
+			delay = time.Second
+		}
+		wait := d.s.newTimer(min(left, delay, max(0, end.Sub(d.s.o.Now()))))
+		select {
+		case <-ctx.Done():
+			wait.Stop()
+			return ctx.Err()
+		case <-wait.C:
+		}
+	}
+}
+
+func (d *dvrRuntime) preflightAttempt(ctx context.Context, j dvr.Job) error {
+	if !d.storageMu.TryLock() {
+		return errDVRStorageBusy
+	}
 	defer d.storageMu.Unlock()
 	start, end := j.Window()
 	now := d.s.o.Now()
@@ -309,7 +368,12 @@ func (d *dvrRuntime) preflight(ctx context.Context, j dvr.Job) error {
 	for _, existing := range d.reserved {
 		need += existing
 	}
-	sp, err := d.cleanStorage(ctx, need)
+	// Counting needs no cleanup lease. Take it only if deleting
+	// might make room, and let cleanStorage count again under it.
+	sp, err := d.recordingSpace(ctx, d.settings())
+	if err == nil && sp.short(need) {
+		sp, err = d.cleanStorage(ctx, need)
+	}
 	if err != nil {
 		if errors.Is(err, errDVRStorageBusy) || dvrDatabaseError(err) {
 			return err

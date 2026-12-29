@@ -290,6 +290,11 @@ func TestDVRReclaimStopsAfterCancellation(t *testing.T) {
 }
 
 func TestDVRConcurrentReclaimKeepsSecondOldRecording(t *testing.T) {
+	t.Run("lease stays held", func(t *testing.T) { testDVRConcurrentCleanup(t, false) })
+	t.Run("cleanup session drops", func(t *testing.T) { testDVRConcurrentCleanup(t, true) })
+}
+
+func testDVRConcurrentCleanup(t *testing.T, dropLease bool) {
 	raw := os.Getenv(store.TestPostgresEnv)
 	if raw == "" {
 		t.Skip("requires PostgreSQL")
@@ -385,11 +390,20 @@ func TestDVRConcurrentReclaimKeepsSecondOldRecording(t *testing.T) {
 		<-done
 		t.Fatal("peer never reached the watched check")
 	}
+	if dropLease {
+		var terminated bool
+		if err := db.QueryRowContext(ctx, `SELECT pg_terminate_backend(pid)
+FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=1
+AND ((CAST(classid AS BIGINT)<<32)|CAST(objid AS BIGINT))=?`, store.LockHash(dvr.StorageCleanupLock)).Scan(&terminated); err != nil || !terminated {
+			t.Fatalf("drop the peer cleanup connection: %v, %v", terminated, err)
+		}
+	}
 	errFirst := a.recorder.sweepStorage(cleanCtx)
 	_, before := os.Stat(filepath.Join(dir, "older-x.ts"))
 	release()
-	if errSecond := <-done; errFirst != nil || errSecond != nil || before != nil {
-		t.Fatalf("competing cleanup did not skip its turn: %v, %v, old recording %v", errFirst, errSecond, before)
+	if errSecond := <-done; errFirst != nil || errSecond != nil ||
+		(!dropLease && before != nil) || (dropLease && !os.IsNotExist(before)) {
+		t.Fatalf("competing cleanup did not handle the lease: %v, %v, old recording %v", errFirst, errSecond, before)
 	}
 	for i, w := range []writer{one, two} {
 		data, fileErr := os.ReadFile(w.rec.Path + dvrPartialSuffix)
@@ -406,5 +420,117 @@ func TestDVRConcurrentReclaimKeepsSecondOldRecording(t *testing.T) {
 	}
 	if _, err := a.recorder.store.Recording(ctx, "older-y"); err != nil {
 		t.Errorf("the other old recording's row was removed: %v", err)
+	}
+}
+
+func TestDVRRecordNowWhileCleanupLeaseIsHeld(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) == "" {
+		t.Skip("requires two PostgreSQL nodes")
+	}
+	mockDVRFreeSpace(t)
+	const mib = 1 << 20
+	for _, row := range []struct {
+		name      string
+		older     bool
+		protected bool
+	}{
+		{name: "room starts at once"},
+		{name: "short starts after six seconds", older: true},
+		{name: "protected full stays refused", older: true, protected: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			db := store.OpenTest(t)
+			peer := dvrOutagePeerPool(t, db, os.Getenv(store.TestPostgresEnv))
+			dir := t.TempDir()
+			owner := &core.User{ID: 1, IsOwner: true}
+			var enabled atomic.Bool
+			s := testService(t, Options{DB: db, WorkAllowed: enabled.Load, Clustered: func() bool { return true },
+				DVR:       func() DVRSettings { return DVRSettings{Dir: dir, MaxBytes: 64 * mib, Placed: true} },
+				InputUser: func(context.Context) (*core.User, error) { return owner, nil }})
+			olderPath := filepath.Join(dir, "older.ts")
+			if row.older {
+				if err := os.WriteFile(olderPath, make([]byte, 24*mib), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				rec := dvr.Recording{ID: "older", JobID: "older", Path: olderPath, UserID: owner.ID,
+					Status: dvr.JobCompleted, SizeBytes: 24 * mib, Protect: row.protected}
+				if err := s.recorder.store.SaveRecording(ctx, &rec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			channel, err := s.SaveChannel(ctx, Channel{ID: "record-now", Name: "Programme", Number: "1", Kind: "iptv",
+				Enabled: true, StreamURL: "http://example.invalid/fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			unlock, acquired, err := store.TrySessionLock(ctx, peer, dvr.StorageCleanupLock)
+			if err != nil || !acquired {
+				t.Fatalf("peer cleanup lease: held %v, %v", acquired, err)
+			}
+			release := sync.OnceFunc(unlock)
+			defer release()
+			tuned := make(chan struct{}, 1)
+			s.recorder.tune = func(ctx context.Context, _ *core.User, _ string, _ core.ClientCaps, _ string) (SessionInfo, error) {
+				tuned <- struct{}{}
+				<-ctx.Done()
+				return SessionInfo{}, ctx.Err()
+			}
+			job, err := s.dvrScheduleOnce(ctx, owner, dvrJobRequest{ChannelID: channel.ID, Minutes: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			enabled.Store(true)
+			s.ReconcileEnabled()
+			s.recorder.Wake()
+			defer func() {
+				enabled.Store(false)
+				s.ReconcileEnabled()
+			}()
+			if row.older {
+				wait := 6 * time.Second
+				if row.protected {
+					wait = time.Second
+				}
+				select {
+				case <-tuned:
+					t.Fatal("started before making room")
+				case <-time.After(wait):
+				}
+				saved, err := s.recorder.store.Job(ctx, job.ID)
+				if err != nil || !saved.Status.Pending() {
+					t.Fatalf("job did not remain pending with the lease held: %s, %v", saved.Status, err)
+				}
+				release()
+			}
+			if row.protected {
+				deadline := time.Now().Add(2 * time.Second)
+				for time.Now().Before(deadline) {
+					saved, err := s.recorder.store.Job(ctx, job.ID)
+					if err == nil && saved.Status == dvr.JobFailed && saved.Reason == "the recordings folder is full" {
+						if _, err := os.Stat(olderPath); err != nil {
+							t.Fatalf("protected film was removed: %v", err)
+						}
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				t.Fatal("the protected, full folder did not refuse Record Now after cleanup")
+			}
+			select {
+			case <-tuned:
+			case <-time.After(2 * time.Second):
+				t.Fatal("Record Now waited for the scheduler tick")
+			}
+			if row.older {
+				if _, err := os.Stat(olderPath); !os.IsNotExist(err) {
+					t.Fatalf("Record Now did not reclaim before tuning: %v", err)
+				}
+			}
+			if _, err := s.DVRCancelJob(ctx, owner, job.ID); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

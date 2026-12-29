@@ -7426,40 +7426,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
       return json({ ok: true });
     }
     switch (route) {
-      case "GET /availability/titles":
-        return json([
-          {
-            key: "1",
-            title: "Ready Movie",
-            year: 2026,
-            theatrical: 1_760_000_000,
-            digital: 1_762_000_000,
-            code: "playable",
-            source: "Indexer One",
-          },
-          {
-            key: "2",
-            title: "Waiting Movie",
-            year: 2026,
-            theatrical: 1_761_000_000,
-            code: "waiting",
-          },
-          {
-            key: "3",
-            title: "Theatre Movie",
-            year: 2026,
-            theatrical: 1_762_500_000,
-            code: "theatrical",
-          },
-          {
-            key: "4",
-            title: "Quality Movie",
-            year: 2026,
-            theatrical: 1_760_500_000,
-            code: "quality",
-            reason: "cam",
-          },
-        ]);
       case "GET /availability/title/1":
         return json({ code: "playable" });
       case "GET /availability/summary":
@@ -7468,40 +7434,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
           waiting: 34,
           lastChecked: Math.floor(Date.now() / 1000) - 300,
         });
-      case "GET /availability":
-        return json({
-          mode: state.config.availability?.verify
-            ? "checking"
-            : state.config.availability?.monitor
-              ? "monitoring"
-              : "off",
-          message: "Search results remain independent of source evidence.",
-          feeds: (state.config.indexers ?? [])
-            .filter((x) => x.enabled)
-            .map((x) => ({
-              id: x.id,
-              name: x.name,
-              protocol: x.protocol,
-              supported: true,
-              selected: true,
-              lastSync: 0,
-              gap: false,
-              message: "Ready to monitor",
-              matched: 0,
-            })),
-          usage: { feedRequests: 12 },
-          counts: {},
-          recent: [],
-          day: new Date().toISOString().slice(0, 10),
-          effort: state.config.availability?.effort || "normal",
-          effectiveFeedRequests: state.config.availability?.feedRequests ?? 100,
-          effectivePollMinutes: state.config.availability?.pollMinutes ?? 30,
-          effectiveMaxPages: state.config.availability?.maxPages ?? 3,
-        });
-      case "POST /availability/sync":
-        return state.config.availability?.monitor
-          ? json(null, 202)
-          : err(409, "disabled", "Enable release monitoring first");
       case "GET /web-player":
       case "POST /web-player":
       case "GET /me/web-player":

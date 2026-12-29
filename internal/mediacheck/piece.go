@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -27,6 +29,10 @@ type Keeper struct {
 type Play struct {
 	mu   sync.Mutex
 	last answers
+	// late are the yeses to questions that went on without their request, for
+	// the next one. A slow database is asked one question a piece that way.
+	late answers
+	out  int // such questions that are still not answered
 }
 type answers struct {
 	key    [32]byte
@@ -38,9 +44,10 @@ type piece struct {
 	*Keeper
 	mu                                sync.Mutex
 	play                              *Play
-	old, next                         answers
+	old, next, late                   answers
 	began                             func() time.Time // when the first question was asked
 	remote, borrowed, missing, denied bool
+	beat                              bool // a heartbeat: nobody waits for it
 }
 type answer[T any] struct {
 	value T
@@ -84,6 +91,12 @@ func Ask[T any](ctx context.Context, question any, read func(context.Context) (T
 	var v T
 	err := sql.ErrConnDone
 	kept, ok := p.old.values[question].(answer[T])
+	if late, ok := p.late.values[question].(answer[T]); ok && !p.Down() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.next.values[question] = late
+		return late.value, ctx.Err()
+	}
 	ask := func(ctx context.Context) (T, error) {
 		v, err := read(ctx)
 		// Many checks say no where they could not read. So a refusal that this
@@ -105,7 +118,7 @@ func Ask[T any](ctx context.Context, question any, read func(context.Context) (T
 	case !p.usable():
 		v, err = ask(ctx)
 	case ok && kept.err == nil && p.Patience > 0:
-		v, err = askBriefly(ctx, p, ask)
+		v, err = askBriefly(ctx, p, question, ask)
 	default:
 		q, cancel := context.WithDeadline(ctx, p.began().Add(askFor))
 		v, err = ask(q)
@@ -135,11 +148,15 @@ const askFor = 4 * time.Second
 
 // askBriefly waits for an answer only while the picture can't notice. The
 // question goes on without the request: giving one up costs PostgreSQL the
-// connection, and a no that comes late still ends the kept answers.
-func askBriefly[T any](ctx context.Context, p *piece, ask func(context.Context) (T, error)) (T, error) {
+// connection. A yes that comes late is for the next request, and a no still ends
+// the kept answers. While one is out, the pieces of a play ask nothing more.
+func askBriefly[T any](ctx context.Context, p *piece, question any, ask func(context.Context) (T, error)) (T, error) {
 	var none T
-	wait := time.Until(p.began().Add(p.Patience))
-	if wait <= 0 {
+	wait, at := time.Until(p.began().Add(p.Patience)), p.Now()
+	p.play.mu.Lock()
+	out := p.play.out > 0 && !p.beat
+	p.play.mu.Unlock()
+	if wait <= 0 || out {
 		return none, sql.ErrConnDone
 	}
 	q, cancel := context.WithDeadline(context.WithoutCancel(ctx), p.began().Add(askFor))
@@ -147,13 +164,20 @@ func askBriefly[T any](ctx context.Context, p *piece, ask func(context.Context) 
 	defer close(left)
 	go func() {
 		defer cancel()
-		v, err := ask(q)
+		a := answer[T]{err: sql.ErrConnDone}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("a check of a running play failed", "err", r, "stack", string(debug.Stack()))
+				}
+			}()
+			v, err := ask(q)
+			a = answer[T]{v, err}
+		}()
 		select {
-		case done <- answer[T]{v, err}:
+		case done <- a:
 		case <-left:
-			if err != nil && !store.IsTemporary(err) {
-				p.play.Forget()
-			}
+			p.play.answered(p.next, question, a, a.err, at)
 		}
 	}()
 	timer := time.NewTimer(wait)
@@ -164,7 +188,29 @@ func askBriefly[T any](ctx context.Context, p *piece, ask func(context.Context) 
 	case <-timer.C:
 	case <-ctx.Done():
 	}
+	p.play.mu.Lock()
+	p.play.out++
+	p.play.mu.Unlock()
 	return none, sql.ErrConnDone
+}
+
+// answered takes the answer to a question that went on without its request.
+func (s *Play) answered(asked answers, question, a any, err error, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.out--
+	switch {
+	case err != nil && !store.IsTemporary(err):
+		s.last = answers{epoch: s.last.epoch + 1}
+	case err == nil && s.last.epoch == asked.epoch:
+		if s.late.epoch != asked.epoch || s.late.key != asked.key || s.late.values == nil {
+			s.late = answers{key: asked.key, epoch: asked.epoch, at: at, values: map[any]any{}}
+		}
+		if at.Before(s.late.at) {
+			s.late.at = at
+		}
+		s.late.values[question] = a
+	}
 }
 
 func Check(ctx context.Context, question any, read func(context.Context) error) error {
@@ -175,11 +221,17 @@ func Check(ctx context.Context, question any, read func(context.Context) error) 
 func (k *Keeper) begin(s *Play, key [32]byte, remote bool) *piece {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &piece{
+	p := &piece{
 		Keeper: k, play: s, old: s.last, remote: remote,
 		next:  answers{key: key, epoch: s.last.epoch, values: map[any]any{}},
 		began: sync.OnceValue(time.Now),
 	}
+	if s.late.epoch == s.last.epoch && s.late.key == key && k.Now().Sub(s.late.at) < k.Window {
+		p.late = answers{at: s.late.at, values: maps.Clone(s.late.values)}
+	} else if s.late.values != nil && s.late.key == key {
+		s.late = answers{}
+	}
+	return p
 }
 
 // Recheck gives a transfer heartbeat its own deadline. A heartbeat alone
@@ -187,6 +239,7 @@ func (k *Keeper) begin(s *Play, key [32]byte, remote bool) *piece {
 func Recheck(ctx context.Context, check func(context.Context) error) error {
 	p := current(ctx)
 	q := p.begin(p.play, p.next.key, p.remote)
+	q.beat, q.late = true, answers{}
 	if q.old.epoch != p.next.epoch && Silent(ctx) {
 		return sql.ErrConnDone
 	}
@@ -253,7 +306,11 @@ func (w *response) WriteHeader(status int) {
 		w.Header().Set("Retry-After", "2")
 		status = http.StatusServiceUnavailable
 	case status >= 200 && status < 300 && !changed && complete && !w.head:
-		p.next.at = p.Now()
+		// Together they are as old as the oldest of them.
+		if p.next.at = p.Now(); len(p.late.values) > 0 {
+			p.next.at = p.late.at
+		}
+		p.play.late = answers{}
 		p.play.last = p.next
 		p.play.last.values = maps.Clone(p.next.values)
 	}

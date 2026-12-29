@@ -736,19 +736,17 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		existingID := s.broker.lazySessions[binding].id
 		s.broker.mu.Unlock()
 		access := frontend.SessionAccess{Viewer: viewer, Device: req.Device, Protocol: s.protocol}
-		var title *core.Title
-		err := mediacheck.Check(ctx, linkQuestion{}, func(ctx context.Context) error {
+		title, err := mediacheck.Ask(ctx, linkQuestion{}, func(ctx context.Context) (*core.Title, error) {
 			lookup, starts := s.broker.deps.MediaLookup, true
 			if existingID != "" && s.broker.deps.CurrentMediaLookup != nil {
 				if _, _, err := s.broker.access(ctx, access, existingID); err == nil {
 					lookup, starts = s.broker.deps.CurrentMediaLookup, false
 				} else if policyUnanswered(err) {
-					return sql.ErrConnDone
+					return nil, sql.ErrConnDone
 				}
 			}
 			ctx = core.WithLiveApp(ctx, string(req.Protocol))
-			var err error
-			title, err = lookup(ctx, viewer, req.Device, req.Item)
+			title, err := lookup(ctx, viewer, req.Device, req.Item)
 			if err == nil && (title == nil || title.Key != req.Item) {
 				err = core.ErrNotFound
 			}
@@ -758,7 +756,10 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err == nil && s.broker.titleUnreleased(ctx, title) {
 				err = &core.UnreleasedError{Title: title.Title, Date: title.Released}
 			}
-			return err
+			if err == nil {
+				return nil, nil // only a refusal names the title
+			}
+			return title, err
 		})
 		if err != nil {
 			reportFailure(err, title)

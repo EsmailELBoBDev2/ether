@@ -372,3 +372,48 @@ func TestALinkGoesOnWhenALaterQuestionIsNotAnswered(t *testing.T) {
 		}
 	}
 }
+
+// A player that hangs up while the database hangs leaves its question behind. What that
+// one still finds out is no longer looked at (run with -race).
+func TestAPlayerHangsUpWhileTheDatabaseHangs(t *testing.T) {
+	world := newLinkWorld(t, "stremio")
+	server := world.servers[0]
+	deps := &server.broker.deps
+	title := deps.MediaLookup
+	hangs, asked, answer := false, make(chan struct{}, 1), make(chan struct{})
+	deps.MediaLookup = func(ctx context.Context, v *core.Viewer, d core.Device, key core.RatingKey) (*core.Title, error) {
+		if hangs {
+			asked <- struct{}{}
+			<-answer
+		}
+		return title(ctx, v, d, key)
+	}
+	keeper := mediacheck.Keeper{Down: func() bool { return false }, Alone: func() bool { return false }, Now: func() time.Time { return world.now },
+		Window: 45 * time.Second, Patience: time.Hour, Reach: func(context.Context) error { return nil }}
+	read := func(ctx context.Context, path string) *httptest.ResponseRecorder {
+		w, r := httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+		if play, key := server.broker.Piece(r); !keeper.Serve(server.lazy, w, r, play, key, false) {
+			server.lazy.ServeHTTP(w, r)
+		}
+		return w
+	}
+	entry := world.link(t, "film", 0)
+	segment := entry[:strings.LastIndex(entry, "/")+1] + "base/00000.ts"
+	for _, path := range []string{entry, segment} {
+		if w := read(t.Context(), path); w.Code != http.StatusOK {
+			t.Fatalf("got %d: %s", w.Code, w.Body)
+		}
+	}
+	hangs = true
+	ctx, hangUp := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); read(ctx, segment) }()
+	<-asked
+	hangUp()
+	close(answer)
+	<-done
+	hangs = false
+	if w := read(t.Context(), segment); w.Code != http.StatusOK {
+		t.Fatalf("the next piece got %d", w.Code)
+	}
+}

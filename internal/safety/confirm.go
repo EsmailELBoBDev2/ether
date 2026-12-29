@@ -107,21 +107,24 @@ func (s *Service) confirmPlayback(ctx context.Context, u *core.User, remote bool
 		return nil, core.PlaybackPolicyUnavailable
 	}
 	restricted := s.Restricted(u)
-	var started time.Time
-	saved, err := mediacheck.Ask(ctx, u.ID, func(ctx context.Context) (playbackConfirm, error) {
+	type confirmed struct {
+		playbackConfirm
+		started time.Time // zero when nothing had to be read
+	}
+	saved, err := mediacheck.Ask(ctx, u.ID, func(ctx context.Context) (confirmed, error) {
 		if !restricted {
 			if epoch, err := viewerpolicy.Read(ctx, s.db); err == nil {
 				if v, p, ok := s.cachedConfirm(u.ID, epoch); ok {
-					return playbackConfirm{epoch, *v, p}, nil
+					return confirmed{playbackConfirm: playbackConfirm{epoch, *v, p}}, nil
 				}
 			}
 		}
-		started = time.Now()
+		started := time.Now()
 		v, p, epoch, err := readFreshPlayback(ctx, s.db, u)
 		if err != nil {
-			return playbackConfirm{}, err
+			return confirmed{}, err
 		}
-		return playbackConfirm{epoch, *v, p}, nil
+		return confirmed{playbackConfirm{epoch, *v, p}, started}, nil
 	})
 	if errors.Is(err, core.ErrUnauthorized) {
 		return nil, err
@@ -138,7 +141,7 @@ func (s *Service) confirmPlayback(ctx context.Context, u *core.User, remote bool
 		if !CanPlayWithPolicy(merged, policy, remote, now) {
 			return nil, core.PlaybackRemoteDisabled
 		}
-		if !started.IsZero() {
+		if started := saved.started; !started.IsZero() {
 			if !CanPlayWithPolicy(merged, policy, remote, started) || !CanPlayWithPolicy(merged, policy, remote, time.Now()) {
 				return nil, core.PlaybackRemoteDisabled
 			}

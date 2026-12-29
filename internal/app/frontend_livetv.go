@@ -879,7 +879,11 @@ func (s surfaceLiveTV) VisibleTo(ctx context.Context, u *frontend.User) bool {
 	}
 	ctx = s.withApp(ctx)
 	visible, _ := mediacheck.Ask(ctx, liveVisibleQuestion{core.LiveApp(ctx), u.ID}, func(ctx context.Context) (bool, error) {
-		return s.app.livetv.AppVisible(ctx, u)
+		visible, err := s.app.livetv.AppVisible(ctx, u)
+		if err == nil && !visible {
+			err = core.ErrUnauthorized // a no, which ends the answers a play goes on with
+		}
+		return visible, err
 	})
 	return visible
 }

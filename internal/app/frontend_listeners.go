@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/mediacheck"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/startup"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/textclip"
@@ -757,6 +758,9 @@ func withCatalogueRevision(next http.Handler, prepare func(context.Context) (con
 		var err error
 		if mediacheck.Marked(ctx) {
 			// A piece of a running play doesn't stand still for this one either.
+			if !reqmemo.Active(ctx) {
+				ctx = reqmemo.With(ctx)
+			}
 			err = mediacheck.Check(ctx, catalogueRevisionQuestion{}, func(ctx context.Context) error {
 				_, err := prepare(ctx)
 				return err

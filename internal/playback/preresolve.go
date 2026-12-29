@@ -131,6 +131,9 @@ type warmEntry struct {
 	// successor is the page's entry that took this one's place because its
 	// source stayed. It is set before done closes; mu.
 	successor *warmEntry
+	// Written before done closes: the entry was made to weigh the copy that an opened
+	// page shows. Auto took another one (reweighed), or kept it (kept).
+	reweighed, kept bool
 	// Protected by Manager.mu. The normal warm or a successful upgrade has
 	// requested opening bytes; headUpgrade tracks an upgrade still in flight.
 	openingPrefetch bool
@@ -403,6 +406,14 @@ type probeCache struct {
 // Prefetch goes through Engine.Prefetch, which runs at core.PriorityPrefetch
 // and yields to live streams.
 func (m *Manager) Prewarm(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, opts core.PrewarmOptions) bool {
+	if opts.Reason == core.PrewarmDetail && !opts.DuringPlayback && !core.LocalResponse(ctx) {
+		m.weighPage(user, caps, key, false, func(title *core.Title) <-chan struct{} {
+			if refill, ok := m.deps.Resolver.(core.WarmupSearchCacheRefiller); ok {
+				return refill.RefillWarmupSearchCache(title)
+			}
+			return nil
+		})
+	}
 	return m.prewarm(ctx, user, key, caps, opts, opts.MetadataOnly, false, nil) == core.PrewarmScheduled
 }
 
@@ -1214,7 +1225,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		id.variant, id.exact = opts.ExactVersion, opts.ExactVersion != ""
 	}
 	offer := core.PlaybackVersionOfferDetails(requestCtx, id.variant)
-	reweigh := tap && !id.exact && m.PlayReweighs(requestCtx, user, key)
+	reweigh := opts.Reweigh != nil || tap && !id.exact && m.PlayReweighs(requestCtx, user, key)
 	now := m.now()
 	m.mu.Lock()
 	if m.closed {
@@ -1295,6 +1306,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		existing = nil
 	}
 	var page *warmEntry
+	if opts.Reweigh != nil && existing != nil && !existing.plexTap && !existing.playProbe && isDone(existing.done) && existing.res != nil {
+		page, existing = existing, nil
+	}
 	if tap && existing != nil && previous == 0 && !existing.pickedByPlay(now) {
 		select {
 		case <-existing.done:
@@ -1518,6 +1532,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if finishMenuHandoff != nil {
 			defer finishMenuHandoff()
 		}
+		if opts.Reweigh != nil {
+			defer func() { opts.Reweigh(e.kept) }()
+		}
 		defer close(e.finished)
 		if page != nil {
 			defer m.dropReplacedPage(id, e, page)
@@ -1534,7 +1551,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				m.removeWarmLocked(id)
 				// A warm-up superseded by another title was removed above
 				// and is not a miss; neither is one cut short by shutdown.
-				if m.ctx.Err() == nil && !playProbe {
+				if m.ctx.Err() == nil && !playProbe && !e.kept {
 					m.recordWarmMissLocked(id)
 				}
 			}
@@ -1755,12 +1772,17 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			prepared := *page.res
 			if next := m.reweighPrepared(resolveCtx, session, &prepared); next != nil {
 				res, fromResume, alternates = next, false, next.Alternates
-			} else if m.adoptPagePick(id, e, page, u) {
+				e.reweighed = opts.Reweigh != nil
+			} else if e.kept = opts.Reweigh != nil; m.adoptPagePick(id, e, page, u) || e.kept {
 				return
 			}
 		} else if reweigh && fromResume {
 			if next := m.reweighPrepared(resolveCtx, session, res); next != nil {
 				res, fromResume, alternates = next, false, next.Alternates
+				e.reweighed = opts.Reweigh != nil
+			} else if opts.Reweigh != nil {
+				e.kept = true
+				return
 			}
 		}
 		// A queue's search for the language ends after queueLanguageWait. It is
@@ -3003,8 +3025,10 @@ func (m *Manager) adoptPagePick(id identity, e, page *warmEntry, viewer core.Use
 	if m.warm[id] != e || page.isAborted() {
 		return false
 	}
-	page.plexTap, page.resolvedAt, page.resolveViewer = true, m.now(), viewer
-	page.expires = m.now().Add(preResolveTTL)
+	if e.plexTap {
+		page.plexTap, page.resolvedAt, page.resolveViewer = true, m.now(), viewer
+		page.expires = m.now().Add(preResolveTTL)
+	}
 	m.warm[id], e.successor = page, page
 	e.ready.Do(func() { close(e.done) })
 	return true
@@ -3077,6 +3101,41 @@ func (m *Manager) ObserveDetailProbe(user *core.User, caps core.ClientCaps, key 
 		return nil
 	}
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
+	m.mu.Lock()
+	w := m.pageWeighs[id]
+	if w == nil || w.final {
+		m.mu.Unlock()
+		return m.observeWarmProbe(id)
+	}
+	told := w.told
+	w.told, w.final = true, told
+	m.mu.Unlock()
+	return func(ctx context.Context) bool {
+		if !told {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-w.first:
+			}
+			m.mu.Lock()
+			renew := w.renew
+			w.final = w.final || !renew
+			m.mu.Unlock()
+			if renew {
+				return true
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-w.done:
+		}
+		wait := m.observeWarmProbe(id)
+		return wait != nil && wait(ctx)
+	}
+}
+
+func (m *Manager) observeWarmProbe(id identity) func(context.Context) bool {
 	m.mu.Lock()
 	e := m.warm[id]
 	if e == nil || (!e.detailPreparation && !e.plexTap) || e.detailProbeObserved || !m.now().Before(e.expires) {

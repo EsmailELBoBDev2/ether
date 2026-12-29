@@ -556,6 +556,8 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			if warmDetail && (!pr.detailTracksKnown || pr.detailTracksExternal) {
 				s.scheduleSingleDetailWarm(ctx, pr, t)
 				detailProbeTitle = t
+			} else if warmDetail && s.weighPlayed(ctx, pr, t) {
+				detailProbeTitle = t
 			}
 			if url := s.themeURL(*t, true); url != "" {
 				switch t.Type {
@@ -2989,6 +2991,16 @@ func (s *Server) scheduleSingleDetailWarm(ctx context.Context, pr *Request, t *f
 			Reason: frontend.PrewarmDetail, PlayIntent: true, MetadataOnly: true,
 		})
 	}
+}
+
+// weighPlayed asks whether Auto still takes the copy whose tracks an opened page
+// shows. The page does not wait for it.
+func (s *Server) weighPlayed(ctx context.Context, pr *Request, t *frontend.Title) bool {
+	weigher, ok := s.playback().(frontend.PlayedWeigher)
+	return ok && pr.User != nil && !libraryToolClient(pr) && s.playableTitle(ctx, pr.User, t) &&
+		weigher.WeighPlayed(pr.User, s.clientCapsForKey(pr, t.Key), t.Key, frontend.PlayedPage{
+			Refilled: pr.detailRefill, ShowsAnother: pr.detailShowsAnother,
+		})
 }
 
 // Detail-family GETs schedule preparation. Flagged Plex clients retain their

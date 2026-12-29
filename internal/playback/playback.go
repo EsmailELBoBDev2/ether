@@ -398,6 +398,7 @@ type Manager struct {
 	pageHold       time.Duration                     // tests; 0 is onDemandWarmHold
 	warmPlayProbes map[identity]int
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
+	pageWeighs     map[identity]*pageWeigh
 
 	cancelAvailabilityVerify context.CancelFunc // guarded by mu
 	pendingVersionSwitches   int                // guarded by mu

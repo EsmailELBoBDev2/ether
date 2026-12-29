@@ -69,6 +69,7 @@ type Request struct {
 	detailRefill          <-chan struct{}
 	detailTracksKnown     bool
 	detailTracksExternal  bool
+	detailShowsAnother    bool      // Auto is described by another copy than the one played last
 	detailWaitUntil       time.Time // shared Android TV detail probe/version wait budget
 
 	versionDiscoveryOnPlay bool

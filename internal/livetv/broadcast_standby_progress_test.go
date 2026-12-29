@@ -118,15 +118,6 @@ func mergedPluginInput(t *testing.T, targetID string, donor Channel) StreamSourc
 }
 
 func TestStandbyProgress(t *testing.T) {
-	// Stop the service before sharing the fixture with a virtual clock.
-	// Its background database work must stay outside the test bubble.
-	owner := testService(t, Options{})
-	if _, err := owner.ImportSource(t.Context(), Source{ID: "account", Name: "Local", Playlist: "#EXTM3U\n#EXTINF:-1,Local\nhttp://provider.test/primary.ts\n"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Close(); err != nil {
-		t.Fatal(err)
-	}
 	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "shared holder", "both held", "joins later", "plugin joins", "plugin full", "plugin expires", "plugin rotates", "plugin donor", "plugin merged", "plugin original", "plugin unrelated", "plugin stale", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4", "press viewer", "press recording", "press chosen", "press recorded", "press stalls"} {
 		t.Run(kind, func(t *testing.T) {
 			press := strings.HasPrefix(kind, "press ")
@@ -222,7 +213,8 @@ func TestStandbyProgress(t *testing.T) {
 					})
 				}
 				if press || kind == "recording" || burst != 0 || (kind == "503" || kind == "HLS busy" || kind == "HLS full") || kind == "recovered" {
-					s.o.DB = owner.o.DB
+					// Open and close the account fixture under the same simulated clock.
+					s.o.DB = standbyAccounts(t)
 					p.channel.SourceID = "account"
 					for i := range p.channel.StreamSources {
 						p.channel.StreamSources[i].AuthSourceID = "account"

@@ -178,13 +178,16 @@ func (s *sampleProgress) ProgressWithReceipt(ctx context.Context, user int64, ke
 type siloLiveProbe struct {
 	fakeLive
 	touches int
+	state   string
 }
 
-func (l *siloLiveProbe) TouchLiveSession(_ context.Context, _ *core.Viewer, id string) error {
+func (l *siloLiveProbe) TouchLiveSession(ctx context.Context, _ *core.Viewer, id string) error {
 	if id != "live-source" {
 		return core.ErrNotFound
 	}
 	l.touches++
+	report, _ := core.ObservedVelaLivePlayback(ctx)
+	l.state = report.State
 	return nil
 }
 
@@ -225,8 +228,13 @@ func TestSiloLiveSampleAndStop(t *testing.T) {
 			t.Fatal(err)
 		}
 		sample := frontend.ProgressSample{InstallationID: install, Sequence: 1, PositionSeconds: 120}
-		if got, err := b.ReportSample(ctx, a, s.ID, sample); err != nil || got != frontend.ReportApplied || live.touches != i+1 {
+		if got, err := b.ReportSample(ctx, a, s.ID, sample); err != nil || got != frontend.ReportApplied || live.touches != 2*i+1 || live.state != "playing" {
 			t.Fatalf("report %s %v touches=%d", got, err, live.touches)
+		}
+		sample.Sequence++
+		sample.Paused = true
+		if got, err := b.ReportSample(ctx, a, s.ID, sample); err != nil || got != frontend.ReportApplied || live.state != "paused" {
+			t.Fatalf("pause %s %v state=%q", got, err, live.state)
 		}
 		var n int
 		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sessions_sample_receipts WHERE session_id=?", s.ID).Scan(&n); err != nil || n != 0 {

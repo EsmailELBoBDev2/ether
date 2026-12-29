@@ -173,12 +173,14 @@ func (c *Cache) beginPreview(p *previewWrite) error {
 	}
 	p.rel = c.rels[p.key.id]
 	p.rel.users++
+	c.temps.refs.Add(1)
 	c.previewWrites = append(c.previewWrites, p)
 	c.previewPending += p.size
 	return nil
 }
 
 func (c *Cache) endPreview(p *previewWrite) {
+	defer c.temps.release()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.previewWrites = slices.DeleteFunc(c.previewWrites, func(q *previewWrite) bool { return q == p })

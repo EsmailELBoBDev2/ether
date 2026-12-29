@@ -2,6 +2,8 @@ package segcache
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 )
@@ -35,5 +37,32 @@ func TestPreviewTemporaryDiskSpace(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAccountRemovesOnlyAbandonedTemps(t *testing.T) {
+	c := openT(t, t.TempDir(), 1000)
+	mustPut(t, c, "film", 0, []byte("play"))
+	stale, err := c.writeTemp(filepath.Dir(segPath(c, "film", 0)), 1, nil, []byte("partial"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	active := openT(t, c.dir, 1000)
+	active.beforeRename = func(string) {
+		checkTempOwners(t, active, stale)
+	}
+	mustPut(t, active, "film", 2, []byte("other"))
+}
+
+func checkTempOwners(t *testing.T, c *Cache, stale string) {
+	next := openT(t, c.dir, 1000)
+	if err := next.Account(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Error("abandoned file survived accounting")
 	}
 }

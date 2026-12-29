@@ -101,6 +101,7 @@ type Cache struct {
 	segCount           int
 	previewUsed        atomic.Int64
 	previews           map[previewKey]*previewFilm
+	temps              tempOwner
 	previewWrites      []*previewWrite
 	previewPending     int64 // temporary payloads that already need disk space
 	previewMargin      int64
@@ -305,6 +306,7 @@ func openLocal(dir string, budget int64, logger *slog.Logger, now func() time.Ti
 		return nil, err
 	}
 
+	c.temps.open(dir)
 	c.previewMargin = defaultPreviewMargin
 	c.expCond = sync.NewCond(&c.expMu)
 	c.publishRoomLocked()
@@ -649,6 +651,8 @@ func (c *Cache) PutParts(releaseID string, segment int, head, data []byte) error
 	r := c.releaseLocked(releaseID)
 	r.users++
 	defer c.releaseUse(r)
+	c.temps.refs.Add(1)
+	defer c.temps.release()
 	metaOK := r.metaOK
 	c.mu.Unlock()
 
@@ -1280,6 +1284,7 @@ func (c *Cache) Close() error {
 		return nil
 	}
 	c.pinOnce.Do(func() {
+		c.temps.release()
 		close(c.pinStop)
 		<-c.pinDone
 		c.pinErr = c.writePinsFile()
@@ -2377,7 +2382,7 @@ func (c *Cache) indexDisk(ctx context.Context) error {
 				}
 				path := filepath.Join(dir, de.Name())
 				if id != "" && strings.HasSuffix(de.Name(), tmpExt) && !de.IsDir() {
-					if info, err := de.Info(); err == nil && time.Since(info.ModTime()) > time.Hour {
+					if c.abandonedTemp(de) {
 						_ = os.Remove(path)
 					}
 					continue

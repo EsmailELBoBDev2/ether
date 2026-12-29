@@ -835,6 +835,9 @@ jobs:
           "$staged/ffmpeg" -hide_banner -version
           "$staged/ffprobe" -hide_banner -version
           echo "$staged" >> "$GITHUB_PATH"
+      - name: Enable report-only work budgets
+        shell: bash
+        run: printf 'ETHER_TEST_WORK_REPORT_DIR=%s/work-budgets-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Test
         shell: bash
         env:
@@ -919,6 +922,9 @@ jobs:
           "$staged/ffmpeg" -hide_banner -version
           "$staged/ffprobe" -hide_banner -version
           echo "$staged" >> "$GITHUB_PATH"
+      - name: Enable report-only work budgets
+        shell: bash
+        run: printf 'ETHER_TEST_WORK_REPORT_DIR=%s/work-budgets-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Test
         shell: bash
         env:

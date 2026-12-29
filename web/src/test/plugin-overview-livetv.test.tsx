@@ -1,7 +1,6 @@
-import { render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { InstalledPluginDrawer } from "../pages/plugins/InstalledPluginDrawer";
+import { renderPluginDrawer } from "./renderPluginDrawer";
 import type { PluginDetail } from "../pages/plugins/types";
 
 function makeLiveTVPluginDetail(): PluginDetail {
@@ -128,16 +127,7 @@ describe("PluginOverview Live TV guide strip", () => {
       return jsonResp({});
     });
 
-    render(
-      <MemoryRouter>
-        <InstalledPluginDrawer
-          pluginId={detail.id}
-          onClose={() => {}}
-          onChanged={() => {}}
-          onRemoved={() => {}}
-        />
-      </MemoryRouter>,
-    );
+    renderPluginDrawer(detail.id);
 
     await waitFor(() => {
       expect(screen.getByText("Championship Match")).toBeInTheDocument();
@@ -194,16 +184,7 @@ describe("PluginOverview Live TV guide strip", () => {
       return jsonResp({});
     });
 
-    render(
-      <MemoryRouter>
-        <InstalledPluginDrawer
-          pluginId={detail.id}
-          onClose={() => {}}
-          onChanged={() => {}}
-          onRemoved={() => {}}
-        />
-      </MemoryRouter>,
-    );
+    renderPluginDrawer(detail.id);
 
     await waitFor(() => {
       expect(screen.getByText("No programme guide for the next few hours.")).toBeInTheDocument();

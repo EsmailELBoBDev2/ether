@@ -39,6 +39,8 @@ func newCheckedProvider(t *testing.T) *checkedProvider {
 			w.(http.Flusher).Flush()
 			p.held <- struct{}{}
 			<-r.Context().Done()
+		case "/variants.m3u8":
+			io.WriteString(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000\nbroken.ts\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmedia.m3u8\n")
 		case "/master.m3u8":
 			io.WriteString(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmedia.m3u8\n")
 		case "/media.m3u8":
@@ -317,5 +319,42 @@ func TestCheckLeavesWhatPlaysLearned(t *testing.T) {
 	f.s.noteChecked(c.ID, src, nil)
 	if h := history(); !h.DownSince.IsZero() || h.Failures != before.Failures || h.LastError != before.LastError || !h.RetryAfter.Equal(before.RetryAfter) {
 		t.Fatalf("after a check answered: %+v, before %+v", h, before)
+	}
+}
+
+func TestOneBrokenVariantOrEncryptedSegmentIsNoDeadChannel(t *testing.T) {
+	f := newCheckFixture(t)
+	f.channel(t, "film", "1", true, "/variants.m3u8")
+	f.p.say(http.StatusNotFound, "/broken.ts")
+	f.run(t, 26*time.Hour)
+	if got := f.mark(t, "film"); got != "" || f.p.count("/segment.ts") == 0 {
+		t.Fatalf("mark %q with a variant that works: %v", got, f.p.asked)
+	}
+	// An encrypted segment may begin with the first byte of a page.
+	if errorPage([]byte{'<', 0x00, 0x9f, 0x13, 0xc2, 0x07, 0xee, 0x01}) || !errorPage([]byte("<html>channel offline</html>")) || !errorPage([]byte(`{"error":"offline"}`)) {
+		t.Error("a page and encrypted media are told apart wrongly")
+	}
+}
+
+func TestMarkEndsWithAnAnswerAndNeedsTwoFailuresOfOneOutage(t *testing.T) {
+	f := newCheckFixture(t)
+	f.s.failing = map[string]failingMark{"gone": {value: failingRecently}}
+	f.s.noteChannelFailing("gone", nil) // not among the channels at hand
+	if len(f.s.failing) != 0 {
+		t.Error("a channel that played kept its mark")
+	}
+
+	var h SourceHistory
+	now := f.s.clockNow()
+	h.noteAnswer(now, "missing")
+	now = now.Add(3 * 24 * time.Hour)
+	h.noteAnswer(now, "missing")
+	if h.dead(now) {
+		t.Fatal("two glitches days apart made a dead input")
+	}
+	now = now.Add(deadApart)
+	h.noteAnswer(now, "missing")
+	if !h.dead(now) || h.DownAt.Sub(h.DownSince) != deadApart {
+		t.Fatalf("two failures of one outage: %+v", h)
 	}
 }

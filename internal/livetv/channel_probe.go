@@ -269,7 +269,9 @@ func (s *Service) readStream(ctx context.Context, c Channel, src StreamSource, r
 		req.Close = true // an open connection would still count at the provider
 		res, err := client.Do(req)
 		if err == nil {
-			err = policy.checkMedia(res)
+			if err = policy.checkMedia(res); err != nil {
+				res.Body.Close() // before the line is handed back
+			}
 		}
 		if err != nil {
 			return nil, checkFailure(ctx, policy.requestError(err))
@@ -305,9 +307,15 @@ func (s *Service) readStream(ctx context.Context, c Channel, src StreamSource, r
 	return nil
 }
 
-// errorPage reports text where media was asked for.
+// errorPage reports text where media was asked for. Encrypted media may begin
+// with any byte, so a page is more than its first one.
 func errorPage(b []byte) bool {
-	return len(b) > 0 && (b[0] == '<' || b[0] == '{')
+	if len(b) == 0 || b[0] != '<' && b[0] != '{' {
+		return false
+	}
+	return !slices.ContainsFunc(b[:min(len(b), 16)], func(c byte) bool {
+		return c < ' ' && c != '\t' && c != '\r' && c != '\n' || c > '~'
+	})
 }
 
 // readPlaylist follows an HLS address to one segment. A live list that has none
@@ -317,6 +325,7 @@ func (s *Service) readPlaylist(ctx context.Context, get func(string, string) (*h
 	if err != nil {
 		return checkFailure(ctx, err)
 	}
+	res.Body.Close() // one connection at a time: the line that was lent is one
 	body, base := append(head, rest...), res.Request.URL
 	read := func(address string) ([]byte, *url.URL, error) {
 		res, err := get(address, "")
@@ -330,54 +339,64 @@ func (s *Service) readPlaylist(ctx context.Context, get func(string, string) (*h
 		}
 		return b, res.Request.URL, nil
 	}
-	if isMasterPlaylist(body) {
-		variants := parseMasterPlaylist(body, base).variants
-		if len(variants) == 0 {
-			return core.ErrNotAvailable
-		}
-		if body, base, err = read(variants[0].uri); err != nil {
-			return err
-		}
-	}
-	for {
-		list, ok := parseMediaPlaylist(body, base)
-		if !ok {
-			return core.ErrNotAvailable
-		}
-		if n := len(list.segments); n > 0 {
-			segment := list.segments[n-1]
-			byteRange := ""
-			if segment.rangeLen > 0 {
-				byteRange = "bytes=" + strconv.FormatInt(segment.rangeOff, 10) + "-" + strconv.FormatInt(segment.rangeOff+segment.rangeLen-1, 10)
-			}
-			res, err := get(segment.uri, byteRange)
-			if err != nil {
-				return err
-			}
-			defer res.Body.Close()
-			first := make([]byte, tsPacket)
-			if _, err := io.ReadFull(res.Body, first); err != nil {
-				return checkFailure(ctx, err)
-			}
-			if errorPage(first) {
+	media := func(body []byte, base *url.URL) error {
+		for {
+			list, ok := parseMediaPlaylist(body, base)
+			if !ok {
 				return core.ErrNotAvailable
 			}
-			return nil
-		}
-		if list.ended {
-			return core.ErrNotAvailable
-		}
-		again := time.NewTimer(min(max(list.target, 2*time.Second), 6*time.Second))
-		select {
-		case <-ctx.Done():
-			again.Stop()
-			return checkFailure(ctx, ctx.Err())
-		case <-again.C:
-		}
-		if body, base, err = read(base.String()); err != nil {
-			return err
+			if n := len(list.segments); n > 0 {
+				segment := list.segments[n-1]
+				byteRange := ""
+				if segment.rangeLen > 0 {
+					byteRange = "bytes=" + strconv.FormatInt(segment.rangeOff, 10) + "-" + strconv.FormatInt(segment.rangeOff+segment.rangeLen-1, 10)
+				}
+				res, err := get(segment.uri, byteRange)
+				if err != nil {
+					return err
+				}
+				defer res.Body.Close()
+				first := make([]byte, tsPacket)
+				if _, err := io.ReadFull(res.Body, first); err != nil {
+					return checkFailure(ctx, err)
+				}
+				if errorPage(first) {
+					return core.ErrNotAvailable
+				}
+				return nil
+			}
+			if list.ended {
+				return core.ErrNotAvailable
+			}
+			again := time.NewTimer(min(max(list.target, 2*time.Second), 6*time.Second))
+			select {
+			case <-ctx.Done():
+				again.Stop()
+				return checkFailure(ctx, ctx.Err())
+			case <-again.C:
+			}
+			if body, base, err = read(base.String()); err != nil {
+				return err
+			}
 		}
 	}
+	if !isMasterPlaylist(body) {
+		return media(body, base)
+	}
+	// A player has other variants to go to when one is broken.
+	variants := parseMasterPlaylist(body, base).variants
+	err = core.ErrNotAvailable
+	for _, v := range variants[:min(len(variants), 3)] {
+		list, at, failed := read(v.uri)
+		if failed == nil {
+			failed = media(list, at)
+		}
+		err = failed
+		if class := historyErrorClass(err); err == nil || ctx.Err() != nil || class == "auth" || class == "refused" || class == "rate_limited" {
+			break
+		}
+	}
+	return err
 }
 
 // checkFailure keeps of an error only what may be kept.

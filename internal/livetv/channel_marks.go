@@ -32,7 +32,10 @@ func (h *SourceHistory) noteAnswer(now time.Time, failure string) {
 		h.Answered, h.DownSince, h.DownAt = now, time.Time{}, time.Time{}
 	case "auth", "refused", "rate_limited":
 	default:
-		if h.DownSince.IsZero() || now.Sub(h.DownAt) > watchedFor {
+		// A single failure a day old pairs with nothing: two glitches days
+		// apart are no outage.
+		lone := h.DownAt.Sub(h.DownSince) < deadApart && now.Sub(h.DownAt) > deadLong
+		if h.DownSince.IsZero() || lone || now.Sub(h.DownAt) > watchedFor {
 			h.DownSince = now
 		}
 		h.DownAt = now
@@ -133,16 +136,20 @@ func (s *Service) setFailing(c Channel) {
 
 // noteChannelFailing follows an open of one of the channel's inputs.
 func (s *Service) noteChannelFailing(channelID string, err error) {
-	if err == nil {
-		s.healthMu.RLock()
-		_, marked := s.failing[channelID]
-		s.healthMu.RUnlock()
-		if !marked {
-			return
+	if err != nil {
+		if c, ok := s.cachedChannelByID(channelID); ok {
+			s.setFailing(c)
 		}
+		return
 	}
-	if c, ok := s.cachedChannelByID(channelID); ok {
-		s.setFailing(c)
+	// One input that answers ends the mark, whether or not the channel is at hand.
+	s.healthMu.Lock()
+	_, marked := s.failing[channelID]
+	delete(s.failing, channelID)
+	s.healthMu.Unlock()
+	if marked {
+		s.bumpHealthRevision()
+		s.bumpLineup()
 	}
 }
 

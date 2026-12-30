@@ -155,4 +155,35 @@ func TestRepeatedRefusedTokenIsNotAskedAgainAndAgain(t *testing.T) {
 	if u, err := s.Authenticate(ctx, "stale"); err != nil || !u.IsOwner {
 		t.Fatal(u, err)
 	}
+	// Refused before and let in since: after a restart it is not held back.
+	s.mu.Lock()
+	clear(s.pos)
+	s.mu.Unlock()
+	if !s.acceptedBefore(context.Background(), HashToken("stale")) {
+		t.Fatal("an accepted token was not remembered")
+	}
+}
+
+func TestRefusalsNeverHoldACheckLongerThanOneInterval(t *testing.T) {
+	c := &callers{}
+	now := time.Unix(1700000000, 0)
+	for range 10 * callerRefusals {
+		c.leave("a", c.join("a", now), true, now)
+	}
+	if d := c.spacing(c.join("a", now), now); d != refusalEvery {
+		t.Fatalf("waits %v, want %v", d, refusalEvery)
+	}
+}
+
+func TestWaitingTokenChecksHaveACeiling(t *testing.T) {
+	c := &callers{}
+	now := time.Unix(1700000000, 0)
+	for i := range allChecks {
+		if c.join(fmt.Sprint(i/callerWaiting), now) == nil {
+			t.Fatal("turned away below the ceiling", i)
+		}
+	}
+	if c.join("another", now) != nil {
+		t.Fatal("waiting checks have no end")
+	}
 }

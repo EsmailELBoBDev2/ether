@@ -14,13 +14,14 @@ import (
 // A token Ether never accepted costs a request to plex.tv, and only so many of
 // those run at once for the whole server. One address on the internet gets a
 // share of them: its other checks wait their turn, and once plex.tv has refused
-// a good number of its tokens they are spaced out. Tokens accepted before,
-// devices on the home network and requests whose address isn't known are not
-// held back.
+// a good number of its tokens each check first waits a while. Tokens accepted
+// before, devices on the home network and requests whose address isn't known
+// are not held back.
 const (
-	callerChecks   = 4   // at once, of MaxConcurrentValidations
-	callerWaiting  = 256 // more that may wait behind them
-	callerRefusals = 20  // refused tokens before checks are spaced out
+	callerChecks   = 4    // at once, of MaxConcurrentValidations
+	callerWaiting  = 256  // more that may wait behind them
+	allChecks      = 2048 // running or waiting, over all addresses
+	callerRefusals = 20   // refused tokens before checks are spaced out
 	refusalEvery   = 6 * time.Second
 	checkTimeout   = 20 * time.Second
 	// A token plex.tv refuses again within this is not asked about for this long.
@@ -35,6 +36,7 @@ type caller struct {
 
 type callers struct {
 	mu      sync.Mutex
+	checks  int // running or waiting, over all addresses
 	byAddr  map[string]*caller
 	refused map[string]time.Time // token hash, refused once
 	// sleep waits out the spacing; tests move their clock instead.
@@ -56,6 +58,9 @@ func sleep(ctx context.Context, d time.Duration) error {
 func (c *callers) join(key string, now time.Time) *caller {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.checks >= allChecks {
+		return nil
+	}
 	a := c.byAddr[key]
 	if a == nil {
 		if c.byAddr == nil {
@@ -75,6 +80,7 @@ func (c *callers) join(key string, now time.Time) *caller {
 		return nil
 	}
 	a.checks++
+	c.checks++
 	return a
 }
 
@@ -82,11 +88,17 @@ func (c *callers) leave(key string, a *caller, refused bool, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a.checks--
+	c.checks--
 	if refused {
 		if a.clearAt.Before(now) {
 			a.clearAt = now
 		}
 		a.clearAt = a.clearAt.Add(refusalEvery)
+		// However many were refused, a check never waits longer than one
+		// interval, and they are forgotten soon after the last one.
+		if latest := now.Add(callerRefusals * refusalEvery); a.clearAt.After(latest) {
+			a.clearAt = latest
+		}
 	}
 	if a.checks == 0 && !a.clearAt.After(now) && c.byAddr[key] == a {
 		delete(c.byAddr, key)
@@ -130,7 +142,9 @@ func (s *Service) turn(ctx context.Context, h string) (done func(refused bool), 
 	if wait == nil {
 		wait = sleep
 	}
-	for d := s.callers.spacing(a, s.o.Now()); d > 0; d = s.callers.spacing(a, s.o.Now()) {
+	// Once: waiting again for what others were refused meanwhile would turn
+	// this one away.
+	if d := s.callers.spacing(a, s.o.Now()); d > 0 {
 		if wait(ctx, d) != nil {
 			done(false)
 			return nil, flight.ErrCapacity

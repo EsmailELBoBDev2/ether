@@ -1507,7 +1507,8 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		}
 		return validation{plexID: acct.ID, notShared: true}, core.ErrUnauthorized
 	}
-	if firstCheck {
+	// Every viewer token let in, so that it is never held back after a restart.
+	if !ownerRead {
 		s.rememberPlexCheck(ctx, h)
 	}
 	s.touch(u.ID, s.o.Now())

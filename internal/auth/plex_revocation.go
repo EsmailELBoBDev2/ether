@@ -98,7 +98,8 @@ func (s *Service) readPlexCredential(ctx context.Context) error {
 }
 
 // rememberPlexCheck keeps first-use share reconciliation from repeating after
-// a validated personal token falls out of the bounded process cache.
+// a validated personal token falls out of the bounded process cache, and tells
+// the per-address limit that the token was let in before.
 func (s *Service) rememberPlexCheck(ctx context.Context, hash string) {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO auth_checked_plex_tokens(token_hash) VALUES(?) ON CONFLICT DO NOTHING`, hash); err != nil {
 		s.log.Debug("remember Plex credential share check", "err", err)

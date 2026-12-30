@@ -1592,7 +1592,9 @@ A slot such as **PPV 01: Otters @ Comets 13:00–15:00 UTC** appears as
 **Otters at Comets** from noon until 16:00 UTC. Apps see the change when they
 refresh. Ether reads UTC, GMT, offsets like -05:00, and ET, CT, MT, PT, UK,
 BST, WET, CET and EET with their summer forms, written in capitals. Dates can
-be written 29 Dec, Dec 29, or 12/29 with an American zone. A title with another
+be written 29 Dec, Dec 29, or 12/29 with an American zone. Where both numbers
+in 02/01 could be the month, Ether takes the weekday's word for it, or else the
+date nearer to today. A title with another
 zone, or a day Ether can't be sure of, stays on the list. Ether uses the channel
 time zone or UTC when the title has no zone.
 Check the preview carefully for times without a date. Ether uses the nearest

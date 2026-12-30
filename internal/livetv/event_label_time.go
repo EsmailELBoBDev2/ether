@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -180,7 +181,9 @@ func eventZoneFor(z string) *time.Location {
 }
 
 // eventDay reads a date as a name writes it. American names put the month first.
-func eventDay(date string, american bool, local time.Time) (time.Time, bool) {
+// Where both numbers could be the month, the weekday decides, or else the date
+// nearer to today: providers name events days ahead, not months.
+func eventDay(date string, american bool, local time.Time, weekdays []string) (time.Time, bool) {
 	fields := strings.FieldsFunc(strings.ToLower(foldEventDigits(date)), func(r rune) bool { return r == ' ' || r == ',' || r == '.' || r == '/' || r == '-' })
 	if len(fields) < 2 || len(fields) > 3 {
 		return time.Time{}, false
@@ -202,25 +205,8 @@ func eventDay(date string, american bool, local time.Time) (time.Time, bool) {
 		}
 		return n
 	}
-	var y, m, d int
-	switch {
-	case len(fields) == 3 && len(fields[0]) == 4 && number(fields[0]) > 0:
-		y, m, d = number(fields[0]), number(fields[1]), number(fields[2])
-	case month(fields[0]) > 0:
-		m, d = month(fields[0]), number(fields[1])
-	case month(fields[1]) > 0:
-		d, m = number(fields[0]), month(fields[1])
-	case american:
-		m, d = number(fields[0]), number(fields[1])
-	default:
-		d, m = number(fields[0]), number(fields[1])
-	}
-	if y == 0 {
-		if len(fields) == 3 {
-			if y = number(fields[2]); y < 1000 {
-				return time.Time{}, false
-			}
-		} else {
+	on := func(y, m, d int) (time.Time, bool) {
+		if y == 0 {
 			y = local.Year()
 			if m-int(local.Month()) > 6 {
 				y--
@@ -229,9 +215,51 @@ func eventDay(date string, american bool, local time.Time) (time.Time, bool) {
 				y++
 			}
 		}
+		day := time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC)
+		return day, m >= 1 && m <= 12 && d >= 1 && day.Month() == time.Month(m) && day.Day() == d
 	}
-	day := time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC)
-	return day, m >= 1 && m <= 12 && d >= 1 && day.Month() == time.Month(m) && day.Day() == d
+	if len(fields) == 3 && len(fields[0]) == 4 && number(fields[0]) > 0 {
+		return on(number(fields[0]), number(fields[1]), number(fields[2]))
+	}
+	y := 0
+	if len(fields) == 3 {
+		if y = number(fields[2]); y < 1000 {
+			return time.Time{}, false
+		}
+	}
+	if m := month(fields[0]); m > 0 {
+		return on(y, m, number(fields[1]))
+	}
+	if m := month(fields[1]); m > 0 {
+		return on(y, m, number(fields[0]))
+	}
+	first, second := number(fields[0]), number(fields[1])
+	monthFirst, ok := on(y, first, second)
+	dayFirst, other := on(y, second, first)
+	if !ok || !other || first == second {
+		// Only one order makes a date, or both make the same.
+		if american {
+			return monthFirst, ok
+		}
+		return dayFirst, other
+	}
+	fits := func(day time.Time) bool {
+		return len(weekdays) > 0 && !slices.ContainsFunc(weekdays, func(name string) bool { return !strings.EqualFold(name, day.Weekday().String()[:3]) })
+	}
+	if a, b := fits(monthFirst), fits(dayFirst); a != b {
+		if a {
+			return monthFirst, true
+		}
+		return dayFirst, true
+	}
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
+	switch a, b := monthFirst.Sub(today).Abs(), dayFirst.Sub(today).Abs(); {
+	case a < b:
+		return monthFirst, true
+	case b < a:
+		return dayFirst, true
+	}
+	return time.Time{}, false
 }
 
 // parseEventTime is the instant a name's time means, zero when in doubt.
@@ -263,7 +291,7 @@ func parseEventTime(when eventTimeText, now time.Time, zone *time.Location) (sta
 		day = local.AddDate(0, 0, 1)
 	default:
 		var ok bool
-		if day, ok = eventDay(when.date, american, local); !ok {
+		if day, ok = eventDay(when.date, american, local, when.weekdays); !ok {
 			return
 		}
 	}

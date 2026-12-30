@@ -11,6 +11,10 @@ func TestEventLabelZonesAndDates(t *testing.T) {
 	tuesday := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
 	spring := time.Date(2026, 3, 7, 15, 0, 0, 0, time.UTC)
 	autumn := time.Date(2026, 10, 31, 15, 0, 0, 0, time.UTC)
+	dec30 := time.Date(2026, 12, 30, 15, 0, 0, 0, time.UTC)
+	jan10 := time.Date(2027, 1, 10, 15, 0, 0, 0, time.UTC)
+	jan13 := time.Date(2027, 1, 13, 15, 0, 0, 0, time.UTC)
+	feb2 := time.Date(2027, 2, 2, 15, 0, 0, 0, time.UTC)
 	friday := time.Date(2027, 1, 1, 15, 0, 0, 0, time.UTC)
 	saturdayNight := time.Date(2027, 1, 3, 5, 5, 0, 0, time.UTC) // Sunday 00:05 in New York
 	sundayLate := time.Date(2027, 1, 3, 23, 0, 0, 0, time.UTC)
@@ -51,7 +55,15 @@ func TestEventLabelZonesAndDates(t *testing.T) {
 		{tuesday, "Otters at Comets December 30 8:00 PM ET", "Otters at Comets", "2026-12-31T01:00:00Z"},
 		{tuesday, "PPV 01: Otters vs Comets | 30 Dec | 20:00 UTC", "Otters vs Comets", "2026-12-30T20:00:00Z"},
 		{tuesday, "PPV 01: Otters vs Comets 12/31 8PM ET", "Otters vs Comets", "2027-01-01T01:00:00Z"},
-		{tuesday, "PPV 01: Otters vs Comets 01/02 20:00", "Otters vs Comets", "2027-02-01T20:00:00Z"},
+		// Both numbers could be the month: the weekday, or else the nearer date.
+		{tuesday, "PPV 01: Otters vs Comets 01/02 20:00", "Otters vs Comets", "2027-01-02T20:00:00Z"},
+		{dec30, "PPV 01: Otters vs Comets 02/01 20:00 UTC", "Otters vs Comets", "2027-01-02T20:00:00Z"},
+		{dec30, "PPV 01: Otters vs Comets 01/02 20:00 UTC", "Otters vs Comets", "2027-01-02T20:00:00Z"},
+		{dec30, "PPV 01: Otters vs Comets 02/01 8PM ET", "Otters vs Comets", "2027-01-03T01:00:00Z"},
+		{dec30, "PPV 01: Otters vs Comets Mon 02/01 20:00 UTC", "Otters vs Comets", "2027-02-01T20:00:00Z"},
+		{jan10, "PPV 01: Otters vs Comets 01/12 20:00 UTC", "Otters vs Comets", "2027-01-12T20:00:00Z"},
+		{jan13, "PPV 01: Otters vs Comets 13/01 20:00 UTC", "Otters vs Comets", "2027-01-13T20:00:00Z"},
+		{feb2, "PPV 01: Otters vs Comets 02/02 20:00 UTC", "Otters vs Comets", "2027-02-02T20:00:00Z"},
 		{tuesday, "PPV 01: Otters vs Comets 12/31 20:00", "", ""},
 		{tuesday, "PPV 01: Otters vs Comets 12/31/26 8PM ET", "", ""},
 		{tuesday, "PPV 01: Otters vs Comets Sat 8PM ET", "Otters vs Comets", "2027-01-03T01:00:00Z"},

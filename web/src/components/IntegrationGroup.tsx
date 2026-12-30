@@ -31,10 +31,7 @@ export function IntegrationGroup({
       <section
         aria-label={title}
         data-setting={setting}
-        className={cn(
-          "space-y-3 pt-6 first:pt-0",
-          query && "[&:not(:has([data-app-id]))]:hidden",
-        )}
+        className={cn("space-y-3 pt-6 first:pt-0", query && "[&:not(:has([data-app-id]))]:hidden")}
       >
         <h2 className="text-sm font-semibold text-fg">{title}</h2>
         <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">

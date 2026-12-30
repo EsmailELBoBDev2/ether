@@ -42,6 +42,37 @@ func Attach(ctx context.Context, cfg *config.Store, db *sql.DB, o config.SharedO
 	return cfg.AttachShared(ctx, NewShared(db), o)
 }
 
+type initLoggerKey struct{}
+
+func init() {
+	// Database.Clustered requires PostgreSQL. A SQLite source can only
+	// contain remnants of another cluster. Both online moves and Init
+	// run this hook on the verified copy, before any node attaches.
+	store.RegisterRestore("clusterconfig", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceDialect(ctx) != store.SQLite || store.BackupRestore(ctx) {
+			return nil, nil
+		}
+		return func(ctx context.Context, tx *sql.Tx) error {
+			var replaced bool
+			for _, table := range []string{"clusterconfig_shared", "clusterconfig_secrets", "clusterconfig_join_tokens", "cluster_nodes"} {
+				if !store.RestoreImportedTable(ctx, table) {
+					continue
+				}
+				res, err := tx.ExecContext(ctx, "DELETE FROM "+table)
+				if err != nil {
+					return err
+				}
+				n, _ := res.RowsAffected()
+				replaced = replaced || n > 0
+			}
+			if log, _ := ctx.Value(initLoggerKey{}).(*slog.Logger); replaced && log != nil {
+				log.Warn("Ignored old cluster records from SQLite. Using the current config.json and credentials.")
+			}
+			return nil
+		}, nil
+	})
+}
+
 // InitOptions configure Init.
 type InitOptions struct {
 	// DataDir is the standalone server's data directory (config.json,
@@ -125,6 +156,7 @@ func Init(ctx context.Context, o InitOptions) error {
 			}
 		}
 		store.WorkProgress(ctx, "cluster_copy", 0, 0)
+		ctx = context.WithValue(ctx, initLoggerKey{}, log)
 		verifying := false
 		if o.CopyProgress == nil {
 			err = copyDatabase(ctx, lite, pg)

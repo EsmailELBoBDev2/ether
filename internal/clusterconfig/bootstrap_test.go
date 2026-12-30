@@ -16,6 +16,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	_ "github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -92,6 +93,46 @@ func standalone(t *testing.T) string {
 	return dir
 }
 
+func TestClusterCopyLeavesOldClusterBehind(t *testing.T) {
+	ctx := context.Background()
+	dir := standalone(t)
+	src, err := store.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	for _, stmt := range []string{
+		`INSERT INTO clusterconfig_shared VALUES(1, 5, '{}', 'old-key', 1)`,
+		`INSERT INTO clusterconfig_join_tokens(id,secret_hash,created_at,expires_at) VALUES('old','hash',1,2)`,
+		`INSERT INTO cluster_nodes(id,started_at,last_seen) VALUES('old',1,2)`,
+	} {
+		if _, err := src.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dst := store.OpenTest(t)
+	if err := copyDatabase(ctx, src, dst); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"clusterconfig_shared", "clusterconfig_secrets", "clusterconfig_join_tokens", "cluster_nodes"} {
+		var n int
+		if err := dst.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s carried over %d rows, err %v", table, n, err)
+		}
+	}
+	cfg, err := config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := Attach(ctx, cfg, dst, config.SharedOptions{PollInterval: -1}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Get().Plex.Token != "owner-token" || cfg.Get().Server.FriendlyName != "Original" {
+		t.Fatal("lost current settings or credentials")
+	}
+}
+
 func TestInitAndJoinPostgres(t *testing.T) {
 	ctx := context.Background()
 	pgURL := pgSchemaURL(t)
@@ -105,8 +146,8 @@ func TestInitAndJoinPostgres(t *testing.T) {
 	}
 	pg := openPG(t, pgURL)
 	var marker int
-	if err := pg.QueryRow(`SELECT COUNT(*) FROM clusterconfig_secrets WHERE name='marker'`).Scan(&marker); err != nil || marker != 1 {
-		t.Fatalf("local data not copied: %d %v", marker, err)
+	if err := pg.QueryRow(`SELECT COUNT(*) FROM clusterconfig_secrets WHERE name='marker'`).Scan(&marker); err != nil || marker != 0 {
+		t.Fatalf("old cluster secret copied: %d %v", marker, err)
 	}
 	cfgA, err := config.Open(dirA)
 	if err != nil {

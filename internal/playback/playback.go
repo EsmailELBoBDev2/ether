@@ -1854,10 +1854,10 @@ const prerollHandoffWindow = 10 * time.Minute
 // after a terminal refusal, even with a new session ID. Use the same bounded
 // store and selection key as source cooldowns. A retry never extends the window.
 type prepareFailure struct {
-	err      error
-	until    time.Time
-	final    bool
-	settings prepareSettings
+	err             error
+	until           time.Time
+	final, decision bool
+	settings        prepareSettings
 }
 
 type prepareRevision struct{ config, sources uint64 }
@@ -1871,19 +1871,22 @@ func (m *Manager) prepareRevision() prepareRevision {
 }
 
 type prepareSettings struct {
-	revision                             prepareRevision
-	pool, eligibility                    string
-	viewer                               time.Time
-	directPlay, directStream, negotiated bool
+	revision                 prepareRevision
+	pool, eligibility        string
+	viewer                   time.Time
+	options                  frontend.PlayOptions
+	negotiated               bool
+	quality                  core.ClientQualityCap
+	preferredHeight, bitrate int
 }
 
 func (m *Manager) prepareSettings(ctx context.Context, key core.RatingKey, user *core.User, caps core.ClientCaps) prepareSettings {
 	settings := prepareSettings{revision: m.prepareRevision(), viewer: user.UpdatedAt}
+	settings.quality = core.ClientQualityCapFrom(ctx)
+	settings.preferredHeight, settings.bitrate = caps.PreferredSourceHeight, caps.MaxBitrateKbps
+	caps.PreferredSourceHeight, caps.MaxBitrateKbps = 0, 0
 	settings.eligibility, _ = clientEligibility(caps)
-	if selection, ok := core.PlaybackSourceDecision(ctx); ok {
-		settings.negotiated = true
-		settings.directPlay, settings.directStream = selection.Options.DirectPlay, selection.Options.DirectStream
-	}
+	settings.options, settings.negotiated = frontend.PlayOptionsFrom(ctx)
 	if rv, ok := m.deps.Resolver.(candidateRevisioner); ok {
 		settings.pool, _ = rv.CandidateRevision(&core.Title{Key: key})
 	}
@@ -1912,7 +1915,17 @@ func (m *Manager) rememberedFailureLocked(ctx context.Context, fk flightKey, use
 	settings := m.prepareSettings(ctx, fk.id.key, user, caps)
 	// A direct file request has no negotiation of its own.
 	if !settings.negotiated {
-		settings.negotiated, settings.directPlay, settings.directStream = failure.settings.negotiated, failure.settings.directPlay, failure.settings.directStream
+		settings.negotiated, settings.options = failure.settings.negotiated, failure.settings.options
+	}
+	// A native loader can omit the quality limits from the decision.
+	// A new decision, including one that removes a limit, stands on its own.
+	if failure.decision && !core.PlexDecision(ctx) {
+		if settings.quality.Height == 0 && settings.preferredHeight == 0 {
+			settings.quality.Height, settings.preferredHeight = failure.settings.quality.Height, failure.settings.preferredHeight
+		}
+		if settings.quality.BitrateKbps == 0 && settings.bitrate == 0 {
+			settings.quality.BitrateKbps, settings.bitrate = failure.settings.quality.BitrateKbps, failure.settings.bitrate
+		}
 	}
 	if settings != failure.settings || settings.eligibility == "" {
 		m.prepareFailures.Remove(key)
@@ -1935,6 +1948,10 @@ func finalPrepareFailure(err error) bool {
 		if errors.Is(err, transient) {
 			return false
 		}
+	}
+	var open *failedOpenError
+	if errors.As(err, &open) && open.cause != nil && !finalPrepareFailure(open.cause) {
+		return false
 	}
 	var pick *core.PickedVersionError
 	if errors.As(err, &pick) {
@@ -2019,7 +2036,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			ctx.Err() == nil && !core.IsPlaybackProbe(ctx) && !f.invalidated && finalPrepareFailure(err) {
 			settings := m.prepareSettings(ctx, fk.id.key, user, caps)
 			if f.revision == settings.revision && settings.eligibility != "" {
-				m.rememberFailureLocked(fk, prepareFailure{err: err, until: m.now().Add(5 * time.Second), final: true, settings: settings})
+				m.rememberFailureLocked(fk, prepareFailure{err: err, until: m.now().Add(5 * time.Second), final: true, decision: core.PlexDecision(ctx), settings: settings})
 				err = &frontend.RememberedPrepareError{Cause: err}
 			}
 		}

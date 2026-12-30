@@ -1238,6 +1238,14 @@ func (p *playRequest) declaredQualityCap() frontend.ClientQualityCap {
 // sourceDecisionContext is also where the declared ceiling joins the context.
 func (p *playRequest) sourceDecisionContext(ctx context.Context) context.Context {
 	ctx = frontend.WithClientQualityCap(ctx, p.declaredQualityCap())
+	// A track choice can bypass SourceDecision until the file is probed.
+	tracks := p.audioSel >= 0 || p.audioStream != nil || p.subSel >= 0 || p.subStream != nil
+	if tracks || p.subSet {
+		ctx = frontend.WithPlayTracks(ctx, frontend.TrackSelection{
+			Audio: p.audioSel, AudioSet: p.audioStream != nil || p.audioSel >= 0,
+			Subtitle: p.subSel, SubtitleSet: p.subSet,
+		}, p.opts)
+	}
 	selection := frontend.SourceDecision{Options: p.opts}
 	if p.refuseConversion {
 		pr := &Request{ProfileName: p.client.profileName, Platform: p.client.platform, Device: p.client.device}
@@ -1259,7 +1267,7 @@ func (p *playRequest) sourceDecisionContext(ctx context.Context) context.Context
 		}
 		return frontend.WithSourceDecision(frontend.WithClientConversionDisabled(ctx), selection)
 	}
-	if p.audioSel >= 0 || p.audioStream != nil || p.subSel >= 0 || p.subStream != nil {
+	if tracks {
 		return ctx
 	}
 	return frontend.WithSourceDecision(ctx, selection)

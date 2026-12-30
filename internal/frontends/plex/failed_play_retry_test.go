@@ -32,6 +32,8 @@ func TestRepeatedFailedPlay(t *testing.T) {
 	const decision = prefix + "decision" + base
 	const start = prefix + "start.m3u8" + base
 	const part = "/library/parts/1000000000000550/1/file.mkv"
+	transcode := strings.Replace(decision, "directPlay=1", "directPlay=0", 1)
+	loader := strings.Replace(start, "directPlay=1", "directPlay=0", 1)
 	const segment = prefix + "session/attempt/0/0.ts"
 	const timeline = "/:/timeline?ratingKey=1000000000000550&state=buffering&time=0"
 	for _, tc := range []struct {
@@ -39,6 +41,8 @@ func TestRepeatedFailedPlay(t *testing.T) {
 		paths []string
 	}{
 		{"decision", []string{decision}},
+		{"capped", []string{transcode + "&maxVideoBitrate=3000&videoResolution=1280x720",
+			loader + "&maxVideoBitrate=3000", loader + "&videoResolution=1280x720", loader, part}},
 		{"start", []string{start}},
 		{"part", []string{part}},
 		{"all", []string{decision, start, segment, timeline, part}},
@@ -103,6 +107,18 @@ func TestRepeatedFailedPlay(t *testing.T) {
 			f.request(t, http.MethodGet, strings.ReplaceAll(tc.paths[0], "attempt", h["X-Plex-Session-Identifier"]), h)
 			if failed.Load() != 2 {
 				t.Fatalf("after expiry: %d failed prepares", failed.Load())
+			}
+			if tc.name == "capped" {
+				// Removing the limit in a new decision, changing the burn
+				// setting and choosing Off are each a new press.
+				for i, query := range []string{"", "&subtitles=burn", "&subtitles=burn&subtitleStreamID=0"} {
+					for range 2 {
+						f.request(t, http.MethodGet, transcode+query, h)
+					}
+					if failed.Load() != int32(3+i) {
+						t.Fatalf("new decision %q: %d failed prepares", query, failed.Load())
+					}
+				}
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -69,9 +70,18 @@ func TestFailedPlaySelectionChanges(t *testing.T) {
 	r.invalidate = func() { h.m.InvalidateTitle(movie3) }
 	_, _ = h.m.PrepareWithin(ctx, 0, owner, movie3, caps, "", false)
 	try(owner, movie3, "", 16)
+	ctx = core.WithSourceDecision(ctx, core.SourceDecision{Options: core.DecideOptions{DirectStream: true, BurnSubtitles: true}})
+	try(owner, movie3, "", 17)
+	ctx = core.WithSourceDecision(ctx, core.SourceDecision{Options: core.DecideOptions{DirectStream: true, BurnSubtitles: true, SubtitleStream: 3}})
+	try(owner, movie3, "", 18)
 }
 
 func TestRememberOnlyFinalPrepareFailures(t *testing.T) {
+	for _, cause := range []error{io.EOF, core.ErrJobsBusy, core.ErrDebridThrottled, core.ErrSourceAuth, core.ErrBudgetExhausted} {
+		if finalPrepareFailure(releasesFailed(1, cause, false)) {
+			t.Errorf("remembered a failed open: %v", cause)
+		}
+	}
 	for _, err := range []error{core.ErrNotAvailable, core.ErrNoCopyFound, core.ErrCopyGone, core.ErrReleaseRejected,
 		core.ErrArchiveUnstreamable, core.ErrVideoTranscodingDisabled, pinnedOpenError(core.Release{}, core.ErrNoUsableFile)} {
 		if !finalPrepareFailure(err) {

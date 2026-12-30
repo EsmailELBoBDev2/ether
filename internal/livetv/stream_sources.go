@@ -540,16 +540,6 @@ func (s *Service) sourceStopped(channelID string, src StreamSource) bool {
 // while it played (noteStop), steps back from its place. With recent playback evidence, compare health and measured
 // quality. Otherwise keep the existing fallback order. Exclude skips source IDs.
 func (s *Service) orderedSourceCandidates(c Channel, exclude ...string) []StreamSource {
-	// Read by ID even for a standby whose planner predates a lineup edit.
-	// Keep the caller's copy only as a fallback, and retain session-only plugin expansions.
-	if c.ID != "" && c.Kind == "iptv" && s.o.DB != nil {
-		if current, err := s.storedChannelSoon(s.serviceContext(), c.ID); err == nil && current.Kind == c.Kind && current.SourceID == c.SourceID {
-			if c.tuneInputs {
-				current.StreamSources, current.StreamURL = c.StreamSources, c.StreamURL
-			}
-			c = current
-		}
-	}
 	return s.rankInputs(c, s.orders.Load().preference(c), exclude...)
 }
 

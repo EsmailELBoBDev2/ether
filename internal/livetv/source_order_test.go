@@ -224,10 +224,6 @@ func TestMeasuredDonorFirstRequest(t *testing.T) {
 				t.Fatal("did not open own primary first")
 			}
 			s.Stop(ctx, sessInfo.ID, viewer)
-			old := ch2113
-			old.Group = "Old"
-			old.Name = "Old"
-			old.Number, old.GuideID = "old number", "old guide"
 			s.history.update(ch2113.ID, ch2113.StreamSources[0], func(h *SourceHistory) {
 				h.LastPlayed = now
 				h.TuneFacts = &tuneFacts{At: now, Info: core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Height: 1080, FrameRate: 30}, {Type: "audio", Codec: "aac", Channels: 2}}}}
@@ -239,8 +235,12 @@ func TestMeasuredDonorFirstRequest(t *testing.T) {
 				if err := s.saveOrder(ctx, tidyGroup{OwnerGroupID: "live"}, "motion"); err != nil {
 					t.Fatal(err)
 				}
-				if got := s.orderedSourceCandidates(old); got[0].AutoFrom == "" {
-					t.Fatal("stale membership did not pick 720p60", got, ch2113.GuideID)
+				current, err := s.Channel(ctx, ch2113.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := s.orderedSourceCandidates(current); got[0].AutoFrom == "" {
+					t.Fatal("group membership did not pick 720p60", got, ch2113.GuideID)
 				}
 			}
 			s.history.update(donor.AutoFrom, StreamSource{ID: stableID(donor.AutoFrom, "playlist"), URL: donor.URL}, func(h *SourceHistory) { h.Stalls = 0; h.RetryAfter = now.Add(time.Minute); h.Failures = 1 })

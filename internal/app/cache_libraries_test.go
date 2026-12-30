@@ -90,6 +90,22 @@ func TestLibrariesCacheUse(t *testing.T) {
 	if _, listed := used[recorded.ID]; listed || perStream == 0 || got.Other != perStream {
 		t.Fatalf("recordings listed=%v, %s", listed, w.Body)
 	}
+
+	// A failed file cache must not hide the libraries with known stream usage.
+	partial := &App{libraries: a.libraries, cache: a.cache, libProfiles: a.libProfiles}
+	partial.consoleServices.once.Do(func() { partial.consoleServices.err = core.ErrNotAvailable })
+	w = httptest.NewRecorder()
+	(&librariesConsole{app: partial}).handleCacheUse(w, httptest.NewRequest(http.MethodGet, "/cache", nil))
+	var incomplete librariesCacheUse
+	if err := json.Unmarshal(w.Body.Bytes(), &incomplete); err != nil || w.Code != http.StatusOK || !incomplete.Reading {
+		t.Fatal(w.Code, w.Body, err)
+	}
+	for _, use := range incomplete.Libraries {
+		if use.LibraryID == classics.ID && use.Used == perStream {
+			return
+		}
+	}
+	t.Fatalf("missing stream usage with file cache offline: %s", w.Body)
 }
 
 // One page open can check each catalogue filter in a batch. Looking up

@@ -56,7 +56,7 @@ func (c *librariesConsole) handleCacheUse(w http.ResponseWriter, r *http.Request
 			r = r.WithContext(ctx)
 		}
 	}
-	out := librariesCacheUse{Reading: c.app.cache.AccountingPending(), Libraries: []libraryCacheUse{}}
+	out := librariesCacheUse{Reading: blobs == nil || c.app.cache.AccountingPending(), Libraries: []libraryCacheUse{}}
 	out.Used, out.Budget = c.app.cache.SegmentUsage()
 	streamed, assigned, err := c.app.streamedByLibrary(r.Context(), libs)
 	if err != nil {
@@ -70,7 +70,7 @@ func (c *librariesConsole) handleCacheUse(w http.ResponseWriter, r *http.Request
 	}
 	for _, lib := range libs {
 		use := libraryCacheUse{LibraryID: lib.ID, Name: lib.Name, Used: streamed[lib.ID]}
-		if lib.Source == core.LibraryPlugin {
+		if lib.Source == core.LibraryPlugin && blobs != nil {
 			if ns, ok := c.namespace(w, r, lib); ok {
 				files, _ := ns.Stats()
 				use.Used += files

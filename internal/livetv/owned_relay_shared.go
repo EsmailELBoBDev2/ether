@@ -20,6 +20,7 @@ type relayOutputKey struct {
 	height, bitrate   int
 	copyOnly, hdr, dv bool
 	copyFirst         bool
+	web               bool // see webPlayer: what a web page gets, no TV shares
 	cut               time.Duration
 	viewer            int64  // personal channels are private to a viewer
 	audience          string // viewers who may not see the same backups don't share
@@ -39,7 +40,7 @@ func outputKey(ss *session, caps core.ClientCaps, dec core.Decision, cut time.Du
 	encoded, _ := json.Marshal(decision)
 	ss.mu.Lock()
 	key := relayOutputKey{
-		channel: ss.info.Channel.ID, decision: string(encoded), cut: cut, copyFirst: ss.copyFirst,
+		channel: ss.info.Channel.ID, decision: string(encoded), cut: cut, copyFirst: ss.copyFirst, web: webPlayer(caps),
 		audioShaping: strings.Join(liveAudioFilters(caps, 2), ","),
 		video:        strings.Join(caps.VideoCodecs, ","), audio: strings.Join(caps.AudioCodecs, ","),
 		height: caps.MaxHeight, bitrate: caps.MaxBitrateKbps, audience: ss.info.Channel.audience,

@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -198,28 +198,25 @@ func (s *Service) checkNext(ctx context.Context, rest map[string]time.Time) {
 func (s *Service) checkInput(ctx context.Context, in dueInput, rest map[string]time.Time) bool {
 	life, cancel := context.WithTimeout(ctx, checkBudget)
 	defer cancel()
-	var taken atomic.Bool
-	closed := make(chan struct{})
-	stop := func() {
-		taken.Store(true)
-		cancel()
-		<-closed
-	}
-	raw, headers, done, err := s.borrowLine(life, in.channel, in.source, stop)
+	read := &lineRead{cancel: cancel}
+	raw, headers, done, err := s.borrowLine(life, in.channel, in.source, read.stop)
 	if err != nil {
-		close(closed)
-		if errors.Is(err, ErrProviderBusy) {
+		if errors.Is(err, ErrProviderBusy) || read.lost() {
 			rest[in.key] = s.clockNow().Add(checkEvery)
 			return false
 		}
 		rest[in.key] = s.clockNow().Add(checkRest)
 		return true
 	}
+	if !read.begin() {
+		done()
+		return true
+	}
 	err = s.readStream(life, in.channel, in.source, raw, headers)
-	close(closed) // the connection is closed: a viewer may have the line
+	read.end() // the connection is closed: a viewer may have the line
 	done()
 	switch failure := historyErrorClass(err); {
-	case taken.Load() || ctx.Err() != nil:
+	case read.lost() || ctx.Err() != nil:
 	case errors.Is(err, errCheckSaysNothing) || errors.Is(err, errStreamDestination):
 		rest[in.key] = s.clockNow().Add(checkRest)
 	case err != nil && (failure == "auth" || failure == "refused" || failure == "rate_limited"):
@@ -232,6 +229,45 @@ func (s *Service) checkInput(ctx context.Context, in dueInput, rest map[string]t
 		s.noteChecked(in.channel.ID, in.source, err)
 	}
 	return true
+}
+
+// lineRead is the read on a borrowed line, for whoever wants the line back.
+type lineRead struct {
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	taken  bool
+	closed chan struct{} // set once a read runs
+}
+
+// stop ends the read and returns once its connection is closed. Before the read
+// has begun there is nothing to wait for, and it won't begin.
+func (r *lineRead) stop() {
+	r.mu.Lock()
+	r.taken = true
+	closed := r.closed
+	r.mu.Unlock()
+	r.cancel()
+	if closed != nil {
+		<-closed
+	}
+}
+
+// begin reports false if the line has been taken back already.
+func (r *lineRead) begin() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.taken {
+		r.closed = make(chan struct{})
+	}
+	return !r.taken
+}
+
+func (r *lineRead) end() { close(r.closed) }
+
+func (r *lineRead) lost() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.taken
 }
 
 // readStream reads the beginning of a stream the way a viewer's start would be

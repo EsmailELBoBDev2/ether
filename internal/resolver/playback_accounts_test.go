@@ -156,11 +156,19 @@ func TestStoredPlaybackAccounts(t *testing.T) {
 	play("")
 }
 
-type accountLostIndexer struct{ *fakeIndexer }
+type accountLostIndexer struct {
+	*fakeIndexer
+	lost error
+}
 
 func (f accountLostIndexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
-	if r.Protocol == core.ProtocolTorrent {
-		return nil, fmt.Errorf("opening: %w", debrid.ErrNoProvider)
+	if r.ID == "top" {
+		if f.lost == nil {
+			idx := debrid.NewIndexer(f.fakeIndexer, nil)
+			idx.SetUsenetReady(func() bool { return false })
+			return idx.FetchNZB(ctx, r)
+		}
+		return nil, fmt.Errorf("opening: %w", f.lost)
 	}
 	return f.fakeIndexer.FetchNZB(ctx, r)
 }
@@ -171,18 +179,44 @@ func TestAccountLostAfterSearch(t *testing.T) {
 	top := torrent(rel("top", name+"1080p.WEB-DL.H264", 6000))
 	lower := rel("lower", name+"480p.WEB-DL.H264", 1500)
 	lower.Protocol = core.ProtocolUsenet
-	for _, rows := range [][]core.Release{{top, lower}, {top}} {
-		idx := accountLostIndexer{&fakeIndexer{releases: rows}}
-		s := New(idx, fakeHealth{}, nil, testCfg(), Options{})
-		res, err := s.resolve(t.Context(), req, core.QualityProfile{MaxHeight: 1080, Language: "any"}, config.Quality{}, profileDecision{})
-		s.Close()
-		if len(rows) == 1 {
-			if !errors.Is(err, core.ErrNotAvailable) || errors.Is(err, debrid.ErrNoProvider) {
-				t.Errorf("no other release: %v", err)
+	for _, tc := range []struct {
+		name       string
+		lost       error
+		pin, alone bool
+	}{
+		{name: "removed", lost: debrid.ErrNoProvider},
+		{name: "removed while pinned", lost: debrid.ErrNoProvider, pin: true},
+		{name: "refused", lost: debrid.ErrAuth},
+		{name: "refused while pinned", lost: debrid.ErrAuth, pin: true},
+		{name: "Usenet removed"},
+		{name: "no other copy", lost: debrid.ErrNoProvider, alone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := []core.Release{top, lower}
+			if tc.lost == nil {
+				rows[0].Protocol, rows[0].InfoHash = core.ProtocolUsenet, ""
+				rows[1] = torrent(rows[1])
 			}
-		} else if err != nil || res == nil || res.Release.ID != lower.ID {
-			t.Errorf("lower copy skipped: %v, %v", res, err)
-		}
+			if tc.alone {
+				rows = rows[:1]
+			}
+			idx := accountLostIndexer{&fakeIndexer{releases: rows}, tc.lost}
+			s := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+			defer s.Close()
+			if tc.pin {
+				s.con.mu.Lock()
+				s.con.setPinLocked(Pin{TitleKey: req.Title.Key, Release: top})
+				s.con.mu.Unlock()
+			}
+			res, err := s.resolve(t.Context(), req, core.QualityProfile{MaxHeight: 1080, Language: "any"}, config.Quality{}, profileDecision{})
+			if tc.alone {
+				if !errors.Is(err, core.ErrNotAvailable) || errors.Is(err, debrid.ErrNoProvider) {
+					t.Errorf("no other release: %v", err)
+				}
+			} else if err != nil || res == nil || res.Release.ID != lower.ID {
+				t.Errorf("lower copy skipped: %v", err)
+			}
+		})
 	}
 }
 

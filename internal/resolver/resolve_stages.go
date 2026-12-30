@@ -305,6 +305,9 @@ func (s *Service) resolvePreferred(ctx context.Context, req core.ResolveRequest,
 			return out, nil
 		}
 		fetchErr := attempt.err
+		if pin != nil && accountUnavailable(fetchErr) {
+			return out, fetchErr
+		}
 		if ctx.Err() != nil || attempt.reason == attemptValidationLimit {
 			return out, fetchErr
 		}
@@ -339,6 +342,9 @@ func (s *Service) resolvePreferred(ctx context.Context, req core.ResolveRequest,
 		}
 	}
 	winner, nzb, err := s.validateCandidates(ctx, candidates[index:index+1], trace, race)
+	if failure := trace.Candidates[cand.trace].err; winner < 0 && pin != nil && accountUnavailable(failure) {
+		return out, failure
+	}
 	if inconclusive != nil && winner < 0 {
 		if res := s.lastResort(ctx, inconclusive, req.Title.Key, candidates[index:index+1], trace); res != nil {
 			note(PinHealthy, unverifiedReason, "used unverified")

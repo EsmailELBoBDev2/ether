@@ -862,6 +862,10 @@ func searchHintKey(req core.SearchRequest) string {
 	return key
 }
 
+// ErrNoUsenetProvider distinguishes a server removed during a search from
+// a failure of the NZB itself.
+var ErrNoUsenetProvider = fmt.Errorf("no Usenet server: %w", core.ErrNotAvailable)
+
 type originalUsenetCheckKey struct{}
 
 // WithOriginalUsenetCheck adds request-scoped playback policy for the
@@ -882,7 +886,7 @@ func (x *Indexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 	}
 	if r.Protocol != core.ProtocolTorrent {
 		if r.Protocol == core.ProtocolUsenet && x.usenetReady != nil && !x.usenetReady() {
-			return nil, fmt.Errorf("usenet release %q: %w", r.Name, core.ErrNotAvailable)
+			return nil, fmt.Errorf("usenet release %q: %w", r.Name, ErrNoUsenetProvider)
 		}
 		data, err := x.inner.FetchNZB(ctx, r)
 		if err != nil || r.Target == nil {

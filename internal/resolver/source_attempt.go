@@ -139,7 +139,7 @@ func describeSourceAttempt(ctx context.Context, v validation) sourceAttemptResul
 		result.reason, result.scope, result.retry = attemptInvalidNZB, attemptRelease, retryOtherSource
 	case errors.Is(err, core.ErrNoUsableFile):
 		result.reason, result.scope, result.retry = attemptNoUsableFile, attemptTarget, retryOtherSource
-	case errors.Is(err, debrid.ErrNoProvider):
+	case accountUnavailable(err):
 		result.reason, result.scope, result.retry = attemptRejected, attemptAccount, retryOtherSource
 	case errors.Is(err, core.ErrReleaseRejected), errors.Is(err, core.ErrReleaseIdentity):
 		// This error can describe a title-specific rejection. Leave the
@@ -164,11 +164,17 @@ func (a sourceAttemptResult) permanentGrab() bool {
 	return permanentGrabFailure(a.err)
 }
 
+// The account can disappear between selection and the actual open.
+// A refused debrid login reaches us after acquisition tried the other accounts.
+func accountUnavailable(err error) bool {
+	return errors.Is(err, debrid.ErrNoProvider) || errors.Is(err, debrid.ErrAuth) || errors.Is(err, debrid.ErrNoUsenetProvider)
+}
+
 // A mismatched release or a vanished account rules out this candidate
 // without saying anything about its health. Keep trying other copies,
 // including lower qualities, without recording a failed grab.
 func skipCandidate(err error) bool {
-	return errors.Is(err, core.ErrReleaseIdentity) || errors.Is(err, debrid.ErrNoProvider)
+	return errors.Is(err, core.ErrReleaseIdentity) || accountUnavailable(err)
 }
 
 // refundHealthSlot follows the existing admission rule even if a joined error

@@ -175,11 +175,8 @@ func (pass *resolvePass) choosePin() passAnswer {
 func (pass *resolvePass) tryPin() passAnswer {
 	// The owner's pin leads Auto, including preferred pins before local files.
 	// Saved viewer choices remain fallbacks.
-	if pass.pin != nil && !pass.pin.Fallback {
-		return answered(pass.resolveOwnerPin())
-	}
 	if pass.pin != nil {
-		if res, err, done := pass.preferOwnerPin(); done {
+		if res, err, done := pass.playOwnerPin(); done {
 			return answered(res, err)
 		}
 	}
@@ -434,7 +431,7 @@ func (pass *resolvePass) resolveOwnerPin() (*core.Resolution, error) {
 	}
 	out, err := s.resolvePreferred(pinCtx, pass.req, pass.pin, cands, &pass.trace, 1)
 	if err != nil || out.resolution == nil {
-		if pass.ctx.Err() != nil || errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, core.ErrPreparing) {
+		if pass.ctx.Err() != nil || accountUnavailable(err) || errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, core.ErrPreparing) {
 			return nil, err
 		}
 		reason := candidateReason(&pass.trace, pass.pinID)
@@ -454,15 +451,12 @@ func (pass *resolvePass) resolveOwnerPin() (*core.Resolution, error) {
 	return out.resolution, nil
 }
 
-// preferOwnerPin tries a preferred release exactly as resolveOwnerPin
-// tries a strict one. done reports an answer: the preference played,
-// the request was cancelled, or a warm-up stopped at a source only a
-// Play may open. Otherwise the outcome is on the pin and the request
-// continues, unchanged, as ordinary Auto that skips the preference.
-func (pass *resolvePass) preferOwnerPin() (res *core.Resolution, err error, done bool) {
+// A strict pin only yields when its account disappeared during the open.
+// An ordinary failure remains final for a strict pin.
+func (pass *resolvePass) playOwnerPin() (res *core.Resolution, err error, done bool) {
 	origReq, origSelector, origSlot := pass.req, pass.selector, pass.slotRelease
 	res, err = pass.resolveOwnerPin()
-	if err == nil || pass.ctx.Err() != nil || errors.Is(err, core.ErrForegroundOnly) {
+	if err == nil || pass.ctx.Err() != nil || errors.Is(err, core.ErrForegroundOnly) || (!pass.pin.Fallback && !accountUnavailable(err)) {
 		return res, err, true
 	}
 	errors.As(err, &pass.pinFailure)

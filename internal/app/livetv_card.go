@@ -142,6 +142,9 @@ func (a *App) admitCardTune(ctx context.Context, in liveTVWorkRequest) bool {
 	if a.nodeDraining() || !a.autoLiveRelay() || !a.cfg.Get().LiveTV.AppsOffered() {
 		return false
 	}
+	if in.RecordingOnly {
+		return a.livetv.RecordingReady(in.ID)
+	}
 	if in.ShareOnly {
 		return a.livetv.KeepsLiveInput(ctx, in.ID)
 	}
@@ -153,16 +156,31 @@ func (a *App) admitCardTune(ctx context.Context, in liveTVWorkRequest) bool {
 // Keep the whole tune on one worker so that its line and timeline stay together.
 func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, direct *frontend.DirectLiveTarget, caps core.ClientCaps, session string) (context.Context, frontend.LiveTVSessionInfo, error, bool) {
 	var empty frontend.LiveTVSessionInfo
-	if !a.autoLiveRelay() || viewer == nil || a.deployment.getGuard() == nil || a.privateProtocol() == 0 || !a.liveTVWorkAllowed() {
+	if !a.autoLiveRelay() || viewer == nil || !a.liveTVWorkAllowed() {
 		return ctx, empty, nil, false
 	}
 	kept := a.members.Load()
-	if kept == nil || !slices.ContainsFunc(kept.nodes, liveCard) {
+	if kept == nil || len(kept.nodes) < 2 || !slices.ContainsFunc(kept.nodes, liveCard) {
 		return ctx, empty, nil, false
 	}
 	self := a.cluster.Self()
 	nodes, err := a.cluster.Nodes(ctx)
 	if err != nil {
+		return ctx, empty, nil, false
+	}
+	var recorder string
+	var reserved bool
+	if id != "" && placeRecordings(nodes) {
+		recorder, reserved = a.livetv.RecordingRoute(ctx, id)
+	}
+	busy := &core.RecordingHoldsError{Holds: core.RecordingLine, Cause: livetv.ErrProviderBusy}
+	if reserved && recorder == "" {
+		return ctx, empty, busy, true
+	}
+	if a.deployment.getGuard() == nil || a.privateProtocol() == 0 {
+		if reserved && !a.livetv.RecordingReady(id) {
+			return ctx, empty, busy, true
+		}
 		return ctx, empty, nil, false
 	}
 	var cards, sharing, draining []cluster.Node
@@ -175,6 +193,9 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 		if !liveRelayMember(n) || !n.Draining && n.LastSeenAge(time.Now()) >= 10*time.Second {
 			continue
 		}
+		if reserved && (n.Caps.LiveTVRecorder != recorder || n.Draining) {
+			continue
+		}
 		if n.Draining {
 			if n.ID != self.ID && account != "" && slices.Contains(n.Caps.LiveTVInputs, account) {
 				draining = append(draining, n)
@@ -184,17 +205,22 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 		if n.ID != self.ID && !a.livePortReady(n) {
 			continue
 		}
-		if id != "" && (slices.Contains(n.Caps.LiveTVInputs, channel) || account != "" && slices.Contains(n.Caps.LiveTVInputs, account)) {
+		if recorder != "" && n.Caps.LiveTVRecorder == recorder {
+			sharing = append([]cluster.Node{n}, sharing...)
+		} else if id != "" && (slices.Contains(n.Caps.LiveTVInputs, channel) || account != "" && slices.Contains(n.Caps.LiveTVInputs, account)) {
 			sharing = append(sharing, n)
 		} else if liveCard(n) && !n.Caps.LiveTVEncoderBusy {
 			cards = append(cards, n)
 		}
 	}
 	if len(cards) == 0 && len(sharing) == 0 && len(draining) == 0 {
+		if reserved {
+			return ctx, empty, busy, true
+		}
 		return ctx, empty, nil, false
 	}
 	local := livetv.WithViewerRoute(ctx, liveRoute(self), false, a.endPreviousLive)
-	if a.livetv.KeepsLiveInput(ctx, id) {
+	if recorder == "" && a.livetv.KeepsLiveInput(ctx, id) {
 		return local, empty, nil, false
 	}
 	// Rendezvous hashing gives each channel a stable first card.
@@ -224,6 +250,7 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 	// Check a running input before a free card. Even another card may
 	// already be recording on this provider's last line.
 	for i, n := range append(sharing, cards...) {
+		in.RecordingOnly = recorder != "" && n.Caps.LiveTVRecorder == recorder
 		in.ShareOnly = i < len(sharing) && (!liveCard(n) || n.Caps.LiveTVEncoderBusy)
 		if n.ID == self.ID {
 			if a.admitCardTune(ctx, in) {
@@ -243,6 +270,9 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 			continue
 		}
 		return ctx, info, err, true
+	}
+	if reserved {
+		return ctx, empty, busy, true
 	}
 	return local, empty, nil, false
 }

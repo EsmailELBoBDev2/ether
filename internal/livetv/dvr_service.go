@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,8 +48,9 @@ type dvrRuntime struct {
 	wake    chan struct{}
 	replan  chan struct{}
 
-	mu     sync.Mutex
-	active map[string]*dvrRecorder
+	mu       sync.Mutex
+	active   map[string]*dvrRecorder
+	deferred map[string]time.Time // owned by dvrLoop
 
 	storageMu        sync.Mutex
 	diskReservations dvrDiskReservations
@@ -175,7 +177,8 @@ func (s *Service) dvrLoop() {
 				}
 			})
 		}
-		steps("dvrStartDue", func() { d.startDue(ctx) })
+		next := dvrTick
+		steps("dvrStartDue", func() { next = d.startDue(ctx) })
 		steps("dvrLatest", func() {
 			if err := d.processLatest(ctx); err != nil && ctx.Err() == nil {
 				s.logger().Warn("dvr keep count check failed", "error", err)
@@ -196,28 +199,40 @@ func (s *Service) dvrLoop() {
 			default:
 			}
 		}
-		timer.Reset(dvrTick)
+		timer.Reset(next)
 	}
 }
 
 // startDue starts every pending or interrupted job whose padded window has
 // begun, and finishes jobs a stopped node left recording.
-func (d *dvrRuntime) startDue(ctx context.Context) {
+func (d *dvrRuntime) startDue(ctx context.Context) time.Duration {
+	next := dvrTick
 	if !d.renewOfflineClaims(ctx) {
-		return
+		return next
 	}
 	now := d.s.o.Now()
 	jobs, err := d.store.DueJobs(ctx, now.Add(dvrStartEarly), 256)
 	if err != nil {
 		d.s.logger().Warn("dvr jobs unavailable", "error", err)
-		return
+		return next
+	}
+	for id, until := range d.deferred {
+		if !now.Before(until) && !slices.ContainsFunc(jobs, func(j dvr.Job) bool { return j.ID == id }) {
+			delete(d.deferred, id)
+		}
 	}
 	for _, j := range jobs {
 		start, _ := j.Window()
 		if !start.After(now.Add(dvrStartEarly)) {
+			if wait := d.giveRecorderTime(ctx, j, now); wait > 0 {
+				next = min(next, wait)
+				continue
+			}
+			delete(d.deferred, j.ID)
 			d.startJob(ctx, j.ID)
 		}
 	}
+	return next
 }
 
 // leaseJob reloads the job after claiming it so every scheduling decision

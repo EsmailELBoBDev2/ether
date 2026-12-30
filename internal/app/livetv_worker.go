@@ -41,6 +41,7 @@ type liveTVWorkRequest struct {
 	viewer          *core.User
 	recordAdmission bool
 	target          *cluster.Node
+	RecordingOnly   bool             `json:",omitempty"`
 	ShareOnly       bool             `json:",omitempty"`
 	Choices         *liveTuneOptions `json:",omitempty"`
 	ViewerID        int64
@@ -933,6 +934,10 @@ func (a *App) subscribeLiveTVWorker() {
 	a.closers = append(a.closers, a.cluster.Subscribe(liveTVNoticeTopic, func(raw []byte) {
 		var notice liveTVNotice
 		if json.Unmarshal(raw, &notice) != nil {
+			return
+		}
+		if notice.Kind == "record" && a.autoLiveRelay() && notice.NodeID == a.cluster.Self().ID {
+			a.livetv.WakeRecorder()
 			return
 		}
 		if a.liveTVRemote() {

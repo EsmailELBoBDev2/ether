@@ -64,6 +64,7 @@ var (
 type Caps struct {
 	// LiveTVRelay means a full server accepts private viewer requests. Old
 	// full servers also report LiveTVWorker but cannot receive those requests.
+	LiveTVRecorder    string   `json:"liveTVRecorder,omitempty"`
 	LiveTVInputs      []string `json:"liveTVInputs,omitempty"`
 	LiveTVRelay       bool     `json:"liveTVRelay,omitempty"`
 	LiveTVRouted      bool     `json:"liveTVRouted,omitempty"`

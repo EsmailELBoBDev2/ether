@@ -107,6 +107,7 @@ func (a *App) buildLiveTV() error {
 		TimeshiftBudgetBytes: func() int64 { return a.cfg.Read().EffectiveCache().BudgetBytes },
 		TimeshiftDir:         a.cfg.Read().Transcode.TempDir,
 		DVR:                  a.liveTVDVRSettings,
+		DeferRecording:       a.deferRecording,
 		FileLengths:          a.titleFileLengths,
 		MeasureFile:          a.measureTitleFile,
 		Clustered:            a.clustered,

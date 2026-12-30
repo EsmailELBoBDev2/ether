@@ -223,6 +223,7 @@ func (a *App) nodeCaps() cluster.Caps {
 		caps.LiveTVWorker = true
 		caps.LiveTVRelay = a.autoLiveRelay()
 		if caps.LiveTVRelay {
+			caps.LiveTVRecorder = a.livetv.RecorderTag()
 			caps.LiveTVRouted = a.livetv.HasRoutedViewer()
 			caps.LiveTVInputs = a.livetv.LiveInputHints()
 		}

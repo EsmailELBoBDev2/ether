@@ -2038,16 +2038,7 @@ function NodeDrawer({
   const drainCap = capOf("draining");
   const rolesCap = capOf("roles");
   const nameCap = capOf("name");
-  const acceptCap = capOf("acceptRemoteTranscodes");
-
-  const isFullServer = isFullServerNode(node);
   const workingHW = c?.observed.hardwareEncoderWorking ?? node.caps.hardwareEncoderWorking ?? false;
-  const acceptingRemote =
-    c?.observed.acceptRemoteTranscodes ?? node.caps.acceptRemoteTranscodes ?? false;
-  const acceptEnvLocked = acceptCap?.reason === "env_locked";
-  const loopbackBlocked = acceptCap?.reason === "loopback_bind_requires_internal_address";
-  const portUnreachable = acceptCap?.reason === "private_port_unreachable";
-  const showAcceptSwitch = isFullServer && (workingHW || acceptingRemote);
 
   const nameEnvLocked = nameCap?.reason === "env_locked";
   const roleEnvLocked = rolesCap?.reason === "env_locked";
@@ -2492,42 +2483,6 @@ function NodeDrawer({
               />
             </div>
           </div>
-          {showAcceptSwitch ? (
-            <div className="flex items-start justify-between gap-4 border-t border-border pt-4">
-              <div className="min-w-0 space-y-0.5">
-                <p className="text-sm font-medium text-fg">
-                  {t("Accept transcodes from other nodes")}
-                </p>
-                <p className="text-xs text-fg-muted">
-                  {acceptEnvLocked
-                    ? t("Set by environment")
-                    : loopbackBlocked
-                      ? t(
-                          "This node listens on loopback only. Set an internal address to accept transcodes from other nodes.",
-                        )
-                      : portUnreachable
-                        ? t("Other nodes can't reach this node's transcode port")
-                        : !workingHW
-                          ? t("Hardware encoder unavailable")
-                          : t(
-                              "Let other nodes send video conversions here when this node has room.",
-                            )}
-                </p>
-              </div>
-              <div className="shrink-0 pt-0.5">
-                <Switch
-                  aria-label={t("Accept transcodes from other nodes")}
-                  checked={acceptingRemote}
-                  disabled={!can("acceptRemoteTranscodes") || acceptEnvLocked}
-                  onChange={(e) =>
-                    void sendControlPatch({
-                      acceptRemoteTranscodes: e.currentTarget.checked,
-                    })
-                  }
-                />
-              </div>
-            </div>
-          ) : null}
           <div className="space-y-4 border-t border-border pt-4">
             <Field
               label={t("Share weight")}

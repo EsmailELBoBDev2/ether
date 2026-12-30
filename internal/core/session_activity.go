@@ -62,6 +62,17 @@ func OutputStopped(output HLSSession) bool {
 	return ok && stopped.PlaybackStopped()
 }
 
+// ContinuousOutput reports whether the player reads this output as one long
+// response. It resumes that at a byte offset, which only the release it started
+// with has: after an input swap the offset is refused and the play ends.
+//
+// This is not the same as being an HTTPSession. A segmented conversion on
+// another node has that method too.
+func ContinuousOutput(output HLSSession) bool {
+	continuous, ok := output.(interface{ ContinuousOutput() bool })
+	return ok && continuous.ContinuousOutput()
+}
+
 // MediaAccessTracker is an optional output-session extension reporting when
 // client-facing media bytes (segments, init segments, or HTTP stream bytes —
 // never session creation, playlists, or paused timelines) were last served.

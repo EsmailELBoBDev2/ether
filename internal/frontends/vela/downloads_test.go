@@ -706,7 +706,7 @@ func downloadMenuHandles(t *testing.T, editions *versionsEditionsFake, now *time
 		Variants: func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error) {
 			return editions.slots, nil
 		},
-		IsKindKey: core.RatingKey.IsLocalFileKey,
+		IsKindKey: func(k core.RatingKey) bool { return k.IsPluginKey() || k.IsLocalFileKey() },
 		KindVersions: func(context.Context, *core.Viewer, core.RatingKey) ([]core.ReleaseVariant, error) {
 			return editions.slots, nil
 		},
@@ -733,6 +733,7 @@ func TestDownloadGrantResumeFromVersionMenu(t *testing.T) {
 		{core.MovieKey(7), "debrid:movie"},
 		{core.MovieKey(7), "local:movie"},
 		{core.LocalKey(7), "local:7"},
+		{core.PluginKey(7), "plugin:7"},
 	} {
 		for _, mode := range []string{"auto", "named"} {
 			t.Run(file.release+"/"+mode, func(t *testing.T) {
@@ -784,11 +785,13 @@ func TestDownloadGrantResumeFromVersionMenu(t *testing.T) {
 					}
 				}
 				first := grant(version)
-				if mode == "auto" && !file.key.IsLocalPersonalKey() {
+				if mode == "auto" && !file.key.IsLocalPersonalKey() && !file.key.IsPluginKey() {
 					b := quota.receipts[retryReceipt()]
 					if first.VersionID == version || b.VersionID != "" || b.HandleIssued || b.Release != file.release {
 						t.Fatalf("expected distinct menu and grant handles for an Auto receipt, got %+v", b)
 					}
+				} else if first.VersionID != version {
+					t.Fatal("grant did not retain the requested version")
 				}
 				read(first, "bytes=0-1", "vi")
 				editions.slots = nil

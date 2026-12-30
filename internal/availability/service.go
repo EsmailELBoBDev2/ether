@@ -175,6 +175,8 @@ type Service struct {
 	began                int64                  // when a version with these rules first ran here, 0 = unknown
 	marks                markReview             // guarded by runMu
 	titleChecks          map[core.RatingKey]int // copies checked outside the allowance in this cycle; guarded by runMu
+	carryRefusedMu       sync.Mutex
+	carryRefused         map[core.RatingKey]struct{} // guarded by carryRefusedMu
 	snapMu               sync.RWMutex
 	snap                 discoverySnap
 	paceMu               sync.Mutex

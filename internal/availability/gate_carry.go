@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,45 @@ type gateCarryReview struct {
 // hour apart. They stay visible after it, too.
 const carryAskRounds = 24
 
+const (
+	carryReviewBatch = 16
+	maxCarryRefusals = 256
+)
+
+// noteCarryRefusals queues titles a direct read just refused. Listings read
+// the published gate in SQL and keep such a title until the review closes it.
+// The read itself writes nothing.
+func (s *Service) noteCarryRefusals(keys []core.RatingKey) {
+	if len(keys) == 0 {
+		return
+	}
+	s.carryRefusedMu.Lock()
+	defer s.carryRefusedMu.Unlock()
+	if s.carryRefused == nil {
+		s.carryRefused = map[core.RatingKey]struct{}{}
+	}
+	for _, key := range keys {
+		if len(s.carryRefused) >= maxCarryRefusals {
+			return
+		}
+		s.carryRefused[key] = struct{}{}
+	}
+}
+
+func (s *Service) takeCarryRefusals(limit int) []core.RatingKey {
+	s.carryRefusedMu.Lock()
+	defer s.carryRefusedMu.Unlock()
+	var keys []core.RatingKey
+	for key := range s.carryRefused {
+		if len(keys) == limit {
+			break
+		}
+		keys = append(keys, key)
+		delete(s.carryRefused, key)
+	}
+	return keys
+}
+
 // discoveryGateKeys trusts current-policy openings and checks carried ones
 // against local evidence before using them for the requested titles.
 func (s *Service) discoveryGateKeys(ctx context.Context, input discoverySnapshot, keys []core.RatingKey, titles map[core.RatingKey]*core.Title) (map[core.RatingKey]bool, map[core.RatingKey]bool) {
@@ -46,6 +86,7 @@ func (s *Service) discoveryGateKeys(ctx context.Context, input discoverySnapshot
 			}
 		}
 	}
+	s.noteCarryRefusals(slices.Collect(maps.Keys(rejected)))
 	return open, rejected
 }
 
@@ -53,6 +94,7 @@ func (s *Service) discoveryGateKeys(ctx context.Context, input discoverySnapshot
 // admissions stay visible until current local evidence establishes that none
 // of a title's retained candidates qualify. Missing evidence, temporary
 // failures, and accepted but unverified candidates leave the admission carried.
+// Titles a direct read refused go first and do not move the walk.
 func (s *Service) reviewCarriedGates(ctx context.Context) (bool, error) {
 	input := s.discoverySnapshot()
 	policy := input.gatePolicy
@@ -65,39 +107,24 @@ func (s *Service) reviewCarriedGates(ctx context.Context) (bool, error) {
 		}
 		s.carryReview = gateCarryReview{policy: policy}
 	}
-	if input.now.Before(s.carryReview.next) {
-		return false, nil
-	}
-
-	const batchSize = 16
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT g.rating_key FROM availability_gate g
- WHERE g.closed=0 AND g.rating_key>? AND NOT EXISTS (
- SELECT 1 FROM availability_gate current_gate WHERE current_gate.policy=? AND current_gate.rating_key=g.rating_key)
- ORDER BY g.rating_key LIMIT ?`, int64(s.carryReview.cursor), policy, batchSize)
-	if err != nil {
-		return false, err
-	}
-	var keys []core.RatingKey
-	for rows.Next() {
-		var key core.RatingKey
-		if err := rows.Scan(&key); err != nil {
-			rows.Close()
+	keys := s.takeCarryRefusals(carryReviewBatch)
+	walk := len(keys) == 0
+	if walk {
+		if input.now.Before(s.carryReview.next) {
+			return false, nil
+		}
+		var err error
+		if keys, err = s.nextCarriedGates(ctx, policy); err != nil {
 			return false, err
 		}
-		keys = append(keys, key)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return false, err
-	}
-	if len(keys) == 0 {
-		if err := s.settleDecidedMarks(ctx, policy); err != nil {
-			return false, err
+		if len(keys) == 0 {
+			if err := s.settleDecidedMarks(ctx, policy); err != nil {
+				return false, err
+			}
+			rounds := s.carryReview.rounds + 1
+			s.carryReview = gateCarryReview{policy: policy, next: input.now.Add(time.Hour), rounds: rounds, silent: rounds >= carryAskRounds}
+			return false, nil
 		}
-		rounds := s.carryReview.rounds + 1
-		s.carryReview = gateCarryReview{policy: policy, next: input.now.Add(time.Hour), rounds: rounds, silent: rounds >= carryAskRounds}
-		return false, nil
 	}
 
 	parent := ctx
@@ -129,8 +156,31 @@ func (s *Service) reviewCarriedGates(ctx context.Context) (bool, error) {
 			}
 		}
 	}
-	s.carryReview.cursor = keys[len(keys)-1]
+	if walk {
+		s.carryReview.cursor = keys[len(keys)-1]
+	}
 	return closed, nil
+}
+
+// nextCarriedGates reads the walk's next batch of carried openings.
+func (s *Service) nextCarriedGates(ctx context.Context, policy string) ([]core.RatingKey, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT g.rating_key FROM availability_gate g
+ WHERE g.closed=0 AND g.rating_key>? AND NOT EXISTS (
+ SELECT 1 FROM availability_gate current_gate WHERE current_gate.policy=? AND current_gate.rating_key=g.rating_key)
+ ORDER BY g.rating_key LIMIT ?`, int64(s.carryReview.cursor), policy, carryReviewBatch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []core.RatingKey
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
 }
 
 // completeDates asks for the cinema dates of films that are to be judged again and that

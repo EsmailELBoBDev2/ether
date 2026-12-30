@@ -29,6 +29,8 @@ func TestEventLabelZonesAndDates(t *testing.T) {
 		{tuesday, "PPV 01: Dec 30: Otters vs Comets 8PM ET", "", ""},
 		{tuesday, "PPV 01: Otters vs Comets (Dec 30) Early Card 8PM ET", "", ""},
 		{tuesday, "PPV 01: Saturday: Otters vs Comets 8PM ET", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets Dec30 8PM ET", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets Wednesday 30th 8PM ET", "", ""},
 		{tuesday, "PPV 01: Friday Night Fights 8PM ET", "Friday Night Fights", "2026-12-30T01:00:00Z"},
 		{tuesday, "PPV 01: Otters vs Comets 8PM IST", "", ""},
 		{tuesday, "PPV 01: Otters vs Comets 8PM AST", "", ""},

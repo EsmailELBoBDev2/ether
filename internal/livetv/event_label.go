@@ -26,7 +26,8 @@ var (
 	// A day left in the title, or a weekday standing on its own there, is a day
 	// the time was not read with.
 	eventDateHint = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{1,2}\.\d{1,2}\.(?:\d{2,4})?|` +
-		eventMonthDay + ` ` + eventMonthText + `\.?|` + eventMonthText + `\.? ` + eventMonthDay + `|tomorrow|mañana)(?:$|[^\p{L}\p{N}])` +
+		eventMonthDay + ` ?` + eventMonthText + `\.?|` + eventMonthText + `\.? ?` + eventMonthDay + `|` +
+		eventWeekdayText + `,? ?\d{1,2}(?:st|nd|rd|th)|tomorrow|mañana)(?:$|[^\p{L}\p{N}])` +
 		`|(?:^|[|•:,(\[])\s*` + eventWeekdayText + `\s*(?:$|[|•:,)\]]| [-–—])`)
 	eventIncomplete = regexp.MustCompile(`(?i)(?:^|\s)(?:@|v|vs\.?|×|ضد)$`)
 )

@@ -98,7 +98,7 @@ func TestLiveAppWait(t *testing.T) {
 }
 
 func TestPendingChannelOwnership(t *testing.T) {
-	for _, tc := range []string{"unused", "late retry", "late access check", "change channel", "disconnected", "overlap", "retry during cleanup"} {
+	for _, tc := range []string{"unused", "late retry", "late access check", "change channel", "disconnected", "overlap", "retry during cleanup", "worker pending"} {
 		t.Run(tc, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				life, closeInstance := context.WithCancel(t.Context())
@@ -116,12 +116,15 @@ func TestPendingChannelOwnership(t *testing.T) {
 						if req.PlanID == "one" {
 							select {
 							case <-started:
-								if tc == "retry during cleanup" {
+								if tc == "retry during cleanup" || tc == "worker pending" {
 									return frontend.Session{ID: "second"}, nil
 								}
 								t.Error("lost the first opening")
 							default:
 								close(started)
+								if tc == "worker pending" {
+									return frontend.Session{}, frontend.ErrPrepareSlow
+								}
 							}
 							select {
 							case <-opening:
@@ -191,11 +194,13 @@ func TestPendingChannelOwnership(t *testing.T) {
 					<-answers
 					<-answers
 					return
-				case "retry during cleanup":
-					defer close(stopping)
-					close(opening)
-					time.Sleep(19 * time.Second)
-					synctest.Wait()
+				case "retry during cleanup", "worker pending":
+					if tc == "retry during cleanup" {
+						defer close(stopping)
+						close(opening)
+						time.Sleep(19 * time.Second)
+						synctest.Wait()
+					}
 					if result, err := press(t.Context(), "one", "retry"); err != nil || result.url != "second-retry" {
 						t.Fatalf("new tune: %s %v", result.url, err)
 					}

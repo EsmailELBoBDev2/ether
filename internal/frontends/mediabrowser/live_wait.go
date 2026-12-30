@@ -106,7 +106,7 @@ func (i *instance) planPlayback(ctx context.Context, req frontend.PlanRequest, s
 			starts := &i.liveStarts
 			starts.mu.Lock()
 			f.waiters--
-			if !errors.Is(answer.err, frontend.ErrPrepareSlow) {
+			if !errors.Is(context.Cause(ctx), frontend.ErrPrepareSlow) {
 				starts.dropIdleLocked(player, f)
 			}
 			starts.mu.Unlock()

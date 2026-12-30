@@ -423,7 +423,7 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 				if page != nil {
 					tally = page.levels[lib.ID]
 				} else {
-					tally, tallyErr = items.LibraryTally(ctx, lib.ID)
+					tally, tallyErr = items.StoredTally(ctx, lib.ID)
 				}
 				if tallyErr == nil {
 					stored := 0
@@ -431,6 +431,10 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 						stored += v
 					}
 					dto.StoredItems = &stored
+					tally, tallyErr = items.ListedTally(ctx, lib.ID, tally)
+					if tallyErr != nil {
+						return dto
+					}
 					n, containers := kindLibraryCounts(decl, tally, stored)
 					dto.ItemCount, dto.ContainerCount = &n, containers
 					var unlisted, pending bool
@@ -442,7 +446,7 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 						dto.ItemCount, dto.ContainerCount = nil, nil
 					}
 					switch {
-					case n == 0 || emptyByPolicy:
+					case (n == 0 && (containers == nil || *containers == 0)) || emptyByPolicy:
 						dto.NoVisibleTitles = true
 					case pending:
 						dto.VisibilityPending = true

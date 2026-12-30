@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -1964,4 +1965,14 @@ func (s *storage) files(ctx context.Context, plugin, version string) (map[string
 		out[path] = b
 	}
 	return out, rows.Err()
+}
+
+// A cold settings cache must read on the catalogue transaction's connection.
+func (m *Manager) MatchesLibrarySetting(ctx context.Context, q rowQueryer, id string, rule KeptSetting) (bool, error) {
+	if cache := m.store.currentSettings(); cache != nil {
+		row, err := cmp.Or(cache.docs[id], emptySettingsDocument()).decode()
+		return row.Settings[rule.Setting] == rule.Value, err
+	}
+	row, err := readSettingsRow(ctx, q, id)
+	return row.Settings[rule.Setting] == rule.Value, err
 }

@@ -44,6 +44,7 @@ type burstSource struct {
 	pace    time.Duration // the least between two pieces of the encoder; 0 is none
 	lag     time.Duration // how far the encoder's pieces come behind the copy's
 	broken  bool          // the encoder's list can't be had
+	anew    int           // how many of the encoders are started anew after a while
 	// real is a sound piece of picture the copy's pieces carry, for a check that
 	// decodes them; decoder is the program that does.
 	real    []byte
@@ -65,6 +66,7 @@ type burstPieces struct {
 	src     *burstSource
 	encoder bool
 	first   time.Duration // where in the source the encoder begins
+	number  int           // of the encoder, from 1
 	started time.Time
 	listed  time.Time // when the first list with a piece went out
 	closed  time.Time
@@ -93,7 +95,7 @@ func (e *burstSource) StartHLS(_ context.Context, req core.HLSRequest) (core.HLS
 			first += e.cut
 		}
 	}
-	p := &burstPieces{src: e, encoder: true, first: first, started: time.Now()}
+	p := &burstPieces{src: e, encoder: true, first: first, number: len(e.encoders) + 1, started: time.Now()}
 	e.encoders = append(e.encoders, p)
 	e.decision, e.joinedAt = req.Decision, join
 	return p, nil
@@ -110,6 +112,14 @@ func pieceName(data []byte) string {
 		}
 	}
 	return ""
+}
+
+// Runs says, as a session does, that its encoder has been started a second time.
+func (p *burstPieces) Runs() int {
+	if p.encoder && p.number <= p.src.anew && time.Since(p.started) > p.src.warmUp {
+		return 2
+	}
+	return 1
 }
 
 func (p *burstPieces) Close() error {
@@ -234,6 +244,7 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 		broken    bool
 		dies      bool
 		apple     bool // an Apple TV plays it, and one piece is damaged
+		anew      int  // encoders that are started anew
 		converted bool
 	}{
 		{name: "ten seconds at once", burst: 5, warmUp: 3300 * time.Millisecond, converted: true},
@@ -243,6 +254,8 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 		{name: "copy pieces of 3.2 seconds, three at once", cut: 3200 * time.Millisecond, slack: time.Second, burst: 3, warmUp: 3300 * time.Millisecond, converted: true},
 		{name: "a player that does not get over a damaged piece", apple: true, burst: 1, warmUp: 3300 * time.Millisecond, converted: true},
 		{name: "the encoder is slower than the channel", burst: 1, warmUp: 3300 * time.Millisecond, pace: 3300 * time.Millisecond},
+		{name: "the encoder is started anew once", burst: 1, warmUp: 3300 * time.Millisecond, anew: 1, converted: true},
+		{name: "every encoder is started anew", burst: 1, warmUp: 3300 * time.Millisecond, anew: 2},
 		{name: "the encoder never has a piece", burst: 5},
 		{name: "the encoder fails", burst: 5, warmUp: time.Second, broken: true},
 		{name: "the source dies while the encoder starts", burst: 5, dies: true},
@@ -272,7 +285,7 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 				if lag == 0 {
 					lag = 500 * time.Millisecond
 				}
-				src := &burstSource{lag: lag, g: g, start: time.Now(), cut: cut, burst: tc.burst, warmUp: tc.warmUp, pace: tc.pace, broken: tc.broken,
+				src := &burstSource{anew: tc.anew, lag: lag, g: g, start: time.Now(), cut: cut, burst: tc.burst, warmUp: tc.warmUp, pace: tc.pace, broken: tc.broken,
 					damaged: map[int]bool{10: true, 11: true, 12: true, 40: true, 41: true, 42: true}, real: real, decoder: decoder}
 				var caps core.ClientCaps
 				if tc.apple {
@@ -363,10 +376,14 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 				}
 				src.mu.Lock()
 				defer src.mu.Unlock()
-				if len(src.encoders) != 1 {
-					t.Fatalf("%d encoders were started, want one", len(src.encoders))
+				want := 1
+				if tc.anew > 0 {
+					want = 2
 				}
-				enc := src.encoders[0]
+				if len(src.encoders) != want {
+					t.Fatalf("%d encoders were started, want %d:\n%s", len(src.encoders), want, log.String())
+				}
+				enc := src.encoders[want-1]
 				p.mu.Lock()
 				escalated, asked := p.escalated, p.steadyBusy || p.steady != nil || !p.steadyRetryAt.IsZero()
 				p.mu.Unlock()

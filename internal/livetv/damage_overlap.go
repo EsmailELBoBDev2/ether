@@ -37,6 +37,8 @@ type damageOverlap struct {
 	taken time.Duration
 	since time.Time
 	stop  context.CancelFunc
+	// again: this trial takes the place of one whose encoder was started anew.
+	again bool
 	// firstMade and firstAt are what the encoder had when it first listed a piece, and
 	// when (run loop only).
 	firstMade time.Duration
@@ -175,7 +177,25 @@ func (p *relayProducer) gaveUpConverting() {
 
 // lookAtTrial makes the encoder the producer once it has caught up with the copy, and
 // gives it up when it fails or takes too long. True: the producer changed.
-func (p *relayProducer) lookAtTrial(o *damageOverlap) bool {
+func (p *relayProducer) lookAtTrial(ctx context.Context, o *damageOverlap) bool {
+	// A second run reads the input over again, so what it lists can't be counted with what
+	// the first one did. One new trial takes its place.
+	if h, ok := o.hls.(interface{ Runs() int }); ok && h.Runs() > 1 {
+		p.log.Warn("owned relay gives up a re-encode that was started anew", "again", o.again)
+		p.dropTrial()
+		if o.again {
+			p.gaveUpConverting()
+			return false
+		}
+		p.damaged.Store(true)
+		p.overlapDamage(ctx)
+		if t := p.trial(); t != nil {
+			t.again = true
+		} else {
+			p.damaged.Store(false)
+		}
+		return false
+	}
 	p.mu.Lock()
 	behind := p.ingest.taken - o.taken
 	p.mu.Unlock()

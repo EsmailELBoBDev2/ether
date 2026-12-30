@@ -1372,7 +1372,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		if o := p.trial(); o != nil {
 			if programEnding || !copyMode || escalated {
 				p.dropTrial()
-			} else if p.lookAtTrial(o) {
+			} else if p.lookAtTrial(ctx, o) {
 				continue
 			}
 		}

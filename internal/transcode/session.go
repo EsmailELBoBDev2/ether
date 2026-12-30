@@ -575,6 +575,13 @@ func (r *run) next() int {
 	return r.maxDone + 1
 }
 
+// Runs is how many times an encoder has been started for this session.
+func (s *Session) Runs() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runSeq
+}
+
 // ID implements core.HLSSession.
 func (s *Session) ID() string { return s.id }
 

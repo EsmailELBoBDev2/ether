@@ -46,8 +46,8 @@ func TestEverySettingOfTheServerIsNamedForHome(t *testing.T) {
 	server := map[string]string{"MediaDelivery": nothing, "NodeRoles": nothing, "InternalAddress": nothing, "StartupAnimation": nothing, "TrustedProxyCIDRs": nothing,
 		"HomeNetworks": limit, "AllowRemoteConsole": nothing, "PortExplicit": nothing, "Port": nothing, "ConsolePort": nothing, "DisableConsoleOnMainPort": nothing,
 		"PrivatePort": nothing, "BindAddress": nothing, "FriendlyName": seen, "ResumeAfterSeconds": seen, "PausedStreamMinutes": nothing, "MachineIdentifier": seen,
-		"LogLevel": nothing, "DefaultStreamLimit": nothing, "MaxStreams": nothing, "ClusterWeight": nothing, "WebFrameOrigins": nothing, "Contact": nothing}
-	live := map[string]string{"NodeID": nothing, "ServerNodes": nothing, "OfferToApps": limit, "TimeshiftMinutes": nothing, "LatencyProfile": nothing,
+		"LogLevel": nothing, "DefaultStreamLimit": nothing, "MaxStreams": nothing, "ClusterWeight": nothing, "WebFrameOrigins": nothing, "Contact": nothing, "Announcement": nothing}
+	live := map[string]string{"NodeID": nothing, "ServerNodes": nothing, "OfferToApps": limit, "ViewerSources": limit, "TimeshiftMinutes": nothing, "LatencyProfile": nothing,
 		"BreakScanDailyBytes": nothing, "BreakScanReleaseBytes": nothing, "BreakScanLargeReleaseBytes": nothing, "BreakScanAllowLarge": nothing,
 		"LogoIndexURL": seen, "LogoHosts": seen, "Stability": nothing, "DVR": nothing}
 	var fill func(reflect.Value)

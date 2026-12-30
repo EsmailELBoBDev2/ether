@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -397,7 +398,11 @@ func TestPlayingStreamTakesTheEndedMarkAway(t *testing.T) {
 
 // The panel's count is from before this refusal, so it doesn't tell why.
 func TestOldCountIsNoReasonForARefusal(t *testing.T) {
-	p, s, _ := newRefusingPanel(t, ".ts", 1)
+	// The second refusal is later than the count also where the clock stands
+	// still between two reads.
+	var reads atomic.Int64
+	start := time.Now()
+	p, s, _ := refusingPanelWithClock(t, ".ts", 1, func() time.Time { return start.Add(time.Duration(reads.Add(1)) * time.Millisecond) })
 	src := storedPool(t, s)
 	src.LoginPool = false
 	storePool(t, s, src)

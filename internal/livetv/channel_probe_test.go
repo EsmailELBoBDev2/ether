@@ -365,6 +365,11 @@ func TestAnEarlierEventsFailuresAreNotTheNextEvents(t *testing.T) {
 	if _, _, err := f.s.channelSnapshot(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	// The guide loop reads the channels again after a change of a mark, and
+	// that would take away the events set here.
+	if err := f.s.Close(); err != nil {
+		t.Fatal(err)
+	}
 	kickOff := func() {
 		now := f.s.clockNow()
 		f.s.tidyIndex.Store(&tidyLookup{byID: map[string]*ChannelTidy{c.ID: {Event: &ChannelEvent{Start: now, End: now.Add(3 * time.Hour)}}}})

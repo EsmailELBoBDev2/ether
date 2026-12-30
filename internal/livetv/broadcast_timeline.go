@@ -23,14 +23,15 @@ import (
 //
 // Its lock is taken before a segment index's and never while ss.mu is needed.
 type broadcastTimeline struct {
-	mu     sync.Mutex
-	moves  sync.Mutex      // serializes reading the current output with following it
-	spans  []*deliverySpan // oldest first
-	opened int             // spans ever opened
-	epoch  time.Time       // wall time of the session's media second zero
-	early  *time.Duration  // see ahead
-	cutoff time.Time       // media that ended before this no longer exists for the viewer
-	closed bool
+	mu      sync.Mutex
+	moves   sync.Mutex      // serializes reading the current output with following it
+	spans   []*deliverySpan // oldest first
+	minimum int64           // first public number after taking over a viewer
+	opened  int             // spans ever opened
+	epoch   time.Time       // wall time of the session's media second zero
+	early   *time.Duration  // see ahead
+	cutoff  time.Time       // media that ended before this no longer exists for the viewer
+	closed  bool
 }
 
 type deliverySpan struct {
@@ -153,7 +154,7 @@ func (t *broadcastTimeline) follow(index transcode.SegmentIndex, from int64, all
 		for len(segments) > 0 && segments[0].Seq < from {
 			segments = segments[1:]
 		}
-		if len(segments) == 0 || !t.openLocked(index, segments[0], segments[0].Seq, 0) {
+		if len(segments) == 0 || !t.openLocked(index, segments[0], max(t.minimum, segments[0].Seq), 0) {
 			return
 		}
 		span = t.currentLocked()

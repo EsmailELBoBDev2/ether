@@ -766,6 +766,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		ss.view.TitleName = p.Item.Title
 		ss.view.Info.Duration = p.End.Sub(p.Start)
 	}
+	ss.continueTune(ctx)
 	tunedSess = ss
 	switchTx.insertLocked(ss)
 	s.noteWatchedLocked(c.ID)
@@ -1072,6 +1073,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 		DecisionReason: "Plugin live stream", Origin: "Live TV",
 		LiveChannel: &core.LiveChannel{ID: c.ID, Name: c.Name},
 	}
+	ss.continueTune(ctx)
 	tunedSess = ss
 	switchTx.insertLocked(ss)
 	s.mu.Unlock()

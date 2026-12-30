@@ -564,17 +564,7 @@ func (s *Service) openPaused(ctx context.Context, ss *session, keep *parkedLive)
 		ss.mu.Unlock()
 		return err
 	}
-	if !broadcast && ss.owned != nil {
-		ss.paused.shift = keep.next
-		ss.paused.discShift = max(1, keep.disc)
-		ss.owned.tl.mu.Lock()
-		if len(ss.owned.tl.window) > 0 {
-			first += ss.owned.tl.window[0].seq
-		}
-		ss.owned.tl.mu.Unlock()
-	}
-	ss.paused.resumeCut, ss.paused.resumeAt = keep.next, first
-	ss.paused.firstOld, ss.paused.resumeTag = nil, nil
+	ss.continueHLSLocked(broadcast, keep.next, keep.disc, first)
 	ss.last = s.clockNow() // give the reopened viewer time for its next piece
 	ss.paused.historyID, ss.paused.historyAt = liveSessionID(), ss.last
 	ss.firstMediaDelivered, ss.firstMediaByte, ss.consumed = false, false, false
@@ -718,4 +708,39 @@ func (ss *session) holdsAccountLocked(account string) bool {
 		return true
 	}
 	return providerSourceID(ss.info.Channel, ss.inputSource) == account
+}
+
+// Continuation is the next media and discontinuity number after the last
+// playlist a viewer received from a lost worker.
+type Continuation struct{ Next, Disc int64 }
+type continuationKey struct{}
+
+func WithContinuation(ctx context.Context, c Continuation) context.Context {
+	return context.WithValue(ctx, continuationKey{}, c)
+}
+
+// Seed a new viewer before any output is attached. A shared channel has
+// its own span numbering for each viewer.
+func (ss *session) continueTune(ctx context.Context) {
+	if c, ok := ctx.Value(continuationKey{}).(Continuation); ok && c.Next > 0 {
+		ss.delivery.opened = int(c.Disc)
+		ss.delivery.minimum = c.Next
+		ss.continueHLSLocked(false, c.Next, c.Disc, c.Next)
+	}
+}
+
+func (ss *session) continueHLSLocked(broadcast bool, next, disc, first int64) {
+	if !broadcast {
+		ss.paused.shift = next
+		ss.paused.discShift = max(1, disc)
+		if ss.owned != nil {
+			ss.owned.tl.mu.Lock()
+			if len(ss.owned.tl.window) > 0 {
+				first += ss.owned.tl.window[0].seq
+			}
+			ss.owned.tl.mu.Unlock()
+		}
+	}
+	ss.paused.resumeCut, ss.paused.resumeAt = next, first
+	ss.paused.firstOld, ss.paused.resumeTag = nil, nil
 }

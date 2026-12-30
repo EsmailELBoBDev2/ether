@@ -159,8 +159,9 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 	if !a.autoLiveRelay() || viewer == nil || !a.liveTVWorkAllowed() {
 		return ctx, empty, nil, false
 	}
+	retry, reopening := ctx.Value(liveRetryKey{}).(liveRetry)
 	kept := a.members.Load()
-	if kept == nil || len(kept.nodes) < 2 || !slices.ContainsFunc(kept.nodes, liveCard) {
+	if kept == nil || len(kept.nodes) < 2 || !reopening && !slices.ContainsFunc(kept.nodes, liveCard) {
 		return ctx, empty, nil, false
 	}
 	self := a.cluster.Self()
@@ -195,7 +196,7 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 		account = a.livetv.SingleLineHint(ctx, id)
 	}
 	for _, n := range nodes {
-		if !liveRelayMember(n) || !n.Draining && n.LastSeenAge(time.Now()) >= 10*time.Second {
+		if !liveRelayMember(n) || reopening && liveRoute(n) == retry.skip || !n.Draining && n.LastSeenAge(time.Now()) >= 10*time.Second {
 			continue
 		}
 		if reserved && (n.Caps.LiveTVRecorder != recorder || n.Draining) {
@@ -239,6 +240,7 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 	in := liveTVWorkFor(ctx, viewer)
 	in.ID, in.Direct, in.Caps, in.Session = id, direct, liveTVClientCaps(caps), session
 	in.DeferPlaylist = caps.DeferLivePlaylist
+	in.Continue = retry.position
 	method := "tune"
 	if direct != nil {
 		method = "tune-direct"
@@ -279,6 +281,9 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 		}
 		if errors.Is(err, errLiveDeclined) || errors.Is(err, frontend.ErrTranscodeCapacity) {
 			continue
+		}
+		if err == nil && !reopening {
+			a.rememberTune(in, info)
 		}
 		return ctx, info, err, true
 	}

@@ -41,6 +41,7 @@ type liveTVWorkRequest struct {
 	viewer          *core.User
 	recordAdmission bool
 	target          *cluster.Node
+	Continue        livetv.Continuation
 	WaitForInput    bool             `json:",omitempty"`
 	RecordingOnly   bool             `json:",omitempty"`
 	ShareOnly       bool             `json:",omitempty"`
@@ -292,14 +293,14 @@ func (f *liveTVWorkFailure) err() error {
 	return &livetv.TuneError{Code: f.Code, Stage: f.Stage, UpstreamStatus: f.Status, RetryAfter: f.Retry}
 }
 
-func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input liveTVWorkRequest) (out T, err error) {
+func sendLiveTVWorker[T any](ctx context.Context, a *App, method string, input liveTVWorkRequest) (out T, err error) {
 	existing := method != "tune" && method != "tune-direct" && method != "tune-preview" && method != "catch-up" && method != "allowed-channel"
 	unavailable := func(cause error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if method == "owner-stop" {
-			return fmt.Errorf("%w: %v", livetv.WorkerUnavailable(), cause)
+		if method == "owner-stop" || method == "running" {
+			return fmt.Errorf("%w: %w", livetv.WorkerUnavailable(), cause)
 		}
 		return livetv.WorkerUnavailable()
 	}
@@ -522,21 +523,7 @@ func (a *App) liveTVViewer(ctx context.Context, id int64, delegated bool) (*core
 func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkRequest) (any, error) {
 	l := sessionLive{service: a.livetv, app: a, cached: a.catalog.CachedGet}
 	h := a.livetv.Frontend()
-	ctx = core.WithLiveApp(in.restoreTune(ctx), in.Surface)
-	if in.AudioShaping != nil {
-		ctx = core.WithLiveAudioShaping(ctx, in.AudioShaping)
-	}
-	if in.VelaPlayback != nil {
-		ctx = core.WithVelaLivePlayback(ctx, *in.VelaPlayback)
-	}
-	in.PIN.Device = in.PINDevice
-	ctx = core.WithLivePIN(ctx, in.PIN)
-	if in.Handover {
-		ctx = core.WithLiveHandover(ctx)
-	}
-	if in.Local {
-		ctx = frontend.WithLocalPlayback(ctx)
-	}
+	ctx = in.tuneContext(ctx)
 	switch method {
 	case "plugin-import":
 		if a.pluginsRT == nil || a.pluginsRT.mgr == nil {
@@ -861,6 +848,9 @@ func (a *App) relayLiveTVMedia(w http.ResponseWriter, r *http.Request, action st
 		return core.ErrUnauthorized
 	}
 	input.ViewerID, input.Delegated = viewer.ID, viewer.Delegated
+	if p, id := a.routedPlay(input.ID); p != nil {
+		return a.serveRoutedPlay(w, r, action, input, p, id)
+	}
 	return a.relayLiveTV(w, r, liveTVWorkerPath+"media/"+action, "", &input)
 }
 
@@ -1022,4 +1012,27 @@ func (a *App) placedViewingSessions() []*core.PlaySession {
 	}
 	rows, _ := callLiveTVWorker[[]*core.PlaySession](context.Background(), a, "viewing", liveTVWorkRequest{})
 	return rows
+}
+
+func (in *liveTVWorkRequest) tuneContext(ctx context.Context) context.Context {
+	ctx = core.WithLiveApp(in.restoreTune(ctx), in.Surface)
+	if in.AudioShaping != nil {
+		ctx = core.WithLiveAudioShaping(ctx, in.AudioShaping)
+	}
+	if in.VelaPlayback != nil {
+		ctx = core.WithVelaLivePlayback(ctx, *in.VelaPlayback)
+	}
+	in.PIN.Device = in.PINDevice
+	ctx = core.WithLivePIN(ctx, in.PIN)
+	if in.Handover {
+		ctx = core.WithLiveHandover(ctx)
+	}
+	if in.Local {
+		ctx = frontend.WithLocalPlayback(ctx)
+	}
+
+	if in.Continue.Next > 0 {
+		ctx = livetv.WithContinuation(ctx, in.Continue)
+	}
+	return ctx
 }

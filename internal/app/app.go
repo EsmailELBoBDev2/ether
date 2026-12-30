@@ -499,6 +499,7 @@ type App struct {
 	members            atomic.Pointer[keptMembers] // as last read
 	placesAnswered     usedOnce
 	relayedPlays       relayedPlays
+	livePlays          sync.Map // public ID -> *routedPlay
 	liveTVActivityAt   atomic.Int64
 	liveTVRequests     atomic.Pointer[lifecycle.Group]
 	liveTVOwnerHandler http.Handler

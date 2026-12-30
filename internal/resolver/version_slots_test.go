@@ -515,13 +515,13 @@ func TestDetailVariantRefreshReachesMenuBeingBuilt(t *testing.T) {
 			req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
 			req.Client.Protocol = "jellyfin"
 			primeSearchCache(t, svc, req.Client)
-			var probed atomic.Bool
+			var probed, finished atomic.Bool // finished: the worker that was already running
 			started, release := make(chan struct{}, 1), make(chan struct{})
 			svc.SetProbedMediaPage(func(ctx context.Context, _ core.Release) (core.MediaInfo, bool) {
 				info := core.MediaInfo{Streams: []core.StreamInfo{
 					{Index: 0, Type: "video", Codec: "h264"}, {Index: 1, Type: "audio", Codec: "aac", Language: "eng"},
 				}}
-				if probed.Load() && core.LocalResponse(ctx) { // the worker keeps what it read
+				if probed.Load() && (finished.Load() || core.LocalResponse(ctx)) { // that worker keeps what it read
 					info.Streams = append(info.Streams, core.StreamInfo{Index: 2, Type: "audio", Codec: "aac", Language: "fra"})
 				}
 				if !core.LocalResponse(ctx) {
@@ -551,6 +551,7 @@ func TestDetailVariantRefreshReachesMenuBeingBuilt(t *testing.T) {
 			if idle := work.Idle(); idle != nil {
 				<-idle
 			}
+			finished.Store(true) // a worker started from here reads the new facts
 			if second := read(); first != 2 || second != 3 {
 				t.Fatalf("Auto listed %d then %d streams, want 2 then 3", first, second)
 			}

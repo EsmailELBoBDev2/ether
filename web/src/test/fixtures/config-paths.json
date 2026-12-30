@@ -401,6 +401,7 @@
   "server.machineIdentifier",
   "server.maxStreams",
   "server.mediaDelivery",
+  "server.mediaDeliveryProviders",
   "server.nodeRoles",
   "server.pausedStreamMinutes",
   "server.port",

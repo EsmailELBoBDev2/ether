@@ -2411,7 +2411,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           label: "Real-Debrid",
           tokenUrl: "https://real-debrid.com/apitoken",
           blurb: "Stream torrents Real-Debrid already has.",
-          capabilities: { bulkCacheCheck: false, torrentList: true },
+          capabilities: { deliveryChoice: true, bulkCacheCheck: false, torrentList: true },
           allowed: true,
         },
         {
@@ -2438,7 +2438,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           label: "AllDebrid",
           tokenUrl: "https://alldebrid.com/apikeys",
           blurb: "Stream torrents AllDebrid already has.",
-          capabilities: { bulkCacheCheck: false, torrentList: true },
+          capabilities: { deliveryChoice: true, bulkCacheCheck: false, torrentList: true },
           allowed: true,
         },
         {
@@ -2447,7 +2447,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           label: "Premiumize",
           tokenUrl: "https://www.premiumize.me/account",
           blurb: "Stream torrents Premiumize already has.",
-          capabilities: { bulkCacheCheck: true, torrentList: false },
+          capabilities: { deliveryChoice: true, bulkCacheCheck: true, torrentList: false },
           allowed: true,
         },
         {
@@ -2472,7 +2472,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           kind: "debridge",
           label: "Debridge",
           blurb: "Stream torrents Debridge already has.",
-          capabilities: { bulkCacheCheck: true, torrentList: false, cacheVerdicts: true },
+          capabilities: { deliveryChoice: true, bulkCacheCheck: true, torrentList: false, cacheVerdicts: true },
           needsBaseUrl: true,
           allowed: true,
         },

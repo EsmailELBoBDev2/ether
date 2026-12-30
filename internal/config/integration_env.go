@@ -292,6 +292,15 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			return nil, err
 		}
 	}
+	modes, err := parseMediaDeliveryProviders(os.Getenv(MediaDeliveryProvidersEnv))
+	if err != nil {
+		return nil, err
+	}
+	if len(modes) > 0 {
+		if err := add("server.mediaDeliveryProviders", MediaDeliveryProvidersEnv, modes); err != nil {
+			return nil, err
+		}
+	}
 	if raw := strings.TrimSpace(os.Getenv(PlexMediaDirEnv)); raw != "" {
 		if err := add("transcode.plexMediaDir", PlexMediaDirEnv, raw); err != nil {
 			return nil, err

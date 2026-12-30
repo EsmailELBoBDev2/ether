@@ -136,7 +136,7 @@ export const STREAM_LIMITS: FieldGroup[] = localized(() => [
         kind: "select",
         defaultValue: "auto",
         help: t(
-          "This setting applies to all playback apps. In Auto, an app can play straight from the source to save upload bandwidth or start sooner. Ether does not count this traffic in its bandwidth stats. TorBox files always play through Ether.",
+          "This setting applies to all playback apps. In Auto, an app can play straight from the source to save upload bandwidth or start sooner. Ether does not count this traffic in its bandwidth stats. It covers add-on and Debridge files. Real-Debrid, AllDebrid and Premiumize are chosen on the debrid account; files from TorBox and other debrid services play through Ether. A link that contains your account's key never leaves Ether.",
         ),
         options: [
           { value: "relay", label: t("Relay through Ether") },

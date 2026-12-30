@@ -316,6 +316,8 @@ func (p *relayProducer) takeSteady(ctx context.Context) bool {
 	old, oldCancel := p.hls, p.cancel
 	hedge, overlap := p.hedge, p.overlap
 	p.hls, p.cancel, p.hedge, p.overlap = nil, nil, nil, nil
+	trial := p.damageTrial
+	p.damageTrial = nil
 	p.steady = feed
 	if f, ok := feed.(*steadyFeed); ok {
 		p.providerFeed.Store(f)
@@ -334,6 +336,7 @@ func (p *relayProducer) takeSteady(ctx context.Context) bool {
 	}
 	hedge.close()
 	overlap.close()
+	trial.end()
 	p.log.Warn("owned relay handed off to Steady", "evidence", class)
 	return true
 }

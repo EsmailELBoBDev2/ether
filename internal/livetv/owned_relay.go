@@ -109,6 +109,10 @@ type relayProducer struct {
 	// hedge is a re-encode started beside a copy producer that is slow to
 	// cut its first segment; whichever cuts first becomes the producer.
 	hedge *relayHedge
+	// damageTrial is a re-encode started beside a damaged copy (mu); noConverter,
+	// that one did not keep up and no other is asked for (mu).
+	damageTrial *damageOverlap
+	noConverter bool
 	// overlap is a producer started on the input's new format the moment
 	// the tap saw its program change, before the old producer could cut a
 	// mislabeled segment; formatGen is the program generation in use.
@@ -598,6 +602,8 @@ func (p *relayProducer) adoptLaunch(launch relayLaunch, info core.MediaInfo, dec
 	old, oldCancel := p.hls, p.cancel
 	steady := p.steady
 	p.steady = nil
+	trial := p.damageTrial
+	p.damageTrial = nil
 	p.providerFeed.Store(nil)
 	p.rememberOpeningFailureLocked()
 	p.noteLeftCardLocked(old)
@@ -633,6 +639,10 @@ func (p *relayProducer) adoptLaunch(launch relayLaunch, info core.MediaInfo, dec
 		}
 	}
 	p.mu.Unlock()
+	if trial != nil {
+		p.damaged.Store(false)
+		trial.end()
+	}
 	if old != nil {
 		oldCancel()
 		closeReplaced(old)
@@ -739,10 +749,13 @@ func (p *relayProducer) close() {
 	p.hls, p.cancel = nil, nil
 	hedge, overlap := p.hedge, p.overlap
 	p.hedge, p.overlap = nil, nil
+	trial := p.damageTrial
+	p.damageTrial = nil
 	steady, ready := p.steady, p.steadyReady
 	p.steady, p.steadyReady = nil, nil
 	p.mu.Unlock()
 	hedge.close()
+	trial.end()
 	overlap.close()
 	for _, f := range []SteadyFeed{steady, ready} {
 		if f != nil {
@@ -973,7 +986,9 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 					p.badSegments, p.badMedia = 0, 0
 				} else {
 					p.damaged.Store(true)
-					if !missing {
+					// A running copy goes on until the encoder has caught up, so this
+					// piece stays in it.
+					if !missing && !p.keepsDamaged() {
 						return false
 					}
 				}
@@ -1328,6 +1343,13 @@ func (p *relayProducer) run(ctx context.Context) {
 		}
 		starving := !programEnding && copyMode && !cold && started && !escalated && starvedFor > lastDur+500*time.Millisecond
 		p.producing.Store(!cold && !flowing.IsZero() && !starving)
+		if o := p.trial(); o != nil {
+			if programEnding || !copyMode || escalated {
+				p.dropTrial()
+			} else if p.lookAtTrial(o) {
+				continue
+			}
+		}
 		if h := p.hedgeState(); h != nil {
 			switch {
 			case programEnding || !cold || escalated:
@@ -1416,7 +1438,7 @@ func (p *relayProducer) run(ctx context.Context) {
 			input := p.inputID()
 			p.recover(ctx, "input stalled, backup available")
 			backups.asked(time.Now(), p.inputID() != input)
-		case !p.copyFirst && copyMode && !escalated && p.damaged.Load():
+		case !p.copyFirst && copyMode && !escalated && p.damaged.Load() && p.trial() == nil:
 			// Re-encode at once (it conceals); Steady takes over when it
 			// has capacity, sharing one encode across viewers.
 			if !p.convertsInTime() {
@@ -1424,8 +1446,17 @@ func (p *relayProducer) run(ctx context.Context) {
 				p.staysCopied()
 				break
 			}
-			p.wantSteady(ctx, "damage")
-			p.escalate(ctx, "input damage: re-encoding conceals it")
+			// Only this relay's own encoder: it keeps the rate, the size and the
+			// sound the player has from the copy.
+			p.mu.Lock()
+			gaveUp := p.noConverter
+			p.mu.Unlock()
+			switch {
+			case gaveUp:
+				p.staysCopied()
+			case !started || !p.overlapDamage(ctx):
+				p.escalate(ctx, "input damage: re-encoding conceals it")
+			}
 		case !p.copyFirst && copyMode && !escalated && !started && !mediaTimedCopy && starvedFor > starveLimit && !h.silent():
 			// Copy cannot cut where the source has no keyframe (lost, or a
 			// GOP far longer than the target). Re-encode, which cuts on its
@@ -2142,6 +2173,7 @@ func (p *relayProducer) escalate(ctx context.Context, why string) {
 	info := p.info
 	p.mu.Unlock()
 	p.dropHedge()
+	p.dropTrial()
 	next, ok := p.reencodeDecision()
 	if !ok {
 		if p.web {
@@ -2203,6 +2235,8 @@ func (p *relayProducer) storedInput(ctx context.Context, ss *session) (Channel, 
 // recover restarts the relay on the next source in the channel's health
 // order, or on the same one when it is the only source.
 func (p *relayProducer) recover(ctx context.Context, why string) {
+	// An encoder beside a copy reads the input that is being left.
+	p.dropTrial()
 	ss := p.sess.Load()
 	// The active input holds its resolved URL. Start from the stored
 	// source: it can have a new address, or a stream opener issues a fresh one.

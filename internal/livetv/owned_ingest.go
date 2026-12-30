@@ -78,7 +78,9 @@ type hlsIngest struct {
 	media   time.Duration
 	skipped int64
 	// taken is how much of this origin, from its first segment on, is behind lastMSN.
-	taken     time.Duration
+	taken time.Duration
+	// skip is how much of a new origin is on the timeline already, from another.
+	skip      time.Duration
 	uncounted bool // numbers are missing in between, so taken says nothing
 
 	lastMSN     int64
@@ -115,6 +117,7 @@ func (in *hlsIngest) rebase(origin hlsOrigin) {
 	in.origin = origin
 	in.position, in.renewing = sourcePosition{}, false
 	in.lastMSN, in.lastURI, in.taken, in.uncounted = -1, "", 0, false
+	in.skip = 0
 	in.gapNext = true
 	in.failMSN, in.failures = -1, 0
 	in.maps = map[string]string{}
@@ -291,6 +294,14 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			in.gapNext = true
 			continue
 		}
+		if in.skip > s.dur/2 {
+			in.skip -= s.dur
+			in.lastMSN, in.lastURI = s.msn, s.uri
+			in.taken += s.dur
+			in.lastNew, in.lastDur, progress = time.Now(), s.dur, true
+			continue
+		}
+		in.skip = 0
 		if in.overTarget(s.dur) {
 			return progress, &passthroughOversize{s}
 		}

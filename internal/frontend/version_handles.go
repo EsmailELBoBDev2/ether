@@ -204,6 +204,10 @@ type ListedVersionPrefixResolver interface {
 // live playback session's replacement release.
 type OfflineVersionHandles interface {
 	ResolveOfflineVersion(context.Context, VersionScope, core.RatingKey, string) (VersionTarget, error)
+	// OfflineReceiptSelector authenticates an issued or listed handle for
+	// comparison with an existing receipt. It does not check current offers
+	// and must never select the source for a new grant.
+	OfflineReceiptSelector(context.Context, VersionScope, core.RatingKey, string) (string, error)
 }
 
 // VersionDeliveryChecker tests a version's cached facts against the surface's

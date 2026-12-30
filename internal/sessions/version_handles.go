@@ -437,6 +437,20 @@ func (v *versionHandles) LookupStoredVersion(ctx context.Context, scope frontend
 	return frontend.VersionTarget{Item: item, Release: release}, err
 }
 
+func (v *versionHandles) OfflineReceiptSelector(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, handle string) (string, error) {
+	if scope.Protocol != v.protocol || scope.Viewer == nil || scope.Device.ID == "" || len(scope.Device.ID) > 512 {
+		return "", core.ErrNotFound
+	}
+	claims, err := v.liveVersionClaims(ctx, v.db, normalizeVersionHandle(handle), item)
+	if err != nil {
+		return "", err
+	}
+	if claims.release == "" {
+		return "", core.ErrNotFound
+	}
+	return claims.release, nil
+}
+
 // ResolveOfflineVersion resolves an issued or listed ID against this title's
 // offers without consulting a live session's version substitution.
 func (v *versionHandles) ResolveOfflineVersion(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, handle string) (frontend.VersionTarget, error) {

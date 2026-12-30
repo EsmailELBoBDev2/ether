@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -23,6 +24,20 @@ func (s *Service) WakeRecorder() {
 
 const recorderPreference = 2 * time.Second
 
+// RecorderPreference limits which peers can improve on a local start.
+type RecorderPreference uint8
+
+const (
+	PreferRecorderCard     RecorderPreference = iota // existing inputs first, then an idle card
+	RequireRecorderInput                             // same channel or its sole provider line
+	RequireRecorderChannel                           // moving a partial requires the exact channel
+)
+
+type recorderDelay struct {
+	until time.Time
+	retry time.Duration // zero for the initial placement preference
+}
+
 // At or after the start (including Record Now), only wait for a peer
 // already serving the channel or its only line. Repeated wakes do not
 // extend the deadline. A failed holder also yields once after release.
@@ -37,34 +52,87 @@ func (d *dvrRuntime) giveRecorderTime(ctx context.Context, job dvr.Job, now time
 		d.mu.Unlock()
 		return 0
 	}
-	until, deferred := d.deferred[job.ID]
+	delay, deferred := d.deferred[job.ID]
 	d.mu.Unlock()
 	if deferred {
-		return until.Sub(now)
+		return delay.until.Sub(now)
 	}
 	start, end := job.Window()
 	if !end.After(now) {
 		return 0
 	}
-	target := d.s.o.RecordingTarget(ctx, job.Programme.ChannelID, !now.Before(start))
-	if target == "" || !d.s.o.WakeRecording(ctx, target) {
+	preference := PreferRecorderCard
+	if !now.Before(start) {
+		preference = RequireRecorderInput
+	}
+	target := d.s.o.RecordingTarget(ctx, job.Programme.ChannelID, preference)
+	if target == "" || d.s.o.WakeRecording(ctx, target, nil) != nil {
 		return 0
 	}
-	until = now.Add(min(recorderPreference, end.Sub(now)))
+	until := now.Add(min(recorderPreference, end.Sub(now)))
 	if now.Before(start) && start.Before(until) {
 		until = start
 	}
 	d.mu.Lock()
-	d.deferUntilLocked(job.ID, until)
+	d.deferUntilLocked(job.ID, until, 0)
 	d.mu.Unlock()
 	return until.Sub(now)
 }
 
-func (d *dvrRuntime) deferUntilLocked(id string, until time.Time) {
+func (d *dvrRuntime) deferUntilLocked(id string, until time.Time, retry time.Duration) {
 	if d.deferred == nil {
-		d.deferred = map[string]time.Time{}
+		d.deferred = map[string]recorderDelay{}
 	}
-	d.deferred[id] = until
+	d.deferred[id] = recorderDelay{until: until, retry: retry}
+}
+
+// A first tune can join a peer immediately. Once the file has media,
+// give the original recorder time to recover on its own volume first.
+func (r *dvrRecorder) tryHandoff(ctx context.Context, rec dvr.Recording, prog dvrProgress, blockedSince time.Time) error {
+	o := &r.d.s.o
+	if o.RecordingTarget == nil || o.WakeRecording == nil || r.databaseAway() {
+		return nil
+	}
+	preference := RequireRecorderInput
+	if prog.bytes > 0 {
+		if o.Now().Sub(blockedSince) < 10*time.Second {
+			return nil
+		}
+		preference = RequireRecorderChannel
+	}
+	target := o.RecordingTarget(ctx, r.job.Programme.ChannelID, preference)
+	if target == "" {
+		return nil
+	}
+
+	// PostgreSQL delivers the wake only once the checkpoint, reason and
+	// release are visible together. A rejected wake rolls everything back.
+	var refused bool
+	err := dvrDatabaseAttempt(ctx, func(ctx context.Context) error {
+		return r.d.store.WithLease(ctx, r.lease, 0, func(tx dvr.LeaseTx) error {
+			if err := saveDVRProgress(tx, &rec, prog); err != nil {
+				return err
+			}
+			job := r.job
+			job.Status, job.Reason = dvr.JobConflict, noTunerAvailable
+			if err := tx.UpdateJob(&job); err != nil {
+				return err
+			}
+			return tx.Handoff(func(t *sql.Tx) error {
+				err := o.WakeRecording(ctx, target, t)
+				refused = err != nil
+				return err
+			})
+		})
+	})
+	if refused {
+		return nil
+	}
+	if err != nil {
+		return r.interruptDatabase(err)
+	}
+	r.handedOff = true
+	return nil
 }
 
 // RecordingRoute looks up the claim itself. A heartbeat cannot tell a

@@ -75,30 +75,33 @@ func TestLiveCardRecordingFirst(t *testing.T) {
 	}
 
 	channel := channels[0].ID
-	if got := a.preferredRecorder(ctx, channel, false); got != "one" {
+	if got := a.preferredRecorder(ctx, channel, livetv.PreferRecorderCard); got != "one" {
 		t.Errorf("idle card preference %q", got)
 	}
-	if got := a.preferredRecorder(ctx, channel, true); got != "" {
+	if got := a.preferredRecorder(ctx, channel, livetv.RequireRecorderInput); got != "" {
 		t.Errorf("Record Now waited for an idle card %q", got)
 	}
 	nodes[1].Caps.LiveTVInputs = []string{livetv.ViewerRoute("channel", channel)}
-	if got := a.preferredRecorder(ctx, channel, false); got != "two" {
+	if got := a.preferredRecorder(ctx, channel, livetv.PreferRecorderCard); got != "two" {
 		t.Errorf("watching peer preference %q", got)
 	}
-	if got := a.recordingTarget(ctx, channel, true); got != "two" {
+	if got := a.recordingTarget(ctx, channel, livetv.RequireRecorderInput); got != "two" {
 		t.Errorf("missing peer with viewer %q", got)
 	}
 	nodes[1].Caps.LiveTVInputs = []string{s.SingleLineHint(ctx, channel)}
-	if got := a.preferredRecorder(ctx, channel, false); got != "two" {
+	if got := a.preferredRecorder(ctx, channel, livetv.PreferRecorderCard); got != "two" {
 		t.Errorf("one-line peer preference %q", got)
 	}
+	if got := a.preferredRecorder(ctx, channel, livetv.RequireRecorderChannel); got != "" {
+		t.Errorf("would move a partial to a different channel: %q", got)
+	}
 	nodes[1].Draining = true
-	if got := a.preferredRecorder(ctx, channel, false); got != "one" {
+	if got := a.preferredRecorder(ctx, channel, livetv.PreferRecorderCard); got != "one" {
 		t.Errorf("draining peer selected %q", got)
 	}
 	nodes[1].Draining = false
 	nodes[1].Caps.LiveTVRecorder = ""
-	if got := a.preferredRecorder(ctx, channel, false); got != "" {
+	if got := a.preferredRecorder(ctx, channel, livetv.PreferRecorderCard); got != "" {
 		t.Errorf("placement during rollout %q", got)
 	}
 	if err := press(channels[1].ID); err != nil {

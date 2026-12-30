@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 	"time"
 
@@ -29,7 +31,7 @@ func placeRecordings(nodes []cluster.Node) bool {
 
 // Prefer the actual channel, then its only line, then the same card the
 // next viewer would use. Include viewers newer than the last heartbeat.
-func (a *App) preferredRecorder(ctx context.Context, id string, inputOnly bool) string {
+func (a *App) preferredRecorder(ctx context.Context, id string, preference livetv.RecorderPreference) string {
 	if !a.autoLiveRelay() {
 		return ""
 	}
@@ -61,9 +63,9 @@ func (a *App) preferredRecorder(ctx context.Context, id string, inputOnly bool) 
 		switch {
 		case viewers[n.ID] || slices.Contains(n.Caps.LiveTVInputs, channel):
 			score = 1
-		case account != "" && slices.Contains(n.Caps.LiveTVInputs, account):
+		case preference != livetv.RequireRecorderChannel && account != "" && slices.Contains(n.Caps.LiveTVInputs, account):
 			score = 2
-		case !inputOnly && liveCard(n) && !n.Caps.LiveTVEncoderBusy:
+		case preference == livetv.PreferRecorderCard && liveCard(n) && !n.Caps.LiveTVEncoderBusy:
 			score = 3
 		default:
 			continue
@@ -75,21 +77,28 @@ func (a *App) preferredRecorder(ctx context.Context, id string, inputOnly bool) 
 	return best
 }
 
-func (a *App) recordingTarget(ctx context.Context, channel string, inputOnly bool) string {
+func (a *App) recordingTarget(ctx context.Context, channel string, preference livetv.RecorderPreference) string {
 	if kept := a.members.Load(); kept == nil || !placeRecordings(kept.nodes) {
 		return ""
 	}
-	if inputOnly && a.livetv.KeepsLiveInput(ctx, channel) {
+	if preference == livetv.RequireRecorderInput && a.livetv.KeepsLiveInput(ctx, channel) {
 		return ""
 	}
-	target := a.preferredRecorder(ctx, channel, inputOnly)
+	target := a.preferredRecorder(ctx, channel, preference)
 	if target == a.cluster.Self().ID {
 		return ""
 	}
 	return target
 }
 
-func (a *App) wakeRecording(ctx context.Context, target string) bool {
+func (a *App) wakeRecording(ctx context.Context, target string, tx *sql.Tx) error {
 	raw, _ := json.Marshal(liveTVNotice{Kind: "record", NodeID: target})
-	return a.cluster.Publish(ctx, liveTVNoticeTopic, raw) == nil
+	if tx == nil {
+		return a.cluster.Publish(ctx, liveTVNoticeTopic, raw)
+	}
+	publisher, ok := a.cluster.(cluster.TxPublisher)
+	if !ok {
+		return errors.New("recording handoff requires transactional notifications")
+	}
+	return publisher.PublishTx(ctx, tx, liveTVNoticeTopic, raw)
 }

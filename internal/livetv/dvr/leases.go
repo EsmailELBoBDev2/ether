@@ -59,17 +59,31 @@ func (s *Store) lockJobLease(ctx context.Context, tx *sql.Tx, id string) error {
 }
 
 func (s *Store) ReleaseClaim(ctx context.Context, lease Lease) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM livetv_dvr_leases WHERE job_id=? AND holder=? AND generation=?`,
+	return releaseClaim(ctx, s.db, lease)
+}
+
+func releaseClaim(ctx context.Context, db execer, lease Lease) error {
+	_, err := db.ExecContext(ctx, `DELETE FROM livetv_dvr_leases WHERE job_id=? AND holder=? AND generation=?`,
 		lease.JobID, lease.Holder, lease.Generation)
 	return err
 }
 
 // LeaseTx exposes the writes a recorder can pair with local file operations.
 type LeaseTx struct {
+	lease   Lease
 	tx      *sql.Tx
 	ctx     context.Context
 	now     time.Time
 	dialect store.Dialect
+}
+
+// Handoff releases the locked generation and queues the wake in the
+// same transaction. A failed notification leaves the lease in place.
+func (t LeaseTx) Handoff(notify func(*sql.Tx) error) error {
+	if err := releaseClaim(t.ctx, t.tx, t.lease); err != nil {
+		return err
+	}
+	return notify(t.tx)
 }
 
 func (t LeaseTx) UpdateJob(j *Job) error {
@@ -152,7 +166,7 @@ WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`
 		}
 	}
 	if fn != nil {
-		if err := fn(LeaseTx{tx: tx, ctx: ctx, now: s.now(), dialect: store.DialectOf(s.db)}); err != nil {
+		if err := fn(LeaseTx{lease: lease, tx: tx, ctx: ctx, now: s.now(), dialect: store.DialectOf(s.db)}); err != nil {
 			return err
 		}
 	}

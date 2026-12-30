@@ -2,6 +2,8 @@ package livetv
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 	"os"
 	"sync"
@@ -32,13 +34,13 @@ func TestDVRFollowsOneLineViewer(t *testing.T) {
 	media.DB = worker.o.DB
 	media.Node = "public"
 	var preferred string
-	media.RecordingTarget = func(_ context.Context, channel string, _ bool) string {
+	media.RecordingTarget = func(_ context.Context, channel string, _ RecorderPreference) string {
 		if preferred == channel {
 			return "gpu"
 		}
 		return ""
 	}
-	media.WakeRecording = func(context.Context, string) bool { return true }
+	media.WakeRecording = func(context.Context, string, *sql.Tx) error { return nil }
 	public := testService(t, media)
 	ch := strictChannel(t, worker, "C1")
 	info, err := worker.Tune(WithViewerRoute(t.Context(), ViewerRoute("gpu", "boot"), true, nil), owner, ch, strictCaps)
@@ -82,12 +84,12 @@ func TestDVRFollowsOneLineViewer(t *testing.T) {
 
 func TestDVRPreferenceExpires(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	d := &dvrRuntime{s: &Service{o: Options{RecordingTarget: func(_ context.Context, _ string, inputOnly bool) string {
-		if inputOnly {
+	d := &dvrRuntime{s: &Service{o: Options{RecordingTarget: func(_ context.Context, _ string, preference RecorderPreference) string {
+		if preference != PreferRecorderCard {
 			return ""
 		}
 		return "gpu"
-	}, WakeRecording: func(context.Context, string) bool { return true }}}}
+	}, WakeRecording: func(context.Context, string, *sql.Tx) error { return nil }}}}
 	job := dvr.Job{ID: "job", Status: dvr.JobScheduled, Programme: dvr.Programme{Start: now.Add(time.Second), End: now.Add(time.Hour)}}
 	if wait := d.giveRecorderTime(t.Context(), job, now); wait != time.Second {
 		t.Errorf("last second: %v", wait)
@@ -174,12 +176,10 @@ func TestDVRViewerDuringStartup(t *testing.T) {
 func TestDVRWhereViewerWasSent(t *testing.T) {
 	media, stream := strictMedia(t)
 	mockDVRFreeSpace(t)
-	for _, immediate := range []bool{true, false} {
-		name := "slow preferred holds only line"
-		if immediate {
-			name = "record now while watching"
-		}
+	for _, name := range []string{"record now while watching", "slow preferred holds only line", "owner scheduler stays busy"} {
 		t.Run(name, func(t *testing.T) {
+			immediate := name == "record now while watching"
+			busy := name == "owner scheduler stays busy"
 			ctx := t.Context()
 			p := newStrictProvider(t, stream, 1, http.StatusForbidden, 0)
 			dir := t.TempDir()
@@ -193,23 +193,22 @@ func TestDVRWhereViewerWasSent(t *testing.T) {
 			worker := testService(t, o)
 			o.DB = worker.o.DB
 			o.Node = "public"
-			o.RecordingTarget = func(_ context.Context, _ string, _ bool) string { return "gpu" }
+			o.RecordingTarget = func(_ context.Context, _ string, _ RecorderPreference) string { return "gpu" }
 			gate := make(chan struct{})
 			release := sync.OnceFunc(func() { close(gate) })
 			defer release()
 			var wakes atomic.Int32
-			o.WakeRecording = func(ctx context.Context, node string) bool {
-				if wakes.Add(1) == 2 && !immediate {
-					// The second wake follows the public server's failed
-					// tune. Its exact lease must already be gone.
-					jobs, err := worker.recorder.store.DueJobs(ctx, time.Now().Add(dvrStartEarly), 1)
-					if err != nil || len(jobs) != 1 || jobs[0].Status != dvr.JobConflict {
-						t.Errorf("handoff before release: %v %v", jobs, err)
-					}
-					release()
+			o.WakeRecording = func(ctx context.Context, node string, tx *sql.Tx) error {
+				wakes.Add(1)
+				if tx == nil {
+					worker.WakeRecorder()
+					return nil
 				}
-				worker.WakeRecorder()
-				return true
+				var leases int
+				if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id='job'").Scan(&leases); err != nil || leases != 0 {
+					t.Errorf("handoff before release: %d %v", leases, err)
+				}
+				return nil
 			}
 			public := testService(t, o)
 			// Gate only the GPU recorder's first storage pass, outside DB work.
@@ -247,6 +246,18 @@ func TestDVRWhereViewerWasSent(t *testing.T) {
 				t.Fatal(err)
 			}
 			public.WakeRecorder()
+			if !immediate && !busy {
+				// Model PostgreSQL delivering the queued wake after commit.
+				waitFor(t, "committed handoff", func() bool {
+					if wakes.Load() < 2 {
+						return false
+					}
+					jobs, err := store.DueJobs(ctx, time.Now().Add(dvrStartEarly), 1)
+					return err == nil && len(jobs) == 1 && jobs[0].Reason == "no tuner became available"
+				})
+				release()
+				worker.WakeRecorder()
+			}
 			waitFor(t, "recording finalized", func() bool {
 				j, err := store.Job(ctx, job.ID)
 				if err != nil {
@@ -259,6 +270,13 @@ func TestDVRWhereViewerWasSent(t *testing.T) {
 			}
 			if !worker.Running(info.ID) {
 				t.Fatal("running viewer lost")
+			}
+			if busy {
+				j, err := store.Job(ctx, job.ID)
+				if err != nil || j.Status != dvr.JobFailed || j.Reason != "no tuner became available" {
+					t.Fatalf("busy scheduler: %s %q %v", j.Status, j.Reason, err)
+				}
+				return
 			}
 			recs, err := store.Recordings(ctx, owner.ID)
 			if err != nil || len(recs) != 1 || recs[0].SizeBytes <= 0 {
@@ -274,5 +292,201 @@ func TestDVRWhereViewerWasSent(t *testing.T) {
 				t.Errorf("opens=%d refused=%d", p.total, p.no)
 			}
 		})
+	}
+}
+
+func TestDVRHandoffRetries(t *testing.T) {
+	mockDVRFreeSpace(t)
+	for _, sent := range []bool{true, false} {
+		name := "busy scheduler"
+		if !sent {
+			name = "failed wake"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			now, advance := dvrTestClock()
+			dir := t.TempDir()
+			s := testService(t, Options{Now: now, Clustered: func() bool { return true }, WorkAllowed: func() bool { return false },
+				DVR:             func() DVRSettings { return DVRSettings{Dir: dir} },
+				InputUser:       func(context.Context) (*core.User, error) { return &core.User{ID: 1, IsOwner: true}, nil },
+				RecordingTarget: func(context.Context, string, RecorderPreference) string { return "peer" },
+				WakeRecording: func(context.Context, string, *sql.Tx) error {
+					if !sent {
+						return errors.New("wake refused")
+					}
+					return nil
+				},
+			})
+			d := s.recorder
+			job := dvr.Job{ID: "retry", UserID: 1, Programme: dvr.Programme{ChannelID: "c", Start: now(), End: now().Add(90 * time.Second)}}
+			if err := d.store.InsertJob(ctx, &job); err != nil {
+				t.Fatal(err)
+			}
+			tunes := 0
+			var first dvr.Lease
+			d.tune = func(ctx context.Context, _ *core.User, _ string, _ core.ClientCaps, _ string) (SessionInfo, error) {
+				r := recorderOf(ctx)
+				r.waitFor = advance
+				tunes++
+				if tunes == 1 {
+					first = r.lease
+				}
+				if !sent && (r.lease != first || d.store.WithLease(ctx, first, 0, nil) != nil) {
+					t.Error("failed notification lost the original lease")
+				}
+				return SessionInfo{}, ErrProviderBusy
+			}
+			for _, seconds := range []int{2, 4, 8, 16, 30, 30} {
+				d.startJob(ctx, job.ID)
+				s.wg.Wait()
+				if !sent {
+					if tunes < 2 {
+						t.Error("failed notification did not retry locally")
+					}
+					break
+				}
+				j, err := d.store.Job(ctx, job.ID)
+				if err != nil || j.Reason != "no tuner became available" {
+					t.Errorf("reason lost at release: %q %v", j.Reason, err)
+				}
+				want := time.Duration(seconds) * time.Second
+				if got := d.giveRecorderTime(ctx, j, now()); got != want {
+					t.Fatalf("delay after attempt %d: got %v want %v", tunes, got, want)
+				}
+				advance(ctx, want)
+			}
+			if sent {
+				d.startJob(ctx, job.ID)
+				s.wg.Wait()
+			}
+			got, err := d.store.Job(ctx, job.ID)
+			if err != nil || got.Status != dvr.JobFailed || got.Reason != "no tuner became available" {
+				t.Errorf("final job: %s %q %v", got.Status, got.Reason, err)
+			}
+		})
+	}
+}
+
+// The second line has a viewer on a peer. One refused retune should
+// still recover on the recorder's original lease.
+func TestDVRRunningRecovery(t *testing.T) {
+	o, stream := strictMedia(t)
+	mockDVRFreeSpace(t)
+	ctx := t.Context()
+	dir := t.TempDir()
+	p := newStrictProvider(t, stream, 2, http.StatusForbidden, 0)
+	o.HTTPClient = p.Client()
+	o.Clustered = func() bool { return true }
+	o.Node = "public"
+	owner := &core.User{ID: 1, IsOwner: true}
+	o.InputUser = func(context.Context) (*core.User, error) { return owner, nil }
+	o.DVR = func() DVRSettings { return DVRSettings{Dir: dir} }
+	var peer *Service
+	var interrupted atomic.Bool
+	var wakes, retunes atomic.Int32
+	o.RecordingTarget = func(ctx context.Context, ch string, preference RecorderPreference) string {
+		if interrupted.Load() && preference != PreferRecorderCard && peer.KeepsLiveInput(ctx, ch) {
+			return "gpu"
+		}
+		return ""
+	}
+	o.WakeRecording = func(context.Context, string, *sql.Tx) error { wakes.Add(1); return nil }
+	s := testService(t, o)
+	old := s.recorder.tune
+	s.recorder.tune = func(ctx context.Context, u *core.User, id string, c core.ClientCaps, client string) (SessionInfo, error) {
+		if interrupted.Load() && retunes.Add(1) == 1 {
+			return SessionInfo{}, core.ErrStreamLimit
+		}
+		return old(ctx, u, id, c, client)
+	}
+	if _, err := s.ImportSource(ctx, Source{ID: "p", Name: "P", MaxConnections: 2, Playlist: p.list(), TuneGapSeconds: -1}); err != nil {
+		t.Fatal(err)
+	}
+	ch := strictChannel(t, s, "C1")
+	var job string
+	written, session := recordsNow(t, s, "C1", func(id string) { job = id })
+	o.Node = "gpu"
+	o.DB = s.o.DB
+	o.RecordingTarget = nil
+	o.WakeRecording = nil
+	peer = testService(t, o)
+	info, err := peer.Tune(WithViewerRoute(ctx, ViewerRoute("gpu", "boot"), true, nil), owner, ch, strictCaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Stop(ctx, info.ID, owner)
+	generation := func() string {
+		var id string
+		if err := o.DB.QueryRowContext(ctx, "SELECT generation FROM livetv_dvr_leases WHERE job_id=?", job).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first, before := generation(), written()
+	interrupted.Store(true)
+	if err := s.Stop(ctx, session(), owner); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "recording recovery", func() bool {
+		return wakes.Load() != 0 || retunes.Load() > 1 && written() > before && s.RecordingReady(ch)
+	})
+	if wakes.Load() != 0 || generation() != first {
+		t.Fatal("running job handed off after one failed retune")
+	}
+}
+
+func TestDVRPersistentRetuneFailure(t *testing.T) {
+	mockDVRFreeSpace(t)
+	ctx := t.Context()
+	now, advance := dvrTestClock()
+	dir := t.TempDir()
+	s := testService(t, Options{Now: now, Clustered: func() bool { return true }, WorkAllowed: func() bool { return false },
+		DVR:       func() DVRSettings { return DVRSettings{Dir: dir} },
+		InputUser: func(context.Context) (*core.User, error) { return &core.User{ID: 1, IsOwner: true}, nil },
+		RecordingTarget: func(_ context.Context, _ string, preference RecorderPreference) string {
+			if preference != RequireRecorderChannel {
+				t.Error("partial would go to a peer without the channel")
+			}
+			return "peer"
+		},
+		WakeRecording: func(context.Context, string, *sql.Tx) error { return nil },
+	})
+	d := s.recorder
+	job := dvr.Job{ID: "resume", UserID: 1, Programme: dvr.Programme{ChannelID: "c", Start: now(), End: now().Add(time.Minute)}}
+	if err := d.store.InsertJob(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	r := &dvrRecorder{d: d, job: job}
+	release := claimDVRFixture(t, r)
+	_, f, err := r.open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const media = "previously recorded"
+	if _, err := f.WriteString(media); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	attempts := 0
+	d.tune = func(ctx context.Context, _ *core.User, _ string, _ core.ClientCaps, _ string) (SessionInfo, error) {
+		recorderOf(ctx).waitFor = advance
+		attempts++
+		return SessionInfo{}, core.ErrStreamLimit
+	}
+	d.startJob(ctx, job.ID)
+	s.wg.Wait()
+	// A stream-limit retry advances the fixture clock one second.
+	if attempts != 11 {
+		t.Errorf("retune attempts: %d", attempts)
+	}
+	got, err := d.store.RecordingForJob(ctx, job.ID)
+	if err != nil || got.SizeBytes != int64(len(media)) || got.Capture == nil {
+		t.Fatalf("handoff lost checkpoint: %v %v", got, err)
+	}
+	if _, err := d.store.ClaimLease(ctx, job.ID, "peer", time.Minute); err != nil {
+		t.Fatal(err)
 	}
 }

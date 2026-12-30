@@ -71,7 +71,8 @@ type dvrRecorder struct {
 	captureUntil atomic.Int64
 	offline      atomic.Bool // a standalone capture has uncheckpointed bytes
 	retryRelease bool
-	handoff      string // worker already serving this input
+	handedOff    bool
+	handoffDelay time.Duration
 	buffer       dvrOutageBuffer
 	leaseSent    time.Time
 	piece        mediacheck.Play
@@ -245,6 +246,10 @@ func (r *dvrRecorder) run(parent context.Context) {
 		prog.gaps++
 	}
 	writeErr := r.pull(ctx, user, f, &rec, &prog, log)
+	if r.handedOff {
+		_ = f.Close()
+		return
+	}
 	stoppedWithBuffer := r.stopRequested() && r.buffer.bytes != 0 && errors.Is(writeErr, context.Canceled)
 	if !r.buffer.until.IsZero() && (writeErr == nil || stoppedWithBuffer) {
 		// Stop ends capture. Keep the buffered pieces eligible to
@@ -253,7 +258,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 			return r.saveOfflineProgress(ctx, user, f, &rec, prog)
 		})
 	}
-	if (parent.Err() != nil || r.handoff != "") && !r.stopRequested() && !errors.Is(writeErr, ErrDVRNotAllowed) {
+	if parent.Err() != nil && !r.stopRequested() && !errors.Is(writeErr, ErrDVRNotAllowed) {
 		away := r.databaseAway()
 		if away {
 			// Leave an in-progress job to the next holder, after one chance
@@ -662,6 +667,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 	r.running.Store(prog.duration > 0)
 	defer closeSession()
 	refusal := "" // of the last try, said once
+	var blockedSince time.Time
 	mediaCtx := ctx
 	var cancelGrace context.CancelFunc
 	for mediaCtx.Err() == nil {
@@ -756,13 +762,12 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 						again = time.Second // it asks nobody else, and begins as soon as its viewer stops
 					}
 					if errors.Is(err, core.ErrStreamLimit) || errors.Is(err, transcode.ErrTooManyTranscodes) {
-						prog.lastErr = "no tuner became available"
-						// A retry here cannot join another server's input.
-						// Leave the same partial and checkpoint as on drain.
-						if target := s.o.RecordingTarget; target != nil && s.o.WakeRecording != nil && !r.databaseAway() {
-							if r.handoff = target(ctx, r.job.Programme.ChannelID, true); r.handoff != "" {
-								return nil
-							}
+						prog.lastErr = noTunerAvailable
+						if blockedSince.IsZero() {
+							blockedSince = s.o.Now()
+						}
+						if err := r.tryHandoff(ctx, *rec, *prog, blockedSince); err != nil || r.handedOff {
+							return err
 						}
 						if err := r.waitForTuner(bg, held); err != nil {
 							return err
@@ -772,6 +777,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				r.wait(ctx, again, end)
 				continue
 			}
+			blockedSince, r.handoffDelay = time.Time{}, 0
 			sessionID, variant, lastMap, lastNew, failures = info.ID, "", "", now, 0
 			s.inputRelay.taps.dropLine(r.job.ID)
 			r.dropLogin()
@@ -920,6 +926,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 }
 
 const waitingForTuner = "waiting for a tuner"
+const noTunerAvailable = "no tuner became available"
 
 // Retry only when PostgreSQL has confirmed that the transaction rolled back.
 func retryDVRPostgresWrite(ctx context.Context, write func(retry bool) error) error {

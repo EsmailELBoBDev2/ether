@@ -231,7 +231,7 @@ func (r *dvrRecorder) asked() {
 
 // resumes tells that a job was already recording when Ether or its node ended.
 func (r *dvrRecorder) resumes(ctx context.Context) {
-	if r.job.RecordingID == "" || r.job.Status != dvr.JobRecording && r.job.Reason != waitingForTuner {
+	if r.job.RecordingID == "" || r.job.Status != dvr.JobRecording && r.job.Reason != waitingForTuner && r.job.Reason != noTunerAvailable {
 		return
 	}
 	r.running.Store(true)

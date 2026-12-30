@@ -50,7 +50,7 @@ type dvrRuntime struct {
 
 	mu       sync.Mutex
 	active   map[string]*dvrRecorder
-	deferred map[string]time.Time
+	deferred map[string]recorderDelay
 
 	storageMu        sync.Mutex
 	diskReservations dvrDiskReservations
@@ -217,8 +217,8 @@ func (d *dvrRuntime) startDue(ctx context.Context) time.Duration {
 		return next
 	}
 	d.mu.Lock()
-	for id, until := range d.deferred {
-		if !now.Before(until) && !slices.ContainsFunc(jobs, func(j dvr.Job) bool { return j.ID == id }) {
+	for id, delay := range d.deferred {
+		if !now.Before(delay.until) && !slices.ContainsFunc(jobs, func(j dvr.Job) bool { return j.ID == id }) {
 			delete(d.deferred, id)
 		}
 	}
@@ -258,19 +258,20 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 	// Register before claiming so a concurrent local cancellation sees
 	// the recorder while the job is being reloaded.
 	d.mu.Lock()
-	if d.active[id] != nil || d.deferred[id].After(d.s.o.Now()) {
+	delay := d.deferred[id]
+	if d.active[id] != nil || delay.until.After(d.s.o.Now()) {
 		d.mu.Unlock()
 		return
 	}
 	delete(d.deferred, id)
-	rec := &dvrRecorder{d: d}
+	rec := &dvrRecorder{d: d, handoffDelay: delay.retry}
 	d.active[id] = rec
 	d.mu.Unlock()
 
 	job, start, end, lease, err := d.leaseJob(ctx, id)
 	done := func() {
-		retry := rec.retryRelease || rec.handoff != ""
-		if lease.Generation != "" {
+		retry := rec.retryRelease
+		if lease.Generation != "" && !rec.handedOff {
 			release := func(ctx context.Context) error { return d.store.ReleaseClaim(ctx, lease) }
 			var err error
 			if retry {
@@ -283,16 +284,13 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 		rec.asked()
 		d.mu.Lock()
 		delete(d.active, id)
-		if rec.handoff != "" {
-			d.deferUntilLocked(id, d.s.o.Now().Add(recorderPreference))
+		if rec.handedOff {
+			wait := min(30*time.Second, max(recorderPreference, 2*rec.handoffDelay))
+			now := d.s.o.Now()
+			d.deferUntilLocked(id, now.Add(min(wait, end.Sub(now))), wait)
 		}
 		d.mu.Unlock()
-		// DueJobs skips leased jobs, so notify only after ReleaseClaim
-		// has removed our exact generation.
-		if rec.handoff != "" {
-			d.s.o.WakeRecording(ctx, rec.handoff)
-		}
-		if retry {
+		if retry || rec.handedOff {
 			d.Wake()
 		}
 	}
@@ -348,7 +346,11 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 
 // finishOrphan closes an expired job, keeping any media already written.
 func (r *dvrRecorder) finishOrphan(ctx context.Context) {
-	r.finishOrFail(ctx, "the server was stopped when this recording was due")
+	reason := "the server was stopped when this recording was due"
+	if r.job.Reason == noTunerAvailable {
+		reason = r.job.Reason
+	}
+	r.finishOrFail(ctx, reason)
 }
 
 // stop ends a running job early. It reports whether the job was recording

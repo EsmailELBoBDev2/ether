@@ -2820,7 +2820,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			rel.Target.OriginalLanguage = movieOrig
 		}
 		if rel.Target != nil && len(episodeLangs) > 0 && localizedEpisodeTitle(rel.Info, t, env.lang) {
-			if others := otherEpisodeTitles(); others != nil {
+			if others := otherEpisodeTitles(); len(others) > 0 {
 				target := *rel.Target
 				target.TitleLanguages, target.OtherEpisodeTitles = episodeLangs, others
 				rel.Target = &target

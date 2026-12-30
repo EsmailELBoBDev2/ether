@@ -36,8 +36,8 @@ func TestTargetKeyFields(t *testing.T) {
 		"ExpectedIDs":         "check",
 		"ReportedIDs":         "check",
 		"SeasonLocal":         "check", // how the release counts the wanted episode, read when it opens
-		"TitleLanguages":      "check", // episode names from the catalogue, for accepting a dubbed file
-		"OtherEpisodeTitles":  "check",
+		"TitleLanguages":      "check", // evidence for the open-time file check; cannot name another file
+		"OtherEpisodeTitles":  "check", // evidence for the open-time file check, rebuilt from the catalogue; cannot name another file
 	}
 	typ := reflect.TypeFor[core.ReleaseTarget]()
 	for i := range typ.NumField() {

@@ -842,7 +842,7 @@ export function GuideGrid({
                             </span>
                           </span>
                           {c.enabled && c.health !== "unavailable" ? (
-                            <span className="flex">
+                            <span className="mt-1 flex">
                               <ChannelFailing value={c.failing} short />
                             </span>
                           ) : null}
@@ -869,7 +869,7 @@ export function GuideGrid({
                               ) : null}
                             </span>
                             {c.enabled && c.failing && c.health !== "unavailable" ? (
-                              <span className="flex">
+                              <span className="mt-1 flex">
                                 <ChannelFailing value={c.failing} short />
                               </span>
                             ) : (
@@ -1178,7 +1178,7 @@ function LineupCell({
             ) : null}
           </span>
           {c.enabled && c.failing && c.health !== "unavailable" ? (
-            <span className="flex">
+            <span className="mt-1 flex">
               <ChannelFailing value={c.failing} />
             </span>
           ) : live ? (

@@ -4,10 +4,13 @@ import { ChannelFailing } from "../pages/livetv/ChannelFailing";
 
 describe("a channel that doesn't work", () => {
   it("is named in words beside its sign", () => {
+    const sign = (words: string) => screen.getByText(words).parentElement?.querySelector("svg");
     const { container, rerender } = render(<ChannelFailing value="recently" />);
-    expect(screen.getByText("Failed recently").querySelector("svg")).not.toBeNull();
+    expect(sign("Failed recently")).not.toBeNull();
     rerender(<ChannelFailing value="for_a_day" />);
-    expect(screen.getByText("Down over a day").querySelector("svg")).not.toBeNull();
+    expect(sign("Down over a day")).not.toBeNull();
+    rerender(<ChannelFailing value="for_a_day" short />);
+    expect(sign("Still down")).not.toBeNull();
     rerender(<ChannelFailing />);
     expect(container.textContent).toBe("");
   });

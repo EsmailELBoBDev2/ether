@@ -2338,6 +2338,7 @@ const ChannelListRow = memo(function ChannelListRow({
   const providerLabel = c.group || (c.kind === "virtual" ? t("Virtual") : "");
   const ownerGroupNames = memberGroups?.map((g) => g.name).join(", ") ?? "";
   const archiveDays = c.archiveDays ?? 0;
+  const failing = c.enabled && c.health !== "unavailable" ? c.failing : undefined;
   const visibleInSelected =
     selectedApp === "all" ? true : channelVisibleInApp(c, selectedApp, memberGroups);
 
@@ -2424,16 +2425,26 @@ const ChannelListRow = memo(function ChannelListRow({
         )}
         <ChannelLogo name={c.name} logo={c.logo} seed={c.id} channelId={c.id} size={34} />
         <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2 max-md:flex-wrap max-md:gap-y-1">
-            <span className="text-sm font-medium text-fg max-md:whitespace-normal max-md:break-words md:truncate">
+          {/* A marked name is cut off instead of wrapping: the row stays as high. */}
+          <span
+            className={cn("flex items-center gap-2", !failing && "max-md:flex-wrap max-md:gap-y-1")}
+          >
+            <span
+              className={cn(
+                "text-sm font-medium text-fg",
+                failing
+                  ? "min-w-0 truncate"
+                  : "max-md:whitespace-normal max-md:break-words md:truncate",
+              )}
+            >
               {c.name}
             </span>
             {!c.enabled ? <Badge>{t("Off air")}</Badge> : null}
             {c.enabled && c.health === "unavailable" ? (
               <Badge variant="secondary">{t("Unavailable")}</Badge>
-            ) : c.enabled ? (
-              <ChannelFailing value={c.failing} />
-            ) : null}
+            ) : (
+              <ChannelFailing value={failing} />
+            )}
           </span>
           <span className="flex items-center gap-x-2 gap-y-1 text-xs text-fg-muted max-md:mt-0.5 max-md:flex-wrap">
             {archiveDays > 0 ? (

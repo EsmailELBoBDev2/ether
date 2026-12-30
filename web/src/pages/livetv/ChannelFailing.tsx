@@ -21,13 +21,14 @@ export function ChannelFailing({
   return (
     <Badge
       variant={day ? "destructive" : "warning"}
+      // Flat: under a channel's name it has to fit inside the guide's row.
       className={cn(
-        "gap-1 whitespace-nowrap",
-        short ? "min-w-0 max-w-full px-1.5 text-[11px]" : "shrink-0",
+        "h-4 gap-0.5 whitespace-nowrap px-1.5 py-0 text-[10px] leading-none",
+        short ? "min-w-0 max-w-full" : "shrink-0",
       )}
       title={label}
     >
-      <Sign size={11} className="shrink-0" aria-hidden />
+      <Sign size={10} className="shrink-0" aria-hidden />
       <span className="truncate">{words}</span>
     </Badge>
   );

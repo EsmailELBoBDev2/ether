@@ -117,15 +117,15 @@ type Options struct {
 	Config         func() config.Extras
 	Logger         *slog.Logger
 	// LogComponent names this service in the log; empty means "extras".
-	LogComponent   string
-	Now            func() time.Time
-	CacheTTL       time.Duration // list cache; default 7d
-	EmptyCacheTTL  time.Duration // verified-empty list cache; default 24h (capped at CacheTTL)
-	ColdWait       time.Duration // bounded wait on single-item ColdDetail miss; default 900ms (<0 disables)
-	Runner         CommandRunner
-	LookPath       func(string) (string, error)
-	ToolsDir       string
-	Downloader     *Downloader
+	LogComponent  string
+	Now           func() time.Time
+	CacheTTL      time.Duration // list cache; default 7d
+	EmptyCacheTTL time.Duration // verified-empty list cache; default 24h (capped at CacheTTL)
+	ColdWait      time.Duration // bounded wait on single-item ColdDetail miss; default 900ms (<0 disables)
+	Runner        CommandRunner
+	LookPath      func(string) (string, error)
+	ToolsDir      string
+	Downloader    *Downloader
 }
 
 type listEntry struct {

@@ -2,10 +2,15 @@ package clusterconfig
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +23,7 @@ import (
 
 	_ "github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -261,5 +267,54 @@ func TestInitRefusesNonEmptyPostgres(t *testing.T) {
 	cfg, _ := config.Open(dir)
 	if cfg.Get().Database.IsPostgres() {
 		t.Fatal("failed init changed the local config")
+	}
+}
+
+func TestInitSharesManagedCertificate(t *testing.T) {
+	cfg, dir := node(t, "")
+	db := store.OpenTest(t)
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, issuer, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"*.0123456789abcdef.plex.direct"}}
+	ca := &x509.Certificate{Subject: pkix.Name{CommonName: "Test CA"}}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, ca, pub, issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crt, priv := plextv.ManagedCertFiles(dir)
+	if err := os.MkdirAll(filepath.Dir(crt), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string][]byte{
+		crt:  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		priv: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: raw}),
+		filepath.Join(dir, "certs", "cert-state.json"): []byte(`{"lastAttempt":"2025-01-01T00:00:00Z"}`),
+	} {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := initShared(context.Background(), cfg, db, discard(nil)); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := node(t, dir)
+	m, err := plextv.NewCertManager(plextv.CertManagerOptions{Dir: t.TempDir(), Shared: NewSecrets(db, other)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	pair, err := m.GetCertificate(nil)
+	if err != nil || string(pair.Certificate[0]) != string(der) || m.Info().LastAttempt.Year() != 2025 {
+		t.Fatal("fresh node did not load the original certificate, key and renewal state")
 	}
 }

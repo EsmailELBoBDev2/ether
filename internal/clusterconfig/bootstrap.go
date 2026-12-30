@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/dburl"
+	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -220,7 +221,7 @@ func Init(ctx context.Context, o InitOptions) error {
 		mode = config.DatabaseModeStandalone
 	} else {
 		store.WorkProgress(ctx, "cluster_settings", 0, 0)
-		if err := Attach(ctx, cfgStore, pg, config.SharedOptions{PollInterval: -1, Logger: log}); err != nil {
+		if err := initShared(ctx, cfgStore, pg, log); err != nil {
 			return setupStage(errSetupSettings, err)
 		}
 	}
@@ -234,6 +235,18 @@ func Init(ctx context.Context, o InitOptions) error {
 		return nil
 	}); err != nil {
 		return setupStage(errSetupSave, err)
+	}
+	return nil
+}
+
+func initShared(ctx context.Context, cfg *config.Store, db *sql.DB, log *slog.Logger) error {
+	if err := Attach(ctx, cfg, db, config.SharedOptions{PollInterval: -1, Logger: log}); err != nil {
+		return err
+	}
+	// Plex issues a new certificate when none is shared, so a damaged file
+	// doesn't undo a finished copy.
+	if err := plextv.SeedSharedCertificate(ctx, filepath.Join(filepath.Dir(cfg.Path()), "certs"), NewSecrets(db, cfg), log); err != nil {
+		log.Warn("cluster init: the plex.direct certificate was not carried over", "err", err)
 	}
 	return nil
 }

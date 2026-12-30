@@ -47,7 +47,7 @@ const (
 // The resolver returns nil (nothing to wait for) when results are cached,
 // a search is cooling off, or both refill slots are busy. The caller can
 // reread the menu from cache if no wait was needed or the refill finished.
-func (i *instance) refillDetailSearch(r *http.Request, viewer *frontend.Viewer, clientID string, title frontend.Title) bool {
+func (i *instance) refillDetailSearch(r *http.Request, viewer *frontend.Viewer, clientID string, title frontend.Title, versions []frontend.Version) bool {
 	if i.host.Editions == nil || r == nil || title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey() || (title.Type != "movie" && title.Type != "episode") {
 		return false
 	}
@@ -62,6 +62,13 @@ func (i *instance) refillDetailSearch(r *http.Request, viewer *frontend.Viewer, 
 	}
 	t := title
 	done := i.host.Editions.RefillSearchCache(&t)
+	// The stored set can fill the entire menu before the search cache is
+	// warm. Let the refill continue behind a page that needs no new slots.
+	if len(versions) > 0 && !slices.ContainsFunc(versions, func(version frontend.Version) bool {
+		return version.ReleaseID == "" || strings.HasPrefix(version.ReleaseID, frontend.VersionSelectorPrefix)
+	}) {
+		return false
+	}
 	if done == nil {
 		return true
 	}
@@ -787,7 +794,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 			}
 			return versionFirstSources(selected, i.unselectedVersionSources(r, scope, key, d.Title, variants, releaseID))
 		}
-		i.refillDetailSearch(r, v, scope.Device.ID, d.Title)
+		i.refillDetailSearch(r, v, scope.Device.ID, d.Title, nil)
 		defaultSource = i.defaultMediaSource(r, v, token, key)
 		variants := i.releaseVariants(r, scope, d.Title)
 		i.warmRankedSourceTracks(r, scope, d, variants, "")
@@ -797,10 +804,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	}
 	if releaseID == "" && scopeOK && v != nil && scope.Device.ID != "" &&
 		len(d.Versions) > 0 && strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix) &&
-		i.refillDetailSearch(r, v, scope.Device.ID, d.Title) &&
-		slices.ContainsFunc(d.Versions, func(version frontend.Version) bool {
-			return version.ReleaseID == "" || strings.HasPrefix(version.ReleaseID, frontend.VersionSelectorPrefix)
-		}) {
+		i.refillDetailSearch(r, v, scope.Device.ID, d.Title, d.Versions) {
 		// Read the same cache-only detail projection again so release facts
 		// can fill the slots while unfilled slots keep their selectors.
 		ctx := frontend.WithColdDetail(i.identityContext(r), key)

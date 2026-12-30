@@ -559,10 +559,8 @@ func (s *Service) positionalMenuPool(ctx context.Context, req core.ResolveReques
 			p.batch[m.rel.ID] = m.batch
 			if m.full != nil {
 				p.full[m.rel.ID] = *m.full
-				p.members = append(p.members, *m.full)
-			} else {
-				p.members = append(p.members, m.rel)
 			}
+			p.members = append(p.members, m.release())
 			if p.firstBatch < 0 || m.batch < p.firstBatch {
 				p.firstBatch = m.batch
 			}

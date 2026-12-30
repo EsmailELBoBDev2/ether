@@ -182,19 +182,19 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				// The already-cached search or a native local file can supply tracks
 				// before a background version snapshot exists. Plugin ranking remains
 				// off the read path.
-				results := slices.Clone(entry.results)
+				results, known := s.menuSearchResults(ctx, req, slices.Clone(entry.results), searchWarm)
 				for _, r := range s.nativeLocalFilesFor(ctx, req) {
 					results = withRelease(results, r)
 				}
 				// A pinned, remembered or played source can be ranked even if
 				// the search cache is empty. Keep plugin ranking off this path.
 				_, pinned := s.playbackPin(ctx, req.Title.Key)
-				if searchWarm || len(results) > 0 || req.PlayedRelease != "" ||
+				if known || len(results) > 0 || req.PlayedRelease != "" ||
 					(pinned && !req.Client.Download) || s.viewerTitleChoiceForResolve(ctx, req, nil) != nil {
 					dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
 					if !usesPluginRanking(dec.profile) {
-						if cached, err := s.versionSlotsWithSavedResults(ctx, req, limit, true, results, nil, searchWarm); err == nil && len(cached) > 0 {
-							if searchWarm {
+						if cached, err := s.versionSlotsWithSavedResults(ctx, req, limit, true, results, nil, known); err == nil && len(cached) > 0 {
+							if known {
 								cached = s.cacheDetailVariantsAt(key, req, cached, searchExpires)
 							}
 							versions = s.filterCachedLocalVariants(ctx, req, cached)
@@ -522,6 +522,29 @@ func (s *Service) versionSlots(ctx context.Context, req core.ResolveRequest, lim
 	return versions, err
 }
 
+// menuSearchResults gives a detail read and its refresh worker the same
+// candidates. When a search is cold or partial, Jellyfin and Emby can still
+// rank the title's bounded release set under the requesting viewer's rules.
+// Keep newer search records for releases present in both sources.
+func (s *Service) menuSearchResults(ctx context.Context, req core.ResolveRequest, results []core.Release, complete bool) ([]core.Release, bool) {
+	if complete && len(results) > 0 || req.Client.Download ||
+		(req.Client.Protocol != "jellyfin" && req.Client.Protocol != "emby") {
+		return results, complete
+	}
+	members, _, known := s.releaseSetFor(ctx, req.Title.Key)
+	if !known {
+		return results, complete
+	}
+	stored := make([]core.Release, 0, len(members))
+	for _, m := range members {
+		stored = append(stored, m.release())
+	}
+	if len(results) == 0 {
+		return stored, true
+	}
+	return append(results, novelReleases(results, stored)...), true
+}
+
 func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest, limit int, labels, allowLive bool) ([]core.ReleaseVariant, bool, error) {
 	if req.Title == nil {
 		return nil, false, fmt.Errorf("resolver: nil title")
@@ -568,6 +591,9 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 			} else {
 				partialLive = true
 			}
+		}
+		if !allowLive {
+			results, searchWarm = s.menuSearchResults(ctx, req, results, searchWarm)
 		}
 		if !searchWarm && len(live) > 0 {
 			results = append(live, novelReleases(live, results)...)

@@ -80,6 +80,14 @@ type releaseSetMember struct {
 	full  *core.Release
 }
 
+// release returns the searched record while held, or its stored descriptor.
+func (m *releaseSetMember) release() core.Release {
+	if m.full != nil {
+		return *m.full
+	}
+	return m.rel
+}
+
 type releaseSet struct {
 	members  []releaseSetMember
 	index    map[string]int

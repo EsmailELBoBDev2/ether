@@ -16,7 +16,8 @@ func TestFirstVersionMenu(t *testing.T) {
 	ctx := t.Context()
 	media := &pageMedia{operabilityMedia: &operabilityMedia{tmdb: pageFilm.IDs.TMDB, relID: "A", body: make([]byte, 8<<20)}}
 	media.both.Store(true)
-	a, owner, _ := openPageApp(t, t.TempDir(), media, "jellyfin")
+	dir := t.TempDir()
+	a, owner, _ := openPageApp(t, dir, media, "jellyfin")
 	if err := a.cfg.Update(func(c *config.Config) error {
 		c.Resolver.OfferHigherVersions = true
 		return nil
@@ -96,4 +97,15 @@ func TestFirstVersionMenu(t *testing.T) {
 	}
 	limited := newMountedClient(ctx, t, a, viewer, "jellyfin", "Infuse-Direct")
 	read(limited, "?Fields=MediaSources,MediaStreams", 1)
+
+	// After a restart no search can supply either release. The first two
+	// answers must still name the same alternate from the stored set.
+	a.Close()
+	offline := &pageMedia{operabilityMedia: &operabilityMedia{}}
+	a, owner, _ = openPageApp(t, dir, offline, "jellyfin")
+	c = newMountedClient(ctx, t, a, owner, "jellyfin", "Infuse-Direct")
+	reopened := read(c, "?Fields=MediaSources,MediaStreams", 2)
+	if preview := read(c, "/PlaybackInfo?IsPlayback=false", 2); preview != reopened || reopened != first {
+		t.Errorf("alternate before restart %q, after restart %q and %q", first, reopened, preview)
+	}
 }

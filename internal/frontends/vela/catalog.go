@@ -230,8 +230,10 @@ func isWideCardArtwork(r *http.Request) bool {
 	return on
 }
 
+// isWideCardRow reports a row whose cards carry the title in the picture.
+// Numbered rows count too: Vela draws the number beside the card, not into it.
 func isWideCardRow(row frontend.Row) bool {
-	return row.Layout.Present.Layout == frontend.RowStyleWide && !row.Layout.Present.CleanBackdrop && !row.RankedTop10
+	return row.Layout.Present.Layout == frontend.RowStyleWide && !row.Layout.Present.CleanBackdrop
 }
 
 func (i *instance) titles(r *http.Request, v *frontend.Viewer, token string, ts []frontend.Title) ([]object, error) {
@@ -1322,10 +1324,7 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 			}
 			base["id"] = id
 			base["kind"] = "title"
-			rowTitle := rowTitleWire(row.Layout.Present, title, *e.Title)
-			if art := wideArt[e.Title.Key]; len(art) > 0 {
-				rowTitle["artwork"] = art
-			}
+			rowTitle := rowTitleWire(row.Layout.Present, title, *e.Title, wideArt[e.Title.Key])
 			base["title"] = rowTitle
 			if e.Badge != "" {
 				base["badge"] = e.Badge
@@ -1392,10 +1391,7 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 			if rowTitleExcluded(t) {
 				continue
 			}
-			rowTitle := rowTitleWire(row.Layout.Present, t, ts[n])
-			if art := wideArt[ts[n].Key]; len(art) > 0 {
-				rowTitle["artwork"] = art
-			}
+			rowTitle := rowTitleWire(row.Layout.Present, t, ts[n], wideArt[ts[n].Key])
 			entries = append(entries, object{"id": t["id"], "kind": "title", "title": rowTitle, "receiptToken": ""})
 		}
 	}
@@ -1457,9 +1453,12 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 }
 
 // Row occurrences share fetched card data but own their presentation.
-func rowTitleWire(presentation frontend.RowPresentation, card object, title frontend.Title) object {
+func rowTitleWire(presentation frontend.RowPresentation, card object, title frontend.Title, wideArt []object) object {
 	wire := maps.Clone(card)
 	wire["name"] = title.Title
+	if len(wideArt) > 0 {
+		wire["artwork"] = wideArt
+	}
 	if presentation.Numbered {
 		versionRankedCardArtwork(wire)
 	}

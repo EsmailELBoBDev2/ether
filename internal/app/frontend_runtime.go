@@ -603,7 +603,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		if p != nil {
 			return keeper.Serve(next, w, req, p, key, remote)
 		}
-		if id, credential := livetv.MediaCredential(req); credential != "" && a.liveTVRemote() {
+		if id, credential := livetv.MediaCredential(req); credential != "" && a.liveSessionRemote(id) {
 			return a.relayedPlays.serve(keeper, next, w, req, id, credential, remote)
 		}
 		return false

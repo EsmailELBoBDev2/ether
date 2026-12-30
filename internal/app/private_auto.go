@@ -1105,7 +1105,12 @@ func (a *App) clusterWantsAutoPrivate(ctx context.Context) (active bool, known b
 		return false, false
 	}
 	selfID := a.cluster.Self().ID
+	localCard := a.autoLiveRelay() && a.localHardwareEncoderWorking()
 	for _, n := range nodes {
+		if n.ID != selfID && n.Live && n.Caps.Roles.FullServer() && n.Caps.LiveTVRelay &&
+			(localCard || liveCard(n) || n.Caps.LiveTVRouted) {
+			return true, true
+		}
 		if n.ID == selfID || !n.Live || n.Draining {
 			continue
 		}

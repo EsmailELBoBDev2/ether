@@ -106,6 +106,13 @@ func TestARunningRecordingKeepsItsLine(t *testing.T) {
 				w, id := recordsNow(t, s, name)
 				written, sessions, before = append(written, w), append(sessions, id), append(before, id())
 			}
+			if tc.known == 1 {
+				for _, channel := range []string{"C1", "C2"} {
+					if !s.KeepsLiveInput(t.Context(), strictChannel(t, s, channel)) {
+						t.Fatalf("%s bypasses the server holding the recording's only line", channel)
+					}
+				}
+			}
 			caps := strictCaps
 			if tc.app != "plex" {
 				caps = iptvCaps(tc.app, tc.press)

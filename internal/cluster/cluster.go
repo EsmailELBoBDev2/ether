@@ -62,10 +62,15 @@ var (
 
 // Caps are a node's capabilities.
 type Caps struct {
-	LiveTVPlacement  bool `json:"liveTVPlacement,omitempty"`
-	LiveTVRecordings int  `json:"liveTVRecordings,omitempty"`
-	LiveTVWorker     bool `json:"liveTVWorker,omitempty"`
-	LiveTVSessions   int  `json:"liveTVSessions,omitempty"`
+	// LiveTVRelay means a full server accepts private viewer requests. Old
+	// full servers also report LiveTVWorker but cannot receive those requests.
+	LiveTVRelay       bool `json:"liveTVRelay,omitempty"`
+	LiveTVRouted      bool `json:"liveTVRouted,omitempty"`
+	LiveTVEncoderBusy bool `json:"liveTVEncoderBusy,omitempty"`
+	LiveTVPlacement   bool `json:"liveTVPlacement,omitempty"`
+	LiveTVRecordings  int  `json:"liveTVRecordings,omitempty"`
+	LiveTVWorker      bool `json:"liveTVWorker,omitempty"`
+	LiveTVSessions    int  `json:"liveTVSessions,omitempty"`
 	// LiveTVWaiting reports a node that should serve Live TV but cannot yet
 	// take the placement lock because another node still holds it.
 	LiveTVWaiting bool         `json:"liveTVWaiting,omitempty"`

@@ -218,10 +218,14 @@ func (a *App) nodeCaps() cluster.Caps {
 		}
 	}
 	// Every node serving Live TV says so, including full servers standing in
-	// for an unavailable dedicated node. Requests are only ever sent to a
-	// node with the Live TV role (findLiveTVWorker).
+	// for an unavailable dedicated node.
 	if a.livetv != nil && a.clustered() && a.liveTVWorkAllowed() {
 		caps.LiveTVWorker = true
+		caps.LiveTVRelay = a.autoLiveRelay()
+		caps.LiveTVRouted = caps.LiveTVRelay && a.livetv.HasRoutedViewer()
+		if caps.LiveTVRelay && caps.HardwareEncoderWorking {
+			caps.LiveTVEncoderBusy = a.transcoder != nil && a.transcoder.VideoEncoderBusy("")
+		}
 		caps.LiveTVSessions, caps.LiveTVRecordings = a.livetv.ActiveWork()
 	}
 	caps.LiveTVWaiting = a.liveTVLockWait.Load()

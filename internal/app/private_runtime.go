@@ -642,6 +642,9 @@ func (a *App) autoPrivateActiveWork(ctx context.Context, inst *autoPrivateInstan
 	if inst == nil {
 		return false
 	}
+	if a.livetv != nil && a.livetv.HasRoutedViewer() {
+		return true
+	}
 	if inst.shared != nil && inst.shared.EncodingCount() > 0 {
 		return true
 	}

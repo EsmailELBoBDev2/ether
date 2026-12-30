@@ -1,0 +1,364 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/clusterconfig"
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
+	"github.com/braedonsaunders/ether/internal/livetv"
+)
+
+func cardMember(t *testing.T, id string, working bool) cluster.Node {
+	t.Helper()
+	n := cluster.Node{ID: id, Live: true, LastSeen: time.Now(), ProtocolVersion: 1, Incarnation: "boot-" + id, InternalAddress: "https://127.0.0.1:1"}
+	n.Caps = cluster.Caps{Transcode: true, HardwareEncoderWorking: working, LiveTVWorker: true, LiveTVPlacement: true}
+	if err := json.Unmarshal([]byte(`{"liveTVRelay":true}`), &n.Caps); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func cardServer(t *testing.T, base *App, id string, members func() []cluster.Node) *App {
+	t.Helper()
+	c := fakeClusteredPG{cluster.NewSolo(cluster.Local{Identity: cluster.Identity{NodeID: id}}, nil)}
+	a := &App{cfg: base.cfg, log: base.log, db: base.db, dbAvail: base.dbAvail, users: base.users, catalog: base.catalog, safety: base.safety, livetv: base.livetv, cluster: &stubMembership{Cluster: c, nodes: members}, deployment: &deploymentRuntime{autoManaged: true}}
+	a.liveTVWorker.Store(true)
+	a.liveTVRequests.Store(&lifecycle.Group{})
+	a.noteMembers(members(), time.Now(), true)
+	return a
+}
+
+func TestLiveCardPrivateActivation(t *testing.T) {
+	t.Setenv(config.AcceptRemoteTranscodesEnv, "")
+	base := setupTestAppConfigured(t, true, Options{}, func(c *config.Config) { c.Server.InternalAddress = "https://127.0.0.1" })
+	card := newTestTranscodeManagerForNodeControl(t, true)
+	for _, tc := range []struct {
+		name                     string
+		local, peer, other, want bool
+	}{
+		{"alone", true, false, false, false}, {"no card", false, false, true, false},
+		{"card with peer", true, false, true, true}, {"peer has card", false, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes := []cluster.Node{cardMember(t, "one", tc.local)}
+			if tc.other {
+				nodes = append(nodes, cardMember(t, "two", tc.peer))
+			}
+			for i := range nodes {
+				nodes[i].ProtocolVersion = 0
+				nodes[i].InternalAddress = ""
+			}
+			a := cardServer(t, base, "one", func() []cluster.Node { return nodes })
+			if tc.local {
+				a.transcoder = card
+			}
+			if active, known := a.clusterWantsAutoPrivate(t.Context()); !known || active != tc.want {
+				t.Fatalf("private activation %v, known %v, want %v", active, known, tc.want)
+			}
+			if tc.want {
+				return
+			}
+			stop := a.startAutoFullServerPrivateSupervisor(t.Context())
+			stop()
+			var rows int
+			if err := a.db.QueryRow("SELECT COUNT(*) FROM cluster_private_ca").Scan(&rows); err != nil || rows != 0 || a.privateInternalAddress() != "" || a.privateProtocol() != 0 {
+				t.Fatalf("private listener or issuer on inactive server: %v, rows %d", err, rows)
+			}
+		})
+	}
+}
+
+// Real private HTTP and viewer admission, with membership supplied explicitly.
+// The server the app reached has no copy of the channel.
+func TestLiveCardTunePieceAndStop(t *testing.T) {
+	t.Setenv(config.AcceptRemoteTranscodesEnv, "")
+	ctx := t.Context()
+	base := setupTestAppConfigured(t, true, Options{}, func(c *config.Config) { c.Server.InternalAddress = "https://127.0.0.1" })
+	origin := setupTestApp(t, true)
+	if _, err := base.db.ExecContext(ctx, `INSERT INTO auth_users(id,plex_id,username,active,stream_limit,created_at,updated_at) VALUES(2,1,'viewer',1,1,0,0),(3,2,'second',1,1,0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.users.RefreshViewers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var piece atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".ts") {
+			io.WriteString(w, "segment")
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		fmt.Fprintf(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXTINF:4,\n%s.ts\n", piece.Add(1), r.URL.Path)
+	}))
+	t.Cleanup(upstream.Close)
+	playlist := fmt.Sprintf("#EXTM3U\n#EXTINF:-1 tvg-id=\"a\",A\n%s/a.m3u8\n#EXTINF:-1 tvg-id=\"b\",B\n%s/b.m3u8\n", upstream.URL, upstream.URL)
+	if _, err := base.livetv.ImportSource(ctx, livetv.Source{ID: "single", Name: "Single", Playlist: playlist, LoginPool: true, MaxConnections: 1, TuneGapSeconds: -1}); err != nil {
+		t.Fatal(err)
+	}
+	nodes := []cluster.Node{cardMember(t, "one", false), cardMember(t, "two", true), cardMember(t, "three", false)}
+	members := func() []cluster.Node {
+		current := append([]cluster.Node(nil), nodes...)
+		for i := range current {
+			current[i].LastSeen = time.Now()
+		}
+		return current
+	}
+	ca, key := privateIssuerFiles(t, t.TempDir())
+	var servers []*App
+	for i, n := range nodes {
+		a := cardServer(t, base, n.ID, members)
+		if i != 1 {
+			a.livetv = origin.livetv
+		} else {
+			a.transcoder = newTestTranscodeManagerForNodeControl(t, true)
+		}
+		a.deployment = &deploymentRuntime{settings: clusterconfig.Deployment{CAFile: ca, CAKeyFile: key, RootsFile: ca, InternalAddress: n.InternalAddress}}
+		if err := a.buildPrivateCredentials(); err != nil {
+			t.Fatal(err)
+		}
+		a.deployment.autoManaged = true
+		a.deployment.protocol.Store(1)
+		nodes[i].Incarnation = a.cluster.Self().Incarnation
+		servers = append(servers, a)
+	}
+	worker := servers[1]
+	var calls atomic.Int32
+	remote := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		r, peer, err := privateRequest(worker.deployment.guard, r)
+		if err != nil {
+			http.Error(w, err.Error(), 403)
+			return
+		}
+		worker.receiveLiveTVWorker(w, r, peer)
+	}))
+	remote.TLS = worker.deployment.guard.ServerTLS()
+	remote.StartTLS()
+	t.Cleanup(remote.Close)
+	nodes[1].InternalAddress = remote.URL
+	refresh := func() {
+		for _, a := range servers {
+			a.noteMembers(nodes, time.Now(), true)
+		}
+	}
+	refresh()
+	viewer := &core.User{ID: 2, Username: "viewer", StreamLimit: 1}
+	caps := core.ClientCaps{ClientID: "device", ClientIP: "192.0.2.1", Platform: "Fixture", Remote: true, MaxHeight: 720, MaxBitrateKbps: 4000}
+	channels, err := base.livetv.Channels(ctx)
+	if err != nil || len(channels) != 2 {
+		t.Fatal(channels, err)
+	}
+	first := sessionLive{service: origin.livetv, app: servers[0]}
+	third := surfaceLiveTV{app: servers[2]}
+	tune := func(ctx context.Context) (string, error) {
+		return first.Tune(ctx, viewer, channels[0].ID, caps, "client")
+	}
+	working := nodes[1]
+	for _, reason := range []string{"no card", "old worker", "draining", "full", "offline", "alone"} {
+		nodes[1] = working
+		switch reason {
+		case "alone":
+			nodes = nodes[:1]
+		case "no card":
+			nodes[1].Caps.HardwareEncoderWorking = false
+		case "old worker":
+			nodes[1].Caps = cluster.Caps{HardwareEncoderWorking: true, Transcode: true, LiveTVWorker: true, LiveTVPlacement: true}
+		case "full":
+			nodes[1].Caps.LiveTVEncoderBusy = true
+		case "draining":
+			nodes[1].Draining = true
+		case "offline":
+			nodes[1].Live = false
+		}
+		refresh()
+		_, _ = tune(ctx)
+		if calls.Load() != 0 {
+			t.Fatalf("private call with %s", reason)
+		}
+	}
+	nodes = nodes[:3]
+	nodes[1] = working
+	refresh()
+	id, err := tune(ctx)
+	if err != nil || !base.livetv.Running(id) {
+		t.Fatalf("tune on card: %q, %v (%d calls)", id, err, calls.Load())
+	}
+	if list := third.Sessions(ctx, viewer); len(list) != 1 || list[0].ID != id || list[0].SubscriptionID < 1<<50 {
+		t.Fatalf("Plex subscriptions: %+v", list)
+	}
+	if info, err := third.Session(ctx, id, viewer); err != nil || info.ID != id {
+		t.Fatalf("metadata on third: %v", err)
+	}
+	if !worker.livetv.HasRoutedViewer() {
+		t.Fatal("private line can close under routed viewer")
+	}
+	held := func() int {
+		var n int
+		if err := base.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM livetv_login_slots WHERE until_ms>0").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	var login string
+	if err := base.db.QueryRowContext(ctx, "SELECT login_id FROM livetv_login_slots WHERE source_id='single'").Scan(&login); err != nil {
+		t.Fatal(err)
+	}
+	if n := held(); n != 1 {
+		t.Fatalf("A holds %d provider lines", n)
+	}
+	if !worker.livetv.KeepsLiveInput(ctx, channels[0].ID) || !worker.livetv.KeepsLiveInput(ctx, channels[1].ID) {
+		t.Fatal("active channel ignored")
+	}
+	// The card has no spare encoder but the single input can be shared.
+	nodes[1].Caps.LiveTVSessions = 1
+	nodes[1].Caps.LiveTVEncoderBusy = true
+	refresh()
+	other := &core.User{ID: 3, Username: "second", StreamLimit: 1}
+	second := caps
+	second.ClientID = "second"
+	joined, err := third.TuneWithSession(ctx, other, channels[0].ID, second, "second")
+	if err != nil || joined.ID == id {
+		t.Fatalf("another viewer on A: %q %v", joined.ID, err)
+	}
+	if err := first.Stop(ctx, other, joined.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A viewer actually reading a segment cannot be mistaken for a
+	// player that left without sending stop.
+	writer := &readingPiece{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
+	end := make(chan struct{})
+	go func() {
+		defer close(end)
+		base.livetv.ServeRelaySegment(writer, httptest.NewRequest("GET", "/", nil), id, 0, viewer)
+	}()
+	select {
+	case <-writer.reading:
+	case <-end:
+		t.Fatal("no media")
+	}
+	_, err = third.TuneWithSession(ctx, other, channels[1].ID, second, "second")
+	close(writer.finish)
+	<-end
+	if !errors.Is(err, livetv.ErrProviderBusy) || !worker.livetv.Running(id) {
+		t.Fatalf("second viewer on B while A holds the line: %v", err)
+	}
+	nodes[1] = working
+	nodes[1].Draining = true
+	refresh()
+	w := httptest.NewRecorder()
+	third.ServeRelaySegment(w, httptest.NewRequest("GET", "/", nil), id, 0, viewer)
+	if w.Code != 200 || w.Body.String() != "segment" {
+		t.Fatalf("piece via another server: %d %q", w.Code, w.Body.String())
+	}
+	nodes[1].Draining = false
+	refresh()
+	next, err := third.TuneWithSession(ctx, viewer, channels[1].ID, caps, "client")
+	if err != nil || !base.livetv.Running(next.ID) || base.livetv.Running(id) {
+		t.Fatalf("channel change: %q, %v", next.ID, err)
+	}
+	if err := first.Stop(ctx, viewer, next.ID); err != nil || base.livetv.Running(next.ID) {
+		t.Fatalf("stop: %v", err)
+	}
+	if n := held(); n != 0 {
+		t.Fatalf("after stop %d provider lines", n)
+	}
+	if id, err = tune(ctx); err != nil {
+		t.Fatalf("first press after stop: %v", err)
+	}
+	if err := third.Stop(ctx, id, viewer); err != nil {
+		t.Fatal(err)
+	}
+	if n := held(); n != 0 {
+		t.Fatalf("after stop from third server: %d provider lines", n)
+	}
+	worker.draining.Store(true)
+	if _, _, err, handled := servers[0].routeLiveTune(ctx, viewer, channels[0].ID, nil, caps, "client"); handled || err != nil {
+		t.Fatalf("stale drain routed: %v", err)
+	}
+	worker.draining.Store(false)
+	if id, err = tune(ctx); err != nil {
+		t.Fatalf("first press after drain: %v", err)
+	}
+	if err := third.Stop(ctx, id, viewer); err != nil {
+		t.Fatal(err)
+	}
+	// Another card with an unreachable address comes first. The worker
+	// that is still up receives this press without a second client request.
+	nodes[2].Caps.HardwareEncoderWorking = true
+	refresh()
+	if id, err = tune(ctx); err != nil || !worker.livetv.Running(id) {
+		t.Fatalf("second card: %v", err)
+	}
+	if err := first.Stop(ctx, viewer, id); err != nil {
+		t.Fatal(err)
+	}
+	nodes[2].Caps.HardwareEncoderWorking = false
+	// An unexpired claim after a hard stop remains fenced. A refused
+	// press still carries the provider's explanation through the relay.
+	if _, err := base.db.ExecContext(ctx, `INSERT INTO livetv_login_slots(source_id,login_id,slot,holder,until_ms,claimed_ms) VALUES('single',?,0,'lost',?,?)`, login, time.Now().Add(livetv.LoginPlaceFor).UnixMilli(), time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	var lines *core.ProviderConnectionCapError
+	if _, err := tune(ctx); !errors.As(err, &lines) || !errors.Is(err, livetv.ErrProviderBusy) || held() != 1 {
+		t.Fatalf("lost server's place: %v", err)
+	}
+	nodes[1].Incarnation = "newboot"
+	refresh()
+	if servers[2].liveSessionRemote(id) {
+		if _, _, err := servers[2].viewerTransport(ctx, id, nil, true); err == nil {
+			t.Fatal("old session was sent to a new boot")
+		}
+	}
+	if _, _, err, handled := servers[0].routeLiveTune(ctx, viewer, channels[0].ID, nil, caps, "client"); handled || err != nil {
+		t.Fatalf("stale boot did not fall back: %v", err)
+	}
+}
+
+func TestLiveCardCarriesChoices(t *testing.T) {
+	caps := core.ClientCaps{ClientIP: "203.0.113.1", ClientID: "device", Remote: true, MaxHeight: 720, MaxBitrateKbps: 3000,
+		LiveRecoveryEncode: true, NativeBrowserLiveHLS: true, DeviceMaxHeight: 1080, DeviceMaxHeightCaptured: true, QualityRuleMaxHeight: 720, QualityRuleMaxBitrateKbps: 3000, UploadBudgetCapKbps: 3000, DeferLivePlaylist: true, Screen: core.ScreenSize{Width: 1920, Height: 1080, Physical: true}, OwnerPlayback: core.OwnerPlaybackCaps{Height: true}}
+	pressed := time.Unix(1700000000, 0)
+	ctx := core.WithPressed(t.Context(), pressed)
+	req := liveTVWorkRequest{Caps: caps, DeferPlaylist: true}
+	req.prepareTune(ctx, &App{})
+	data, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in liveTVWorkRequest
+	if err = json.Unmarshal(data, &in); err != nil {
+		t.Fatal(err)
+	}
+	ctx = in.restoreTune(t.Context())
+	if !reflect.DeepEqual(in.Caps, caps) || !core.Pressed(ctx, pressed.Add(time.Minute)).Equal(pressed) {
+		t.Fatalf("lost playback choices: %+v", in.Caps)
+	}
+}
+
+type readingPiece struct {
+	*httptest.ResponseRecorder
+	reading, finish chan struct{}
+}
+
+func (w *readingPiece) Write(p []byte) (int, error) {
+	if w.reading != nil {
+		close(w.reading)
+		<-w.finish
+		w.reading = nil
+	}
+	return w.ResponseRecorder.Write(p)
+}

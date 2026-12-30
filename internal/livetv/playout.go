@@ -566,7 +566,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	}
 	started := time.Now()
 	tuneStarted := s.clockNow()
-	attemptID := liveSessionID()
+	attemptID := viewerSessionID(ctx)
 	var admitted bool
 	var tunedCh Channel
 	var tunedProg *Programme
@@ -649,7 +649,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	ctx, switchTx := s.beginDeviceSwitch(ctx, u.ID, caps, attemptID)
 	switchCtx = ctx
 	defer switchTx.abort()
-	if caps.Remote && s.o.RemoteUploadCap != nil {
+	if caps.Remote && s.o.RemoteUploadCap != nil && !uploadChecked(ctx) {
 		if limit, fromBudget := s.o.RemoteUploadCap(ctx, attemptID, caps, true, caps.MaxBitrateKbps, 0); fromBudget && limit > 0 && (caps.MaxBitrateKbps == 0 || limit < caps.MaxBitrateKbps) {
 			caps.MaxBitrateKbps = limit
 			caps.UploadBudgetCapKbps = limit
@@ -741,7 +741,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		tuneStartedAt: started,
 		copyFirst:     copyFirst,
 		info: SessionInfo{
-			ID: attemptID, SubscriptionID: s.nextSubscription,
+			ID: attemptID, SubscriptionID: subscriptionID(attemptID, s.nextSubscription),
 			ActivityID: liveSessionID(), ClientSessionID: clientSessionID,
 			UserID: u.ID, Channel: c, Programme: p, StartedAt: s.o.Now(),
 		},
@@ -941,7 +941,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 	}
 	started := time.Now()
 	tuneStarted := s.clockNow()
-	attemptID := liveSessionID()
+	attemptID := viewerSessionID(ctx)
 	title := strings.TrimSpace(ds.Title)
 	if title == "" {
 		title = "Live stream"
@@ -1016,7 +1016,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 	ctx, switchTx := s.beginDeviceSwitch(ctx, u.ID, caps, attemptID)
 	switchCtx = ctx
 	defer switchTx.abort()
-	if caps.Remote && s.o.RemoteUploadCap != nil {
+	if caps.Remote && s.o.RemoteUploadCap != nil && !uploadChecked(ctx) {
 		if limit, fromBudget := s.o.RemoteUploadCap(ctx, attemptID, caps, true, caps.MaxBitrateKbps, 0); fromBudget && limit > 0 && (caps.MaxBitrateKbps == 0 || limit < caps.MaxBitrateKbps) {
 			caps.MaxBitrateKbps = limit
 			caps.UploadBudgetCapKbps = limit
@@ -1052,7 +1052,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 		ephemeral:     true,
 		allowCheck:    ds.AllowCheck,
 		info: SessionInfo{
-			ID: attemptID, SubscriptionID: s.nextSubscription,
+			ID: attemptID, SubscriptionID: subscriptionID(attemptID, s.nextSubscription),
 			ActivityID: liveSessionID(), ClientSessionID: clientSessionID,
 			UserID: u.ID, Channel: c, StartedAt: s.o.Now(),
 		},

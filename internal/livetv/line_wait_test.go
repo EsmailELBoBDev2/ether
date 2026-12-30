@@ -125,3 +125,22 @@ func TestAPooledSignInIsWaitedForByItself(t *testing.T) {
 		}
 	})
 }
+
+// Reading what a film is uses the line for a moment and is no stream: the next press on a
+// one-line account waits for nothing.
+func TestReadingAboutAFilmCostsNoWait(t *testing.T) {
+	s := &Service{ctx: t.Context()}
+	s.authCache.m = map[string]authEntry{"one": {limit: 1, gap: time.Minute}}
+	release, err := s.reserveVODForViewer(t.Context(), "one", 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if s.lineWaits(t.Context(), "one", time.Now()) {
+		t.Fatal("a lookup is waited for")
+	}
+	s.filmEnded("one", authEntry{})
+	if !s.lineWaits(t.Context(), "one", time.Now()) {
+		t.Fatal("a film that was played is not")
+	}
+}

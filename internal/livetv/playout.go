@@ -856,7 +856,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		}
 		if err != nil {
 			s.stop(ss.info.ID, u, false)
-			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, u, c.SourceID, err)
+			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, u, lineAccount(c), err)
 		}
 	} else {
 		err = s.startWithEncoder(ctx, func() error {
@@ -864,7 +864,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		})
 		if err != nil {
 			s.stop(ss.info.ID, u, false)
-			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, u, c.SourceID, err)
+			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, u, lineAccount(c), err)
 		}
 	}
 	ss.mu.Lock()
@@ -2241,6 +2241,17 @@ func (s *Service) sourceConnectionsInUse(sourceID string) int {
 	return s.inputRelay.taps.inUse(sourceID)
 }
 
+// lineAccount is the account a channel asks for a line first: that of its first input that
+// is switched on, which for a merged channel need not be the channel's own source.
+func lineAccount(c Channel) string {
+	for _, src := range c.StreamSources {
+		if account := providerSourceID(c, src); src.Enabled && account != "" {
+			return account
+		}
+	}
+	return c.SourceID
+}
+
 // wrapProviderConnectionCap says of a start without a free line who says so, for u.
 func (s *Service) wrapProviderConnectionCap(ctx context.Context, u *core.User, sourceID string, err error) error {
 	if err == nil || !errors.Is(err, ErrProviderBusy) {
@@ -2249,14 +2260,16 @@ func (s *Service) wrapProviderConnectionCap(ctx context.Context, u *core.User, s
 	if errors.As(err, new(*core.ProviderConnectionCapError)) {
 		return err
 	}
+	var said *linesSaid
+	if errors.As(err, &said) && said.account != "" {
+		sourceID = said.account
+	}
 	lines := &core.ProviderConnectionCapError{Cause: err, Max: s.sourceConnectionLimit(ctx, sourceID), InUse: s.sourceConnectionsInUse(sourceID)}
 	if sourceID != "" {
 		if e, err := s.sourceEntry(s.serviceContext(), sourceID); err == nil {
 			lines.Provider = strings.TrimSpace(e.name)
 		}
 	}
-	var said *linesSaid
-	errors.As(err, &said)
 	switch {
 	case said != nil && said.taken == core.LinesProvider:
 		lines.Taken, lines.Max, lines.InUse = said.taken, said.most, said.inUse

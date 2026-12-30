@@ -285,16 +285,17 @@ func (r *tapRegistry) sourcePaceLocked(source string) *sourcePace {
 	return p
 }
 
-// reserveOpen books a stream start at a time in the source's hourly allowance.
-// A spent allowance refuses the stream.
-func (r *tapRegistry) reserveOpen(source string, perHour int, at time.Time) error {
+// reserveOpen books a stream start at a time in the source's hourly allowance. The hour
+// counts back from now, so a booking given back forgets nothing. A spent allowance refuses
+// the stream.
+func (r *tapRegistry) reserveOpen(source string, perHour int, now, at time.Time) error {
 	if source == "" {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.sourcePaceLocked(source)
-	p.opens = slices.DeleteFunc(p.opens, func(start time.Time) bool { return at.Sub(start) >= time.Hour })
+	p.opens = slices.DeleteFunc(p.opens, func(start time.Time) bool { return now.Sub(start) >= time.Hour })
 	if perHour > 0 && len(p.opens) >= perHour {
 		return ErrProviderPaced
 	}
@@ -2836,7 +2837,7 @@ func (s *Service) runTapRace(candCtx context.Context, candCancel context.CancelF
 
 	if g.source != "" {
 		e, _ := s.sourceEntry(candCtx, g.source)
-		if err := t.reg.reserveOpen(g.source, e.perHour, time.Now()); err != nil {
+		if err := t.reg.reserveOpen(g.source, e.perHour, time.Now(), time.Now()); err != nil {
 			finishLose(err)
 			return
 		}
@@ -3053,7 +3054,7 @@ func (t *upstreamTap) reconnectCount() int {
 func (s *Service) reopenTap(ctx context.Context, t *upstreamTap, g *inputGrant, raw string) (io.Reader, error) {
 	if g.source != "" {
 		e, _ := s.sourceEntry(ctx, g.source)
-		if err := t.reg.reserveOpen(g.source, e.perHour, time.Now()); err != nil {
+		if err := t.reg.reserveOpen(g.source, e.perHour, time.Now(), time.Now()); err != nil {
 			return nil, err
 		}
 	}

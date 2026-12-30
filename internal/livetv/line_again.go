@@ -555,6 +555,7 @@ func (s *Service) askLineAgain(ctx context.Context, asks *lineAsks, c Channel, s
 // the first; only what people are told goes by the second.
 type linesSaid struct {
 	taken       core.LinesTaken
+	account     string
 	inUse, most int // the provider's own figures, where it gave them
 }
 
@@ -618,7 +619,7 @@ func (s *Service) lineInUse(ctx context.Context, c Channel, src StreamSource, er
 		}
 	}
 	last := Diagnose("source_start", err) // a channel that rests is asked for when it may be (startWhenOpen)
-	return &TuneError{Code: frontend.ProviderBusyCode, Stage: "source_start", RetryAfter: 5 * time.Second, early: last.early, askAt: last.askAt, cause: &linesSaid{taken: taken}, ownerCause: err}
+	return &TuneError{Code: frontend.ProviderBusyCode, Stage: "source_start", RetryAfter: 5 * time.Second, early: last.early, askAt: last.askAt, cause: &linesSaid{taken: taken, account: account}, ownerCause: err}
 }
 
 // likelyFull words the refusal a viewer is told: nobody stated how many lines there are, the
@@ -638,7 +639,7 @@ func (s *Service) likelyFull(ctx context.Context, u *core.User, c Channel, err e
 		refused := slices.ContainsFunc(tune.Inputs, func(in TuneInputFailure) bool { return in.Input == src.ID && refusedStatus(in.UpstreamStatus) })
 		refused = refused || len(tune.Inputs) == 0 && len(accounts) == 1
 		if account = providerSourceID(c, src); refused && slices.Contains(accounts, account) && s.sourceConnectionLimit(ctx, account) <= 0 && s.inputRelay.taps.inUse(account) > 0 {
-			return s.wrapProviderConnectionCap(ctx, u, account, &TuneError{Code: frontend.ProviderBusyCode, Stage: "source_start", RetryAfter: 5 * time.Second, cause: &linesSaid{taken: core.LinesRefused}, ownerCause: err}), account
+			return s.wrapProviderConnectionCap(ctx, u, account, &TuneError{Code: frontend.ProviderBusyCode, Stage: "source_start", RetryAfter: 5 * time.Second, cause: &linesSaid{taken: core.LinesRefused, account: account}, ownerCause: err}), account
 		}
 	}
 	return nil, ""
@@ -985,7 +986,6 @@ func (r *tapRegistry) lendLine(account string, release, stop func()) (done func(
 		stop()
 		free()
 		r.noteProviderRelease(account, false, time.Now())
-		r.streamEnded(account) // in use until now, for whoever takes it (freeAt)
 	})
 	return func() { forget(); free() }
 }

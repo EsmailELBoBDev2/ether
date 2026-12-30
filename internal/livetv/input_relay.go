@@ -560,7 +560,7 @@ func (s *Service) paceGrant(ctx context.Context, g *inputGrant) (time.Duration, 
 	now := time.Now()
 	booked := s.newStreamAt(g, e, now)
 	wait := booked.Sub(now)
-	err := s.inputRelay.taps.reserveOpen(g.source, e.perHour, booked)
+	err := s.inputRelay.taps.reserveOpen(g.source, e.perHour, now, booked)
 	if err != nil || wait <= 0 {
 		return 0, err
 	}

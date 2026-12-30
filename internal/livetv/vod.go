@@ -83,12 +83,31 @@ func (s *Service) AcquireProvider(ctx context.Context, id string) (func(), error
 	if limit == 0 {
 		limit = 1
 	}
-	release, err := s.reserveVODForViewer(ctx, id, limit, core.SpeculativeIndexerWork(ctx))
+	background := core.SpeculativeIndexerWork(ctx)
+	release, err := s.reserveVODForViewer(ctx, id, limit, background)
 	if err != nil {
 		finish()
 		return nil, err
 	}
-	return sync.OnceFunc(func() { release(); finish() }), nil
+	return sync.OnceFunc(func() {
+		release()
+		if !background {
+			s.filmEnded(id, e)
+		}
+		finish()
+	}), nil
+}
+
+// filmEnded notes the end of a viewer's film: a stream like any other, so the next one on its
+// line may have to wait (freeAt). Reading what a film is (vodClient) is none.
+func (s *Service) filmEnded(account string, e authEntry) {
+	if e.pool == nil || !e.pool.LoginPool && len(e.pool.Logins) == 0 {
+		s.inputRelay.taps.streamEnded(account)
+		return
+	}
+	s.loginPool.mu.Lock()
+	defer s.loginPool.mu.Unlock()
+	s.loginPool.noteEndLocked(account+"\x00primary", time.Now()) // films are on the primary sign-in
 }
 
 func (s *Service) vodClient(src Source, background bool) xtream.Client {
@@ -1156,20 +1175,12 @@ func (s *Service) reserveVODProvider(ctx context.Context, id string, limit int, 
 		accepted = true
 		return func() {
 			once.Do(func() {
-				if !background {
-					lease.served.Store(true) // a viewer's film ends like any stream (releaseLogin)
-				}
 				s.releaseLogin(lease)
 				release()
 			})
 		}, nil
 	}
-	release, err := s.inputRelay.taps.reserve(id, limit, background)
-	if err != nil || background {
-		return release, err
-	}
-	// A viewer's film is a stream like any other: the next one on its line may have to wait.
-	return sync.OnceFunc(func() { release(); s.inputRelay.taps.streamEnded(id) }), nil
+	return s.inputRelay.taps.reserve(id, limit, background)
 }
 
 // Connection identity changes invalidate the previous account's catalogue in

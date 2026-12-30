@@ -43,3 +43,14 @@ func TestAFullLineSaysWhoSaysSo(t *testing.T) {
 		t.Errorf("our own stream has the line: said by %d", got)
 	}
 }
+
+// A merged channel whose own input is switched off asks the other source's account.
+func TestTheLinesAreThoseOfTheAccountThatIsAsked(t *testing.T) {
+	c := Channel{ID: "c", SourceID: "own", StreamSources: []StreamSource{
+		{ID: stableID("c", "playlist")},
+		{ID: "backup", AuthSourceID: "other", Enabled: true},
+	}}
+	if account := lineAccount(c); account != "other" {
+		t.Fatalf("account %q", account)
+	}
+}

@@ -16,19 +16,19 @@ func TestAStartNobodyWaitsForIsGivenBack(t *testing.T) {
 	later := now.Add(time.Second)
 	var r tapRegistry
 	for _, at := range []time.Time{now, now, later} {
-		if err := r.reserveOpen("p", 3, at); err != nil {
+		if err := r.reserveOpen("p", 3, at, at); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := r.reserveOpen("p", 3, now); !errors.Is(err, ErrProviderPaced) {
+	if err := r.reserveOpen("p", 3, now, now); !errors.Is(err, ErrProviderPaced) {
 		t.Fatalf("a fourth start: %v", err)
 	}
 	r.giveBack("p", later, now)
 	r.giveBack("p", later, now) // once only
-	if err := r.reserveOpen("p", 3, later); err != nil {
+	if err := r.reserveOpen("p", 3, later, later); err != nil {
 		t.Fatalf("the place given back: %v", err)
 	}
-	if err := r.reserveOpen("p", 3, later); !errors.Is(err, ErrProviderPaced) {
+	if err := r.reserveOpen("p", 3, later, later); !errors.Is(err, ErrProviderPaced) {
 		t.Fatalf("one place given back let two in: %v", err)
 	}
 }

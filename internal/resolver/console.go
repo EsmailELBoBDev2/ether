@@ -410,7 +410,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	if p, ok := s.PinFor(t.Key); ok {
 		out.Pin = &p
 	}
-	pin, note := s.pinForResolve(req)
+	pin, note := s.pinForResolve(ctx, req)
 	out.PinNote = note
 	if pin != nil {
 		pinned = &pin.Release
@@ -878,7 +878,7 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 			epOut.Pin = &p
 		}
 		pinID := ""
-		if pin, _ := s.pinForResolve(req); pin != nil {
+		if pin, _ := s.pinForResolve(ctx, req); pin != nil {
 			pinID = pin.Release.ID
 			results = withRelease(results, pin.Release)
 		}

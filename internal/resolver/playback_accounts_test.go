@@ -1,0 +1,157 @@
+package resolver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/vault"
+)
+
+func TestStoredPlaybackAccounts(t *testing.T) {
+	ctx, private := core.WithPrivateHashes(t.Context())
+	req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), User: &core.User{ID: 1}}
+	req.Client.Protocol = "plex"
+	name := fmt.Sprintf("%s.%d.", req.Title.Title, req.Title.Year)
+	hash := strings.Repeat("a7", 20)
+	bt := vault.Entry{Key: vault.TorrentKey(hash), Kind: vault.KindTorrent, Name: name + "1080p.WEB-DL.H264", Size: 6000 << 20, Private: true}
+	nzb := vault.Entry{Key: "news", Kind: vault.KindUsenet, Name: name + "720p.WEB-DL.H264", Size: 3000 << 20, Health: vault.HealthOK}
+	v := &replayVault{entries: []vault.Entry{bt, nzb}}
+	accounts := debrid.NewService(config.Debrid{}, debrid.Options{
+		Logger: slog.New(slog.DiscardHandler),
+		NewProvider: func(config.DebridProvider, debrid.ProviderOptions) (debrid.Provider, error) {
+			return &realDebridLike{inAcct: map[string]string{}}, nil
+		},
+	})
+	defer accounts.Close()
+	live := rel("live", name+"720p.WEB-DL.H264", 2800)
+	live.Protocol = core.ProtocolUsenet
+	inner := &fakeIndexer{}
+	idx := debrid.NewIndexer(inner, accounts)
+	usenet := true
+	idx.SetUsenetReady(func() bool { return usenet })
+	s := New(idx, fakeHealth{}, nil, testCfg(), Options{Vault: v, Verifier: v})
+	defer s.Close()
+	nzb.HealthAt = s.now()
+	v.entries[1] = nzb
+	search := s.cachedSearchRequest(req.Title)
+	profile := core.QualityProfile{MaxHeight: 1080, Language: "any"}
+	play := func(want string) {
+		t.Helper()
+		res, err := s.resolve(ctx, req, profile, config.Quality{}, profileDecision{})
+		if want == "" {
+			if res != nil || !errors.Is(err, core.ErrNotAvailable) || errors.Is(err, debrid.ErrNoProvider) {
+				t.Errorf("empty selection: %v, %v", res, err)
+			}
+			return
+		}
+		if err != nil || res == nil || res.Release.ID != want {
+			t.Errorf("want %s, got %v, %v", want, res, err)
+		}
+	}
+	rows, _ := s.libraryReleases(ctx, req, search)
+	if len(rows) != 1 || rows[0].Protocol != core.ProtocolUsenet || !slices.Contains(private.Hashes(), hash) {
+		t.Errorf("expected just the NZB and a private hash note, got %v, %v", idsForKeep(rows), private.Hashes())
+	}
+	pin := vaultSearchRelease(bt)
+	if err := s.saveViewerChoice(ctx, ViewerChoice{Key: req.Title.Key, UserID: req.User.ID, Scope: "title", Release: pin}); err != nil {
+		t.Fatal(err)
+	}
+	if i, _ := s.MatchViewerChoice(ctx, req.User.ID, req.Title, []core.Release{pin}); i >= 0 || s.ActiveViewerChoiceRelease(ctx, req) != "" {
+		t.Error("saved version selected without an account")
+	}
+	s.con.mu.Lock()
+	s.con.setPinLocked(Pin{TitleKey: req.Title.Key, Release: pin})
+	s.con.mu.Unlock()
+	if s.PinnedReleaseID(req) != "" || !s.VersionSourceUnavailable(req.Title.Key, pin) || s.RememberedReleaseAllowed(ctx, req.Title, pin) {
+		t.Error("an old pin or remembered copy bypassed the account check")
+	}
+	observed := map[core.RatingKey]core.ReleaseVariant{req.Title.Key: {Release: pin, DiscFormat: "bluray"}}
+	if len(s.CachedDiscVariants(ctx, observed)[req.Title.Key]) != 0 {
+		t.Error("calendar still offers a disc without its account")
+	}
+	privateCtx, notes := core.WithPrivateHashes(t.Context())
+	pass := resolvePass{s: s, req: req, title: req.Title, ctx: privateCtx}
+	pass.choosePin()
+	if !slices.Contains(notes.Hashes(), hash) {
+		t.Error("lost private note for a skipped pin")
+	}
+	pass.ctx = context.WithValue(ctx, preparedAutoKey{}, &core.Resolution{Release: pin, Alternates: []core.Release{pin, live}})
+	pass.loadPrepared()
+	if pass.prepared != nil || len(pass.preparedAlternates) != 1 || pass.preparedAlternates[0].ID != live.ID {
+		t.Error("prepared source did not yield to its playable alternate")
+	}
+	play("vault-news")
+	v.entries = []vault.Entry{bt}
+	inner.releases = []core.Release{live}
+	both := s.normalizeSearchResults(search, []core.Release{pin, vaultSearchRelease(nzb)})
+	s.storeSearchCache(search, both)
+	s.unionReleaseSet(req.Title.Key, both)
+	menu := func(want string) {
+		t.Helper()
+		versions, err := s.Variants(ctx, req, 8)
+		if err != nil || len(versions) == 0 {
+			t.Errorf("no menu for %s: %v", want, err)
+		}
+		for _, version := range versions {
+			if version.Release.Protocol != want {
+				t.Errorf("menu lists %s, want only %s", version.Release.Protocol, want)
+			}
+		}
+		for _, app := range []core.Protocol{"plex", "jellyfin", "emby", "vela"} {
+			request := req
+			request.Client.Protocol = app
+			request.PlayedRelease, request.PlayedReleaseRecord, request.ResumePlayback = pin.ID, &pin, true
+			slots, err := s.VersionSlots(ctx, request, 8, true)
+			if err != nil {
+				t.Error(err)
+			}
+			choices, err := s.ReleaseChoices(core.WithMenuChoices(ctx), request, false)
+			if err != nil {
+				t.Error(err)
+			}
+			found := false
+			for _, slot := range append(slots, choices...) {
+				r := slot.Release
+				if r.ID == "" || strings.HasPrefix(r.ID, core.VersionSelectorPrefix) {
+					continue
+				}
+				found = true
+				if r.Protocol != want {
+					t.Errorf("%s lists %s, want only %s", app, r.ID, want)
+				}
+			}
+			if !found {
+				t.Errorf("%s has no copy for protocol %q", app, want)
+			}
+		}
+	}
+	menu(core.ProtocolUsenet)
+	s.SourcesChanged(ctx)
+	play("live")
+	accounts.UpdateConfig(config.Debrid{Providers: []config.DebridProvider{{ID: "account", Kind: config.DebridRealDebrid, APIKey: "k", Enabled: true}}})
+	if s.PinnedReleaseID(req) != pin.ID || s.ActiveViewerChoiceRelease(ctx, req) != pin.ID {
+		t.Error("restored account did not restore the pin")
+	}
+	usenet = false
+	v.entries = []vault.Entry{bt, nzb}
+	rows, _ = s.libraryReleases(ctx, req, search)
+	if len(rows) != 1 || rows[0].Protocol != core.ProtocolTorrent {
+		t.Errorf("account restored: %v", idsForKeep(rows))
+	}
+	s.storeSearchCache(search, both)
+	if len(s.CachedDiscVariants(ctx, observed)[req.Title.Key]) == 0 {
+		t.Error("calendar lost the disc after the account returned")
+	}
+	menu(core.ProtocolTorrent)
+	accounts.UpdateConfig(config.Debrid{})
+	s.SourcesChanged(ctx)
+	play("")
+}

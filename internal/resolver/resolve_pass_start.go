@@ -149,7 +149,7 @@ func (pass *resolvePass) choosePin() passAnswer {
 	// A preferred pin leads Auto unless it already failed. A strict pin
 	// retains its existing precedence relative to saved viewer choices.
 	var pinNote string
-	pass.pin, pinNote = s.pinForResolve(pass.req)
+	pass.pin, pinNote = s.pinForResolve(pass.ctx, pass.req)
 	if pass.pin != nil && !pass.route.allowsExplicit(pass.pin.Release) {
 		pass.pin, pinNote = nil, ""
 	}
@@ -158,9 +158,6 @@ func (pass *resolvePass) choosePin() passAnswer {
 	}
 	if pass.route != nil && pass.route.fallback && pass.route.pinStatus != "" && pinNote == "" {
 		pinNote = pass.route.pinStatus
-	}
-	if pass.pin != nil {
-		core.NotePrivate(pass.ctx, []core.Release{pass.pin.Release}) // a stored pin's privacy counts after a restart
 	}
 	pass.allowScreenEncodeLimit = pass.allowScreenEncodeLimit && (pass.pin == nil || pass.pin.Fallback)
 	pass.trace.PinStatus = pinNote
@@ -350,6 +347,9 @@ func (pass *resolvePass) loadPrepared() passAnswer {
 	if playbackSearch(pass.ctx) {
 		if key, ok := playPickKey(pass.req); ok {
 			pass.playPick = s.peekWarmPick(key)
+			if len(pass.playPick.nzb) > 0 && !s.PlaybackAccountAvailable(pass.playPick.release) {
+				pass.playPick = recentWarmPick{}
+			}
 		}
 	}
 	// Preserve a verified play's exact payload as ranking input even when
@@ -361,14 +361,14 @@ func (pass *resolvePass) loadPrepared() passAnswer {
 			HealthVerified: true, ProfileIdentity: pass.playPick.profile, ResolvedAt: pass.playPick.resolvedAt}
 		pass.ctx = context.WithValue(pass.ctx, preparedAutoKey{}, pass.prepared)
 	}
-	if pass.prepared != nil && !pass.route.allows(pass.prepared.Release) {
-		pass.preparedAlternates = routedReleases(pass.ctx, pass.prepared.Alternates)
-		pass.ctx = context.WithValue(pass.ctx, preparedAutoKey{}, (*core.Resolution)(nil))
-		pass.prepared = nil
-	}
 	if pass.prepared != nil {
 		core.NotePrivate(pass.ctx, []core.Release{pass.prepared.Release})
 		core.NotePrivate(pass.ctx, pass.prepared.Alternates)
+		if !s.PlaybackAccountAvailable(pass.prepared.Release) || !pass.route.allows(pass.prepared.Release) {
+			pass.preparedAlternates = s.routedReleases(pass.ctx, pass.prepared.Alternates)
+			pass.ctx = context.WithValue(pass.ctx, preparedAutoKey{}, (*core.Resolution)(nil))
+			pass.prepared = nil
+		}
 	}
 	return nextStage
 }

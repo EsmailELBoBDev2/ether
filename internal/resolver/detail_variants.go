@@ -120,7 +120,7 @@ func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots boo
 		}
 	}
 	videoOff, remoteCap := s.transcodeSettingsFor(req.Client)
-	encoded, err := json.Marshal([]any{keyBuf.Bytes(), decoderMaps, s.qualityCfg(), s.resolverCfg(), videoOff, remoteCap})
+	encoded, err := json.Marshal([]any{keyBuf.Bytes(), decoderMaps, s.qualityCfg(), s.resolverCfg(), s.playbackAccounts(), videoOff, remoteCap})
 	if err != nil {
 		return [32]byte{}, err
 	}

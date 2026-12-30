@@ -2536,7 +2536,9 @@ func (s *Service) rankWith(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	sreq = s.withAnimeNames(ctx, sreq, req.Title)
 	sreq.Daily = sreq.Daily || s.dailyShows.known(sreq, s.now)
-	results = routedReleases(ctx, results)
+	if !env.keep && !env.evidence {
+		results = s.routedReleases(ctx, results)
+	}
 	sreq = s.withBroadcastEpisodes(ctx, sreq, results)
 	results = s.withOtherNumbers(ctx, sreq, results)
 	if only, _ := ctx.Value(streamingVersionKey{}).(bool); only {

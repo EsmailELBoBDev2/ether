@@ -27,7 +27,15 @@ type detailVariantSnapshot struct {
 	variants      []core.ReleaseVariant
 	until         time.Time
 	pending       bool
+	outdated      bool // a refresh arrived while pending: the worker may have read older facts
 	searchExpires time.Time
+}
+
+// expire makes the next read rebuild the menu, including one that a worker
+// is still building. The caller holds bgMu.
+func (v *detailVariantSnapshot) expire() {
+	v.until = time.Time{}
+	v.outdated = v.pending
 }
 
 type detailVariantTitleKey struct {
@@ -510,6 +518,9 @@ func (s *Service) detailVariantRead(requestCtx context.Context, req core.Resolve
 		} else if len(entry.variants) == 0 && s.detailVariants[key] == entry {
 			delete(s.detailVariants, key)
 		}
+		if entry.outdated {
+			entry.expire()
+		}
 		s.bgMu.Unlock()
 	}()
 	return stale, false, current, nil
@@ -553,7 +564,7 @@ func cloneDetailVariants(in []core.ReleaseVariant) []core.ReleaseVariant {
 	return out
 }
 
-// RefreshDetailVariants marks completed detail-variant snapshots stale so the
+// RefreshDetailVariants marks detail-variant snapshots stale so the
 // next read keeps concrete releases immediately (allowing callers to overlay
 // freshly stored probes) while scheduling a background refresh.
 func (s *Service) RefreshDetailVariants() {
@@ -563,9 +574,7 @@ func (s *Service) RefreshDetailVariants() {
 	s.bgMu.Lock()
 	clear(s.versionRankings)
 	for _, v := range s.detailVariants {
-		if !v.pending {
-			v.until = time.Time{}
-		}
+		v.expire()
 	}
 	s.bgMu.Unlock()
 }
@@ -581,7 +590,9 @@ func (s *Service) InvalidateDetailVariants() {
 	s.bgMu.Lock()
 	clear(s.versionRankings)
 	for k, v := range s.detailVariants {
-		if !v.pending {
+		if v.pending {
+			v.expire()
+		} else {
 			delete(s.detailVariants, k)
 		}
 	}

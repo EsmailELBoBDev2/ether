@@ -54,6 +54,10 @@ var (
 	eventTeam    = regexp.MustCompile(`(?i)\b` + eventTeamText + `\b`)
 	eventTeamDay = regexp.MustCompile(`(?i)\b` + eventTeamText + `\.?$`)
 	eventDayName = regexp.MustCompile(`(?i)\b(mon|tues|wednes|thurs|fri|satur|sun)day\b|^(mon|tue|thu|fri|sat)\b`)
+	// A bare hour before a dash or "to", as in "8 - 10 PM". After "Game 3 -" it
+	// is the game's number.
+	eventBareRange = regexp.MustCompile(`(?i)(?:^|[\s|•,(])(?:(game|match|round|leg|race|week|day|part)\s+|(#))?(?:1[0-2]|[1-9])\s*(?:[-–—&]|to\b|till\b|until\b)\s*$`)
+	eventMeridiem  = regexp.MustCompile(`(?i)(?:am|pm|ص|م)\s*$`)
 )
 
 // titleDaysAgree reports that no weekday in the title names another day than
@@ -106,6 +110,9 @@ func splitEventTime(body string) (title string, when eventTimeText) {
 	}
 	if group(2) != "" && group(6) != "" {
 		when.date = "?" // two dates
+	}
+	if r := eventBareRange.FindStringSubmatch(body[:m[8]]); group(2) == "" && r != nil && r[1]+r[2] == "" {
+		when.clock = "?" // which end of the range is this?
 	}
 	return strings.TrimRight(body[:end], " ,|•"), when
 }
@@ -279,8 +286,21 @@ func parseEventTime(when eventTimeText, now time.Time, zone *time.Location) (sta
 	if zone == nil {
 		return
 	}
-	hour, err := eventHour(parts[1])
+	first, last := parts[1], eventMeridiem.FindString(parts[2])
+	// "8:00 - 10:00 PM" is in the evening at both ends; "11:00 - 1:00 PM" is unclear.
+	inherit := last != "" && eventMeridiem.FindString(first) == ""
+	if inherit {
+		if at, err := eventHour(first); err == nil && at.Hour() >= 1 && at.Hour() <= 12 {
+			first += last
+		} else {
+			inherit = false // a 24-hour time
+		}
+	}
+	hour, err := eventHour(first)
 	if err != nil {
+		return
+	}
+	if finish, err := eventHour(parts[2]); inherit && (err != nil || !hour.Before(finish)) {
 		return
 	}
 	local := now.In(zone)

@@ -44,6 +44,11 @@ func TestEroticAddByHand(t *testing.T) {
 	if err != nil || len(found) != 1 {
 		t.Fatalf("found %d err %v", len(found), err)
 	}
+	// Fix Match by a TMDB or IMDb id looks the title up.
+	byID, err := a.lookupMetadataMatches(catalog.Keeping(t.Context()), cat.MetadataSources().Get(core.MetadataTMDB), core.TypeMovie, []core.ProviderRef{found[0].Ref})
+	if err != nil || len(byID) != 1 {
+		t.Fatalf("by id: found %d err %v", len(byID), err)
+	}
 	if _, err := a.AttachFileMatch(t.Context(), found[0].Ref, core.ManualTitleSource{}); err != nil {
 		t.Fatal(err)
 	}

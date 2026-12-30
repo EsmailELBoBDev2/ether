@@ -248,7 +248,8 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
-	markMu                sync.Mutex // one flush or reload of the marks at a time
+	markMu                sync.RWMutex // shared to write title rows, alone to settle marks (erotic.go)
+	settlingMarks         atomic.Bool
 	marks                 sync.Map   // core.RatingKey -> tmdbMark
 	unwrittenMu           sync.Mutex // held for map access only
 	unwritten             map[core.RatingKey]unwrittenMark

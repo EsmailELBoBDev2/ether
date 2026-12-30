@@ -169,7 +169,7 @@ func (c *Catalog) CreateManualTitle(ctx context.Context, in ManualTitleInput, pr
 		}
 	}
 	if t.Type == core.TypeShow {
-		if err := writeManualShow(ctx, tx, &t, in.Seasons, now, postgres); err != nil {
+		if err := c.writeManualShow(ctx, tx, &t, in.Seasons, now, postgres); err != nil {
 			return nil, err
 		}
 	}

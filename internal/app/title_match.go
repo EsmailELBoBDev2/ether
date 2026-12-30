@@ -150,7 +150,7 @@ func (a *App) lookupMetadataMatches(ctx context.Context, source core.MetadataSou
 		if err != nil {
 			return nil, err
 		}
-		if title == nil || title.Adult || title.Type != typ {
+		if title == nil || a.catalog.Refused(ctx, title) || title.Type != typ {
 			continue
 		}
 		candidate, err := a.metadataMatchCandidate(ctx, ref, *title)

@@ -27,6 +27,8 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 		}
 		defer leave()
 		var aliasLocks sourceAliasLocks
+		c.markMu.RLock()
+		defer c.markMu.RUnlock()
 		return c.retryCatalogWrite(ctx, func(ctx context.Context) error {
 			return c.tryWriteLocalPage(ctx, chunk, warmSnapshots, &aliasLocks)
 		})

@@ -411,7 +411,7 @@ func TestEroticVoteWalkMarksStoredTitles(t *testing.T) {
 // A page of new marks is written with the rows it is about, and drops the
 // cached lists once: the first walk marks titles by the thousand.
 func TestEroticPageOfNewMarks(t *testing.T) {
-	ctx := t.Context()
+	ctx := tmdb.Background(t.Context()) // as a walk
 	c := newChunkTestCatalog(t)
 	defer c.Close()
 	// stored writes a page of 20 and answers how often the lists were dropped.
@@ -526,5 +526,187 @@ func TestEroticViewerSearch(t *testing.T) {
 		if err != nil || (len(hits) == 1) != on {
 			t.Errorf("switch %t: %d hits err %v", on, len(hits), err)
 		}
+	}
+}
+
+// settled waits for the marks written behind an answer.
+func settled(c *Catalog) {
+	if idle := c.BackgroundIdle(); idle != nil {
+		<-idle
+	}
+}
+
+func hiddenRows(t *testing.T, c *Catalog, where string, key core.RatingKey) (rows, hidden int) {
+	t.Helper()
+	if err := c.db.QueryRowContext(t.Context(), `SELECT COUNT(*),COALESCE(SUM(adult),0) FROM catalog_titles WHERE `+where+`=?`, key).Scan(&rows, &hidden); err != nil {
+		t.Fatal(err)
+	}
+	return rows, hidden
+}
+
+func softFilm(t *testing.T, c *Catalog, id int64) core.Title {
+	t.Helper()
+	row := core.Title{Key: core.MovieKey(id), Type: core.TypeMovie, Title: "LarchQuartz", Released: time.Unix(1e9, 0)}
+	if err := c.UpsertDetailedTitle(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func said(t *testing.T, c *Catalog, key core.RatingKey, soft bool) {
+	t.Helper()
+	c.TMDBHidden(tmdb.Background(t.Context()), key, false, &soft)
+}
+
+// Browse reads stored rows, so a mark a viewer's request brings is written at
+// once and not with the queue.
+func TestEroticViewerRequestSettlesStoredRow(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	row, yes := softFilm(t, c, 81), true
+	c.TMDBHidden(t.Context(), row.Key, false, &yes)
+	settled(c)
+	if _, hidden := hiddenRows(t, c, "key", row.Key); hidden != 1 {
+		t.Fatal("Browse still lists it")
+	}
+}
+
+// A correction holds against what was on its way before it: an earlier
+// commit that reports late, and a summary queued with the old answer.
+func TestEroticCorrectionHolds(t *testing.T) {
+	ctx := t.Context()
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	row := softFilm(t, c, 81)
+	said(t, c, row.Key, true)
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	late, err := c.storeMarks(ctx, tx, []core.RatingKey{row.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	said(t, c, row.Key, false)
+	written(t, c)
+	late()
+	written(t, c)
+	stale := row
+	stale.Adult = true
+	if err := c.UpsertDetailedTitle(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, hidden := hiddenRows(t, c, "key", row.Key); hidden != 0 || c.mark(row.Key).raw != "" {
+		t.Fatalf("hidden again: %d %+v", hidden, c.mark(row.Key))
+	}
+}
+
+// Another metadata provider knows nothing of TMDB's mark: its refresh and its
+// episodes leave a hidden title hidden.
+func TestEroticOtherProviderRows(t *testing.T) {
+	ctx := t.Context()
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	film := softFilm(t, c, 81)
+	show := core.Title{Key: core.ShowKey(82), Type: core.TypeShow, Title: "CedarQuartz", IDs: core.IDs{TMDB: 82, TVDB: 300}, Released: time.Unix(1e9, 0)}
+	if err := c.UpsertDetailedTitle(ctx, show); err != nil {
+		t.Fatal(err)
+	}
+	said(t, c, film.Key, true)
+	said(t, c, show.Key, true)
+	written(t, c)
+	refreshed := film
+	if err := c.storeSourceDetails(ctx, &refreshed, core.MetadataTVDB, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, hidden := hiddenRows(t, c, "key", film.Key); hidden != 1 {
+		t.Error("another provider's refresh showed the film")
+	}
+	order := core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderAired}
+	if err := c.storeOrderManifest(ctx, &show, order, []core.SeasonSummary{{Season: 1, EpisodeCount: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	seasons, _, err := c.orderManifest(ctx, show.Key, order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.storeOrderSeason(ctx, &show, order, seasons[0], []core.EpisodeDetail{{
+		Ref: core.ProviderRef{Source: core.MetadataTVDB, ID: "82:1:1"}, Season: 1, Episode: 1, Title: "One", AirDate: "2020-01-01",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, hidden := hiddenRows(t, c, "show_key", show.Key); rows == 0 || hidden != rows {
+		t.Errorf("%d of %d rows of the hidden show are hidden", hidden, rows)
+	}
+}
+
+func keepTitle(t *testing.T, c *Catalog, id int, key core.RatingKey) {
+	t.Helper()
+	for _, q := range []string{
+		`INSERT INTO keep_titles(id,title_key,created_at,updated_at) VALUES(?,?,1,1)`,
+		`INSERT INTO keep_reasons(keep_id,reason,created_at) SELECT id,'request',1 FROM keep_titles WHERE id=? AND title_key=?`,
+	} {
+		if _, err := c.db.ExecContext(t.Context(), q, id, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// What Keep has is kept, the show of a kept episode with it, also when Keep
+// comes to have it after it was hidden.
+func TestEroticKeptInKeep(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	film, later := softFilm(t, c, 81), softFilm(t, c, 83)
+	show := core.ShowKey(82)
+	episode := core.Title{Key: core.EpisodeKey(82, 1, 1), Type: core.TypeEpisode, ShowKey: show, Season: 1, Episode: 1, Title: "One", Released: time.Unix(1e9, 0)}
+	for _, row := range []core.Title{{Key: show, Type: core.TypeShow, Title: "CedarQuartz", Released: time.Unix(1e9, 0)}, episode} {
+		if err := c.UpsertDetailedTitle(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keepTitle(t, c, 1, film.Key)
+	keepTitle(t, c, 2, episode.Key)
+	for _, key := range []core.RatingKey{film.Key, show, later.Key} {
+		said(t, c, key, true)
+	}
+	written(t, c)
+	for _, key := range []core.RatingKey{film.Key, show} {
+		if _, hidden := hiddenRows(t, c, "key", key); hidden != 0 {
+			t.Errorf("%s is in Keep and hidden", key)
+		}
+	}
+	keepTitle(t, c, 3, later.Key)
+	c.KeptChanged(t.Context())
+	settled(c)
+	if _, hidden := hiddenRows(t, c, "key", later.Key); hidden != 0 {
+		t.Error("stayed hidden after Keep took it")
+	}
+}
+
+// Keep's import from Sonarr reads and loads the episodes of a hidden show.
+func TestEroticKeepImportReadsHiddenShow(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	c.MetadataSources().Register(silentSource{t: t})
+	ctx, show := t.Context(), core.ShowKey(70)
+	listShow(t, c, core.Title{Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: 70}, Title: "Harbour Lane"},
+		core.Title{Key: core.SeasonKey(70, 1), Type: core.TypeSeason, ShowKey: show, Season: 1, LeafCount: 1, ChildCount: 1},
+		core.Title{Key: core.EpisodeKey(70, 1, 1), Type: core.TypeEpisode, ShowKey: show, Season: 1, Episode: 1, Released: metadataDate("2025-01-02")})
+	said(t, c, show, true)
+	written(t, c)
+	if _, err := c.StoredEpisodeList(ctx, show); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("a viewer got the hidden show: %v", err)
+	}
+	l, err := c.StoredEpisodeList(Keeping(ctx), show)
+	if err != nil || len(l.Episodes) != 1 {
+		t.Fatalf("the import got %d episodes, %v", len(l.Episodes), err)
+	}
+	if _, err := c.LoadSeasons(Keeping(ctx), show, []int{1}); err != nil {
+		t.Fatal(err)
 	}
 }

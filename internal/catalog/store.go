@@ -1613,6 +1613,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, at time.Ti
 	}
 	defer leave()
 	var marked func()
+	c.markMu.RLock()
 	err = c.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if postgres {
 			if err := lockUpsertShows(ctx, tx, items, aliasLocks); err != nil {
@@ -1807,6 +1808,10 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, at time.Ti
 		return nil
 	})
 	leave()
+	if err == nil {
+		marked()
+	}
+	c.markMu.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -1819,7 +1824,6 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, at time.Ti
 			it.committed(it.t, outcome, added[i])
 		}
 	}
-	marked()
 	c.writeGen.Add(1)
 	c.noteSlowTitle(ctx, titles)
 	c.publishSourceAliases(ctx, aliases, titles)

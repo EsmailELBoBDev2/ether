@@ -121,6 +121,18 @@ describe("Problems", () => {
     }
   });
 
+  it("clears the selection with Escape on a focused problem checkbox", async () => {
+    renderApp("/problems/open", { problemsEmpty: false });
+    const box = await screen.findByRole("checkbox", { name: `Select ${TV}` }, WAIT);
+    box.focus();
+    fireEvent.click(box);
+    expect(box).toBeChecked();
+    expect(box).toHaveFocus();
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(box).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Resolve (1)" })).toBeNull();
+  });
+
   it("resolves only the problems the owner selects", async () => {
     const { fake } = renderApp("/problems/open", { problemsEmpty: false });
     expect(await screen.findByText(TV, {}, WAIT)).toBeInTheDocument();
@@ -131,7 +143,11 @@ describe("Problems", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: `Select ${TV}` }));
     fireEvent.click(boxes[1]!);
     expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "Resolve (2)" }, WAIT));
+    // Resolve is in the floating bar, so it stays in view however far the list is scrolled.
+    const bar = await screen.findByRole("region", { name: "Problems" }, WAIT);
+    expect(bar.parentElement).toHaveClass("fixed");
+    expect(within(bar).getByRole("status")).toHaveTextContent("2 selected");
+    fireEvent.click(within(bar).getByRole("button", { name: "Resolve (2)" }));
     await waitFor(
       () =>
         expect(confirmDialog).toHaveBeenCalledWith(

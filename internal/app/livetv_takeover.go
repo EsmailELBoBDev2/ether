@@ -168,7 +168,9 @@ func (p *routedPlay) playlist(id, action string, in liveTVMediaRequest, pw *live
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if id == p.current && !p.stopped {
-		p.expire.Reset(core.PausedSessionRetention)
+		if p.expire != nil {
+			p.expire.Reset(core.PausedSessionRetention)
+		}
 		if id == p.id && p.grant == "" {
 			for _, line := range strings.Split(list, "\n") {
 				if strings.HasPrefix(line, "#") || !strings.Contains(line, frontend.StreamGrantParam+"=") {
@@ -490,6 +492,11 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, in live
 		return out, err
 	}
 	if p == nil {
+		if livetv.SessionRoute(id) != "" && !a.liveSessionRemote(id) {
+			v, e := a.liveTVControl(ctx, method, in)
+			out, _ = v.(T)
+			return out, e
+		}
 		return sendLiveTVWorker[T](ctx, a, method, in)
 	}
 	stop := method == "owner-stop" || method == "stop" && in.ViewerID == p.tune.ViewerID

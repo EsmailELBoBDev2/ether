@@ -71,4 +71,30 @@ func TestLiveChannelAcrossDoors(t *testing.T) {
 	}
 	read(first, 404)
 	read(second, 404)
+
+	// A 0.4.2 peer has no PlayTakeover capability. A local tune still
+	// receives a worker tag, with no play record for the cluster to claim.
+	a.playStore().SetEnabled(false)
+	legacy := livetv.WithViewerRoute(ctx, liveRoute(a.cluster.Self()), false, nil)
+	info, err = a.livetv.Frontend().TuneWithSession(legacy, viewer, ch.ID, core.ClientCaps{ClientID: "legacy"}, "old-tv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if livetv.SessionRoute(info.ID) == "" {
+		t.Fatal("missing legacy worker tag")
+	}
+	if known, err := a.playStore().Known(ctx, "live", info.ID); err != nil || known {
+		t.Fatalf("legacy registration: %t %v", known, err)
+	}
+	read(first, 200)
+	read(second, 200)
+	if err := (sessionLive{app: a, service: a.livetv}).TouchLiveSession(ctx, viewer, info.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Stop(ctx, info.ID, viewer); err != nil {
+		t.Fatal(err)
+	}
+	if a.livetv.Running(info.ID) {
+		t.Fatal("legacy worker kept running")
+	}
 }

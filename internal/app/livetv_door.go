@@ -130,6 +130,15 @@ func (a *App) findLive(ctx context.Context, id string) (*routedPlay, string, err
 		}
 	}
 	rec, err := a.playStore().Lookup(ctx, "live", id)
+	if p == nil && errors.Is(err, core.ErrNotFound) {
+		known, e := a.playStore().Known(ctx, "live", id)
+		if e != nil {
+			return nil, id, e
+		}
+		if !known {
+			return nil, id, nil
+		}
+	}
 	if err != nil {
 		return nil, id, err
 	}

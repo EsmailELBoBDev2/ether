@@ -899,6 +899,10 @@ func (a *App) relayLiveTVMedia(w http.ResponseWriter, r *http.Request, action st
 	} else if p != nil {
 		return a.serveLiveDoor(w, r, action, input, p, id)
 	}
+	if !a.liveSessionRemote(input.ID) {
+		a.serveRelayedLiveTV(w, r, action, input)
+		return nil
+	}
 	if a.retiringWorker(input.ID) {
 		http.NotFound(w, r)
 		return nil

@@ -687,6 +687,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	admitted = true
 	tunedCh = c
 	tunedProg = p
+	s.noteTried(c)
 	// Apply the viewer override only to this tune's channel copy. A channel
 	// already requiring conversion remains converted for every viewer.
 	if caps.LiveRecoveryEncode {

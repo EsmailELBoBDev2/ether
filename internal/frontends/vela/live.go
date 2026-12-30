@@ -135,6 +135,9 @@ func (i *instance) channels(w http.ResponseWriter, r *http.Request) {
 		if c.PINRequired {
 			channel["pinRequired"] = true
 		}
+		if c.Failing != "" {
+			channel["failing"] = c.Failing
+		}
 		if c.ArchiveDays > 0 {
 			channel["archiveDays"] = c.ArchiveDays
 		}

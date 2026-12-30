@@ -68,6 +68,12 @@ type SourceHistory struct {
 	LastErrorAt  time.Time `json:"lastErrorAt,omitempty"`
 	LastPlayed   time.Time `json:"lastPlayed,omitempty"`
 
+	// For the channel check and its marks (channel_marks.go).
+	Tried     time.Time `json:"tried,omitzero"`     // a viewer asked for the channel
+	Answered  time.Time `json:"answered,omitzero"`  // the last open that worked
+	DownSince time.Time `json:"downSince,omitzero"` // the first failure since one worked
+	DownAt    time.Time `json:"downAt,omitzero"`    // the latest
+
 	// Height is the largest picture seen here. A viewer's limits can choose a
 	// smaller variant, which says nothing about the source.
 	Height int `json:"height,omitempty"`
@@ -251,8 +257,10 @@ func (s *Service) noteSourceOpen(channelID string, src StreamSource, err error, 
 			if h.LastError == "unavailable" && src.liveTVRef() {
 				h.LastError = "upstream"
 			}
+			h.noteAnswer(now, h.LastError)
 			return
 		}
+		h.noteAnswer(now, "")
 		h.Failures, h.RetryAfter = 0, time.Time{}
 		if played {
 			h.LastPlayed = now

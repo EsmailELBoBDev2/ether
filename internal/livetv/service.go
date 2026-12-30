@@ -153,6 +153,7 @@ type Service struct {
 	healthMu              sync.RWMutex
 	began                 time.Time         // of the process, by the service's clock
 	goneChannels          map[string]string // channel ID to inputsSignature
+	failing               map[string]failingMark
 	lengths               lengthsCache
 	onAirTitles           titlesOnAir
 	lengthsLook           lengthsLook
@@ -506,6 +507,8 @@ func (s *Service) ReconcileEnabled() {
 		go s.dvrLoop()
 	}
 	s.history.start(s)
+	s.wg.Add(1)
+	go s.checkLoop()
 }
 
 // A neutral playback identity is shared by source requests. Explicit source
@@ -873,7 +876,7 @@ func (s *Service) Channels(ctx context.Context) ([]Channel, error) {
 	}
 	for i := range cs {
 		cs[i] = labels.show(cs[i])
-		cs[i].Health = s.channelHealth(cs[i])
+		cs[i].Health, cs[i].Failing = s.channelHealth(cs[i]), s.channelFailing(cs[i])
 	}
 	return cs, err
 }
@@ -2009,7 +2012,7 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			}
 		}
 		if s.allowedProgrammeWithLookup(ctx, u, check, programme, lookup) {
-			c.Health = s.channelHealth(c)
+			c.Health, c.Failing = s.channelHealth(c), s.channelFailing(c)
 			c.StreamURL = ""
 			c.redactArchiveSource()
 			if !guide {
@@ -2100,7 +2103,7 @@ func (s *Service) allowedChannelRecord(ctx context.Context, u *core.User, c Chan
 	if !s.allowedProgramme(ctx, u, c, current) {
 		return Channel{}, core.ErrNotFound
 	}
-	c.Health = s.channelHealth(c)
+	c.Health, c.Failing = s.channelHealth(c), s.channelFailing(c)
 	c.StreamURL = ""
 	c.redactArchiveSource()
 	c.StreamSources = nil

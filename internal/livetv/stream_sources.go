@@ -754,6 +754,7 @@ func (s *Service) recordSourceHealth(channelID string, src StreamSource, err err
 	s.sourceMu.Unlock()
 	s.bumpHealthRevision()
 	s.noteChannelHealth(channelID, err)
+	s.noteChannelFailing(channelID, err)
 	if err != nil {
 		expiry := retryAfter
 		if failures >= watchConsecutiveOpenFailures {

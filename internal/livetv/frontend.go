@@ -196,6 +196,7 @@ func (h liveTVHost) Channels(ctx context.Context, v *core.Viewer) ([]frontend.Li
 			Group:       c.Group,
 			Favorite:    c.Favorite,
 			Groups:      idx.memberships(c.SourceID, c.Group, c.ID),
+			Failing:     c.Failing,
 		}
 	}
 	if app := core.LiveApp(ctx); app == "m3u" || app == "xtream" {

@@ -4,11 +4,21 @@ Use playback events to call a Home Assistant service, read entity states, or pro
 
 ## Setup
 
-Install the package as a remote plugin in Ether. Configure the Home Assistant URL and a long-lived access token in its settings. Enter mappings such as `scene.turn_on scene.movie` for each event you want to handle. Start this script on a machine that can reach Home Assistant with Python 3.9 or later and the bundled Ether Python SDK:
+From a checkout, assemble a standalone directory with the current SDK before packing. Choose a new output directory for each build.
 
 ```sh
-ETHER_URL=https://ether.example python3 sdk/examples/home-assistant/plugin.py
+python3 sdk/examples/home-assistant/stage.py ./dist/home-assistant
+ether plugin pack -o ./dist/home-assistant.etherpkg ./dist/home-assistant
+ether plugin check ./dist/home-assistant.etherpkg
 ```
+
+Install the package as a remote plugin in Ether. Configure the Home Assistant URL and a long-lived access token in its settings. Enter mappings such as `scene.turn_on scene.movie` for each event you want to handle. Start this script on a machine that can reach Home Assistant with Python 3.9 or later and the bundled Ether Python SDK. Run this from the unpacked directory.
+
+```sh
+ETHER_URL=https://ether.example python3 plugin.py
+```
+
+For development, run `python3 sdk/examples/home-assistant/plugin.py` from the repository root with the same environment. The checkout imports `sdk/python/ether_plugin.py`.
 
 Create a pairing code in the plugin drawer and enter it at the prompt. A fresh code is needed after restarting unless you securely supply a previously obtained tunnel credential through `ETHER_PLUGIN_CREDENTIAL`. Keep both the tunnel credential and Home Assistant token private; use TLS across untrusted networks.
 

@@ -3,6 +3,8 @@ package livetv
 import (
 	"context"
 	"errors"
+	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -573,8 +575,9 @@ func (tx *deviceSwitch) holds(account string) bool {
 // spareLine is a line that nobody waits for: a backup made ready, a replacement for a
 // stream that stalls, a piece fetched ahead, a list of films read in the background.
 type spareLine struct {
-	kept func() bool // a running recording needs it; nil if none can
-	end  func() <-chan struct{}
+	kept     func() bool // a running recording needs it; nil if none can
+	end      func() <-chan struct{}
+	borrowed bool // for background work (borrowLine)
 
 	mu     sync.Mutex
 	ending *closing // since somebody asked for it
@@ -601,9 +604,12 @@ func (r *tapRegistry) holdSpareFor(account string, kept func() bool, end func() 
 	if r == nil {
 		return func() {}
 	}
+	return r.hold(account, &spareLine{end: end, kept: kept})
+}
+
+func (r *tapRegistry) hold(account string, line *spareLine) (forget func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	line := &spareLine{end: end, kept: kept}
 	if r.spares == nil {
 		r.spares = map[string][]*spareLine{}
 	}
@@ -649,6 +655,110 @@ func (r *tapRegistry) endSpare(account string, line *spareLine) *closing {
 		}
 	}
 	return line.ending
+}
+
+// endBorrowed takes back what background work has borrowed of an account. Where nobody says
+// how many lines there are, no press finds the account full that would do it.
+func (r *tapRegistry) endBorrowed(ctx context.Context, account string) {
+	r.mu.Lock()
+	lines := slices.Clone(r.spares[account])
+	r.mu.Unlock()
+	var ending []*closing
+	for _, line := range lines {
+		if line.borrowed {
+			if c := r.endSpare(account, line); c != nil {
+				ending = append(ending, c)
+			}
+		}
+	}
+	awaitClosing(ctx, ending)
+}
+
+// borrowLine lends one connection of the account of an input for a short look in the
+// background. It is never the last one, there is none while a viewer waits or a recording
+// runs on the account, and whoever needs it has it back. Where nobody says how many lines
+// there are, only an account with nothing open lends one, and any press takes it back.
+// A pool of sign-ins lends only while nothing of it plays.
+//
+// Read raw with headers, and call done when the read is over. stop must end the read and
+// return once the connection is closed. ErrProviderBusy means not now.
+func (s *Service) borrowLine(ctx context.Context, c Channel, src StreamSource, stop func()) (raw string, headers http.Header, done func(), err error) {
+	headers, err = s.upstreamHeaders(ctx, c, src)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	account := providerSourceID(c, src)
+	if account == "" {
+		return src.URL, headers, func() {}, nil
+	}
+	entry, err := s.sourceEntry(ctx, account)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	taps := &s.inputRelay.taps
+	pooled := entry.pool != nil && (entry.pool.LoginPool || len(entry.pool.Logins) > 0)
+	if s.recordingOn(account) || pooled && s.loginPool.playing(account) {
+		return "", nil, nil, ErrProviderBusy
+	}
+	var release func()
+	switch {
+	case entry.limit > 0:
+		release, err = taps.reserveSpare(account, entry.limit, false)
+	case taps.inUse(account) == 0 && !taps.wanted(account) && time.Since(taps.closed(account)) >= heldAfterClose:
+		release, err = taps.reserve(account, 0, false)
+	default:
+		err = ErrProviderBusy
+	}
+	if err != nil {
+		return "", nil, nil, err
+	}
+	raw = src.URL
+	if pooled {
+		lease, err := s.leaseLoginFor(ctx, entry, account, src.URL, headers, providerInputKey(src.URL, headers, src.Headers))
+		if err != nil {
+			release()
+			return "", nil, nil, err
+		}
+		if lease != nil {
+			s.loginPool.mu.Lock()
+			lease.onLost = stop
+			s.loginPool.mu.Unlock()
+			raw, headers = lease.raw, lease.headers
+			free := release
+			release = func() { s.releaseLogin(lease); free() }
+		}
+	}
+	free := sync.OnceFunc(release)
+	end := func() {
+		stop()
+		free()
+		taps.noteProviderRelease(account, false, time.Now())
+	}
+	forget := taps.hold(account, &spareLine{borrowed: true, end: func() <-chan struct{} { return aside(end) }})
+	return raw, headers, sync.OnceFunc(func() {
+		forget()
+		free()
+		taps.noteProviderRelease(account, false, time.Now())
+	}), nil
+}
+
+// recordingOn reports a recording that runs on an account, or keeps a line of it.
+func (s *Service) recordingOn(account string) bool {
+	r := &s.inputRelay.taps
+	r.mu.Lock()
+	kept := len(r.kept[account]) > 0
+	r.mu.Unlock()
+	if kept || r.keepsSpare([]string{account}) {
+		return true
+	}
+	s.mu.Lock()
+	sessions := slices.Collect(maps.Values(s.sessions))
+	s.mu.Unlock()
+	return slices.ContainsFunc(sessions, func(ss *session) bool {
+		ss.mu.Lock()
+		defer ss.mu.Unlock()
+		return ss.recorder != nil && !ss.closed && ss.holdsAccountLocked(account)
+	})
 }
 
 // keepsSpare reports such a line of a running recording on one of these accounts.

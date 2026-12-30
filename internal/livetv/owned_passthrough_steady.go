@@ -100,6 +100,10 @@ func (p *passthroughProducer) wantSteady(ctx context.Context, class string) {
 		inputURL: p.raw, inputSource: p.src, inputHeaders: p.headers.Clone()}
 	viewer.mu.Unlock()
 	rep.info.Channel = p.c
+	if steadyChangesSound(rep.caps, p.tl) {
+		done(nil, errors.New("livetv: Steady would change the sound this player has"))
+		return
+	}
 	if !p.s.steadyAllowed(rep) {
 		done(nil, errors.New("livetv: Steady not allowed for this channel"))
 		return

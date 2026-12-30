@@ -139,6 +139,11 @@ func (p *relayProducer) churn(now time.Time) bool {
 // its cushion. Only a TS relay can hand off: an fMP4 playlist cannot drop
 // its init section at a discontinuity.
 func (p *relayProducer) wantSteady(ctx context.Context, class string) {
+	// The relay's own ways stay: another input, the reconnect screen with sound like
+	// the channel's, an encoder of its own that keeps the sound.
+	if steadyChangesSound(p.caps, p.tl) {
+		return
+	}
 	p.mu.Lock()
 	busy := p.closed || p.steady != nil || p.steadyReady != nil || p.steadyBusy || time.Now().Before(p.steadyRetryAt) || p.dec.Container == transcode.ContainerFMP4
 	if !busy {

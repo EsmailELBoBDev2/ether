@@ -1782,6 +1782,22 @@ func (p *relayProducer) runningAudio() audioFormat {
 	return audioFormat{}
 }
 
+// steadyChangesSound reports that a Steady hand-off would change the sound a player has
+// within the programme it plays, and that this player does not get over that. Steady
+// makes AAC in stereo.
+func steadyChangesSound(caps core.ClientCaps, tl *ownedTimeline) bool {
+	if !plexOnAppleTV(caps) {
+		return false
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	if len(tl.window) == 0 || len(tl.format.audio) == 0 {
+		return false // it has no sound yet
+	}
+	a := tl.format.audio[0]
+	return a.codec != "" && (a.codec != "aac" || a.channels > 0 && a.channels != 2)
+}
+
 func (a audioFormat) codecChanged(codec string) bool {
 	return a.codec != "" && codec != "" && a.codec != codec
 }

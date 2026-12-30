@@ -248,8 +248,11 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
-	markMu                sync.Mutex
-	marks                 sync.Map         // core.RatingKey -> tmdbMark
+	markMu                sync.Mutex // one flush or reload of the marks at a time
+	marks                 sync.Map   // core.RatingKey -> tmdbMark
+	unwrittenMu           sync.Mutex // held for map access only
+	unwritten             map[core.RatingKey]unwrittenMark
+	markWrites            *store.Outbox[struct{}, struct{}]
 	startedAt             int64            // unix time of New
 	datesAsked            sync.Map         // movie key -> whether TMDB has answered for its dates since then
 	dashboardTallies      dashboardTallies // guarded by cacheMu

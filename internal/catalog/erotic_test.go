@@ -149,6 +149,7 @@ func TestEroticSeriesAndCredits(t *testing.T) {
 	if !c.tvToTitle(ctx, r.AsTV()).Adult {
 		t.Error("series mark lost")
 	}
+	written(t, c)
 	for _, on := range []bool{false, true, false} {
 		c.UpdateConfig(config.Catalog{IncludeAdult: on})
 		for _, key := range keys {
@@ -197,6 +198,7 @@ func TestEroticOldCardAndReload(t *testing.T) {
 			if !c.TMDBHidden(ctx, key, true, &yes) {
 				t.Fatal("hard adult shown")
 			}
+			written(t, c)
 			checkMarkedShelf(t, c, 0)
 		}
 		c.Close()
@@ -325,6 +327,7 @@ func TestEroticKeptFile(t *testing.T) {
 	}
 	yes := true
 	c.TMDBHidden(ctx, key, false, &yes)
+	written(t, c)
 	checkMarkedShelf(t, c, 0)
 	keepFile(t, c, key)
 	if err := c.RefreshLibraryMembership(ctx, core.LocalCatalogueSource(core.LibraryMovies)); err != nil {
@@ -342,6 +345,14 @@ func TestEroticKeptFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkMarkedShelf(t, c, 0)
+}
+
+// written stores the marks that wait behind an answer, as the queue does.
+func written(t *testing.T, c *Catalog) {
+	t.Helper()
+	if err := c.flushMarks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // keepFile gives key a matched own file in the Movies library.
@@ -394,5 +405,126 @@ func TestEroticVoteWalkMarksStoredTitles(t *testing.T) {
 	}
 	if _, err := c.CachedGet(ctx, core.MovieKey(81)); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("still shown: %v", err)
+	}
+}
+
+// A page of new marks is written with the rows it is about, and drops the
+// cached lists once: the first walk marks titles by the thousand.
+func TestEroticPageOfNewMarks(t *testing.T) {
+	ctx := t.Context()
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	// stored writes a page of 20 and answers how often the lists were dropped.
+	stored := func(first int64, soft bool) uint64 {
+		titles := make([]core.Title, 20)
+		for i := range titles {
+			titles[i] = c.movieToTitle(ctx, tmdb.Movie{ID: first + int64(i), Title: "LarchQuartz", ReleaseDate: "2001-01-01", Softcore: &soft})
+		}
+		before := c.writeGen.Load()
+		if err := c.upsertSummaries(ctx, titles, false); err != nil {
+			t.Fatal(err)
+		}
+		return uint64(c.writeGen.Load() - before)
+	}
+	added := stored(900, false)
+	if got := stored(950, true); got != added {
+		t.Errorf("new hidden titles dropped the lists %d times, plain ones %d", got, added)
+	}
+	refreshed := stored(900, false)
+	if got := stored(900, true); got != refreshed+1 {
+		t.Errorf("hiding stored titles dropped the lists %d times, a plain page %d", got, refreshed)
+	}
+	// Nothing is left for a second transaction.
+	if len(c.unwritten) != 0 {
+		t.Errorf("%d marks not written with their rows", len(c.unwritten))
+	}
+	var marks, hidden int
+	if err := c.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM catalog_meta WHERE k LIKE 'tmdb-mark/%'),(SELECT COUNT(*) FROM catalog_titles WHERE adult=1)`).Scan(&marks, &hidden); err != nil || marks != 40 || hidden != 40 {
+		t.Fatalf("marks %d hidden %d err %v", marks, hidden, err)
+	}
+}
+
+func TestEroticMarkDoesNotWaitForWriter(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c, err := New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES('held','1')`); err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan bool, 1)
+	go func() {
+		yes := true
+		answered <- c.TMDBHidden(ctx, core.MovieKey(81), false, &yes)
+	}()
+	select {
+	case hidden := <-answered:
+		if !hidden {
+			t.Error("shown with the switch off")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the answer waited for the writer")
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.flushMarks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if err := db.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, "tmdb-mark/"+strconv.FormatInt(int64(core.MovieKey(81)), 10)).Scan(&raw); err != nil || raw != "softcore" {
+		t.Fatalf("stored %q err %v", raw, err)
+	}
+}
+
+// An own file can be matched before its title's row is stored: it is shown all
+// the same.
+func TestEroticNewOwnFile(t *testing.T) {
+	ctx := t.Context()
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	key := core.MovieKey(81)
+	keepFile(t, c, key)
+	yes := true
+	title := c.movieToTitle(ctx, tmdb.Movie{ID: 81, Title: "LarchQuartz", ReleaseDate: "2001-01-01", Softcore: &yes, Popularity: 51})
+	if err := c.upsertSummaries(ctx, []core.Title{title}, false); err != nil {
+		t.Fatal(err)
+	}
+	checkMarkedShelf(t, c, 1)
+}
+
+// softcoreSearch finds one softcore film.
+type softcoreSearch struct{ *universeTMDB }
+
+func (softcoreSearch) SearchMovies(context.Context, string, int) (*tmdb.Paged[tmdb.Movie], error) {
+	yes := true
+	return &tmdb.Paged[tmdb.Movie]{Page: 1, TotalPages: 1, Results: []tmdb.Movie{{ID: 81, Title: "LarchQuartz", ReleaseDate: "2001-01-01", Softcore: &yes}}}, nil
+}
+
+// TMDB answers a viewer's search with softcore films: the switch decides.
+func TestEroticViewerSearch(t *testing.T) {
+	ctx := t.Context()
+	for _, on := range []bool{false, true} {
+		c, err := New(store.OpenTest(t), softcoreSearch{&universeTMDB{}}, config.Catalog{IncludeAdult: on}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		hits, err := c.fetchTitleSearch(ctx, "LarchQuartz", true, false, 10, 1)
+		if err != nil || (len(hits) == 1) != on {
+			t.Errorf("switch %t: %d hits err %v", on, len(hits), err)
+		}
 	}
 }

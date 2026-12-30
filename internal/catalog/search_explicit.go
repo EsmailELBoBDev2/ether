@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -125,7 +126,8 @@ func (c *Catalog) fetchTitleSearch(ctx context.Context, query string, wantMovie,
 			hits = append(hits, c.tvToTitle(ctx, show))
 		}
 	}
-	return hits, nil
+	// TMDB is always asked with softcore titles; a viewer's search drops the hidden.
+	return slices.DeleteFunc(hits, func(t core.Title) bool { return t.Adult }), nil
 }
 
 type searchTitleID struct {

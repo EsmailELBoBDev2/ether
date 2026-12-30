@@ -11,7 +11,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -169,8 +168,6 @@ func WithCacheDir(dir string) Option { return func(o *options) { o.cacheDir = di
 
 // Client is a TMDB API client. Safe for concurrent use.
 type Client struct {
-	includeSoftcore atomic.Bool
-
 	pauses   *keypause.Pauses
 	key      string
 	bearer   bool
@@ -231,7 +228,6 @@ func NewFromConfig(cfg config.Catalog, log *slog.Logger, opts ...Option) *Client
 	}
 	key, operator := ResolveCredential(cfg)
 	c := newClient(key, lang, region, log, opts...)
-	c.includeSoftcore.Store(cfg.IncludeAdult)
 	c.operator = operator
 	return c
 }
@@ -301,7 +297,6 @@ func (c *Client) settings() clientSettings {
 // by catalogue workers. Existing requests finish with their original snapshot;
 // they cannot populate the new configuration's cache.
 func (c *Client) UpdateConfig(cfg config.Catalog) {
-	c.includeSoftcore.Store(cfg.IncludeAdult)
 	key, operator := ResolveCredential(cfg)
 	lang, region := cfg.Language, cfg.Region
 	if lang == "" {

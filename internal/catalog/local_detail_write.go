@@ -291,6 +291,10 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 			}
 		}
 	}
+	marked, err := c.storeMarks(ctx, tx, itemMarkKeys(items))
+	if err != nil {
+		return err
+	}
 	aliases, err := c.reconcilePackedWrites(ctx, tx, packedWriteKeys(titles), aliasLocks)
 	if err != nil {
 		return err
@@ -301,6 +305,7 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	marked()
 	gen := c.writeGen.Add(1)
 	if !warmSnapshots {
 		// A season mirror contains only season and episode rows. The

@@ -82,7 +82,7 @@ func (s tmdbSource) movieHits(ctx context.Context, rows *tmdb.Paged[tmdb.Movie],
 	}
 	out := make([]core.MetadataHit, 0, len(rows.Results))
 	for _, m := range rows.Results {
-		h := tmdbHit(m.ID, core.TypeMovie, m.Title, m.Overview, m.PosterPath, m.ReleaseDate, s.catalog.TMDBHidden(ctx, core.MovieKey(m.ID), m.Adult, m.Softcore))
+		h := tmdbHit(m.ID, core.TypeMovie, m.Title, m.Overview, m.PosterPath, m.ReleaseDate, s.catalog.tmdbRefused(ctx, core.MovieKey(m.ID), m.Adult, m.Softcore))
 		if m.ID > 0 && !h.Adult && (year == 0 || h.Year == year) {
 			out = append(out, h)
 		}
@@ -96,7 +96,7 @@ func (s tmdbSource) showHits(ctx context.Context, rows *tmdb.Paged[tmdb.TVShow],
 	}
 	out := make([]core.MetadataHit, 0, len(rows.Results))
 	for _, t := range rows.Results {
-		h := tmdbHit(t.ID, core.TypeShow, t.Name, t.Overview, t.PosterPath, t.FirstAirDate, s.catalog.TMDBHidden(ctx, core.ShowKey(t.ID), t.Adult, t.Softcore))
+		h := tmdbHit(t.ID, core.TypeShow, t.Name, t.Overview, t.PosterPath, t.FirstAirDate, s.catalog.tmdbRefused(ctx, core.ShowKey(t.ID), t.Adult, t.Softcore))
 		if t.ID > 0 && !h.Adult && (year == 0 || h.Year == year) {
 			out = append(out, h)
 		}
@@ -305,13 +305,13 @@ func (s tmdbSource) FindByExternal(ctx context.Context, ids core.IDs, typ core.M
 		switch typ {
 		case core.TypeMovie:
 			for _, m := range found.MovieResults {
-				if !s.catalog.TMDBHidden(ctx, core.MovieKey(m.ID), m.Adult, m.Softcore) {
+				if !s.catalog.tmdbRefused(ctx, core.MovieKey(m.ID), m.Adult, m.Softcore) {
 					add(m.ID)
 				}
 			}
 		case core.TypeShow:
 			for _, t := range found.TVResults {
-				if !s.catalog.TMDBHidden(ctx, core.ShowKey(t.ID), t.Adult, t.Softcore) {
+				if !s.catalog.tmdbRefused(ctx, core.ShowKey(t.ID), t.Adult, t.Softcore) {
 					add(t.ID)
 				}
 			}

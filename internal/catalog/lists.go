@@ -47,6 +47,7 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 		var aliases []sourceAliasWrite
 		var aliasLocks sourceAliasLocks
 		packedKeys := packedWriteKeys(titles[start:end])
+		var marked func()
 		err := c.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			if postgres {
 				if err := lockUpsertShows(ctx, tx, items, aliasLocks); err != nil {
@@ -60,10 +61,14 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 				}
 			}
 			var err error
+			if marked, err = c.storeMarks(ctx, tx, itemMarkKeys(items)); err != nil {
+				return err
+			}
 			aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys, &aliasLocks)
 			return err
 		})
 		if err == nil {
+			marked()
 			c.writeGen.Add(1)
 			c.noteSlowTitle(ctx, titles[start:end])
 			c.publishSourceAliases(ctx, aliases, titles[start:end])
@@ -2094,7 +2099,7 @@ func (c *Catalog) ByExternalIDForType(ctx context.Context, source, id string, ty
 func (c *Catalog) getOrStored(ctx context.Context, key core.RatingKey, allowUnfiltered bool) (*core.Title, error) {
 	t, err := c.Get(ctx, key)
 	if err != nil && allowUnfiltered {
-		if st, serr := c.loadByKey(ctx, key); serr == nil && st != nil && !st.t.Adult {
+		if st, serr := c.loadByKey(ctx, key); serr == nil && st != nil && !c.hiddenFrom(ctx, &st.t) {
 			return &st.t, nil
 		}
 	}

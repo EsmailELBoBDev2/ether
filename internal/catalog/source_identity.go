@@ -721,7 +721,7 @@ func (c *Catalog) MaterializeSourceTitle(ctx context.Context, ref core.ProviderR
 	if err != nil {
 		return nil, err
 	}
-	if t == nil || t.Adult || t.Type != ref.Type {
+	if t == nil || t.Adult && c.hiddenFrom(ctx, t) || t.Type != ref.Type {
 		return nil, core.ErrNotFound
 	}
 	t.IDs, err = sourceReferenceIDs(ref, t.IDs)

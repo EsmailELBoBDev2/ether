@@ -226,6 +226,7 @@ type singleWorkerHarness struct {
 	workerToggle  *goneToggleEncoder
 	workerServer  *httptest.Server
 	dropProbe     atomic.Bool
+	silent        atomic.Bool
 	slowStatus    atomic.Bool
 	delayed       atomic.Int32
 	manager       *playback.Manager
@@ -339,6 +340,11 @@ func newSingleWorkerHarness(t *testing.T, withLocalRecovery bool) *singleWorkerH
 	t.Cleanup(func() { _ = workerRT.Close() })
 	handler := workerRT.Handler()
 	workerSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.silent.Load() {
+			io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
+		}
 		if h.dropProbe.Swap(false) {
 			panic(http.ErrAbortHandler)
 		}
@@ -432,6 +438,83 @@ func (h *singleWorkerHarness) snapshotNodeChanges() []nodeChangeRecord {
 	h.nodeChangedMu.Lock()
 	defer h.nodeChangedMu.Unlock()
 	return append([]nodeChangeRecord(nil), h.nodeChanges...)
+}
+
+func TestFilmsSilentWorker(t *testing.T) {
+	for _, count := range []int{1, 2, 3} {
+		t.Run(fmt.Sprintf("films-%d", count), func(t *testing.T) {
+			t.Parallel()
+			h := newSingleWorkerHarness(t, true)
+			ctx := t.Context()
+			cfg := config.Defaults(t.TempDir())
+			cfg.Server.DefaultStreamLimit = 5
+			h.manager.SetConfig(cfg)
+			if err := h.db.SetPool(ctx, h.workerID.NodeID+"/streams", config.RoleTranscode, 4); err != nil {
+				t.Fatal(err)
+			}
+			for i := range count {
+				id := fmt.Sprintf("film-%d", i)
+				prepared, err := h.front.PrepareSource(ctx, h.selfID, PrepareRequest{
+					Operation: id, Viewer: 9, Key: core.MovieKey(int64(i + 1)), Caps: core.ClientCaps{ClientID: id}, Protocol: "hls",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				q := core.HLSRequest{
+					SessionID: id, SegmentDuration: 4 * time.Second,
+					Info:     core.MediaInfo{Duration: 10 * time.Minute, Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Height: 720}}},
+					Decision: core.Decision{Kind: core.DecisionTranscode, AudioCopy: true, Container: "mpegts", SubtitleStream: -1},
+				}
+				if _, err := h.front.StartPreparedHLS(ctx, 9, prepared, q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.front.o.FullServerOffload = true
+			h.front.o.EncoderRPCDeadline = 3 * time.Second
+			h.front.o.EncoderFailureGrace = 3 * time.Second
+			h.silent.Store(true)
+			defer h.silent.Store(false)
+			// As in the full server, maintain the two-second coordinator
+			// lease independently while each three-second RPC is pending.
+			run, stop := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				ticker := time.NewTicker(250 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-run.Done():
+						return
+					case <-ticker.C:
+						_ = h.front.MaintainCoordination(run)
+					}
+				}
+			}()
+			defer func() { stop(); <-done }()
+			for tick := 1; tick <= 4; tick++ {
+				op, cancel := context.WithTimeout(ctx, 4*time.Second)
+				_ = h.front.Tick(op)
+				if op.Err() != nil {
+					t.Errorf("tick %d exhausted its budget", tick)
+				}
+				cancel()
+				h.front.mu.Lock()
+				for id, x := range h.front.executions {
+					if tick < 3 && x.failedProbes != tick {
+						t.Errorf("%s tick %d: %d failed probes", id, tick, x.failedProbes)
+					}
+					if (x.localFallback != nil) != (tick >= 3) {
+						t.Errorf("%s tick %d: local=%t", id, tick, x.localFallback != nil)
+					}
+				}
+				h.front.mu.Unlock()
+			}
+			if got := len(h.localRecovery.snapshotCalls()); got != count {
+				t.Errorf("got %d starts for %d films", got, count)
+			}
+		})
+	}
 }
 
 func TestFilmSlowStatus(t *testing.T) {

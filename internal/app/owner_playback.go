@@ -54,7 +54,7 @@ func (p ownerPlayback) sessionsWhere(ctx context.Context, keep func(*core.PlaySe
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		for _, s := range p.app.playback.RemoteSessions(ctx) {
-			if keep(s) && !p.app.retiringWorker(s.ID) {
+			if keep(s) {
 				out = append(out, s)
 			}
 		}

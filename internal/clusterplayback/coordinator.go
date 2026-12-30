@@ -36,6 +36,7 @@ type execution struct {
 	adapter                       *remotetranscode.Adapter
 	session                       *remotetranscode.Session
 	retirement                    core.EncoderRetirement
+	retiringRemote                bool // one outstanding stop RPC per displaced generation, guarded by Runtime.mu
 	stopping                      bool
 	reserved                      bool
 	obsoleteOutput                int64     // prior route still owns the session's local buffer slot
@@ -735,6 +736,7 @@ func (r *Runtime) Tick(ctx context.Context) error {
 	if err := r.persistPreparationReceipts(ctx); err != nil {
 		result = err
 	}
+	var active []*execution
 	for _, x := range list {
 		if e := ctx.Err(); e != nil {
 			return e
@@ -893,10 +895,14 @@ func (r *Runtime) Tick(ctx context.Context) error {
 			result = ErrPending
 			continue
 		}
-		if x.output != nil && !x.output.isUnbuffered() && x.initial != nil && encoderRecoverySupported(x.initial.request, x.route.Encoder) {
-			probeStarted := time.Now()
-			detector, probeErr := r.probeEncoder(ctx, x)
-			probeElapsed := time.Since(probeStarted)
+		active = append(active, x)
+	}
+	checks := r.checkEncoders(ctx, active)
+	for range active {
+		check := <-checks
+		x, detector, probeErr := check.x, check.detector, check.err
+		if check.buffered {
+			probeElapsed := check.elapsed
 			slog.Debug("encoder recovery probe", "session", x.route.Fence.Session, "detector", detector, "probe_elapsed", probeElapsed, "probe_deadline", r.o.EncoderRPCDeadline)
 			// A worker idle close after viewer activity ceased is terminal, not
 			// an invitation to place an endless chain of replacement encoders.
@@ -924,7 +930,7 @@ func (r *Runtime) Tick(ctx context.Context) error {
 				continue
 			}
 		} else if r.o.LocalRecovery != nil && x.localFallback == nil && x.initial != nil {
-			handled, probeErr := r.probeUnbufferedForLocalRecovery(withoutEncoderWait(ctx), x)
+			handled, probeErr := r.checkUnbufferedRecovery(withoutEncoderWait(ctx), x, detector, probeErr)
 			if probeErr != nil {
 				result = probeErr
 				r.endUnrecoverable(x.route.Fence.Session, probeErr)

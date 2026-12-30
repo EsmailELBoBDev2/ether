@@ -816,12 +816,8 @@ func (r *Runtime) recordLocalRecoveryEvent(ctx context.Context, oldRoute Route, 
 	_ = tx.Commit()
 }
 
-// probeUnbufferedForLocalRecovery probes an active unbuffered / non-fixed-grid
-// remote execution on a full-server node and transitions it to local recovery
-// when the remote worker is lost. Returns handled=true if Tick should skip
-// lease renewal for this execution.
-func (r *Runtime) probeUnbufferedForLocalRecovery(ctx context.Context, x *execution) (bool, error) {
-	detector, probeErr := r.probeEncoder(ctx, x)
+// checkUnbufferedRecovery returns true if Tick should skip lease renewal.
+func (r *Runtime) checkUnbufferedRecovery(ctx context.Context, x *execution, detector string, probeErr error) (bool, error) {
 	slog.Debug("unbuffered encoder recovery probe", "session", x.route.Fence.Session, "detector", detector)
 	if x.session.EncoderErr() == nil && time.Since(x.session.LastAccess()) > 2*time.Minute {
 		r.stopLocal(x.route.Fence.Session)
@@ -971,10 +967,7 @@ func (r *Runtime) reconcileLocalFallbackFailed(ctx context.Context, x *execution
 			continue
 		}
 		if old.session != nil && old.session.EncoderErr() != nil {
-			c, cancel := context.WithTimeout(ctx, r.o.EncoderRPCDeadline)
-			_ = old.session.RetireEncoderContext(c)
-			_ = old.session.Reconcile(c)
-			cancel()
+			r.stopDisplacedEncoder(old)
 		}
 		workerDone := old.session != nil && old.session.EncoderErr() == nil
 		bootDead := !workerDone && r.retiredWorkerBoot(ctx, old.route.Fence) == nil

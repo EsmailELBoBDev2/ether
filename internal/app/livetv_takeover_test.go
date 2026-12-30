@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
@@ -24,6 +25,28 @@ import (
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/playback"
 )
+
+func TestLiveRetirementExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := cardMember(t, "silent", true)
+		id := "00000000-0000-8000-8000-" + liveRoute(n)
+		a := &App{cluster: &stubMembership{
+			Cluster: cluster.NewSolo(cluster.Local{Identity: cluster.Identity{NodeID: "entry"}}, nil),
+			nodes:   func() []cluster.Node { return []cluster.Node{n} },
+		}}
+		defer a.background.Close()
+		a.retireLiveWorker(id, 2)
+		synctest.Wait()
+		if !a.retiringWorker(id) {
+			t.Fatal("gave up before the unresponsive worker could return")
+		}
+		time.Sleep(core.PausedSessionRetention)
+		synctest.Wait()
+		if a.retiringWorker(id) || a.background.Idle() != nil {
+			t.Fatal("kept retrying after silent session retention")
+		}
+	})
+}
 
 func TestLiveCardTakeover(t *testing.T) {
 	t.Setenv(config.AcceptRemoteTranscodesEnv, "")
@@ -92,7 +115,7 @@ func TestLiveCardTakeover(t *testing.T) {
 	worker.transcoder = newTestTranscodeManagerForNodeControl(t, true)
 	for index, name := range []string{
 		"copy", "convert", "two", "block-switch", "block-stop", "block-overlap", "format", "expire", "hang", "owner",
-		"partition", "partition-stop-first", "partition-card", "notice", "slow-reset", "different-entry", "switch-notice", "reboot",
+		"partition", "partition-stop-first", "partition-card", "notice", "slow-reset", "different-entry", "switch-notice", "reboot", "activity",
 	} {
 		encode := name == "convert"
 		t.Run(name, func(t *testing.T) {
@@ -106,7 +129,7 @@ func TestLiveCardTakeover(t *testing.T) {
 					{Index: 1, Type: "audio", Codec: "aac", Channels: 2, SampleRate: 48000},
 				}}, recoveryStarts: make(chan core.Decision, 8)}
 				var pb core.Playback
-				if switchEntry {
+				if switchEntry || name == "activity" {
 					mgr, err := playback.New(playback.Deps{DB: base.db, Cluster: hub.Node(a.cluster.Self().ID), Resolver: ticketTestResolver{}, Engine: stubKindEngine{}, Transcoder: stubKindTranscoder{}, Catalog: stubKindCatalog{}, SelectProfile: func(core.ClientCaps, *core.User, string) core.QualityProfile { return core.QualityProfile{} }}, config.Config{}, playback.Options{DataDir: t.TempDir()})
 					if err != nil {
 						t.Fatal(err)
@@ -274,6 +297,20 @@ func TestLiveCardTakeover(t *testing.T) {
 			var otherID string
 			other := &core.User{ID: 3, Username: "second"}
 			third := surfaceLiveTV{app: servers[2]}
+			if name == "activity" {
+				// A pending stop is not evidence that the line was released.
+				a.retiringLive.Store(id, struct{}{})
+				defer a.retiringLive.Delete(id)
+				defer l.Stop(ctx, u, id)
+				if list := a.workerLiveSessions(ctx, u, nil); len(list) != 1 || list[0].ID != id {
+					t.Error("worker list hid a viewer awaiting Stop")
+				}
+				owner := ownerPlayback{Playback: a.playback, app: a}
+				if list := owner.consoleSessions(ctx); len(list) != 1 || list[0].ID != id {
+					t.Errorf("Activity omitted a running session: %v", list)
+				}
+				return
+			}
 			if name == "slow-reset" {
 				slow.Store(true)
 				playlist()

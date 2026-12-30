@@ -316,6 +316,8 @@ func (a *App) retireLiveWorker(id string, viewer int64) {
 	a.retiringLive.Store(id, struct{}{})
 	if !a.background.Start(func(ctx context.Context) {
 		defer a.retiringLive.Delete(id)
+		ctx, cancel := context.WithTimeout(ctx, core.PausedSessionRetention)
+		defer cancel()
 		a.sendLiveTVNotice(ctx, liveTVNotice{Kind: "superseded", Session: id, ViewerID: viewer})
 		for delay := time.Second; a.retiringWorker(id) && !a.stopOldWorker(ctx, id); delay = min(delay*2, 5*time.Second) {
 			select {

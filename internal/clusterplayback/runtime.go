@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/nodeauthority"
 
 	"github.com/braedonsaunders/ether/internal/nodesource"
@@ -105,6 +106,7 @@ type Runtime struct {
 	adapterDelivery   http.Handler
 	remotePlayback    *RemotePlayback
 	control           sync.Mutex
+	retirements       lifecycle.Group
 	coordinationSweep sync.Mutex
 	leaseCursor       maintenanceKey // guarded by coordinationSweep
 	attachmentCursor  maintenanceKey // guarded by control
@@ -305,6 +307,7 @@ func (r *Runtime) Cleanup() {
 }
 
 func (r *Runtime) Close() error {
+	r.retirements.Close()
 	r.mu.Lock()
 	r.closed = true
 	for _, life := range r.reopenLives {

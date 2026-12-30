@@ -4438,7 +4438,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		items := s.searchPluginTitles(ctx, pr, query, 0, limit)
 		if sf.filtered {
 			items = slices.DeleteFunc(items, func(t frontend.Title) bool {
-				return !sf.allow[t.Type] && !sf.allow[frontend.MediaType(s.plexTypeFor(ctx, &t))]
+				return !sf.allow[frontend.MediaType(s.plexTypeFor(ctx, &t))]
 			})
 		}
 		return items
@@ -4519,7 +4519,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		} else {
 			filtered := res[:0:0]
 			for _, t := range res {
-				if sf.allow[t.Type] || sf.allow[frontend.MediaType(s.plexTypeFor(ctx, &t))] {
+				if sf.allow[frontend.MediaType(s.plexTypeFor(ctx, &t))] {
 					filtered = append(filtered, t)
 				}
 			}

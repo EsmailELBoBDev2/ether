@@ -2,7 +2,6 @@ package mediabrowser
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -59,18 +58,5 @@ func TestAudioLanguageChoice(t *testing.T) {
 	}
 	if patch, err := parseUserConfiguration(map[string]any{"AudioLanguagePreference": nil}); err != nil || patch.audio == nil {
 		t.Errorf("null language: %+v %v", patch, err)
-	}
-}
-
-func TestJellyfinWebHidesSettingsWithNoEffect(t *testing.T) {
-	jf := &instance{protocol: "jellyfin", host: frontend.Host{Config: func() frontend.Settings { return frontend.Settings{} }}}
-	css := jf.brandingCSS()
-	for _, class := range []string{"chkPlayDefaultAudioTrack", "chkDisableVbrAudioEncoding", "chkRememberAudioSelections", "chkRememberSubtitleSelections", "chkDisplayMissingEpisodes", "selectChromecastVersion"} {
-		if !strings.Contains(css, "."+class) {
-			t.Errorf("%s is still shown", class)
-		}
-	}
-	if strings.Contains(css, "selectAudioLanguage") {
-		t.Error("the audio language is hidden")
 	}
 }

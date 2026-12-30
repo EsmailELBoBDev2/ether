@@ -330,6 +330,15 @@ func (b *Broker) openLive(ctx context.Context, req frontend.OpenRequest, p broke
 			return frontend.Session{}, err
 		}
 	}
+	if err := b.bindLive(ctx, s); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if b.cluster != nil {
+			_ = b.cluster.store.remove(cleanup, id)
+		}
+		_ = b.deps.Live.Stop(cleanup, viewer, liveID)
+		return frontend.Session{}, err
+	}
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()

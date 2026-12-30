@@ -114,6 +114,11 @@ func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, acces
 			return err
 		}
 	}
+	if b.deps.Plays != nil {
+		if err := b.restoreLiveBinding(ctx, id, access, grant, protocol); err != core.ErrNotFound {
+			return err
+		}
+	}
 	storage, ok := b.deps.DistributedHLS.(neutralBindingStore)
 	if !ok {
 		return core.ErrNotFound

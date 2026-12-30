@@ -2370,7 +2370,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				if ctx.Err() != nil || attempt.reason == attemptValidationLimit {
 					return nil, attempt.err
 				}
-				if !attempt.permanentGrab() {
+				if !attempt.permanentGrab() && !skipCandidate(attempt.err) {
 					optimisticErr = attempt.err
 				}
 			}
@@ -2412,7 +2412,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				p.trace.Candidates[m.trace].err = err
 				if permanentGrabFailure(err) {
 					s.recordFailedValidation(ctx, m.rel, validation{err: err})
-				} else if !permanentFailure(err) {
+				} else if !skipCandidate(err) {
 					optimisticErr = err
 				}
 			}

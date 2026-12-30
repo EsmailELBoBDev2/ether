@@ -265,3 +265,34 @@ func TestConsoleRankAfterAccountLoss(t *testing.T) {
 	}
 	check("season", season.Episodes[0].Winner, season.Episodes[0].Releases)
 }
+
+func TestOptimisticSlotLosesAccount(t *testing.T) {
+	cfg := testCfg()
+	cfg.Resolver.OptimisticStart = true
+	cfg.Resolver.OneVersionPerResolution = true
+	title := matrixTitle()
+	name := fmt.Sprintf("%s.%d.1080p.WEB-DL.H264", title.Title, title.Year)
+	slot := versionSlot{Kind: "resolution", Height: 1080}.id()
+	for _, tc := range []struct {
+		name          string
+		prefer        string
+		top           core.Release
+		lost          error
+		preferredOnly bool
+	}{
+		{"torrent", slot, torrent(rel("top", name, 6000)), debrid.ErrNoProvider, false},
+		{"Usenet", slot, usenetRel("top", name, 6000), debrid.ErrNoUsenetProvider, true},
+		{"exact Usenet copy", "top", usenetRel("top", name, 6000), debrid.ErrNoUsenetProvider, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idx := accountLostIndexer{&fakeIndexer{releases: []core.Release{tc.top}}, tc.lost}
+			s := New(idx, fakeHealth{}, nil, cfg, Options{})
+			defer s.Close()
+			req := core.ResolveRequest{Title: title, Client: webCaps(), PreferredOnly: tc.preferredOnly, Prefer: tc.prefer}
+			res, err := s.Resolve(core.WithExplicitPlay(t.Context()), req)
+			if res != nil || !errors.Is(err, core.ErrNotAvailable) || errors.Is(err, tc.lost) {
+				t.Fatalf("want no source after losing the only account, got %v", err)
+			}
+		})
+	}
+}

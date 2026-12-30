@@ -273,6 +273,7 @@ app/extensions.go extensionHandlers mount "subtitle-sync" | mount
 app/extensions.go extensionHandlers mount "updates" | mount
 app/extensions.go extensionHandlers mount "viewer-plex-defaults" | mount
 app/frontend_adapter.go mountAdapterMedia pattern frontendadapter.KindMediaPath | protocol
+app/libraries_console.go handler GET /cache | read
 app/libraries_console.go handler GET /catalogue-sources | derived
 app/libraries_console.go handler GET /child-setup | read
 app/libraries_console.go handler GET /pickable | read

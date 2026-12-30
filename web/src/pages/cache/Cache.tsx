@@ -933,7 +933,9 @@ export default function Cache() {
             <CacheArtwork artwork={artwork} />
           ) : tab === "libraries" ? (
             <div className={cn(pageGutters, "py-4 sm:py-6")}>
-              <LibraryCaches />
+              <LibraryCaches
+                onEditBudget={policyEditable ? () => setEditor("policy") : undefined}
+              />
             </div>
           ) : (
             <div className={cn(pageGutters, "space-y-5 py-4 sm:py-6")}>

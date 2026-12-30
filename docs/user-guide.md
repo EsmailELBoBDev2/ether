@@ -1982,7 +1982,7 @@ connections.
 ## Cache management
 
 **Cache** controls media retention, opening and resume warming, and an
-optional managed shelf of preloaded movies and TV episodes. Playback segments and verified files downloaded by plugin libraries, including disc images, share the configured media volume and its budget. Open **Cache › Explorer** to see a file’s library and size or clear it. Files being read or written stay protected. **Cache › Libraries** can set a smaller limit for a particular library. Plugin save data lives outside the evictable media cache.
+optional managed shelf of preloaded movies and TV episodes. Playback segments and verified files downloaded by plugin libraries, including disc images, share the configured media volume and its budget. Open **Cache › Explorer** to see a file’s library and size or clear it. Files being read or written stay protected. **Cache › Libraries** lists every library with the space its titles take now, and can set a smaller limit for a plugin library. Your own files, such as recordings and local folders, are not cached and not listed. Plugin save data lives outside the evictable media cache.
 
 Selecting a preset
 only updates the draft until you review and save.

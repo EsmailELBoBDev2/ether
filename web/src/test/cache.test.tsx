@@ -323,7 +323,45 @@ describe("Cache management", () => {
     expect((await screen.findAllByText(/Severance · S02E04/)).length).toBeGreaterThan(0);
     expect(screen.getByText(/Next in a household viewing sequence/)).toBeInTheDocument();
   });
-  it("edits plugin library cache quotas with standard inputs and SaveBar", async () => {
+  it("lists every library with its space and leads to where its limit is set", async () => {
+    const GiB = 1024 ** 3;
+    const { fake } = renderAppWith("/cache/libraries", (method, path) => {
+      if (method === "GET" && path === "/libraries/cache")
+        return {
+          used: 43 * GiB,
+          budget: 100 * GiB,
+          other: 1 * GiB,
+          libraries: [
+            { id: 1, name: "Movies", used: 30 * GiB },
+            { id: 2, name: "TV Shows", used: 10 * GiB },
+            { id: 18, name: "Saturday matinees", used: 3 * GiB },
+            {
+              id: 42,
+              name: "Audiobooks",
+              used: 2 * GiB,
+              files: { maxBytes: 4 * GiB, ttlSeconds: 7 * 86400 },
+            },
+          ],
+        };
+      return undefined;
+    });
+    const list = (await screen.findByRole("heading", { name: "Space used" }, WAIT)).closest(
+      "section",
+    )!;
+    expect(list).toHaveTextContent("43.0 GiB of 100.0 GiB");
+    expect(list).toHaveTextContent("Movies30.0 GiB");
+    expect(list).toHaveTextContent("TV Shows10.0 GiB");
+    expect(list).toHaveTextContent("Saturday matinees3.0 GiB");
+    expect(list).toHaveTextContent(
+      /Audiobooks.*Keeps at most 4.0 GiB\. Forgets files after 7 days\..*2.0 GiB/,
+    );
+    expect(list).toHaveTextContent(/Not in a library.*1.0 GiB/);
+    expect(calls(fake, "POST", "/libraries/list")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Limits for Movies" })).not.toBeInTheDocument();
+    fireEvent.click(within(list).getByRole("button", { name: "Change budget" }));
+    expect(await screen.findByRole("dialog", { name: "Edit cache policy" })).toBeInTheDocument();
+  });
+  it("edits plugin library cache quotas in a drawer", async () => {
     let cacheState = {
       used: 512 * 1024 ** 2,
       blobs: 3,
@@ -331,24 +369,16 @@ describe("Cache management", () => {
       ttlSeconds: 7 * 86400,
     };
     const { fake } = renderAppWith("/cache/libraries", (method, path, body) => {
-      if (method === "POST" && path === "/libraries/list") {
-        return {
-          libraries: [
-            {
-              id: 42,
-              key: "audiobooks",
-              name: "Audiobooks",
-              source: "plugin",
-              sort: 1,
-              hidden: false,
-              createdAt: "",
-              updatedAt: "",
-            },
-          ],
-        };
-      }
       if (method === "GET" && path === "/libraries/42/cache") {
         return cacheState;
+      }
+      if (method === "GET" && path === "/libraries/cache") {
+        return {
+          used: cacheState.used,
+          budget: 0,
+          other: 0,
+          libraries: [{ id: 42, name: "Audiobooks", used: cacheState.used, files: cacheState }],
+        };
       }
       if (method === "PUT" && path === "/libraries/42/cache") {
         cacheState = { ...cacheState, ...(body as { maxBytes: number; ttlSeconds: number }) };
@@ -356,15 +386,18 @@ describe("Cache management", () => {
       }
       return undefined;
     });
-    expect(await screen.findByRole("heading", { name: "Audiobooks" }, WAIT)).toBeInTheDocument();
-    const keep = screen.getByLabelText("Keep at most");
+    fireEvent.click(await screen.findByRole("button", { name: "Limits for Audiobooks" }, WAIT));
+    const keep = await screen.findByLabelText("Keep at most");
     const forget = screen.getByLabelText("Forget files after");
     expect(keep).toHaveValue(4);
     expect(forget).toHaveValue(7);
     fireEvent.change(keep, { target: { value: "8" } });
     fireEvent.change(forget, { target: { value: "14" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    const save = screen.getByRole("button", { name: "Save changes" });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
     await waitFor(() => expect(calls(fake, "PUT", "/libraries/42/cache")).toHaveLength(1));
+    expect(await screen.findByText(/Keeps at most 8.0 GiB\./)).toBeInTheDocument();
     expect(calls(fake, "PUT", "/libraries/42/cache")[0]!.body).toEqual({
       maxBytes: 8 * 1024 ** 3,
       ttlSeconds: 14 * 86400,

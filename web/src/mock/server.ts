@@ -5221,6 +5221,24 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       return err(405, "method_not_allowed", "method not allowed");
     }
+    if (seg[1] === "cache" && !seg[2] && method === "GET") {
+      const GB = 1024 ** 3;
+      const rows = mockLibs
+        .filter((l) => !hydrateLib(l).ownFiles)
+        .map((l, n) => ({
+          id: Number(l.id),
+          name: l.name,
+          used: Math.round((l.source === "plugin" ? 1.4 : 61.5 / (n + 1)) * GB),
+          ...(l.source === "plugin" ? { files: { maxBytes: 2 * GB, ttlSeconds: 30 * 86400 } } : {}),
+        }));
+      const other = Math.round(2.2 * GB);
+      return json({
+        used: rows.reduce((sum, row) => sum + row.used, 0) + other,
+        budget: state.config.cache.budgetBytes,
+        other,
+        libraries: rows,
+      });
+    }
     const lib = mockLibs.find((l) => l.id === Number(seg[1]));
     if (!lib) return err(404, "not_found", "Library not found");
     hydrateLib(lib);
@@ -5409,10 +5427,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json({ libraryId: lib.id, used: 0, blobs: 0, maxBytes: 2147483648, ttlSeconds: 0 });
       return json({
         libraryId: lib.id,
-        used: 0,
-        blobs: 0,
+        used: Math.round(1.4 * 1024 ** 3),
+        blobs: 12,
         maxBytes: 2147483648,
-        ttlSeconds: 0,
+        ttlSeconds: 30 * 86400,
         sharedUsed: 0,
         sharedBlobs: 0,
         sharedCap: 10737418240,

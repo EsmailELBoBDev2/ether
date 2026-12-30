@@ -396,6 +396,8 @@ export interface Library {
   presentations: ResolvedPresentations;
   adapterApps?: { id: string; label: string; visible: boolean }[];
   hasVideo: boolean;
+  /** Only holds the owner's own files, so nothing of it is ever cached. */
+  ownFiles?: boolean;
   logo?: string;
   tabs?: LibraryTab[];
   tabsCustomized?: boolean;
@@ -474,6 +476,24 @@ export interface LibraryCache {
   sharedUsed?: number;
   sharedBlobs?: number;
   sharedCap?: number;
+}
+
+/** What each library's titles take in the cache now (GET /libraries/cache). */
+export interface LibrariesCacheUse {
+  /** Everything, each file once. */
+  used: number;
+  /** Shared by all libraries. */
+  budget: number;
+  /** In none of the libraries. */
+  other: number;
+  reading?: boolean;
+  libraries: {
+    id: number;
+    name: string;
+    used: number;
+    /** Only plugin libraries have limits of their own. */
+    files?: { maxBytes: number; ttlSeconds: number };
+  }[];
 }
 
 export interface SetupStepSpec {
@@ -772,6 +792,7 @@ export const librariesApi = {
     }),
   cache: (id: number, signal?: AbortSignal) =>
     apiFetch<LibraryCache>(`/libraries/${id}/cache`, { signal }),
+  cacheUse: (signal?: AbortSignal) => apiFetch<LibrariesCacheUse>("/libraries/cache", { signal }),
   setCache: (id: number, maxBytes: number, ttlSeconds: number) =>
     apiFetch<LibraryCache>(`/libraries/${id}/cache`, {
       method: "PUT",

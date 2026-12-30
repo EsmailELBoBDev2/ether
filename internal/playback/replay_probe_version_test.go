@@ -36,3 +36,21 @@ func TestHeaderOnlyMatroskaProbeIsCacheMissAfterTrackEndVersion(t *testing.T) {
 		t.Fatal("current persisted probe rejected")
 	}
 }
+
+// Version 15 changed only what a Matroska probe reads: what was stored for any
+// other file is still right and isn't read from the source again.
+func TestOlderProbeOfAnotherContainerStaysStored(t *testing.T) {
+	info := core.MediaInfo{
+		Container: "mp4",
+		Size:      1993340497,
+		Duration:  1465037 * time.Millisecond,
+		Streams:   []core.StreamInfo{{Index: 0, Type: "video", Codec: "hevc"}},
+	}
+	old, err := json.Marshal(probeFactsRecord{FactsVersion: 14, Info: info})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decodePersistedProbe(string(old)); !ok {
+		t.Fatal("facts version 14 probe of an MP4 was thrown away")
+	}
+}

@@ -2187,8 +2187,10 @@ func applyMKVTrackTags(m *core.MediaInfo, parsed []mkvTrack, b []byte) bool {
 				case upper == "BPS" || upper == "BPS-ENG":
 					bps = int(atoi64(value) / 1000)
 				case upper == "DURATION" || strings.HasPrefix(upper, "DURATION-"):
+					// A remux can copy a shorter, stale tag beside the
+					// current one: the longest value never cuts a track.
 					if d, ok := mkvDurationTag(value); ok {
-						duration = d
+						duration = max(duration, d)
 					}
 				}
 			}
@@ -2197,7 +2199,7 @@ func applyMKVTrackTags(m *core.MediaInfo, parsed []mkvTrack, b []byte) bool {
 			bitrates[uid] = bps
 		}
 		if uid != 0 && duration > 0 {
-			durations[uid] = duration
+			durations[uid] = max(durations[uid], duration)
 		}
 	}
 	changed := applyParsedBitrates(m, parsed, bitrates)

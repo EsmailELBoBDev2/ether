@@ -1468,6 +1468,18 @@ func (c Chapter) OnTimeline(duration time.Duration) (Chapter, bool) {
 // Version 15 refreshes the Matroska track DURATION playable end.
 const ProbeFactsVersion = 15
 
+// probeFactsVersionOtherContainers is the oldest version whose facts still hold
+// for a file that isn't Matroska: 15 changed only what a Matroska probe reads.
+// A version that changes what other containers yield raises this to itself.
+const probeFactsVersionOtherContainers = 14
+
+// ProbeFactsCurrent reports whether facts stored with version by an earlier
+// probe of info's file still hold.
+func ProbeFactsCurrent(version int, info MediaInfo) bool {
+	return version == ProbeFactsVersion ||
+		info.Container != "mkv" && version >= probeFactsVersionOtherContainers && version < ProbeFactsVersion
+}
+
 // MediaByteSpan identifies the portion of the original containing startup media.
 type MediaByteSpan struct {
 	Start int64 `json:"start"`

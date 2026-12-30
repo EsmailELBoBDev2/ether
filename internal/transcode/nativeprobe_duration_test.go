@@ -163,6 +163,24 @@ func TestMKVDurationUsesLongestVideoAudioTrackEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("a stale shorter tag never moves the end", func(t *testing.T) {
+		tr := tracks(video, audio1)
+		current, stale := tag(1, "DURATION-eng", durationText(1419.960)), tag(1, "DURATION", durationText(600))
+		for name, pair := range map[string][][]byte{"stale last": {current, stale}, "stale first": {stale, current}} {
+			tags := el(mkvTags, pair[0], pair[1], tagDur(2, 1419.925))
+			if got := probe(t, file(header, tr, tags)).Duration; got != 1419960*time.Millisecond {
+				t.Errorf("%s: duration = %v, want 1419.960s", name, got)
+			}
+		}
+		// Both values in one tag block.
+		one := el(mkvTag, el(mkvTargets, elU(mkvTagTrackUID, 1)),
+			el(mkvSimpleTag, elS(mkvTagName, "DURATION-eng"), elS(mkvTagString, durationText(1419.960))),
+			el(mkvSimpleTag, elS(mkvTagName, "DURATION"), elS(mkvTagString, durationText(600))))
+		if got := probe(t, file(header, tr, el(mkvTags, one, tagDur(2, 1419.925)))).Duration; got != 1419960*time.Millisecond {
+			t.Errorf("one block: duration = %v, want 1419.960s", got)
+		}
+	})
+
 	t.Run("normal aligned tracks keep container duration", func(t *testing.T) {
 		tr := tracks(video, audio1, audio2)
 		tags := el(mkvTags,

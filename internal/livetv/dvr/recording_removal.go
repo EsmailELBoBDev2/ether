@@ -27,7 +27,7 @@ CREATE INDEX livetv_dvr_removals_retry ON livetv_dvr_removals(retry_ms,id);
 // The file remains intact if the transaction fails. If removal fails or the
 // process stops after commit, maintenance can finish it from the queue.
 func (s *Store) DeleteRecordingFile(ctx context.Context, rec Recording, owner bool, policy *RetentionPolicy, remove func() error) (committed bool, err error) {
-	if err := s.commitRecordingRemoval(ctx, rec, owner, policy); err != nil {
+	if err := s.commitRecordingRemoval(ctx, rec, owner, policy, nil); err != nil {
 		return false, err
 	}
 	if err := remove(); err != nil {
@@ -36,7 +36,14 @@ func (s *Store) DeleteRecordingFile(ctx context.Context, rec Recording, owner bo
 	return true, s.AckRecordingRemoval(ctx, rec.ID)
 }
 
-func (s *Store) commitRecordingRemoval(ctx context.Context, rec Recording, owner bool, policy *RetentionPolicy) error {
+// RemoveHeldRecording is run on the disk holder. Keep the row locked
+// through local unlink so a failed unlink leaves the recording visible.
+// A lost commit can be retried on the same writer even if the file is gone.
+func (s *Store) RemoveHeldRecording(ctx context.Context, rec Recording, owner bool, policy *RetentionPolicy, unlink func() error) error {
+	return s.commitRecordingRemoval(ctx, rec, owner, policy, unlink)
+}
+
+func (s *Store) commitRecordingRemoval(ctx context.Context, rec Recording, owner bool, policy *RetentionPolicy, unlink func() error) error {
 	dialect := store.DialectOf(s.db)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -67,10 +74,12 @@ func (s *Store) commitRecordingRemoval(ctx context.Context, rec Recording, owner
 		}
 	}
 
-	q := `DELETE FROM livetv_dvr_recordings WHERE id=? AND path=? AND rule_id=? AND status IN ('completed','partial')`
+	q := `DELETE FROM livetv_dvr_recordings WHERE id=? AND path=? AND rule_id=?`
 	args := []any{rec.ID, rec.Path, rec.RuleID}
-	if !owner {
-		q += ` AND protect=0`
+	if owner {
+		q += ` AND status IN ('completed','partial','failed')`
+	} else {
+		q += ` AND protect=0 AND status IN ('completed','partial')`
 	}
 	if policy != nil {
 		switch policy.Keep.Mode {
@@ -94,6 +103,12 @@ ORDER BY ` + retentionNewestSQL + ` LIMIT 1 OFFSET ?)`
 		return err
 	} else if n == 0 {
 		return core.ErrNotFound
+	}
+	if unlink != nil {
+		if err := unlink(); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO livetv_dvr_removals(id,path,size_bytes,retry_ms) VALUES(?,?,?,?)`,
 		rec.ID, rec.Path, rec.SizeBytes, s.now().Add(storageRetryDelay).UnixMilli())

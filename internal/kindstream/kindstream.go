@@ -843,6 +843,10 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 		return nil, core.PlayableSource{}, nextGrab
 	}
 	joined := errors.Join(errs...)
+	var offline *core.RecordingNodeOfflineError
+	if errors.As(joined, &offline) {
+		return nil, core.PlayableSource{}, offline
+	}
 	if errors.Is(joined, core.ErrBudgetExhausted) {
 		// Individual attempts already report diagnostic details. Keep the
 		// typed quota failure when all alternatives have failed.

@@ -38,6 +38,8 @@ const liveTVErrorHeader = "Ether-Live-TV-Error"
 // The serving node authenticates the client before making this call. The
 // worker reloads the viewer by ID and applies the current household policy.
 type liveTVWorkRequest struct {
+	OwnerRemoval bool                 `json:",omitempty"`
+	Retention    *dvr.RetentionPolicy `json:",omitempty"`
 	// The authenticated viewer stays local for failure history.
 	viewer          *core.User
 	recordAdmission bool
@@ -558,6 +560,8 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 		return l.LiveVideoEncoded(in.ID)
 	case "running":
 		return l.Running(in.ID), nil
+	case "remove-recording":
+		return true, a.livetv.RemoveHeldRecording(ctx, in.ID, in.OwnerRemoval, in.Retention)
 	case "stop-recording":
 		return a.livetv.StopHeldRecording(in.ID, in.Generation), nil
 	case "owner-stop":

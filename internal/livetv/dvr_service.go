@@ -23,6 +23,8 @@ type DVRSettings struct {
 	Dir string
 	// Placed marks a worker that may see rows for recordings on other disks.
 	Placed bool
+	// PeerFiles protects recordings on other full servers' disks.
+	PeerFiles bool
 	// PrePad and PostPad are the defaults for new rules and one-offs.
 	PrePad, PostPad time.Duration
 	// MaxBytes caps the recordings folder; 0 is no cap.

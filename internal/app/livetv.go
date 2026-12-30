@@ -104,16 +104,17 @@ func (a *App) buildLiveTV() error {
 		a.playback.Prewarm(ctx, u, key, core.ClientCaps{Product: "Ether Live TV", ClientID: "ether-channel-prewarm", MaxHeight: 1080, MaxBitrateKbps: 6000, BroadcastBitrateKbps: 6000, VideoCodecs: []string{"h264", "hevc"}, AudioCodecs: []string{"aac", "ac3", "eac3"}, Containers: []string{"mp4", "mkv"}}, core.PrewarmOptions{Reason: core.PrewarmDetail, StartOffset: at, DuringPlayback: true, PrefetchBytes: 32 << 20})
 		return nil
 	}, TimeshiftMinutes: func() int { return a.cfg.Read().LiveTV.EffectiveTimeshiftMinutes() },
-		TimeshiftBudgetBytes: func() int64 { return a.cfg.Read().EffectiveCache().BudgetBytes },
-		TimeshiftDir:         a.cfg.Read().Transcode.TempDir,
-		DVR:                  a.liveTVDVRSettings,
-		RecordingTarget:      a.recordingTarget,
-		WakeRecording:        a.wakeRecording,
-		StopRecording:        a.stopRemoteRecording,
-		FileLengths:          a.titleFileLengths,
-		MeasureFile:          a.measureTitleFile,
-		Clustered:            a.clustered,
-		LengthsReady:         a.nodesShareVersion,
+		TimeshiftBudgetBytes:  func() int64 { return a.cfg.Read().EffectiveCache().BudgetBytes },
+		TimeshiftDir:          a.cfg.Read().Transcode.TempDir,
+		DVR:                   a.liveTVDVRSettings,
+		RecordingTarget:       a.recordingTarget,
+		WakeRecording:         a.wakeRecording,
+		RemoveRemoteRecording: a.removeRemoteRecording,
+		StopRecording:         a.stopRemoteRecording,
+		FileLengths:           a.titleFileLengths,
+		MeasureFile:           a.measureTitleFile,
+		Clustered:             a.clustered,
+		LengthsReady:          a.nodesShareVersion,
 	})
 	if err != nil {
 		return err
@@ -174,6 +175,7 @@ func (a *App) liveTVDVRSettings() livetv.DVRSettings {
 	}
 	return livetv.DVRSettings{
 		Dir:          dir,
+		PeerFiles:    a.clustered() && a.cfg.Get().LiveTV.NodeID == "" && a.cfg.Get().Server.NodeRoles.FullServer(),
 		Placed:       a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV),
 		PrePad:       time.Duration(c.PrePadSeconds) * time.Second,
 		PostPad:      time.Duration(c.PostPadSeconds) * time.Second,

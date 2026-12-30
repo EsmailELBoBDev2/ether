@@ -89,12 +89,12 @@ func (a *App) viewerTransport(ctx context.Context, id string, target *cluster.No
 // General administration and guide calls remain on dedicated nodes.
 func viewerOperation(path string) bool {
 	switch path {
-	case "control/stop-recording", "control/release-line", "control/owner-stop", "control/replaced", "control/tune", "control/tune-direct", "control/allowed-session", "control/encoded", "control/window",
+	case "control/remove-recording", "control/stop-recording", "control/release-line", "control/owner-stop", "control/replaced", "control/tune", "control/tune-direct", "control/allowed-session", "control/encoded", "control/window",
 		"control/running", "control/stop", "control/session", "control/sessions", "control/touch",
 		"media/grant", "media/playlist", "media/segment", "media/resource", "media/dash", "media/dash-part", "media/http", "media/broker":
 		return true
 	}
-	return false
+	return strings.HasPrefix(path, "recording/")
 }
 
 // Some playback choices have no public JSON representation. Preserve them

@@ -420,6 +420,9 @@ func (r *dvrRecorder) openChecked(ctx context.Context, preflight func() error) (
 		// unique name lets recovery distinguish this job's file from others.
 		name = strings.TrimSuffix(name, ext) + " (" + id[:dvrFileIDLength] + ")" + ext
 		rec = dvr.Recording{ID: id, UserID: r.job.UserID, JobID: r.job.ID, RuleID: r.job.RuleID, MatchKey: r.job.MatchKey, Path: filepath.Join(dir, name), Programme: r.job.Programme, Status: dvr.JobRecording}
+		if r.d.s.clustered() {
+			rec.Writer = r.d.s.o.Node
+		}
 	}
 	if !dvrInside(dir, rec.Path) {
 		if dvrHasCheckpoint(rec) {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
@@ -119,6 +121,7 @@ type dvrRegFlight struct {
 
 // dvrLibrary keeps the recordings libraries in step with the DVR store.
 type dvrLibrary struct {
+	bus        *clusterbus.Invalidator
 	a          *App
 	store      *dvr.Store
 	clocks     singleflight.Group
@@ -248,16 +251,29 @@ func (a *App) buildDVRLibrary(ctx context.Context) {
 		}
 		return nil
 	}
-	if a.libraries != nil {
+	// Only the node that drains the projection queue sees the first item.
+	// The catalogue registration and page generations are process-local.
+	registerExisting := func(ctx context.Context) {
+		if l.libs == nil {
+			return
+		}
 		for _, k := range dvrKinds() {
-			if _, err := a.libraries.ByPluginKind(ctx, dvrLibraryPlugin, k.Key); err == nil {
+			if _, err := l.libs.ByPluginKind(ctx, dvrLibraryPlugin, k.Key); err == nil {
 				if err := l.registerOnce(ctx); err != nil {
 					a.log.Warn("recordings library unavailable", "error", err)
 				}
-				break
+				return
 			}
 		}
 	}
+	if a.clustered() {
+		l.bus = clusterbus.NewInvalidator(a.clusterNode(), "livetv-recordings", a.log, func(ctx context.Context, _ []string, _ bool) {
+			registerExisting(ctx)
+			l.libs.ContentsChanged()
+		})
+		a.closers = append(a.closers, l.bus.Close)
+	}
+	registerExisting(ctx)
 	a.liveDVRLibrary = l
 	a.livetv.SetDVRWatched(l.watched(a.state))
 	a.livetv.SetDVRRecordingsChanged(l.changed)
@@ -408,6 +424,10 @@ func (l *dvrLibrary) sync(ctx context.Context) (bool, error) {
 		if err != nil {
 			fail(change, err)
 		}
+	}
+	if len(projected) > 0 && l.bus != nil {
+		l.libs.ContentsChanged()
+		l.bus.Notify("")
 	}
 	if len(pending) == dvr.ProjectionBatchSize {
 		l.after = pending[len(pending)-1].ID
@@ -714,10 +734,17 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 // recordings folder.
 func (l *dvrLibrary) resolve(ctx context.Context, item core.KindItem) ([]core.PlayableSource, error) {
 	sources, err := dvrResolve(ctx, item)
+	peers := l.a.recordingPeersEnabled()
 	if err == nil {
-		return sources, nil
+		if !peers {
+			return sources, nil
+		}
+		if rel, e := filepath.Rel(l.a.liveTVDVRSettings().Dir, sources[0].Path); e == nil && filepath.IsLocal(rel) {
+			return sources, nil
+		}
+		err = core.ErrSourceUnavailable
 	}
-	if !l.a.liveTVRemote() {
+	if !peers && !l.a.liveTVRemote() {
 		// Serving Live TV in place of the dedicated node: a recording that
 		// is not on this node's disk was made there.
 		if node := l.a.offlineLiveTVNodeName(ctx); node != "" {

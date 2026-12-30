@@ -14,25 +14,50 @@ import (
 	"github.com/braedonsaunders/ether/internal/kindstream"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
+	"github.com/braedonsaunders/ether/internal/nodewire/outbound"
 )
 
 func (a *App) openPlacedRecording(ctx context.Context, source core.PlayableSource) (kindstream.ByteSource, error) {
 	id, checkClock := strings.CutSuffix(source.URL, recordingClockProbe)
-	if !a.liveTVRemote() || id == "" || strings.ContainsAny(id, "/\\?") {
+	if id == "" || strings.ContainsAny(id, "/\\?") {
 		return nil, core.ErrSourceUnavailable
 	}
-	endpoint, tr, err := a.liveTVTransport(ctx, true)
+	endpoint, tr, err := a.recordingTransport(ctx, id)
 	if err != nil {
-		if node := a.offlineLiveTVNodeName(ctx); node != "" {
-			return nil, &core.RecordingNodeOfflineError{Node: node}
-		}
 		return nil, err
 	}
 	endpoint.Path = liveTVWorkerPath + "recording/" + id
-	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
+	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return openPlacedRecordingBytes(ctx, source, endpoint, client, checkClock)
+}
+
+func (a *App) recordingTransport(ctx context.Context, id string) (*url.URL, *outbound.Transport, error) {
+	if a.liveTVRemote() {
+		endpoint, tr, err := a.liveTVTransport(ctx, true)
+		if err != nil {
+			if node := a.offlineLiveTVNodeName(ctx); node != "" {
+				return nil, nil, &core.RecordingNodeOfflineError{Node: node}
+			}
+		}
+		return endpoint, tr, err
+	}
+	if !a.recordingPeersEnabled() || a.liveDVRLibrary == nil {
+		return nil, nil, core.ErrSourceUnavailable
+	}
+	rec, err := a.liveDVRLibrary.store.Recording(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	peer, err := a.recordingPeer(ctx, rec, false, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	endpoint, tr, err := a.privateTransport(ctx, a.deployment.getGuard(), peer, false)
+	if err != nil {
+		return nil, nil, &core.RecordingNodeOfflineError{Node: peer.ID}
+	}
+	tr.ResponseHeaderTimeout(3 * time.Second)
+	return endpoint, tr, nil
 }
 
 func openPlacedRecordingBytes(ctx context.Context, source core.PlayableSource, endpoint *url.URL, client *http.Client, checkClock bool) (kindstream.ByteSource, error) {
@@ -81,6 +106,10 @@ func (a *App) servePlacedRecording(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 	rec, err := a.liveDVRLibrary.store.Recording(r.Context(), id)
+	if err == nil && r.Method == http.MethodHead && r.URL.Query().Get("presence") == "1" && a.livetv.HasRecordingFile(rec) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if err != nil || (rec.Status != dvr.JobCompleted && rec.Status != dvr.JobPartial) {
 		http.NotFound(w, r)
 		return

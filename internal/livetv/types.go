@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/livetv/guideprovider"
 	"github.com/braedonsaunders/ether/internal/markers"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
@@ -528,8 +529,9 @@ type Options struct {
 	// tune only an existing input matters.
 	RecordingTarget func(ctx context.Context, channel string, preference RecorderPreference) string
 	// A non-nil transaction must send the wake only on commit.
-	WakeRecording func(ctx context.Context, node string, tx *sql.Tx) error
-	StopRecording func(ctx context.Context, recorder, job, generation string) error
+	WakeRecording         func(ctx context.Context, node string, tx *sql.Tx) error
+	RemoveRemoteRecording func(context.Context, dvr.Recording, bool, *dvr.RetentionPolicy) error
+	StopRecording         func(ctx context.Context, recorder, job, generation string) error
 	// Database is this node's view of whether the database can be reached. While
 	// it can't, every request is refused, and no viewer's silence counts.
 	Database *store.Availability

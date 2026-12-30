@@ -13,6 +13,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
+	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func recordingPeers(t *testing.T, account func(context.Context) (*core.User, error)) (*App, *App) {
@@ -22,9 +24,11 @@ func recordingPeers(t *testing.T, account func(context.Context) (*core.User, err
 	nodes := []cluster.Node{cardMember(t, "entry", false), cardMember(t, "worker", true)}
 	members := func() []cluster.Node { return nodes }
 	ca, key := privateIssuerFiles(t, t.TempDir())
+	db := store.OpenTest(t)
 	var apps []*App
 	for i, n := range nodes {
 		a := cardServer(t, base, n.ID, members)
+		a.db = db
 		a.opts.DataDir = t.TempDir()
 		a.deployment = &deploymentRuntime{settings: clusterconfig.Deployment{CAFile: ca, CAKeyFile: key, RootsFile: ca, InternalAddress: n.InternalAddress}}
 		if err := a.buildPrivateCredentials(); err != nil {
@@ -32,7 +36,7 @@ func recordingPeers(t *testing.T, account func(context.Context) (*core.User, err
 		}
 		a.deployment.autoManaged = true
 		a.deployment.protocol.Store(1)
-		s, err := livetv.New(livetv.Options{Node: n.ID, DB: base.db, Sealer: base.cfg, Clustered: func() bool { return true }, DVR: a.liveTVDVRSettings, InputUser: account, StopRecording: a.stopRemoteRecording, WorkAllowed: func() bool { return i == 1 }})
+		s, err := livetv.New(livetv.Options{Node: n.ID, DB: db, Sealer: base.cfg, Clustered: func() bool { return true }, DVR: a.liveTVDVRSettings, InputUser: account, RemoveRemoteRecording: a.removeRemoteRecording, StopRecording: a.stopRemoteRecording, WorkAllowed: func() bool { return i == 1 }})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +44,7 @@ func recordingPeers(t *testing.T, account func(context.Context) (*core.User, err
 		a.livetv = s
 		nodes[i].Caps.LiveTVRecorder = s.RecorderTag()
 		nodes[i].Incarnation = a.cluster.Self().Incarnation
-		a.liveDVRLibrary = &dvrLibrary{a: a, store: dvr.NewStore(base.db, time.Now)}
+		a.liveDVRLibrary = &dvrLibrary{a: a, store: dvr.NewStore(db, time.Now)}
 		apps = append(apps, a)
 	}
 	worker := apps[1]
@@ -66,6 +70,10 @@ func TestLiveCardStopRecording(t *testing.T) {
 	ctx := t.Context()
 	claimed := make(chan context.Context, 1)
 	entry, worker := recordingPeers(t, func(ctx context.Context) (*core.User, error) {
+		// Channel setup can also request the account before a job is due.
+		if perftrace.Origin(ctx) != "live tv recordings" {
+			return &core.User{ID: 1, IsOwner: true}, nil
+		}
 		select {
 		case claimed <- ctx:
 		case <-ctx.Done():

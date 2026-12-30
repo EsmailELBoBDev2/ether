@@ -17,6 +17,7 @@ import (
 // Recording is a file a job produced. Status is JobRecording while the job
 // runs, then JobCompleted or JobPartial.
 type Recording struct {
+	Writer     string           `json:"writer,omitempty"` // stable node ID for a recording on a cluster disk
 	ID         string           `json:"id"`
 	UserID     int64            `json:"userId"`
 	JobID      string           `json:"jobId"`

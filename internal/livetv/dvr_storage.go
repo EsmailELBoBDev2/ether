@@ -206,6 +206,10 @@ func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64, check dvr
 				if seen, _ := dvr.WatchedState(d.watched, rec); seen != watchedFirst {
 					continue
 				}
+				// Freeing a different disk only helps with the shared quota.
+				if set.PeerFiles && (sp.MaxBytes == 0 || sp.Used+need <= sp.MaxBytes) && !d.s.HasRecordingFile(rec) {
+					continue
+				}
 				err := d.removeRecordingChecked(ctx, set.Dir, rec, "space was needed", false, nil, check)
 				if err == nil {
 					removed++
@@ -233,12 +237,78 @@ func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64, check dvr
 	return sp, nil
 }
 
-// removeRecording first commits the database change, then removes its files.
+// HasRecordingFile checks both names inside the configured recordings root.
+func (s *Service) HasRecordingFile(rec dvr.Recording) bool {
+	if s.recorder == nil {
+		return false
+	}
+	root, rel, err := openRecordingRemoval(s.recorder.settings().Dir, rec.Path)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	_, finalErr := root.Lstat(rel)
+	_, partialErr := root.Lstat(rel + dvrPartialSuffix)
+	return finalErr == nil || partialErr == nil
+}
+
+// RemoveHeldRecording accepts only an ID from the requesting peer.
+// Reload the path and recheck protection and retention on this server.
+func (s *Service) RemoveHeldRecording(ctx context.Context, id string, owner bool, policy *dvr.RetentionPolicy) error {
+	d := s.recorder
+	if d == nil || !d.settings().PeerFiles {
+		return core.ErrNotAvailable
+	}
+	rec, err := d.store.Recording(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !s.HasRecordingFile(rec) && !(owner && rec.Writer != "" && rec.Writer == s.o.Node) {
+		return errDVRFileUnavailableHere
+	}
+	return d.unlinkHeld(ctx, d.settings().Dir, rec, owner, policy)
+}
+
+func (d *dvrRuntime) unlinkHeld(ctx context.Context, dir string, rec dvr.Recording, owner bool, policy *dvr.RetentionPolicy) error {
+	root, rel, err := openRecordingRemoval(dir, rec.Path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if root != nil {
+		defer root.Close()
+	}
+	err = d.store.RemoveHeldRecording(ctx, rec, owner, policy, func() error {
+		if root == nil {
+			if owner && rec.Writer != "" && rec.Writer == d.s.o.Node {
+				return nil
+			}
+			return errDVRFileUnavailableHere
+		}
+		return removeRecordingFiles(root, rel)
+	})
+	if err == nil {
+		d.recordingsChanged()
+	}
+	return err
+}
+
 func (d *dvrRuntime) removeRecording(ctx context.Context, dir string, r dvr.Recording, why string, owner bool, policy *dvr.RetentionPolicy) error {
 	return d.removeRecordingChecked(ctx, dir, r, why, owner, policy, nil)
 }
 
 func (d *dvrRuntime) removeRecordingChecked(ctx context.Context, dir string, r dvr.Recording, why string, owner bool, policy *dvr.RetentionPolicy, check dvrDeletionCheck) error {
+	if d.settings().PeerFiles {
+		if err := check.beforeDelete(ctx); err != nil {
+			return err
+		}
+		if d.s.HasRecordingFile(r) || owner && r.Writer != "" && r.Writer == d.s.o.Node {
+			return d.unlinkHeld(ctx, dir, r, owner, policy)
+		}
+		if d.s.o.RemoveRemoteRecording == nil {
+			return errDVRFileUnavailableHere
+		}
+		return d.s.o.RemoveRemoteRecording(ctx, r, owner, policy)
+	}
 	root, rel, err := openRecordingRemoval(dir, r.Path)
 	if err != nil {
 		return err
@@ -318,8 +388,12 @@ func (d *dvrRuntime) retryRecordingRemovals(ctx context.Context, check dvrDeleti
 	if err != nil {
 		return err
 	}
-	dir := d.settings().Dir
+	set := d.settings()
+	dir := set.Dir
 	for _, rec := range pending {
+		if (set.PeerFiles || set.Placed) && !d.s.HasRecordingFile(rec) {
+			continue
+		}
 		claimed, err := d.store.DeferRecordingRemoval(ctx, rec.ID)
 		if err != nil {
 			return err

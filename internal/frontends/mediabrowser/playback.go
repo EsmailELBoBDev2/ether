@@ -354,6 +354,8 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	wireID := r.PathValue("id")
 	catchUp := frontend.IsCatchUpGUID(wireID)
 	dev := device(r)
+	r, cancel := i.liveRequest(r, dev, wireID, requested)
+	defer cancel()
 	playback, _, _ := playbackInfoIntent(r, playbackRequest{})
 	recordFailure := func(err error) {
 		if catchUp && playback {
@@ -434,6 +436,10 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		Profile: body.DeviceProfile, UserAgent: r.UserAgent(), RequestedMaxWidth: width, RequestedMaxHeight: height,
 		PresetMaxWidth: presetWidth, PresetMaxHeight: presetHeight,
 	})
+	if context.Cause(r.Context()) == frontend.ErrPrepareSlow {
+		i.liveTuneError(w, r, frontend.ErrPrepareSlow)
+		return
+	}
 	if err != nil {
 		recordFailure(err)
 		http.Error(w, "Unavailable", 503)
@@ -474,22 +480,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
-			// A program plays by tuning the channel it is on. A channel id
-			// tunes that channel directly.
-			if _, e := ids.ParseGUID(ids.Programme, wireID); e == nil {
-				p, e := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, i.programmeLookupQuery(r))
-				if e != nil || p.ChannelID == "" {
-					http.NotFound(w, r)
-					return
-				}
-				channel, channelName, key = p.ChannelID, p.Title, 0
-			} else {
-				ch, e := i.host.LiveTV.ResolveChannelGUID(r.Context(), v, wireID)
-				if e != nil || ch.ID == "" {
-					http.NotFound(w, r)
-					return
-				}
-				channel, channelName, key = ch.ID, ch.Name, 0
+			channel, channelName = i.liveTarget(w, r, v, wireID)
+			if channel == "" {
+				return
 			}
 		}
 	}
@@ -775,7 +768,14 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		go func() { result <- i.releaseVariants(r, scope, playbackItem) }()
 	}
 	planStarted := time.Now()
-	plan, err := i.host.Sessions.Plan(planCtx, planBase)
+	// Live plans always deliver HLS. A file chooses its format below.
+	var output frontend.Decision
+	streamRequest := frontend.StreamRequest{Format: frontend.StreamHLS, Position: intent.Position, AdaptiveHLS: adaptiveHLS, StartedDecision: &output}
+	plan, openedLive, err := i.planPlayback(planCtx, planBase, streamRequest)
+	if err != nil && openedLive != nil {
+		i.liveTuneError(w, r, err)
+		return
+	}
 	var variants []frontend.ReleaseVariant
 	if menu != nil {
 		variants = <-menu
@@ -907,7 +907,12 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	if playback {
 		timings.decision = string(plan.Decision.Kind)
 		openStarted := time.Now()
-		session, err := i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: i.protocol, PlanID: plan.ID, Viewer: v, Device: dev})
+		var session frontend.Session
+		if openedLive != nil {
+			session = openedLive.session
+		} else {
+			session, err = i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: i.protocol, PlanID: plan.ID, Viewer: v, Device: dev})
+		}
 		openedAt := time.Now()
 		timings.open = openedAt.Sub(openStarted)
 		if err != nil {
@@ -976,11 +981,16 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 			// MediaBrowser clients seek within the HLS playlist to resume.
 			// Keep the entire title on the timeline even with StartTimeTicks.
-			fullTimeline := channel == "" && format == frontend.StreamHLS
-			output := plan.Decision
 			startStreamStarted := time.Now()
-			streamRequest := frontend.StreamRequest{Format: format, Position: intent.Position, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS, StartedDecision: &output}
-			url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, streamRequest)
+			var url string
+			if openedLive != nil {
+				url = openedLive.url
+			} else {
+				output = plan.Decision
+				streamRequest.Format = format
+				streamRequest.FullTimeline = channel == "" && format == frontend.StreamHLS
+				url, err = i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, streamRequest)
+			}
 			if err != nil && format == frontend.StreamHLS && staticPlayable {
 				streamRequest = frontend.StreamRequest{Format: frontend.StreamDirect, Position: intent.Position}
 				url, err = i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, streamRequest)
@@ -989,6 +999,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			timings.startStream = time.Since(startStreamStarted)
+			if openedLive != nil {
+				timings.plan, timings.open, timings.startStream = openedLive.timings(planStarted)
+			}
 			timings.format = string(format)
 			if err != nil {
 				_ = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
@@ -1271,6 +1284,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
+	requested := time.Now()
 	v, _, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", 401)
@@ -1302,23 +1316,13 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", 400)
 		return
 	}
-	channel, channelName := "", ""
-	if _, e := ids.ParseGUID(ids.Programme, wireID); e == nil {
-		p, e := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, i.programmeLookupQuery(r))
-		if e != nil || p.ChannelID == "" {
-			http.NotFound(w, r)
-			return
-		}
-		channel, channelName = p.ChannelID, p.Title
-	} else {
-		ch, e := i.host.LiveTV.ResolveChannelGUID(r.Context(), v, wireID)
-		if e != nil || ch.ID == "" {
-			http.NotFound(w, r)
-			return
-		}
-		channel, channelName = ch.ID, ch.Name
-	}
 	dev := device(r)
+	r, cancel := i.liveRequest(r, dev, wireID, requested)
+	defer cancel()
+	channel, channelName := i.liveTarget(w, r, v, wireID)
+	if channel == "" {
+		return
+	}
 	if values := route.Query(r.URL.Query(), "MaxStreamingBitrate"); len(values) == 1 {
 		n, e := strconv.Atoi(values[0])
 		if e != nil || n < 0 {
@@ -1330,6 +1334,10 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	capability, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{Viewer: v, Device: caps.DeviceInfo{Protocol: i.protocol, ClientID: dev.ID, Product: dev.Client, Platform: dev.Platform, DeviceName: dev.DeviceName, Version: dev.Version}, Profile: body.DeviceProfile, UserAgent: r.UserAgent()})
+	if context.Cause(r.Context()) == frontend.ErrPrepareSlow {
+		i.liveTuneError(w, r, frontend.ErrPrepareSlow)
+		return
+	}
 	if err != nil {
 		http.Error(w, "Unavailable", 503)
 		return
@@ -1338,21 +1346,32 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 	opts := frontend.DecideOptions{DirectPlay: queryBool(r, "EnableDirectPlay", boolValue(body.EnableDirectPlay, true)), DirectStream: queryBool(r, "EnableDirectStream", boolValue(body.EnableDirectStream, true)), AudioStream: -1, SubtitleStream: -1}
 	intent := frontend.PlayIntent{Options: opts, AllowTranscoding: &allowed}
 	liveReqStarted := time.Now()
-	plan, err := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Viewer: v, Device: dev, Protocol: i.protocol, Channel: channel, Caps: capability.Client, Intent: intent})
+	streamRequest := frontend.StreamRequest{Format: frontend.StreamHLS}
+	plan, openedLive, err := i.planPlayback(r.Context(), frontend.PlanRequest{Viewer: v, Device: dev, Protocol: i.protocol, Channel: channel, Caps: capability.Client, Intent: intent}, streamRequest)
 	if err != nil {
 		i.liveTuneError(w, r, err)
 		return
 	}
 	planDur := time.Since(liveReqStarted)
+	var session frontend.Session
 	openStarted := time.Now()
-	session, err := i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: i.protocol, PlanID: plan.ID, Viewer: v, Device: dev})
-	if err != nil {
-		i.liveTuneError(w, r, err)
-		return
+	if openedLive != nil {
+		session = openedLive.session
+	} else {
+		session, err = i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: i.protocol, PlanID: plan.ID, Viewer: v, Device: dev})
+		if err != nil {
+			i.liveTuneError(w, r, err)
+			return
+		}
 	}
 	openDur := time.Since(openStarted)
 	startHLSStarted := time.Now()
-	url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: frontend.StreamHLS})
+	var url string
+	if openedLive != nil {
+		url = openedLive.url
+	} else {
+		url, err = i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, streamRequest)
+	}
 	if err != nil {
 		_ = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
 			return i.host.Sessions.Stop(ctx, frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID)
@@ -1361,6 +1380,9 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	startHLSDur := time.Since(startHLSStarted)
+	if openedLive != nil {
+		planDur, openDur, startHLSDur = openedLive.timings(liveReqStarted)
+	}
 	if i.host.Log != nil {
 		i.host.Log.Info("mediabrowser start stream timing",
 			"frontend", i.protocol,
@@ -2513,6 +2535,11 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 // Both MediaBrowser dialects resolve tune failures with a native playback code.
 func (i *instance) liveTuneError(w http.ResponseWriter, r *http.Request, err error) {
 	detail := frontend.DiagnoseLiveTV("tune", err, r.Header.Get("Accept-Language"))
+	if errors.Is(err, frontend.ErrPrepareSlow) {
+		code, _, seconds := frontend.PlaybackPending(err)
+		frontend.SetPlaybackRetry(w, code, seconds)
+		detail.Code, detail.Message = code, frontend.LiveTVPlaybackMessage("timeout", "owned_start", r.Header.Get("Accept-Language"))
+	}
 	if detail.UpstreamStatus >= 300 || detail.Code == "source_cooldown" { // the number is for the owner, in the history
 		detail.Message = frontend.LiveTVChannelUnavailableMessage(r.Header.Get("Accept-Language"))
 	}

@@ -1476,8 +1476,15 @@ const probeFactsVersionOtherContainers = 14
 // ProbeFactsCurrent reports whether facts stored with version by an earlier
 // probe of info's file still hold.
 func ProbeFactsCurrent(version int, info MediaInfo) bool {
-	return version == ProbeFactsVersion ||
-		info.Container != "mkv" && version >= probeFactsVersionOtherContainers && version < ProbeFactsVersion
+	if version == ProbeFactsVersion {
+		return true
+	}
+	// Only a container known not to be Matroska: an unnamed one may be.
+	switch info.Container {
+	case "", "mkv", "webm":
+		return false
+	}
+	return version >= probeFactsVersionOtherContainers && version < ProbeFactsVersion
 }
 
 // MediaByteSpan identifies the portion of the original containing startup media.

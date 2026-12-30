@@ -121,7 +121,7 @@ func (g *Gate) await(r *http.Request) bool {
 
 // Close stops routing requests to the server (new ones get 503 and the
 // stopping status) and waits until the requests in flight have finished or
-// ctx ends.
+// ctx ends. Connections that stay open (staysOpen) are not waited for.
 func (g *Gate) Close(ctx context.Context) {
 	select {
 	case <-g.BeginClose():
@@ -166,11 +166,20 @@ func (g *Gate) tryServe(w http.ResponseWriter, r *http.Request) bool {
 	// Counted before the handler is read, so Close never misses a
 	// request that is about to reach the server.
 	g.active.Add(1)
-	defer g.done()
+	counted := true
+	defer func() {
+		if counted {
+			g.done()
+		}
+	}()
 	outage := g.databaseOutage()
 	app := g.app.Load()
 	if app == nil {
 		return false
+	}
+	if staysOpen(r) {
+		counted = false
+		g.done()
 	}
 	if outage.Down() {
 		media := outage.media.Load()
@@ -178,6 +187,16 @@ func (g *Gate) tryServe(w http.ResponseWriter, r *http.Request) bool {
 	}
 	outage.Serve(*app, w, r)
 	return true
+}
+
+// staysOpen reports whether r is a socket or an event stream, which an app keeps
+// open for as long as it runs. Close does not wait for those: they never finish by
+// themselves, so one open app would cost every restart the whole time limit, and
+// everybody who watches waits for the restart. A call that comes with a body and is
+// answered as an event is work, and is waited for.
+func staysOpen(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
+		r.ContentLength == 0 && strings.EqualFold(strings.TrimSpace(r.Header.Get("Accept")), "text/event-stream")
 }
 
 func (g *Gate) done() {

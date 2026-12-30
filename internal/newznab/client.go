@@ -4193,11 +4193,6 @@ func Test(ctx context.Context, cfg config.Indexer, policy config.ClientIdentity)
 	return TestWithOptions(ctx, cfg, Options{ClientIdentity: policy})
 }
 
-// TestDetailed runs Test and returns credential-free identity and route details.
-func TestDetailed(ctx context.Context, cfg config.Indexer, policy config.ClientIdentity) (TestReport, error) {
-	return TestDetailedWithOptions(ctx, cfg, Options{ClientIdentity: policy})
-}
-
 // TestWithOptions is Test with injectable transport/clock (tests).
 func TestWithOptions(ctx context.Context, cfg config.Indexer, opts Options) error {
 	_, err := TestDetailedWithOptions(ctx, cfg, opts)
@@ -4241,12 +4236,6 @@ func TestDetailedWithOptions(ctx context.Context, cfg config.Indexer, opts Optio
 // resolved from policy, returning the resolved identity and any error.
 func TestCaps(ctx context.Context, cfg config.Indexer, policy config.ClientIdentity) (config.Identity, error) {
 	return TestCapsWithOptions(ctx, cfg, Options{ClientIdentity: policy})
-}
-
-// TestCapsDetailed runs TestCaps and returns credential-free identity, request
-// type, and route details.
-func TestCapsDetailed(ctx context.Context, cfg config.Indexer, policy config.ClientIdentity) (TestReport, error) {
-	return TestCapsDetailedWithOptions(ctx, cfg, Options{ClientIdentity: policy})
 }
 
 // TestCapsWithOptions is TestCaps with injectable options (usage tracking/tests).

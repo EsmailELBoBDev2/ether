@@ -164,49 +164,6 @@ func DropSQLiteTablesTurn(ctx context.Context, db *sql.DB, tables ...string) (bo
 	return true, nil
 }
 
-// DropSQLiteTables takes tables out in the caller's transaction and reports whether it is
-// done. In a chunk of an online upgrade they only get the name of a retired table, which
-// takes a moment, and go afterwards in turns of their own (resumeSwaps). Elsewhere nobody
-// waits, and they are dropped.
-func DropSQLiteTables(ctx context.Context, tx *sql.Tx, tables ...string) (bool, error) {
-	online := ctx.Value(chunkPaceKey{}) != nil
-	restore := func() error { return nil }
-	if online {
-		var err error
-		if restore, err = legacyAlterTable(ctx, tx); err != nil {
-			return false, err
-		}
-	}
-	err := func() error {
-		for _, table := range tables {
-			if exists, err := sqliteTableExists(ctx, tx, table); err != nil {
-				return err
-			} else if !exists {
-				continue
-			}
-			if online {
-				if left, err := sqliteTableExists(ctx, tx, newTableSwap(table).retired); err != nil {
-					return err
-				} else if left {
-					return errOnlinePutOff // of the last time
-				}
-				if err := retireSQLiteTable(ctx, tx, table); err != nil {
-					return err
-				}
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `DROP TABLE main.`+quoteIdent(table)); err != nil {
-				return err
-			}
-		}
-		return nil
-	}()
-	if rerr := restore(); err == nil {
-		err = rerr
-	}
-	return err == nil, err
-}
-
 // groupTurn runs, in one commit, what the index-only steps can do in one turn:
 // drops, and the indexes whose build is known to be short, of whatever step.
 // Each step finds its own done and records itself. It reports whether it ran

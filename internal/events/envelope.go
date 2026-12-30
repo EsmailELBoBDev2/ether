@@ -182,9 +182,6 @@ type EnvelopeOption func(*Envelope)
 // WithID sets an explicit event ID.
 func WithID(id string) EnvelopeOption { return func(e *Envelope) { e.ID = id } }
 
-// WithVersion sets the event schema version.
-func WithVersion(v int) EnvelopeOption { return func(e *Envelope) { e.Version = v } }
-
 // WithOccurredAt sets the event timestamp.
 func WithOccurredAt(t time.Time) EnvelopeOption { return func(e *Envelope) { e.OccurredAt = t } }
 

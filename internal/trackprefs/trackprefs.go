@@ -680,12 +680,6 @@ func (s *Service) choice(ctx context.Context, user int64, key core.RatingKey, ki
 	return c, err == nil, err
 }
 
-// SDH reports whether a subtitle track is for the hearing impaired.
-func SDH(t core.StreamInfo) bool { return trackmatch.SDH(t) }
-
-// Forced reports whether a track is marked forced or labeled as signs or songs.
-func Forced(t core.StreamInfo) bool { return trackmatch.Partial(t) }
-
 // rankLanguage orders configured language preferences first, extended BCP-47
 // match rank second, and leaves space for pick's style/default bonuses last.
 // With at most 20 configured languages plus the original language, the score

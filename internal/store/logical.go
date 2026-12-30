@@ -588,14 +588,13 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	}
 	var versions map[string]int
 	var err error
-	sourceDialect := SQLite
 	if fixture != nil {
 		versions, err = appliedMigrations(ctx, fixture.tx)
 	} else {
 		dec = newLogicalDecoder(r)
 		var header LogicalHeader
 		header, err = dec.header()
-		sourceDialect, versions = header.Dialect, header.Migrations
+		versions = header.Migrations
 	}
 	if err != nil {
 		return err
@@ -738,7 +737,6 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		}
 	}
 	rctx := context.WithValue(withRestoreDialect(ctx, d), restoreMigrationsKey{}, versions)
-	rctx = context.WithValue(rctx, restoreSourceDialectKey{}, sourceDialect)
 	if run.split {
 		rctx = context.WithValue(rctx, restoreSessionKey{}, run)
 	}

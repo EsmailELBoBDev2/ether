@@ -488,17 +488,6 @@ func DebridPlaybackDeadline(ctx context.Context) (time.Time, bool) {
 	return deadline, ok
 }
 
-type debridFailoverKey struct{}
-
-// WithDebridFailover lets recovery skip paused accounts and try another source.
-func WithDebridFailover(ctx context.Context) context.Context {
-	return context.WithValue(ctx, debridFailoverKey{}, true)
-}
-
-func IsDebridFailover(ctx context.Context) bool {
-	return ctx.Value(debridFailoverKey{}) == true
-}
-
 type debridActiveRecoveryKey struct{}
 
 // WithDebridActiveRecovery gives an existing stream its recovery deadline for

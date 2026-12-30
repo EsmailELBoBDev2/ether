@@ -483,11 +483,6 @@ func WithClientQualityCap(ctx context.Context, c ClientQualityCap) context.Conte
 	return core.WithClientQualityCap(ctx, c)
 }
 
-// ExplicitPlay reports whether ctx is a viewer's explicit Play.
-func ExplicitPlay(ctx context.Context) bool {
-	return core.ExplicitPlay(ctx)
-}
-
 // WithClientRead marks a client read that should serve stored metadata during refresh.
 func WithClientRead(ctx context.Context) context.Context {
 	return core.WithClientRead(ctx)
@@ -667,9 +662,6 @@ func WithFirstPageItemTotal(ctx context.Context) context.Context {
 func WithClientCatalogueCount(ctx context.Context) context.Context {
 	return core.WithClientCatalogueCount(ctx)
 }
-
-// ClientCatalogueCount reports whether ctx carries WithClientCatalogueCount.
-func ClientCatalogueCount(ctx context.Context) bool { return core.ClientCatalogueCount(ctx) }
 
 // DescriptiveSearchBudget bounds a descriptive search job, agent fallback included.
 const DescriptiveSearchBudget = core.DescriptiveSearchBudget

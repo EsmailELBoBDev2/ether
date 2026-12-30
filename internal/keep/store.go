@@ -391,11 +391,9 @@ func (s *Store) Changed(ctx context.Context) {
 // hold, a title (pins), a vault record, or a show for all the episodes it
 // keeps or kept. Empty means everything; so does a show to a server that does
 // not know the key.
-func EvidenceKeep(id int64) string            { return "k:" + strconv.FormatInt(id, 10) }
-func EvidenceHold(id int64) string            { return "h:" + strconv.FormatInt(id, 10) }
-func EvidenceTitle(key core.RatingKey) string { return "t:" + strconv.FormatInt(int64(key), 10) }
-func EvidenceVault(key string) string         { return "v:" + key }
-func EvidenceShow(id int64) string            { return "s:" + strconv.FormatInt(id, 10) }
+func EvidenceKeep(id int64) string { return "k:" + strconv.FormatInt(id, 10) }
+func EvidenceHold(id int64) string { return "h:" + strconv.FormatInt(id, 10) }
+func EvidenceShow(id int64) string { return "s:" + strconv.FormatInt(id, 10) }
 
 // OnEvidence adds fn to the functions called, on the writer's goroutine
 // after the commit, with the keys of every committed change to what the

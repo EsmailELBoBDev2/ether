@@ -72,19 +72,12 @@ func RestoreNow(ctx context.Context) time.Time {
 type restoreMigrationsKey struct{}
 type restoreTriggersKey struct{}
 type restoreTablesKey struct{}
-type restoreSourceDialectKey struct{}
 
 // RestoreSourceVersion reports the source backup's schema version for a
 // component inside a RestoreHook.
 func RestoreSourceVersion(ctx context.Context, component string) int {
 	versions, _ := ctx.Value(restoreMigrationsKey{}).(map[string]int)
 	return versions[component]
-}
-
-// RestoreSourceDialect reports the engine that supplied the logical snapshot.
-func RestoreSourceDialect(ctx context.Context) Dialect {
-	d, _ := ctx.Value(restoreSourceDialectKey{}).(Dialect)
-	return d
 }
 
 // RestoreImportedTable reports whether the dump carried the table, including

@@ -52,9 +52,6 @@ type execution struct {
 
 func (x *execution) hasOutput() bool { return x.output != nil || x.obsoleteOutput != 0 }
 
-// Supports is a side-effect-free admission gate. Unsupported requests must use
-// the existing local backend before any distributed ownership is allocated.
-func Supports(q core.HLSRequest) bool { return supportedRequest(q, remotetranscode.Supported()) }
 func supportedRequest(q core.HLSRequest, caps remotetranscode.Capabilities) bool {
 	return unsupportedRequestReason(q, caps) == ""
 }

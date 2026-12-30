@@ -1345,7 +1345,6 @@ func (m *OnlineMove) finish(ctx context.Context) error {
 		}
 	}
 	rctx := context.WithValue(withRestoreDialect(ctx, Postgres), restoreMigrationsKey{}, m.versions)
-	rctx = context.WithValue(rctx, restoreSourceDialectKey{}, SQLite)
 	rctx = context.WithValue(rctx, restoreSessionKey{}, m.run)
 	// From here the hooks and trigger replays write. A copied table they
 	// write is theirs from now on (moveTable.owned), recorded with the

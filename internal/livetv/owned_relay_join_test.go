@@ -94,17 +94,36 @@ func TestPressDuringSharedRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer third.owned.close()
+	// A web page has an output of its own, which no TV shares and which it
+	// doesn't share with a TV.
+	browserCaps := core.ClientCaps{Protocol: "vela", Platform: "web", NativeBrowserLiveHLS: true}
+	webFirst := viewer("web-first")
+	webFirst.caps = browserCaps
+	webFirst.inputSource, webFirst.inputURL, webFirst.inputHeaders = src, raw, headers
+	if s.joinRecoveringRelay(webFirst, src, headers) {
+		t.Fatal("web page joined a TV's output")
+	}
+	webDec, webCut, _ := s.relayPlan(webFirst, info)
+	webOut := s.newRelayProducer(webFirst, info, relayCaps(browserCaps), webDec, webCut)
+	webOut.tl.window = []*ownedSegment{{dur: webCut, ext: "ts", data: []byte("last")}}
+	webOut.tl.nextSeq, webOut.tl.lastAt, webOut.tl.lastDur = 1, time.Now(), webCut
+	webOut.tl.slates = nil
+	webOut.tl.inputFailed = true
+	web := &sharedRelay{p: webOut, refs: 1, stop: func() {}}
+	s.direct.mu.Lock()
+	s.direct.relays[outputKey(webFirst, relayCaps(browserCaps), webDec, webCut)] = web
+	s.direct.mu.Unlock()
 	for _, leave := range []bool{true, false} {
 		browser := viewer("browser")
-		browser.caps = core.ClientCaps{Protocol: "vela", Platform: "web", NativeBrowserLiveHLS: true}
+		browser.caps = browserCaps
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		done := make(chan error, 1)
 		go func() { done <- s.startIPTV(ctx, browser, nil) }()
 		for {
-			p.tl.mu.Lock()
-			waiting := p.tl.openingDemand == 3
-			p.tl.mu.Unlock()
+			webOut.tl.mu.Lock()
+			waiting := webOut.tl.openingDemand == 3
+			webOut.tl.mu.Unlock()
 			if waiting {
 				break
 			}
@@ -116,19 +135,19 @@ func TestPressDuringSharedRecovery(t *testing.T) {
 		}
 		if leave {
 			cancel()
-			if err := <-done; err == nil || sh.refs != 2 || browser.owned != nil {
-				t.Fatalf("cancel: %v, refs %d", err, sh.refs)
+			if err := <-done; err == nil || web.refs != 1 || browser.owned != nil {
+				t.Fatalf("cancel: %v, refs %d", err, web.refs)
 			}
-			p.tl.openingDemand = 0
+			webOut.tl.openingDemand = 0
 			continue
 		}
-		p.tl.ingest(&ownedSegment{dur: cut, ext: "ts", data: []byte("second")})
+		webOut.tl.ingest(&ownedSegment{dur: webCut, ext: "ts", data: []byte("second")})
 		select {
 		case err := <-done:
 			t.Fatalf("browser returned on two cuts: %v", err)
 		default:
 		}
-		p.tl.ingest(&ownedSegment{dur: cut, ext: "ts", data: []byte("third")})
+		webOut.tl.ingest(&ownedSegment{dur: webCut, ext: "ts", data: []byte("third")})
 		if err := <-done; err != nil || opens.Load() != 0 {
 			t.Fatalf("browser: %v, provider requests %d", err, opens.Load())
 		}

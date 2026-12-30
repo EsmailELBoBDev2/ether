@@ -109,10 +109,11 @@ func (p *passthroughProducer) wantSteady(ctx context.Context, class string) {
 	if p.ingest != nil {
 		position = p.ingest.position
 	}
+	rate := p.tl.copiedRate()
 	go func() {
 		handoff, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		feed, err := p.s.steadyHandoffFrom(handoff, rep, nil, position)
+		feed, err := p.s.steadyHandoffFrom(handoff, rep, nil, position, rate)
 		if err == nil {
 			err = feed.Ready(handoff)
 			if err != nil {

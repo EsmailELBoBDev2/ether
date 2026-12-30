@@ -42,10 +42,10 @@ type SteadyFeed interface {
 // above 1080p is handed off as well, in 1080p: the caller takes that only where
 // its viewer would have no picture otherwise.
 func (s *Service) steadyHandoff(ctx context.Context, ss *session, known *core.MediaInfo) (SteadyFeed, error) {
-	return s.steadyHandoffFrom(ctx, ss, known, sourcePosition{})
+	return s.steadyHandoffFrom(ctx, ss, known, sourcePosition{}, 0)
 }
 
-func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *core.MediaInfo, position sourcePosition) (SteadyFeed, error) {
+func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *core.MediaInfo, position sourcePosition, rate float64) (SteadyFeed, error) {
 	if known != nil && known.AudioOnly() || !s.steadyAllowedFor(ss, known != nil) {
 		return nil, core.ErrNotAvailable
 	}
@@ -97,8 +97,27 @@ func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *cor
 			link.close(s)
 			return nil, fmt.Errorf("%w: %s", core.ErrNotAvailable, detail)
 		}
+		// The rate counted from the copy goes before the declared one: the
+		// copy's own, then the one found for the shared output.
+		if rate <= 0 {
+			rate = declaredRate(known)
+		}
 		shape := s.steadyShapeFor(info)
+		var counted steadyShape
+		if rate > 0 {
+			counted = s.steadyShapeFor(withRate(info, rate))
+		}
 		code, detail := s.steadyAllocation(c, shape.format)
+		if rate > 0 {
+			switch full, why := s.steadyAllocation(c, counted.format); {
+			case full == "":
+				shape, code, detail = counted, "", ""
+			case code == "":
+				// No room for every picture. The hand-off matters more than
+				// its rate, so it goes at what it would have been without.
+				s.sessionLog(ss).Warn("live Steady hand-off cannot keep the picture rate", "rate", rate, "reason", why)
+			}
+		}
 		if code != "" {
 			link.close(s)
 			return nil, fmt.Errorf("live TV hand-off refused (%s): %s: %w", code, detail, core.ErrStreamLimit)

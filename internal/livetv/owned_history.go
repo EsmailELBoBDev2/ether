@@ -159,6 +159,9 @@ func (p *relayProducer) wantSteady(ctx context.Context, class string) {
 		p.mu.Unlock()
 		return
 	}
+	if rate := p.tl.copiedRate(); rate > 0 {
+		info = *withRate(&info, rate)
+	}
 	go func() {
 		feed, err := p.s.steadyHandoff(ctx, ss, &info)
 		if err == nil {

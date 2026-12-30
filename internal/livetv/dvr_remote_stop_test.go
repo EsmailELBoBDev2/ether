@@ -14,7 +14,7 @@ import (
 
 func TestDVRStopOnAnotherServer(t *testing.T) {
 	mockDVRFreeSpace(t)
-	for _, name := range []string{"owner", "viewer", "local"} {
+	for _, name := range []string{"owner", "viewer", "local", "contender"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			now, advance := dvrTestClock()
@@ -34,6 +34,15 @@ func TestDVRStopOnAnotherServer(t *testing.T) {
 			j, err := d.store.ScheduleOnce(ctx, owner.ID, dvr.Programme{ID: "show", ChannelID: "live", Title: "Show", Start: now().Add(10 * time.Second), End: now().Add(time.Minute)}, 0, 0, 0)
 			if err != nil {
 				t.Fatal(err)
+			}
+			// A scheduler registers its attempt before the lease transaction.
+			// Stop must still reach the other server if that one wins.
+			if name == "contender" {
+				e := entry.recorder
+				e.mu.Lock()
+				e.active[j.ID] = &dvrRecorder{d: e, job: j}
+				e.mu.Unlock()
+				defer func() { e.mu.Lock(); delete(e.active, j.ID); e.mu.Unlock() }()
 			}
 			rec := &dvrRecorder{d: d, job: j, waitFor: advance}
 			defer claimDVRFixture(t, rec)()

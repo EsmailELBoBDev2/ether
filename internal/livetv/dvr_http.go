@@ -321,12 +321,15 @@ func (d *dvrRuntime) cancel(ctx context.Context, id string) (dvr.Job, error) {
 	if !errors.Is(err, dvr.ErrRunning) {
 		return j, err
 	}
-	if d.stop(id) {
-		return j, nil
-	}
-	if stop := d.s.o.StopRecording; stop != nil {
-		lease, err := d.store.ActiveLease(ctx, id)
-		if err == nil && lease.Holder != d.holder {
+	// A local scheduler registers before claiming. Only the live lease
+	// distinguishes the writer from a competing attempt.
+	lease, err := d.store.ActiveLease(ctx, id)
+	if err == nil {
+		if lease.Holder == d.holder {
+			if d.s.StopHeldRecording(id, lease.Generation) {
+				return j, nil
+			}
+		} else if stop := d.s.o.StopRecording; stop != nil {
 			return j, stop(ctx, ViewerRoute("recorder", lease.Holder), id, lease.Generation)
 		}
 	}

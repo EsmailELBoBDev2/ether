@@ -361,7 +361,7 @@ it("says when a reset link no longer works", async () => {
   ).toBeInTheDocument();
   expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Sign in to Ether" })).toBeInTheDocument();
   window.history.replaceState(null, "", "/");
 });
 

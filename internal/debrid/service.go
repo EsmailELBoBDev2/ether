@@ -590,6 +590,19 @@ func (s *Service) Enabled() bool { return len(s.active()) > 0 }
 // ---------------------------------------------------------------------------
 // Breaker and counters.
 
+// RestorePlanRefusal remembers an open problem without restarting the
+// pause or publishing a second refusal. Requests may retry immediately.
+func (s *Service) RestorePlanRefusal(id, kind string, at time.Time) {
+	e := s.entryByID(id)
+	if e == nil || e.config().Kind != kind {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.state, e.authReason = "auth_failed", events.ProviderAuthPlan
+	e.outageAt, e.until = at, s.now()
+}
+
 func (e *entry) blocked(now time.Time) error {
 	if e.api != nil {
 		if err := e.api.cooldown(); err != nil {

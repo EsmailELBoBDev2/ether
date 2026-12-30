@@ -494,9 +494,9 @@ and disc menus, trailers and previews are not passed on: they need the pod that
 opened them.
 
 Full nodes set up without the chart and without `ETHER_DEPLOYMENT_FILE` have that
-connection only while **Accept transcodes from other nodes** is on for at least one
-node, a node with a single role is running, or Live TV is set to one node. Without
-it, a request that reaches another node fails, and Vela says **Playback couldn't be
+connection only while one of them has a working graphics card, a node with a single
+role is running, or Live TV is set to one node. Set `ETHER_PRIVATE_PORT` to a fixed
+port on every node, so that the pods can reach each other there. Without the connection, a request that reaches another node fails, and Vela says **Playback couldn't be
 started**.
 
 With Traefik, set a sticky cookie on the API Service that the Ingress points to,

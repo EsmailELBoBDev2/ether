@@ -893,15 +893,19 @@ recipient could have read. Revocation alone does not contain that exposure.
 
 For scripted deployments, use `ether cluster token` and `ether cluster join`.
 
-### Transcode offload and internal certificates
+### One graphics card for all nodes, and internal certificates
 
-Full-server nodes can optionally offload hardware video transcodes to another
-node in the cluster when **Accept transcodes from other nodes** is enabled on at least one
-node. While the switch is off on every node, Ether does not create an internal
-certificate authority, bind a private listener, or advertise an internal
+When a full-server node has a working graphics card, the others use it. A film
+that has to be converted is converted there, and a live channel is opened there,
+whichever node the app reached. While that node is away or has no room, the other
+nodes do it themselves. There is nothing to switch on. To keep a node's card to
+itself, set `ETHER_ACCEPT_REMOTE_TRANSCODES=false` on that node.
+
+A node on its own, or a cluster in which no node has a card, does not create an
+internal certificate authority, bind a private listener, or advertise an internal
 address.
 
-Once at least one node enables remote transcodes, Ether creates a cluster
+As soon as nodes share a card, Ether creates a cluster
 certificate authority (`cluster_private_ca`) in PostgreSQL, sealed with the
 cluster credential key (`ETHER_CREDENTIAL_KEY`), and issues 12-hour mutual-TLS
 leaf certificates verified against live PostgreSQL node membership. The CA
@@ -918,7 +922,7 @@ via `ETHER_DEPLOYMENT_FILE`.
 Each node binds its private mTLS listener only to its chosen private IP address
 (honoring `server.bindAddress`) and never on wildcard interfaces. If a node's
 public listener is bound to loopback (`127.0.0.1` or `::1`), set an explicit
-`server.internalAddress` before enabling remote transcodes. In containers or
+`server.internalAddress`; without it the node keeps to itself. In containers or
 firewalled networks, set `server.privatePort` (or `ETHER_PRIVATE_PORT`) to pin
 the private listener port instead of using an ephemeral port.
 
@@ -1135,9 +1139,8 @@ does not encrypt existing snapshots or older downloads.
 A playback runs on the node that opened it. When a load balancer sends an app to
 another node in between, that node passes the request on to the right one over
 the private connection between the nodes. Full servers have that connection only
-while **Accept transcodes from other nodes** is on for at least one node, a node
-with a single role is running, or Live TV is set to one node. If none of these is
-true, keep each app on one node at the balancer. If you set `ETHER_TRUSTED_PROXIES`, use
+while one of them has a working graphics card, a node with a single role is
+running, or Live TV is set to one node. If none of these is true, keep each app on one node at the balancer. If you set `ETHER_TRUSTED_PROXIES`, use
 the same value on every node: the node that plays decides with its own list which
 address the app comes from.
 

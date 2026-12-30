@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/playback"
 )
 
@@ -178,15 +179,31 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 			t.Fatal("card failed authenticated background check")
 		}
 	}
-	probe(servers[0])
-	probe(servers[2])
-	calls.Store(0)
 	viewer := &core.User{ID: 2, Username: "viewer", StreamLimit: 1}
 	caps := core.ClientCaps{ClientID: "device", ClientIP: "192.0.2.1", Platform: "Fixture", Remote: true, MaxHeight: 720, MaxBitrateKbps: 4000}
 	channels, err := base.livetv.Channels(ctx)
 	if err != nil || len(channels) != 2 {
 		t.Fatal(channels, err)
 	}
+	t.Run("cold local start", func(t *testing.T) {
+		local, e := livetv.New(livetv.Options{DB: base.db, Sealer: base.cfg, Clustered: func() bool { return true }, Node: "one"})
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer local.Close()
+		servers[0].livetv = local
+		defer func() { servers[0].livetv = origin.livetv }()
+		public := surfaceLiveTV{app: servers[0]}
+		v, e := public.TuneWithSession(ctx, viewer, channels[0].ID, caps, "client")
+		if e != nil || !local.Running(v.ID) || calls.Load() != 0 {
+			t.Fatalf("cold local start: %v, private calls %d", e, calls.Load())
+		}
+		if e := public.Stop(ctx, v.ID, viewer); e != nil {
+			t.Fatal(e)
+		}
+	})
+	probe(servers[0])
+	calls.Store(0)
 	first := sessionLive{service: origin.livetv, app: servers[0]}
 	third := surfaceLiveTV{app: servers[2]}
 	tune := func(ctx context.Context) (string, error) {
@@ -232,6 +249,10 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 	if err != nil || !base.livetv.Running(id) {
 		t.Fatalf("tune on card: %q, %v (%d calls)", id, err, calls.Load())
 	}
+	if list := third.Sessions(ctx, viewer); len(list) != 1 || list[0].ID != id {
+		t.Error("Plex lookup lost on cold public server")
+	}
+	probe(servers[2])
 	if list := third.Sessions(ctx, viewer); len(list) != 1 || list[0].ID != id || list[0].SubscriptionID < 1<<50 {
 		t.Fatalf("Plex subscriptions: %+v", list)
 	}
@@ -384,6 +405,13 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 				t.Fatal("another device released the line")
 			}
 		}
+		// A previous admission failed, but the card is still reachable while draining.
+		servers[0].deployment.workerPorts.Failed(working.ID, working.Incarnation, working.InternalAddress)
+		servers[0].probeAutoPrivatePeers(ctx, map[string]time.Time{})
+		if !servers[0].livePortReady(nodes[1]) {
+			t.Error("reachable draining server never rechecked")
+		}
+		servers[0].deployment.workerPorts = nodewire.WorkerPorts{}
 		switched, e := public.TuneWithSession(ctx, viewer, channels[1].ID, caps, "client")
 		if e != nil {
 			t.Errorf("same device change to B while draining: %v, original A still running=%v held=%d", e, worker.livetv.Running(id), held())
@@ -394,6 +422,7 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 			t.Error("both channels active")
 		}
 	})
+	probe(servers[0])
 	hub := clusterbus.NewHub()
 	hub.Node("two")
 	public := servers[0]

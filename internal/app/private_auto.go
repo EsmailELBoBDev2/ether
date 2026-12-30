@@ -842,7 +842,7 @@ func (a *App) probeAutoPrivatePeers(ctx context.Context, lastProbed map[string]t
 		if ctx.Err() != nil {
 			return
 		}
-		if n.ID == self.ID || !n.Live || n.Draining || n.InternalAddress == "" || n.ProtocolVersion < 1 {
+		if n.ID == self.ID || !n.Live || n.InternalAddress == "" || n.ProtocolVersion < 1 {
 			continue
 		}
 		key := n.ID + "|" + n.Incarnation + "|" + n.InternalAddress

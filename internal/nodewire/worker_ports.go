@@ -38,3 +38,13 @@ func (p *WorkerPorts) Ready(node, boot, address string) bool {
 	p.mu.Unlock()
 	return check.answered && check.boot == boot && check.address == address && time.Since(check.at) < 2*time.Minute
 }
+
+// Existing sessions have exactly one owner. Permit a call to an unknown
+// owner, including after restart or expiry of a successful probe. A failed
+// endpoint still has to pass a new background check.
+func (p *WorkerPorts) CanContact(node, boot, address string) bool {
+	p.mu.Lock()
+	check, ok := p.peers[node]
+	p.mu.Unlock()
+	return !ok || check.boot != boot || check.address != address || check.answered
+}

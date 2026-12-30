@@ -89,6 +89,9 @@ func (s *Service) acquirePassthrough(ctx context.Context, ss *session) *ownedLea
 	if c.Personal != nil {
 		key += "|" + strconv.FormatInt(ss.info.UserID, 10)
 	}
+	if c.audience != "" {
+		key += "|" + c.audience // shared only by viewers with the same backups closed
+	}
 	st := s.owned()
 	slates, reserve := s.slateFor(c), s.stabilityReserve(c)
 	st.mu.Lock()

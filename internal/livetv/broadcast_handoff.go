@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,10 +54,16 @@ func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *cor
 		return nil, core.ErrNotAvailable
 	}
 	ss.mu.Lock()
-	c, user, caps := ss.info.Channel, ss.user, ss.caps
+	c, user, caps, pin := ss.info.Channel, ss.user, ss.caps, ss.channelPIN
 	src, input, headers := ss.inputSource, ss.inputURL, ss.inputHeaders.Clone()
 	ss.mu.Unlock()
 	if input == "" {
+		return nil, core.ErrNotAvailable
+	}
+	// Access is asked again: it may have changed since the press. A backup the
+	// viewer may no longer open is not carried into an output others can join.
+	c.audience = s.backupAudience(&user, pin, c)
+	if c.audience != "" && slices.Contains(inputsFrom(c, strings.Split(c.audience, ",")), src.ID) {
 		return nil, core.ErrNotAvailable
 	}
 	key := broadcastKey{channelID: c.ID, audience: c.audience}

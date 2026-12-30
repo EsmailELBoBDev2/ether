@@ -3,6 +3,7 @@ package livetv
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -132,5 +133,43 @@ func TestAnAutomaticBackupNeedsItsOwnChannelsAccess(t *testing.T) {
 	}
 	if s.backupAudience(viewer, channelPINGrant{}, full) == theirs.Channel.audience {
 		t.Fatal("viewers with different access share one output")
+	}
+}
+
+// Output that viewers share, and the hand-off to it, keep to the same rule.
+func TestAnAutomaticBackupStaysInItsViewersOutput(t *testing.T) {
+	s := testService(t, Options{})
+	acquire := func(id, audience string) *ownedLease {
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		ss := &session{info: SessionInfo{ID: id, Channel: Channel{ID: "sport", Kind: "iptv", Enabled: true, audience: audience}}, ctx: ctx, cancel: cancel}
+		lease := s.acquirePassthrough(ctx, ss)
+		t.Cleanup(lease.close)
+		return lease
+	}
+	open, also, closed := acquire("a", ""), acquire("b", ""), acquire("c", "other")
+	if open.passthrough != also.passthrough || open.passthrough == closed.passthrough {
+		t.Fatal("viewers with other access share one passthrough")
+	}
+
+	h, direct := directHandoffSession(t)
+	ctx := t.Context()
+	if _, err := h.ImportSource(ctx, Source{ID: "two", Name: "two", Playlist: "#EXTM3U\n#EXTINF:-1,Two\nhttps://two.invalid/play\n"}); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := h.Channels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	donor := cs[slices.IndexFunc(cs, func(c Channel) bool { return c.SourceID == "two" })]
+	direct.info.Channel.StreamSources = append(direct.info.Channel.StreamSources, StreamSource{ID: "auto-two", AutoFrom: donor.ID, Enabled: true, URL: donor.StreamURL})
+	if err := h.SavePolicy(ctx, Policy{UserID: 5, Restricted: true, Channels: []string{direct.info.Channel.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	direct.user = core.User{ID: 5}
+	direct.inputSource = direct.info.Channel.StreamSources[len(direct.info.Channel.StreamSources)-1]
+	known := &core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 1280, Height: 720, FrameRate: 50}, {Type: "audio", Codec: "ac3"}}}
+	if _, err := h.steadyHandoff(ctx, direct, known); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatal("a backup the viewer may not watch was handed to a shared output:", err)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/plextv"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func from(addr string) context.Context {
@@ -159,6 +160,9 @@ func TestRepeatedRefusedTokenIsNotAskedAgainAndAgain(t *testing.T) {
 	s.mu.Lock()
 	clear(s.pos)
 	s.mu.Unlock()
+	if idle := store.BookkeepingIdle(s.db); idle != nil {
+		<-idle
+	}
 	if !s.acceptedBefore(context.Background(), HashToken("stale")) {
 		t.Fatal("an accepted token was not remembered")
 	}

@@ -159,12 +159,7 @@ func (s *Service) acceptedBefore(ctx context.Context, h string) bool {
 	s.mu.RLock()
 	_, cached := s.pos[h]
 	s.mu.RUnlock()
-	if cached {
-		return true
-	}
-	var known bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_checked_plex_tokens WHERE token_hash=?)`, h).Scan(&known)
-	return err == nil && known
+	return cached || s.plexChecked(ctx, h)
 }
 
 // checkToken is one check of an unknown token, within the address's share and

@@ -185,7 +185,7 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	case errors.Is(err, core.ErrClientConversionRefused):
 		p.ReasonCode, p.Reason = "client_conversion_refused", "The app asked to play without converting, and no version can play that way."
 	case errors.Is(err, core.ErrVideoTranscodingDisabled):
-		p.ReasonCode, p.Reason = videoConversionOff, "this device needs video conversion, which is turned off"
+		p.ReasonCode, p.Reason = videoConversionOff, "this device needs video conversion, which is unavailable"
 	case errors.As(err, &audio):
 		p.ReasonCode, p.Reason = "required_audio_missing", logredact.Source(audio.Error())
 	case errors.Is(err, core.ErrTrackNotInRelease):

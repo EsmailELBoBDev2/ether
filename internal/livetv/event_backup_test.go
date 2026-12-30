@@ -3,8 +3,11 @@ package livetv
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // The same game at two providers backs each other up and is listed once, for
@@ -61,6 +64,16 @@ func TestScheduledSameGameAtTwoProviders(t *testing.T) {
 	if a, b := rows(); backups(a) != 1 || backups(b) != 1 || b.EventPrimary != a.ID || a.EventPrimary != "" {
 		t.Fatalf("the day from the guide did not count: %+v %+v", a.StreamSources, b.StreamSources)
 	}
+	// The guide's programme has to be the game itself, and agree with the name.
+	other := strings.ReplaceAll(guide, "Comets v Otters", "Otters Reserves v Comets")
+	put("south", "EVENT 22: Comets v Otters", other)
+	if _, b := rows(); backups(b) != 0 {
+		t.Fatal("another side's game in the guide was taken for this one")
+	}
+	put("south", "EVENT 22: Comets v Otters | 29 Dec 09:17", guide)
+	if _, b := rows(); backups(b) != 0 {
+		t.Fatal("a time of day no zone explains was accepted")
+	}
 	// A time of day without a zone leaves the start to the guide.
 	put("south", "EVENT 22: Comets v Otters | 29 Dec 09:00", guide)
 	if _, b := rows(); backups(b) != 1 {
@@ -100,6 +113,18 @@ func TestScheduledSameGameAtTwoProviders(t *testing.T) {
 	}
 	if got := listed(); len(got) != 1 || got[0] != a.ID {
 		t.Fatal("the game is not listed once", got)
+	}
+	// An app that hides the first one still lists the game, under the second.
+	front, err := s.Channel(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front.HiddenApps = []string{"plex"}
+	if _, err := s.SaveChannel(ctx, front); err != nil {
+		t.Fatal(err)
+	}
+	if cs, err := s.AllowedChannels(core.WithLiveApp(ctx, "plex"), ownerUser()); err != nil || len(cs) != 1 || cs[0].ID != b.ID {
+		t.Fatal("the app that hides the first channel lost the game", err, cs)
 	}
 	// Whoever has only the second channel keeps it.
 	viewer := ownerUser()

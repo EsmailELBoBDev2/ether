@@ -329,6 +329,7 @@ func foldDuplicateChannelName(name string) string {
 type autoProgSlot struct {
 	startMin int64
 	title    string
+	sides    [2]string // of a game, see gameSides
 }
 
 func foldProgrammeTitle(raw string) string {
@@ -387,7 +388,8 @@ func loadAutoBackupSchedules(ctx context.Context, q queryer, form guideForm, key
 			if genericProgrammeTitles[title] {
 				continue
 			}
-			slot := autoProgSlot{startMin: startMS / 60000, title: title}
+			sides, _ := gameSides(decoded.Item.Title)
+			slot := autoProgSlot{startMin: startMS / 60000, title: title, sides: sides}
 			existing := out[k]
 			if len(existing) > 0 && existing[len(existing)-1] == slot {
 				continue
@@ -1421,7 +1423,8 @@ func markShownUnder(cs []Channel, byGame map[string][]int) {
 		ordered := slices.Clone(group)
 		slices.SortFunc(ordered, func(a, b int) int {
 			x, y := cs[a], cs[b]
-			return cmp.Or(cmp.Compare(len(x.Number), len(y.Number)), cmp.Compare(x.Number, y.Number), cmp.Compare(x.ID, y.ID))
+			return cmp.Or(cmp.Compare(min(1, len(y.Number)), min(1, len(x.Number))), // unnumbered last
+				cmp.Compare(len(x.Number), len(y.Number)), cmp.Compare(x.Number, y.Number), cmp.Compare(x.ID, y.ID))
 		})
 		first := cs[ordered[0]]
 		for _, i := range ordered[1:] {

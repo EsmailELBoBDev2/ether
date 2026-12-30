@@ -320,12 +320,17 @@ func (s *Service) openCatchUpInput(ctx context.Context, ss *session, info CatchU
 	viewer := backupViewer{ss.user, ss.channelPIN}
 	ss.mu.Unlock()
 	closed := inputsFrom(c, s.closedBackups([]backupViewer{viewer}, c, start, start.Add(duration), true))
-	if _, game := gameOf(c, s.o.Now()); game {
-		// Another channel of this game carried something else at other times.
-		for _, src := range c.StreamSources {
-			if src.AutoFrom != "" {
-				closed = append(closed, src.ID)
-			}
+	// A backup under another name is another channel of the same game, and at
+	// other times it carried something else; so does any backup of a game
+	// channel. A station's own second feed stays.
+	name, shown := foldDuplicateChannelName(c.sourceName()), s.tidyIndex.Load().show(c)
+	event := shown.Tidy != nil && shown.Tidy.Event != nil
+	for _, src := range c.StreamSources {
+		if src.AutoFrom == "" {
+			continue
+		}
+		if donor, err := s.Channel(ctx, src.AutoFrom); event || err != nil || foldDuplicateChannelName(donor.sourceName()) != name {
+			closed = append(closed, src.ID)
 		}
 	}
 	candidates := s.rankInputs(c, s.orders.Load().preference(c), false, closed...)

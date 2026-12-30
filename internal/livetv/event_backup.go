@@ -38,32 +38,39 @@ func gameOf(c Channel, now time.Time) (namedGame, bool) {
 	if l.Empty || l.Radio || l.Continuous || l.EventTitle == "" {
 		return namedGame{}, false
 	}
-	sides := eventVersus.Split(normalizedSlotText(l.EventTitle), -1)
-	if len(sides) != 2 || emptyEventText(sides[0]) || emptyEventText(sides[1]) {
-		return namedGame{}, false
+	sides, ok := gameSides(l.EventTitle)
+	return namedGame{sides: sides, region: strings.ToUpper(l.Region), start: l.Start, dated: l.dated, zoned: l.zoned || set}, ok
+}
+
+// gameSides are the two sides a title names, in one form and order.
+func gameSides(title string) ([2]string, bool) {
+	parts := eventVersus.Split(normalizedSlotText(title), -1)
+	if len(parts) != 2 || emptyEventText(parts[0]) || emptyEventText(parts[1]) {
+		return [2]string{}, false
 	}
-	g := namedGame{sides: [2]string{foldProgrammeTitle(sides[0]), foldProgrammeTitle(sides[1])}, region: strings.ToUpper(l.Region), start: l.Start, dated: l.dated, zoned: l.zoned || set}
-	if g.sides[0] == "" || g.sides[1] == "" {
-		return namedGame{}, false
+	sides := [2]string{foldProgrammeTitle(parts[0]), foldProgrammeTitle(parts[1])}
+	if sides[0] == "" || sides[1] == "" {
+		return [2]string{}, false
 	}
-	slices.Sort(g.sides[:])
-	return g, true
+	slices.Sort(sides[:])
+	return sides, true
 }
 
 // fromName reports that the name alone says when the game is.
 func (g namedGame) fromName() bool { return g.dated && g.zoned && !g.start.IsZero() }
 
-// startFromGuide is when the channel's guide has this game, in minutes. A time
-// of day in the name has to agree with it; without a zone it can only say which
-// day the guide's programme may be on (no zone is more than 14 hours off).
+// startFromGuide is when the channel's guide has this game, in minutes: a
+// programme of the same two sides and nothing more. A time of day in the name
+// has to agree with it. Without a zone it still has its minutes (zones differ by
+// quarter hours) and, with a day, is at most 14 hours off.
 func (g namedGame) startFromGuide(guide []autoProgSlot) (int64, bool) {
 	for _, p := range guide {
-		if !strings.Contains(p.title, g.sides[0]) || !strings.Contains(p.title, g.sides[1]) {
+		if p.sides != g.sides {
 			continue
 		}
 		if !g.start.IsZero() {
 			off := p.startMin - g.start.Unix()/60
-			if g.zoned && off%(24*60) != 0 || !g.zoned && g.dated && max(off, -off) > 14*60 {
+			if g.zoned && off%(24*60) != 0 || !g.zoned && (off%15 != 0 || g.dated && max(off, -off) > 14*60) {
 				continue
 			}
 		}
@@ -117,6 +124,13 @@ func (s *Service) shownUnder(ctx context.Context, c Channel) (Channel, bool) {
 	}
 	if !slices.ContainsFunc(first.StreamSources, func(src StreamSource) bool { return src.Enabled && src.AutoFrom == c.ID }) {
 		return Channel{}, false
+	}
+	idx, err := s.cachedOwnerGroupIndex(ctx)
+	if err != nil {
+		return Channel{}, false
+	}
+	if idx != nil {
+		first.HiddenApps = idx.effectiveHiddenApps(first) // a group's rule too
 	}
 	first = s.tidyIndex.Load().show(first)
 	return first, first.EventPrimary == "" && first.Tidy != nil && first.Tidy.Event != nil

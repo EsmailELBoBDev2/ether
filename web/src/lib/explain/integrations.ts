@@ -47,20 +47,14 @@ export const entries: Record<string, Explain> = {
     related: ["tmdb-full-resync"],
   },
   includeAdult: {
-    label: msg("Include adult titles"),
+    label: msg("Include erotic films and shows"),
     config: "catalog.includeAdult",
-    summary: msg("Lets adult titles from TMDB appear in browsing and search."),
+    summary: msg("Off: what TMDB marks as erotic is hidden from everyone, except titles you keep. Porn is never shown either way."),
     tier: "more",
-    aliases: ["nsfw", "porn", "18+", "explicit"],
+    aliases: ["adult", "adult titles", "erotic", "softcore", "nsfw", "porn", "18+", "explicit"],
     what: msg(
-      "When on, Ether also pulls TMDB's adult titles into the catalogue; when off they are left out of the sync. Existing viewer age limits still apply to what each person can see.",
+      "TMDB doesn't mark every film. If one slips through, hide it under Libraries > Rules.",
     ),
-    impact: msg(
-      "Adds titles to the catalogue, so syncs download a little more. Turning it on does not remove age-limit filtering for viewers.",
-    ),
-    bestFor: msg("Households that want adult titles to be findable in Ether."),
-    avoidWhen: msg("A shared server where children browse with no age limit set."),
-    suggestion: msg("Leave it off unless you want adult titles."),
     default: msg("Off."),
   },
   hideFranchiseCollections: {

@@ -248,6 +248,8 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
+	markMu                sync.Mutex
+	marks                 sync.Map         // core.RatingKey -> tmdbMark
 	startedAt             int64            // unix time of New
 	datesAsked            sync.Map         // movie key -> whether TMDB has answered for its dates since then
 	dashboardTallies      dashboardTallies // guarded by cacheMu
@@ -827,6 +829,7 @@ func (c *Catalog) UpdateConfig(cfg config.Catalog) {
 	c.configUpdateMu.Lock()
 	defer c.configUpdateMu.Unlock()
 	c.cfgMu.Lock()
+	switchChanged := c.cfg.IncludeAdult != cfg.IncludeAdult
 	unchanged := reflect.DeepEqual(c.cfg, cfg)
 	c.cfg = cfg
 	if !unchanged {
@@ -837,6 +840,16 @@ func (c *Catalog) UpdateConfig(cfg config.Catalog) {
 	if unchanged {
 		return
 	}
+	if switchChanged {
+		c.refreshMarks()
+	}
+	c.clearTitleLists()
+}
+func (c *Catalog) clearTitleLists() {
+	c.remoteSearches.reset()
+	c.listSummaryMu.Lock()
+	c.listSummaries = nil
+	c.listSummaryMu.Unlock()
 	c.listMu.Lock()
 	c.listCache = map[string]listEntry{}
 	c.similarCache = nil

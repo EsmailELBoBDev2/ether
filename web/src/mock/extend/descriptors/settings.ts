@@ -651,7 +651,11 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
               {
                 key: "includeAdult",
                 label: {
-                  source: "Include adult titles",
+                  source: "Include erotic films and shows",
+                },
+                help: {
+                  source:
+                    "Off: what TMDB marks as erotic is hidden from everyone, except titles you keep. Porn is never shown either way.",
                 },
                 kind: "bool",
               },

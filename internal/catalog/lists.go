@@ -54,6 +54,7 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 				}
 			}
 			for _, item := range items {
+				c.applyMark(&item.t, &item.o)
 				if err := upsertOne(ctx, tx, item.t, item.o, now); err != nil {
 					return err
 				}

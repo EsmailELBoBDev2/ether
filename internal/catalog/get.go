@@ -154,7 +154,7 @@ func (c *Catalog) getVisibleTitle(ctx context.Context, key core.RatingKey) (*cor
 }
 
 func (c *Catalog) getVisible(ctx context.Context, t *core.Title) bool {
-	return t != nil && (c.visibleTitle(t) || c.hasPinnedChild(ctx, t) || c.ArrLibraryDownloaded(ctx, t.Key))
+	return !c.hiddenTitle(t) && (c.visibleTitle(t) || c.hasPinnedChild(ctx, t) || c.ArrLibraryDownloaded(ctx, t.Key))
 }
 
 // upcomingMovie permits metadata browsing only; playback still enforces release availability.
@@ -173,7 +173,7 @@ func (c *Catalog) visibleTitleAt(ctx context.Context, t *core.Title) bool {
 }
 
 func (c *Catalog) visibleLocalTitle(t *core.Title) bool {
-	return t != nil && !t.Adult && (t.Type != core.TypeSeason || listableSeason(t, c.now()))
+	return !c.hiddenTitle(t) && (t.Type != core.TypeSeason || listableSeason(t, c.now()))
 }
 
 // CachedGet serves the stored title with the same visibility gates as Get.
@@ -183,7 +183,7 @@ func (c *Catalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Titl
 	if err != nil {
 		return nil, err
 	}
-	if !c.visibleTitleAt(ctx, t) && !c.hasPinnedChild(ctx, t) && !c.ArrLibraryDownloaded(ctx, t.Key) {
+	if c.hiddenTitle(t) || !c.visibleTitleAt(ctx, t) && !c.hasPinnedChild(ctx, t) && !c.ArrLibraryDownloaded(ctx, t.Key) {
 		return nil, core.ErrNotFound
 	}
 	if !noReadWait(ctx) {

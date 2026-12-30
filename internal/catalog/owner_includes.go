@@ -123,7 +123,7 @@ func (c *Catalog) reloadOwnerIncludes(ctx context.Context) error {
 	c.ownerIncludes.Lock()
 	c.ownerIncludes.keys = keys
 	c.ownerIncludes.Unlock()
-	return nil
+	return c.reloadMarks(ctx)
 }
 
 func (c *Catalog) isOwnerIncluded(key core.RatingKey) bool {
@@ -292,8 +292,9 @@ func (c *Catalog) evaluateBrowsability(ctx context.Context, st *storedTitle, t c
 	releaseGated := false
 
 	if t.Adult {
-		hardBlocked = true
+		hardBlocked = c.mark(t.Key).raw != "softcore"
 		add(BrowsabilityReason{Code: "adult", Message: "Adult titles are off"})
+		t.Adult = hardBlocked
 	}
 
 	pinned := c.HasPlaybackPin(t.Key)
@@ -417,6 +418,9 @@ func (c *Catalog) releaseHold(ctx context.Context, t core.Title, cfg config.Cata
 func (c *Catalog) hardBlockReason(ctx context.Context, t core.Title) string {
 	now := c.now()
 	cfg := c.config()
+	if t.Adult && c.mark(t.Key).raw == "softcore" {
+		t.Adult = false
+	}
 	if t.Adult {
 		return "Adult titles are off"
 	}

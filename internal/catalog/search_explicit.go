@@ -392,7 +392,7 @@ func (c *Catalog) searchByTitleID(ctx context.Context, id searchTitleID, wantMov
 				return nil, err
 			}
 			if len(found.TVResults) != 1 || found.TVResults[0].ID <= 0 ||
-				found.TVResults[0].ID >= core.AllocatedTitleBase || found.TVResults[0].Adult {
+				found.TVResults[0].ID >= core.AllocatedTitleBase {
 				return nil, nil
 			}
 			hit := c.tvToTitle(work, found.TVResults[0])
@@ -416,6 +416,9 @@ func (c *Catalog) searchByTitleID(ctx context.Context, id searchTitleID, wantMov
 	hits = c.reloadSummaries(ctx, hits)
 	var filtered []core.Title
 	for _, hit := range hits {
+		if c.hiddenTitle(&hit) {
+			continue
+		}
 		if id.tmdb == 0 && id.tvdb != 0 {
 			if hit.IDs.TVDB != 0 && hit.IDs.TVDB != id.tvdb {
 				continue

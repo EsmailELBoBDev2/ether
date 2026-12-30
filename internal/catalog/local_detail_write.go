@@ -150,6 +150,7 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	region := c.config().Region
 	for _, item := range items {
 		o := item.o
+		c.applyMark(&item.t, &o)
 		o.region = region
 		o.postgres = postgres
 		row, e := prepareTitleUpsert(item.t, o, now)

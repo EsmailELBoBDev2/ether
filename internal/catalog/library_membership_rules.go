@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,7 +43,8 @@ func (c *Catalog) arrLibrarySQL() (source, condition string) {
 func (c *Catalog) RefreshLibraryMembership(ctx context.Context, source string) error {
 	err := c.reloadLibraryMembership(ctx, source)
 	c.libraryMembership.bus.Load().Notify(source)
-	return err
+	// A title newly kept, or no longer kept, changes what the switch hides.
+	return errors.Join(err, c.reloadMarks(ctx))
 }
 
 // QueueLibraryMembershipRefresh keeps the rebuild off owner and webhook requests.

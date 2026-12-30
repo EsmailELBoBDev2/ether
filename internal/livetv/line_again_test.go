@@ -39,6 +39,7 @@ type strictProvider struct {
 
 	act  func(path string, n int) string // what the nth stream of a path does now: "mute", "cut"
 	gone map[string]bool                 // paths that are refused whatever is free
+	seen func(path string)               // told of each ask, under mu
 }
 
 func newStrictProvider(t *testing.T, media []byte, lines, status int, lag time.Duration) *strictProvider {
@@ -53,6 +54,9 @@ func newStrictProvider(t *testing.T, media []byte, lines, status int, lag time.D
 		p.asked[r.URL.Path]++
 		p.total++
 		nth, act := p.asked[r.URL.Path], p.act
+		if p.seen != nil {
+			p.seen(r.URL.Path)
+		}
 		if p.gone[r.URL.Path] {
 			p.mu.Unlock()
 			w.WriteHeader(p.status)
@@ -280,8 +284,19 @@ func TestAProviderThatStaysFullIsAskedAFewTimes(t *testing.T) {
 				p.taken = p.lines
 				p.mu.Unlock()
 			}
+			// A press that sees a rest out asks once more, which is a new and allowed ask. So the
+			// asks are counted rest by rest, by what the door has let through, not by a clock.
+			channels, rested := map[string]string{}, map[string]int{}
+			for n := range tc.channels {
+				channels[fmt.Sprintf("/%d.ts", 1+n)] = strictChannel(t, s, fmt.Sprintf("C%d", 1+n))
+			}
 			p.mu.Lock()
 			clear(p.asked)
+			p.seen = func(path string) {
+				if openingsOf(s, channels[path]) > openingBurst {
+					rested[path]++
+				}
+			}
 			p.mu.Unlock()
 			if tc.status == 458 {
 				// All ten turns of the row above fall together only where they count from
@@ -307,6 +322,10 @@ func TestAProviderThatStaysFullIsAskedAFewTimes(t *testing.T) {
 			defer p.mu.Unlock()
 			sum := 0
 			for path, n := range p.asked {
+				if rested[path] > 1 {
+					t.Errorf("%s was asked %d times after one rest", path, rested[path])
+				}
+				n -= rested[path]
 				if sum += n; n > 1+len(askAfterClose) && n > tc.most {
 					t.Errorf("%s was asked %d times", path, n)
 				}
@@ -586,6 +605,19 @@ func TestAStartAfterARestartWaitsForTheOldLines(t *testing.T) {
 			}
 		})
 	}
+}
+
+// openingsOf is how many openings the door has let through for a channel's input.
+func openingsOf(s *Service, channel string) (n int) {
+	d := &s.inputRelay.door
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for key, o := range d.inputs {
+		if strings.HasPrefix(key, channel+"\x00") {
+			n = max(n, o.failed)
+		}
+	}
+	return n
 }
 
 // While a line is known to be free, a channel that cannot open costs nobody the old one.

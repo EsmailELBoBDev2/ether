@@ -23,10 +23,10 @@ import (
 // which gives it back the moment a viewer or a recording wants it), one at a
 // time, and nothing while somebody waits.
 const (
-	checkEvery = 2 * time.Minute // at most one check in this time, on the whole server
+	checkEvery = 5 * time.Minute // at most one check in this time, on the whole server
 	// checkBudget is what a start may take anyway: slow is not dead.
 	checkBudget    = iptvProbeBudget + iptvStartMax
-	checkAnswered  = 12 * time.Hour // an input that works is looked at again
+	checkAnswered  = 24 * time.Hour // an input that works is looked at again
 	checkRetryMost = 6 * time.Hour
 	// checkRest follows an answer that says nothing about the channel.
 	checkRest     = time.Hour
@@ -45,11 +45,11 @@ type dueInput struct {
 	at      time.Time
 }
 
-// checkAfter is when an input is due: now if nobody ever opened it, half a day
+// checkAfter is when an input is due: now if nobody ever opened it, a day
 // after it last worked, and after a failure with growing rests, so that a dead
 // input is asked less and less and still often enough to see a day of it.
 func checkAfter(h SourceHistory) time.Time {
-	if !h.DownSince.IsZero() {
+	if !h.DownSince.IsZero() && !h.Answered.After(h.DownAt) {
 		return h.DownAt.Add(min(max(h.DownAt.Sub(h.DownSince), deadApart), checkRetryMost))
 	}
 	worked := h.Answered
@@ -85,29 +85,17 @@ func (s *Service) checkedChannels(ctx context.Context, now time.Time) ([]Channel
 		}
 		return true
 	})
-	var marked []string // the owner's, for whoever hasn't chosen their own
 	for i := range list {
-		if list[i].Favorite {
-			marked = append(marked, list[i].ID)
+		if list[i].Favorite { // the owner's, for whoever hasn't chosen their own
+			want[list[i].ID] = true
 		}
 	}
-	for _, id := range marked {
+	starred, err := favorites.EveryChannel(ctx, s.o.DB) // one query, however many viewers
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range starred {
 		want[id] = true
-	}
-	if s.o.Users != nil {
-		users, err := s.o.Users.Users(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, u := range users {
-			ids, err := favorites.ChannelList(ctx, s.o.DB, s.o.WaitingLists, u.ID, func() ([]string, error) { return marked, nil })
-			if err != nil {
-				return nil, err
-			}
-			for _, id := range ids {
-				want[id] = true
-			}
-		}
 	}
 	var out []Channel
 	for _, c := range list {
@@ -124,9 +112,12 @@ func (s *Service) dueInputs(ctx context.Context, now time.Time, rest map[string]
 	if err != nil {
 		return nil
 	}
+	if _, err := s.channelSummaries(ctx); err != nil { // reads the event labels
+		return nil
+	}
 	var due []dueInput
 	for _, c := range channels {
-		if s.sourcePaused(ctx, c) || normalizeStreamSources(&c) != nil {
+		if s.silentSlot(c, now) || s.sourcePaused(ctx, c) || normalizeStreamSources(&c) != nil {
 			continue
 		}
 		for _, src := range c.StreamSources {
@@ -238,7 +229,7 @@ func (s *Service) checkInput(ctx context.Context, in dueInput, rest map[string]t
 			rest[accountRest(in.account)] = rest[in.key]
 		}
 	default:
-		s.recordSourceHealth(in.channel.ID, in.source, err, false)
+		s.noteChecked(in.channel.ID, in.source, err)
 	}
 	return true
 }

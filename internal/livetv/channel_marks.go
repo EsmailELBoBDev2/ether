@@ -25,18 +25,60 @@ const (
 type failingMark struct{ signature, value string }
 
 // noteAnswer records what an open of this input said. A refusal of the login, a
-// full line or a request limit says nothing about the channel.
-func (h *SourceHistory) noteAnswer(now time.Time, failure string) {
+// full line or a request limit says nothing about the channel. A check reads a
+// few seconds and can be fooled, so what it hears never takes back a failure
+// that a play has met since the last play that worked.
+func (h *SourceHistory) noteAnswer(now time.Time, failure string, check bool) {
 	switch failure {
 	case "":
-		h.Answered, h.DownSince, h.DownAt = now, time.Time{}, time.Time{}
+		h.Answered = now
+		h.PlayDown = h.PlayDown && check
+		if !h.PlayDown {
+			h.DownSince, h.DownAt = time.Time{}, time.Time{}
+		}
 	case "auth", "refused", "rate_limited":
 	default:
-		if h.DownSince.IsZero() || now.Sub(h.DownAt) > watchedFor {
+		h.PlayDown = h.PlayDown || !check
+		// An answer since a single failure starts the count anew.
+		if h.DownSince.IsZero() || now.Sub(h.DownAt) > watchedFor || h.Answered.After(h.DownAt) && h.DownAt.Sub(h.DownSince) < deadApart {
 			h.DownSince = now
 		}
 		h.DownAt = now
 	}
+}
+
+// noteChecked records what a check heard of an input: the facts its mark is made
+// of and nothing else. Which input a viewer gets follows plays alone.
+func (s *Service) noteChecked(channelID string, src StreamSource, err error) {
+	failure := ""
+	if err != nil {
+		if s.silentNow(channelID) {
+			return
+		}
+		failure = historyErrorClass(err)
+	}
+	now := s.clockNow()
+	s.history.update(channelID, src, func(h *SourceHistory) { h.noteAnswer(now, failure, true) })
+	s.noteChannelFailing(channelID, err)
+}
+
+// silentSlot reports an event slot with nothing on. Silence is what it should
+// send: it is neither checked nor marked, and a failure then counts for nothing.
+func (s *Service) silentSlot(c Channel, now time.Time) bool {
+	t := c.Tidy
+	if l := s.tidyIndex.Load(); l != nil {
+		t = l.byID[c.ID]
+	}
+	if t != nil && t.Event != nil {
+		e := t.Event
+		return e.Empty || now.Before(e.Start) || !now.Before(e.End)
+	}
+	return readChannelLabel(c.sourceName(), time.Time{}, nil).Empty
+}
+
+func (s *Service) silentNow(channelID string) bool {
+	c, ok := s.cachedChannelByID(channelID)
+	return ok && s.silentSlot(c, s.clockNow())
 }
 
 func (h SourceHistory) dead(now time.Time) bool {
@@ -45,7 +87,7 @@ func (h SourceHistory) dead(now time.Time) bool {
 
 // failingFor reads the histories of a channel's inputs: the value of its mark, or "".
 func (s *Service) failingFor(c Channel, now time.Time) string {
-	if c.Kind != "iptv" || normalizeStreamSources(&c) != nil {
+	if c.Kind != "iptv" || s.silentSlot(c, now) || normalizeStreamSources(&c) != nil {
 		return ""
 	}
 	mark := ""
@@ -128,6 +170,9 @@ func (s *Service) refreshMarks(ctx context.Context) {
 	}
 	s.healthMu.RUnlock()
 	if len(ids) == 0 {
+		return
+	}
+	if _, err := s.channelSummaries(ctx); err != nil { // reads the event labels
 		return
 	}
 	channels, err := s.channelsByIDs(ctx, slices.Collect(maps.Keys(ids)))

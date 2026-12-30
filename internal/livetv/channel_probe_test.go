@@ -145,6 +145,10 @@ func TestCheckTestsOnlyTriedAndFavouriteChannels(t *testing.T) {
 	f := newCheckFixture(t)
 	tried := f.channel(t, "tried", "1", false, "/tried.ts", "/tried-backup.ts")
 	f.channel(t, "starred", "2", true, "/starred.ts")
+	f.channel(t, "theirs", "4", false, "/theirs.ts")
+	if _, err := f.s.o.DB.ExecContext(t.Context(), `INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at) VALUES(7,'channel','theirs',1)`); err != nil {
+		t.Fatal(err)
+	}
 	f.channel(t, "other", "3", false, "/other.ts")
 	f.s.noteTried(tried)
 
@@ -155,7 +159,7 @@ func TestCheckTestsOnlyTriedAndFavouriteChannels(t *testing.T) {
 	}
 	f.busy.Store(false)
 	f.run(t, time.Hour)
-	for _, path := range []string{"/tried.ts", "/tried-backup.ts", "/starred.ts"} {
+	for _, path := range []string{"/tried.ts", "/tried-backup.ts", "/starred.ts", "/theirs.ts"} {
 		if f.p.count(path) != 1 {
 			t.Errorf("%s asked %d times in an hour, want once", path, f.p.count(path))
 		}
@@ -262,5 +266,68 @@ func TestViewerTakesTheLineOfARunningCheck(t *testing.T) {
 	<-checked
 	if h, _ := f.s.sourceHistory(c.ID, c.StreamSources[0]); h.LastError != "" || !h.DownSince.IsZero() || !h.Answered.IsZero() {
 		t.Fatalf("a check that was cut off said something about the channel: %+v", h)
+	}
+}
+
+// An event slot with nothing on is silent by design: a check leaves it alone and
+// a viewer's failed press says nothing about it.
+func TestSilentEventSlotIsNeitherCheckedNorMarked(t *testing.T) {
+	f := newCheckFixture(t)
+	c := f.channel(t, "PPV 03", "1", true, "/ppv.ts")
+	f.p.say(http.StatusNotFound, "/ppv.ts")
+	f.run(t, 3*time.Hour)
+	for range 2 {
+		f.s.recordSourceHealth(c.ID, c.StreamSources[0], providerResponseError(http.StatusNotFound), false)
+		f.later.Add(int64(time.Hour))
+	}
+	if n, got := f.p.total(), f.mark(t, c.ID); n != 0 || got != "" {
+		t.Fatalf("an empty slot: asked %d times, marked %q", n, got)
+	}
+
+	now := f.s.clockNow()
+	for start, silent := range map[time.Duration]bool{-time.Hour: false, time.Hour: true, -3 * time.Hour: true} {
+		game := Channel{ID: "game", Name: "Game", Tidy: &ChannelTidy{Event: &ChannelEvent{Start: now.Add(start), End: now.Add(start + 2*time.Hour)}}}
+		if got := f.s.silentSlot(game, now); got != silent {
+			t.Errorf("a game that starts in %s: silent %v", start, got)
+		}
+	}
+}
+
+// A check reads a few seconds: it may not decide which input a viewer gets, nor
+// take back what a play met.
+func TestCheckLeavesWhatPlaysLearned(t *testing.T) {
+	f := newCheckFixture(t)
+	c := f.channel(t, "news", "1", true, "/one.ts")
+	src := c.StreamSources[0]
+	play := func(err error) SourceHistory {
+		f.s.recordSourceHealth(c.ID, src, err, err == nil)
+		h, _ := f.s.sourceHistory(c.ID, src)
+		return h
+	}
+	check := func(err error) SourceHistory {
+		f.later.Add(int64(time.Hour))
+		f.s.noteChecked(c.ID, src, err)
+		h, _ := f.s.sourceHistory(c.ID, src)
+		return h
+	}
+	dead := providerResponseError(http.StatusNotFound)
+
+	// A check that fails changes nothing a press goes by.
+	h := check(dead)
+	if h.Failures != 0 || h.LastError != "" || !h.RetryAfter.IsZero() || h.DownSince.IsZero() {
+		t.Fatalf("after a failed check: %+v", h)
+	}
+	if h = check(nil); !h.DownSince.IsZero() {
+		t.Fatal("a check did not take back its own failure")
+	}
+
+	// A check that answers leaves a play's failure alone; a play clears it.
+	before := play(dead)
+	h = check(nil)
+	if h.Failures != before.Failures || h.LastError != before.LastError || !h.RetryAfter.Equal(before.RetryAfter) || !h.DownSince.Equal(before.DownSince) {
+		t.Fatalf("after a check answered: %+v, before %+v", h, before)
+	}
+	if h = play(nil); !h.DownSince.IsZero() || h.Failures != 0 {
+		t.Fatalf("after it played: %+v", h)
 	}
 }

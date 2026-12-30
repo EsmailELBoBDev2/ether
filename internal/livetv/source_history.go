@@ -73,6 +73,7 @@ type SourceHistory struct {
 	Answered  time.Time `json:"answered,omitzero"`  // the last open that worked
 	DownSince time.Time `json:"downSince,omitzero"` // the first failure since one worked
 	DownAt    time.Time `json:"downAt,omitzero"`    // the latest
+	PlayDown  bool      `json:"playDown,omitempty"` // a play failed and none has worked since
 
 	// Height is the largest picture seen here. A viewer's limits can choose a
 	// smaller variant, which says nothing about the source.
@@ -249,6 +250,7 @@ func (s *Service) noteSourceOpen(channelID string, src StreamSource, err error, 
 		return
 	}
 	now := s.o.Now()
+	silent := err != nil && s.silentNow(channelID)
 	s.history.update(channelID, src, func(h *SourceHistory) {
 		if err != nil {
 			h.Failures++
@@ -257,10 +259,12 @@ func (s *Service) noteSourceOpen(channelID string, src StreamSource, err error, 
 			if h.LastError == "unavailable" && src.liveTVRef() {
 				h.LastError = "upstream"
 			}
-			h.noteAnswer(now, h.LastError)
+			if !silent {
+				h.noteAnswer(now, h.LastError, false)
+			}
 			return
 		}
-		h.noteAnswer(now, "")
+		h.noteAnswer(now, "", false)
 		h.Failures, h.RetryAfter = 0, time.Time{}
 		if played {
 			h.LastPlayed = now

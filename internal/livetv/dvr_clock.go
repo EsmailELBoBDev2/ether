@@ -77,6 +77,18 @@ func dvrTSTiming(data []byte, duration time.Duration) (dvrTSClockRange, bool) {
 	return timing, hasPES
 }
 
+func (timing dvrTSClockRange) shiftAfter(previous *dvr.CaptureTSClock) int64 {
+	delta := tsClockDistance(previous.EndPTS, timing.firstPTS)
+	// One shift for all streams. If the new encoder reorders more
+	// pictures or leads them by a different PCR interval, leave
+	// enough room for those clocks to advance at the join too.
+	adjust := max(0, tsClockDistance(previous.LastDTS, timing.firstDTS+delta)+1)
+	if previous.HasPCR && timing.hasPCR {
+		adjust = max(adjust, tsClockDistance(previous.LastPCR, timing.firstPCR+delta)+1)
+	}
+	return delta + adjust
+}
+
 func dvrTransportPiece(data []byte, duration time.Duration, previous *dvr.CaptureTSClock, newSpan bool) ([]byte, *dvr.CaptureTSClock) {
 	if !isTS(data) || len(data)%tsPacket != 0 {
 		// Leave fragmented MP4 intact. Keep an existing TS anchor if a torn
@@ -102,15 +114,7 @@ func dvrTransportPiece(data []byte, duration time.Duration, previous *dvr.Captur
 			next.PendingShift = !hasPES || (previous.Video && !timing.video)
 			next.Rewrite = true
 			if hasPES {
-				next.Delta = tsClockDistance(previous.EndPTS, timing.firstPTS)
-				// One shift for all streams. If the new encoder reorders more
-				// pictures or leads them by a different PCR interval, leave
-				// enough room for those clocks to advance at the join too.
-				adjust := max(0, tsClockDistance(previous.LastDTS, timing.firstDTS+next.Delta)+1)
-				if previous.HasPCR && timing.hasPCR {
-					adjust = max(adjust, tsClockDistance(previous.LastPCR, timing.firstPCR+next.Delta)+1)
-				}
-				next.Delta += adjust
+				next.Delta = timing.shiftAfter(previous)
 			} else if previous.HasPCR && timing.hasPCR {
 				next.Delta = tsClockDistance(previous.LastPCR+1, timing.firstPCR)
 			}

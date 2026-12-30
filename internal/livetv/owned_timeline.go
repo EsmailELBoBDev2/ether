@@ -117,7 +117,8 @@ type ownedTimeline struct {
 	// on the session clock (seg.start, the plan's windowStartSeconds): a
 	// relay whose opening cut was dropped, or a producer or slate spliced
 	// in later, starts its media where the playlist says. Provider bytes
-	// (a passthrough) and transport streams are never rewritten.
+	// (a passthrough) stay untouched. A TS relay also joins the clocks
+	// on both sides of a generated reconnect screen.
 	rebaseMedia  bool
 	spanShift    map[uint32]int64 // the current span's per-track tfdt delta
 	spanMeasured bool             // spanShift was measured for the current span
@@ -141,10 +142,10 @@ type ownedTimeline struct {
 	needDisc     bool // the next media segment starts a new span
 	heldPicture  *slateClip
 	holdChecked  bool // attempt extraction only once for each published source cut
-	resumeCC     map[uint16]byte
-	resumeTicks  int64 // TS offset from a held picture until the next discontinuity
-	slating      int   // consecutive slate segments in the current run
-	slateCC      map[uint16]byte
+	slating      int  // consecutive slate segments in the current run
+	tsCC         map[uint16]byte
+	tsTicks      int64 // TS offset for the current slate or resumed media span
+	joinedSlate  bool  // the generated slate was aligned to a measured relay clock
 	notify       chan struct{}
 	inflight     bool // a producer is fetching a segment it has seen listed
 	closed       bool
@@ -944,6 +945,26 @@ func (t *ownedTimeline) relayFailure() *TuneError {
 	return t.recoveryFailed
 }
 
+// A player may demux TS continuously across HLS discontinuities. A
+// reconnect screen starts near zero, so its clock can look like a 33-bit
+// wrap. Keep the discontinuities for decoder changes, but carry the relay
+// clock and packet counters across both joins.
+func (t *ownedTimeline) relaySlateJoinLocked(seg *ownedSegment) (int64, map[uint16]byte) {
+	if !t.rebaseMedia || seg.ext != "ts" || seg.key.method != "" || len(t.window) == 0 {
+		return 0, nil
+	}
+	last := t.window[len(t.window)-1]
+	if last.ext != "ts" || last.key.method != "" {
+		return 0, nil
+	}
+	_, previous := dvrTransportPiece(last.data, last.dur, nil, false)
+	timing, ok := dvrTSTiming(seg.data, seg.dur)
+	if !ok || previous == nil || previous.Video != timing.video {
+		return 0, nil
+	}
+	return timing.shiftAfter(previous), previous.Counters
+}
+
 func (t *ownedTimeline) publishLocked(seg *ownedSegment, at time.Time) {
 	if !seg.slate {
 		t.lastRetry = time.Time{}
@@ -973,23 +994,26 @@ func (t *ownedTimeline) publishLocked(seg *ownedSegment, at time.Time) {
 		t.log.Info("owned live timeline rejoined media", "slate_segments", t.slating, "origin", seg.origin)
 	}
 	if seg.disc {
-		t.resumeTicks, t.resumeCC = 0, nil
-		if t.heldPicture != nil && t.heldPicture.ext == "ts" && seg.ext == "ts" && seg.key.method == "" {
+		cc := t.tsCC
+		t.tsTicks, t.tsCC = 0, nil
+		if t.joinedSlate {
+			t.tsTicks, t.tsCC = t.relaySlateJoinLocked(seg)
+		} else if t.heldPicture != nil && t.heldPicture.ext == "ts" && seg.ext == "ts" && seg.key.method == "" {
 			last := t.window[len(t.window)-1]
 			prev, havePrev := tsSegmentFirstPTS(last.data)
 			here, ok := tsSegmentFirstPTS(seg.data)
 			if ok && havePrev {
-				t.resumeCC = t.slateCC
-				t.resumeTicks = ptsDiff(prev, here) + int64(last.dur.Seconds()*90000+0.5)
+				t.tsCC = cc
+				t.tsTicks = ptsDiff(prev, here) + int64(last.dur.Seconds()*90000+0.5)
 			}
 		}
 	}
-	if t.resumeCC != nil && seg.ext == "ts" && seg.key.method == "" {
-		seg.data = shiftTS(seg.data, t.resumeTicks, t.resumeCC)
+	if t.tsCC != nil && seg.ext == "ts" && seg.key.method == "" {
+		seg.data = shiftTS(seg.data, t.tsTicks, t.tsCC)
 	}
 	t.heldPicture, t.holdChecked = nil, false
 	t.slating = 0
-	t.slateCC = nil
+	t.joinedSlate = false
 	t.format = mergeFormat(t.format, seg.format)
 	seg.format = t.format
 	t.mapRes = seg.mapRes
@@ -1463,10 +1487,18 @@ func (t *ownedTimeline) publishSlateLocked() bool {
 		seg.mapRes = clip.initRes
 		seg.data = shiftFMP4(data, clip.scales, float64(k)*clip.dur.Seconds(), uint32(k+1))
 	} else {
-		if t.slateCC == nil {
-			t.slateCC = map[uint16]byte{}
+		if k == 0 {
+			t.tsTicks, t.tsCC = 0, nil
+			if t.heldPicture == nil {
+				seg.data = data
+				t.tsTicks, t.tsCC = t.relaySlateJoinLocked(seg)
+				t.joinedSlate = t.tsCC != nil
+			}
+			if t.tsCC == nil {
+				t.tsCC = map[uint16]byte{}
+			}
 		}
-		seg.data = shiftTS(data, int64(k)*int64(clip.dur.Seconds()*90000+0.5), t.slateCC)
+		seg.data = shiftTS(data, t.tsTicks+int64(k)*int64(clip.dur.Seconds()*90000+0.5), t.tsCC)
 	}
 	if k == 0 {
 		if t.heldPicture == nil {

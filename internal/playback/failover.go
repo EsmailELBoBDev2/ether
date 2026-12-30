@@ -1038,7 +1038,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 							return nil, fmt.Errorf("%w (last failure: %v): %w", err, lastErr, core.ErrSourceUnavailable)
 						}
 					}
-					return nil, fmt.Errorf("%w (last failure: %v)", err, lastErr)
+					return nil, &failedOpenError{fmt.Errorf("%w (last failure: %v)", err, lastErr), lastErr}
 				}
 				return nil, err
 			}
@@ -1538,17 +1538,27 @@ type otherCopiesTriedError struct{ error }
 func (e otherCopiesTriedError) Unwrap() error          { return e.error }
 func (e otherCopiesTriedError) OtherCopiesTried() bool { return true }
 
+func settledCooldownCandidate(err error) bool {
+	return !core.SourceRetryAt(err).IsZero() || errors.Is(err, core.ErrReleaseRejected) ||
+		errors.Is(err, core.ErrWrongContent) || errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrArticleCorrupt)
+}
+
+// Keep the last cause for deciding whether another Play should try again.
+// Only the session error is public: a missing file must not turn a failed
+// session into a 404, nor one uncached release speak for all the others.
+type failedOpenError struct {
+	error
+	cause error
+}
+
+func (e *failedOpenError) Unwrap() error { return e.error }
+
 // releasesFailed is the error after every attempted release failed to open.
 // It always wraps core.ErrNotAvailable and keeps the owner-facing cause
 // classifiable: a debrid service rejecting its API key (a configuration
 // problem) or every release uncached on the debrid accounts. Other release
 // errors stay text only, so release-level sentinels (ErrNotFound and the
 // like) cannot change how the failure is reported to the client.
-func settledCooldownCandidate(err error) bool {
-	return !core.SourceRetryAt(err).IsZero() || errors.Is(err, core.ErrReleaseRejected) ||
-		errors.Is(err, core.ErrWrongContent) || errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrArticleCorrupt)
-}
-
 func releasesFailed(n int, lastErr error, allUncached bool) error {
 	var reqLang *core.RequiredAudioLanguageError
 	var incompatible *frontend.NoCompatiblePathError
@@ -1581,7 +1591,7 @@ func releasesFailed(n int, lastErr error, allUncached bool) error {
 	case errors.Is(lastErr, core.ErrSourceUnavailable), errors.Is(lastErr, core.ErrArticleMissing), errors.Is(lastErr, core.ErrArticleCorrupt), errors.Is(lastErr, core.ErrReleaseRejected):
 		return fmt.Errorf("%w: %d releases failed (last: %v): %w", core.ErrNotAvailable, n, lastErr, core.ErrSourceUnavailable)
 	}
-	return fmt.Errorf("%w: %d releases failed (last: %v)", core.ErrNotAvailable, n, lastErr)
+	return &failedOpenError{fmt.Errorf("%w: %d releases failed (last: %v)", core.ErrNotAvailable, n, lastErr), lastErr}
 }
 
 // failoverBudget counts candidate starts on the failover's coordinating

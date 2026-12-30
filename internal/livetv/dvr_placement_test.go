@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -98,8 +99,14 @@ func TestDVRPreferenceExpires(t *testing.T) {
 		t.Error("waiting past start")
 	}
 	job.ID = "immediate"
-	if wait := d.giveRecorderTime(t.Context(), job, now.Add(time.Second)); wait > 0 {
-		t.Error("Record Now waited for an idle card")
+	for second, want := range []time.Duration{2 * time.Second, time.Second, 0} {
+		if wait := d.giveRecorderTime(t.Context(), job, job.Programme.Start.Add(time.Duration(second)*time.Second)); wait != want {
+			t.Errorf("Record Now at +%ds: got %v, want %v", second, wait, want)
+		}
+	}
+	job.ID = "late"
+	if wait := d.giveRecorderTime(t.Context(), job, now.Add(time.Minute)); wait != 2*time.Second {
+		t.Errorf("late scheduler missed the idle card: %v", wait)
 	}
 	job.ID = "another"
 	job.Programme.Start = now.Add(25 * time.Second)
@@ -176,9 +183,10 @@ func TestDVRViewerDuringStartup(t *testing.T) {
 func TestDVRWhereViewerWasSent(t *testing.T) {
 	media, stream := strictMedia(t)
 	mockDVRFreeSpace(t)
-	for _, name := range []string{"record now while watching", "slow preferred holds only line", "owner scheduler stays busy"} {
+	for _, name := range []string{"record now with idle card", "record now while watching", "slow preferred holds only line", "owner scheduler stays busy"} {
 		t.Run(name, func(t *testing.T) {
-			immediate := name == "record now while watching"
+			idle := name == "record now with idle card"
+			immediate := idle || name == "record now while watching"
 			busy := name == "owner scheduler stays busy"
 			ctx := t.Context()
 			p := newStrictProvider(t, stream, 1, http.StatusForbidden, 0)
@@ -193,7 +201,16 @@ func TestDVRWhereViewerWasSent(t *testing.T) {
 			worker := testService(t, o)
 			o.DB = worker.o.DB
 			o.Node = "public"
-			o.RecordingTarget = func(_ context.Context, _ string, _ RecorderPreference) string { return "gpu" }
+			if idle {
+				localDir := t.TempDir()
+				o.DVR = func() DVRSettings { return DVRSettings{Dir: localDir} }
+			}
+			o.RecordingTarget = func(_ context.Context, _ string, preference RecorderPreference) string {
+				if idle && preference != PreferRecorderCard {
+					return ""
+				}
+				return "gpu"
+			}
 			gate := make(chan struct{})
 			release := sync.OnceFunc(func() { close(gate) })
 			defer release()
@@ -201,6 +218,9 @@ func TestDVRWhereViewerWasSent(t *testing.T) {
 			o.WakeRecording = func(ctx context.Context, node string, tx *sql.Tx) error {
 				wakes.Add(1)
 				if tx == nil {
+					if idle {
+						release()
+					}
 					worker.WakeRecorder()
 					return nil
 				}
@@ -228,13 +248,17 @@ func TestDVRWhereViewerWasSent(t *testing.T) {
 				}
 			}
 			ch := strictChannel(t, worker, "C1")
-			info, err := worker.Tune(WithViewerRoute(ctx, ViewerRoute("gpu", "boot"), true, nil), owner, ch, strictCaps)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer worker.Stop(ctx, info.ID, owner)
-			if immediate {
-				release()
+			var viewerID string
+			if !idle {
+				info, err := worker.Tune(WithViewerRoute(ctx, ViewerRoute("gpu", "boot"), true, nil), owner, ch, strictCaps)
+				if err != nil {
+					t.Fatal(err)
+				}
+				viewerID = info.ID
+				defer worker.Stop(ctx, info.ID, owner)
+				if immediate {
+					release()
+				}
 			}
 			start := time.Now().Add(5 * time.Second)
 			if immediate {
@@ -268,7 +292,10 @@ func TestDVRWhereViewerWasSent(t *testing.T) {
 			if !immediate && wakes.Load() < 2 {
 				t.Fatal("no wake after releasing the lease")
 			}
-			if !worker.Running(info.ID) {
+			if idle && wakes.Load() != 1 {
+				t.Fatalf("Record Now sent %d wakes to the idle card", wakes.Load())
+			}
+			if !idle && !worker.Running(viewerID) {
 				t.Fatal("running viewer lost")
 			}
 			if busy {
@@ -281,6 +308,9 @@ func TestDVRWhereViewerWasSent(t *testing.T) {
 			recs, err := store.Recordings(ctx, owner.ID)
 			if err != nil || len(recs) != 1 || recs[0].SizeBytes <= 0 {
 				t.Fatalf("want one saved recording, got %v %v", recs, err)
+			}
+			if idle && !strings.HasPrefix(recs[0].Path, dir+string(os.PathSeparator)) {
+				t.Fatalf("Record Now missed the idle card: %s", recs[0].Path)
 			}
 			st, err := os.Stat(recs[0].Path)
 			if err != nil || st.Size() != recs[0].SizeBytes {

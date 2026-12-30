@@ -79,7 +79,7 @@ func TestLiveCardRecordingFirst(t *testing.T) {
 		t.Errorf("idle card preference %q", got)
 	}
 	if got := a.preferredRecorder(ctx, channel, livetv.RequireRecorderInput); got != "" {
-		t.Errorf("Record Now waited for an idle card %q", got)
+		t.Errorf("handoff chose a card without the input %q", got)
 	}
 	nodes[1].Caps.LiveTVInputs = []string{livetv.ViewerRoute("channel", channel)}
 	if got := a.preferredRecorder(ctx, channel, livetv.PreferRecorderCard); got != "two" {

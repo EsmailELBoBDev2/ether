@@ -39,9 +39,9 @@ type recorderDelay struct {
 	retry time.Duration // zero for the initial placement preference
 }
 
-// At or after the start (including Record Now), only wait for a peer
-// already serving the channel or its only line. Repeated wakes do not
-// extend the deadline. A failed holder also yields once after release.
+// Give the preferred recorder one chance at the first claim, including
+// Record Now. A wake starts its scheduler immediately. The deadline only
+// bounds fallback here and repeated wakes cannot extend it.
 func (d *dvrRuntime) giveRecorderTime(ctx context.Context, job dvr.Job, now time.Time) time.Duration {
 	if d.s.o.RecordingTarget == nil || d.s.o.WakeRecording == nil {
 		return 0
@@ -62,11 +62,7 @@ func (d *dvrRuntime) giveRecorderTime(ctx context.Context, job dvr.Job, now time
 	if !end.After(now) {
 		return 0
 	}
-	preference := PreferRecorderCard
-	if !now.Before(start) {
-		preference = RequireRecorderInput
-	}
-	target := d.s.o.RecordingTarget(ctx, job.Programme.ChannelID, preference)
+	target := d.s.o.RecordingTarget(ctx, job.Programme.ChannelID, PreferRecorderCard)
 	if target == "" || d.s.o.WakeRecording(ctx, target, nil) != nil {
 		return 0
 	}

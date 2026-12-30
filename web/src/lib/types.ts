@@ -830,7 +830,6 @@ export interface EtherConfig {
     defaultOnMigrated?: boolean;
     resolverCommand?: string;
     resolverArgs?: string[] | null;
-    youtubeClients?: string[] | null;
     resolverTimeout?: string;
     prewarmBytes?: number;
   };

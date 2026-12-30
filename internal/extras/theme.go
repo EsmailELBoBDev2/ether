@@ -515,19 +515,16 @@ func (s *Service) fetchResolverTheme(ctx context.Context, f *themeFlight, c conf
 		args = []string{"-g", "-f", "bestaudio[ext=m4a]/bestaudio", "--no-playlist", "{url}"}
 	}
 	sub := strings.NewReplacer("{url}", query, "{site}", "youtube", "{key}", query, "{id}", query)
-	out := make([]string, 0, len(args)+4)
+	out := make([]string, 0, len(args)+2)
 	if proxy != nil && !customArgs {
 		out = append(out, "--proxy", proxy.String())
-	}
-	if !customArgs {
-		out = append(out, youTubeClientArgs(c)...)
 	}
 	for _, a := range args {
 		out = append(out, sub.Replace(a))
 	}
 	resolveCtx, cancel := context.WithTimeout(ctx, c.ResolverTimeoutOr(20*time.Second))
 	resolveCtx = withRunnerProxy(resolveCtx, runnerProxyConfig{proxy: proxy, policyEnabled: policyEnabled, bypass: bypass})
-	raw, err := s.runner(resolveCtx, cmd, out)
+	raw, err := runResolverCommand(resolveCtx, s.runner, cmd, out, customArgs)
 	cancel()
 	if err != nil {
 		return scrubProxyErr(err, proxy)

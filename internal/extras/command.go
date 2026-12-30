@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,23 +75,29 @@ const defaultTrailerFormat = "bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/b
 // (or one muxed URL) for the watch page.
 var DefaultResolverArgs = []string{"-g", "-f", defaultTrailerFormat, "--no-playlist", "{url}"}
 
-// youTubeClientArgs names the owner's YouTube player clients
-// (Extras.YouTubeClients) to yt-dlp, or is nil for yt-dlp's own choice. Other
-// sites ignore it. Only plain client names pass, so the setting cannot carry
-// other extractor arguments.
-func youTubeClientArgs(cfg config.Extras) []string {
-	var clients []string
-	for _, name := range cfg.YouTubeClients {
-		name = strings.TrimSpace(name)
-		if name == "" || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
-			continue
-		}
-		clients = append(clients, name)
-	}
-	if len(clients) == 0 {
+// youTubeRetryArgs asks YouTube as other player clients than yt-dlp's own
+// choice. YouTube refuses some servers as bots for one client and still
+// answers another.
+var youTubeRetryArgs = []string{"--extractor-args", "youtube:player_client=tv_simply,web_embedded,mweb"}
+
+// botCheckRetryArgs returns the arguments of one more try after a refusal as
+// a bot, or nil when there is nothing to retry: another failure, a call out of
+// time, or an owner's own argument template, which is passed as written.
+func botCheckRetryArgs(ctx context.Context, args []string, custom bool, err error) []string {
+	if err == nil || custom || ctx.Err() != nil || !isBotCheck(err) {
 		return nil
 	}
-	return []string{"--extractor-args", "youtube:player_client=" + strings.Join(clients, ",")}
+	return append(slices.Clone(youTubeRetryArgs), args...)
+}
+
+// runResolverCommand runs the resolver, once more with other YouTube player
+// clients when YouTube takes this server for a bot.
+func runResolverCommand(ctx context.Context, runner CommandRunner, name string, args []string, custom bool) ([]byte, error) {
+	out, err := runner(ctx, name, args)
+	if retry := botCheckRetryArgs(ctx, args, custom, err); retry != nil {
+		return runner(ctx, name, retry)
+	}
+	return out, err
 }
 
 const (
@@ -137,6 +144,10 @@ func execRunner(ctx context.Context, name string, args []string) ([]byte, error)
 		if rc.proxy != nil {
 			msg = strings.TrimSpace(scrubProxyText(msg, rc.proxy))
 		}
+		// Warnings come first and can fill the message on their own.
+		if i := strings.LastIndex(msg, "ERROR:"); i > 0 && len(msg) > 256 {
+			msg = msg[i:]
+		}
 		if len(msg) > 256 {
 			msg = textclip.Bytes(msg, 256)
 		}
@@ -172,12 +183,9 @@ func runResolver(ctx context.Context, cfg config.Extras, e Extra, runner Command
 	sub := strings.NewReplacer(
 		"{url}", page, "{site}", strings.ToLower(e.Site),
 		"{key}", e.SiteKey, "{id}", e.SiteKey)
-	out := make([]string, 0, len(args)+4)
+	out := make([]string, 0, len(args)+2)
 	if proxy != nil && !customArgs {
 		out = append(out, "--proxy", proxy.String())
-	}
-	if !customArgs {
-		out = append(out, youTubeClientArgs(cfg)...)
 	}
 	for _, a := range args {
 		out = append(out, sub.Replace(a))
@@ -186,7 +194,7 @@ func runResolver(ctx context.Context, cfg config.Extras, e Extra, runner Command
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ctx = withRunnerProxy(ctx, runnerProxyConfig{proxy: proxy, policyEnabled: policyEnabled, bypass: bypass})
-	raw, err := runner(ctx, cfg.ResolverCommand, out)
+	raw, err := runResolverCommand(ctx, runner, cfg.ResolverCommand, out, customArgs)
 	if err != nil {
 		return Resolved{}, scrubProxyErr(err, proxy)
 	}

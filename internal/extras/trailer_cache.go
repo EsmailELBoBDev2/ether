@@ -874,7 +874,6 @@ func (s *Service) downloadExtra(ctx context.Context, e Extra, stage string, limi
 		if proxy != nil {
 			args = append(args, "--proxy", proxy.String())
 		}
-		args = append(args, youTubeClientArgs(cfg)...)
 		if e.maxSeconds > 0 {
 			args = append(args, "--download-sections", fmt.Sprintf("*0-%d", e.maxSeconds))
 		}
@@ -888,7 +887,7 @@ func (s *Service) downloadExtra(ctx context.Context, e Extra, stage string, limi
 			"-o", filepath.Join(dir, "media.%(ext)s"),
 			"--", page,
 		)
-		out, err := s.runner(runCtx, cmd, args)
+		out, err := runResolverCommand(runCtx, s.runner, cmd, args, false)
 		if err != nil {
 			if isFormatUnavailableErr(err) {
 				// The initial 1080p selector already considers all lower heights;

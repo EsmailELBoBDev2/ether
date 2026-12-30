@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/mediacheck"
 )
@@ -418,7 +419,7 @@ func (s surfaceIdentity) SignInWithPlex(ctx context.Context, plexToken string, d
 		s.app.emitLoginFailed("", "plex", "unavailable", clientName, string(s.surface), remoteIP)
 		return "", core.ErrUnauthorized
 	}
-	user, plexID, authErr := plexAuth.AuthenticatePlexAccount(ctx, plexToken)
+	user, plexID, authErr := plexAuth.AuthenticatePlexAccount(clientnet.WithCaller(ctx, ip), plexToken)
 	key := ip.String()
 	if plexID != 0 {
 		key = "plex:" + strconv.FormatInt(plexID, 10)

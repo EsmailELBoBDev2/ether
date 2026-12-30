@@ -390,50 +390,82 @@ func (r *registry) desired() []unitRow {
 func (r *registry) sync(ctx context.Context) error {
 	r.usenetMu.Lock()
 	defer r.usenetMu.Unlock()
-	rows := r.desired()
 	now := r.m.now().UnixMilli()
 	staleBefore := now - staleRowAge.Milliseconds()
-	if len(rows) == 0 {
-		// Read before write: with no playback here, the sync only deletes,
-		// and an idle cluster has nothing to delete.
-		var stored bool
-		if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM playback_live_sessions WHERE node_id=?)
-			OR EXISTS(SELECT 1 FROM playback_live_sessions WHERE updated_at<?)`, r.self, staleBefore).Scan(&stored); err != nil || !stored {
-			return err
+	// Read the rows that may be deleted before listing what this node holds:
+	// a claim is held before it is stored, so one admitted from here on is
+	// not among them and stays.
+	stored, err := r.removable(ctx, staleBefore)
+	if err != nil {
+		return err
+	}
+	rows := r.desired()
+	held := make(map[string]bool, len(rows))
+	for _, u := range rows {
+		held[u.id] = true
+	}
+	var gone []any
+	var listed int64 // the newest of gone; a claim stored again is newer
+	stale := false
+	for _, u := range stored {
+		switch {
+		case u.updated < staleBefore:
+			stale = true
+		case u.node == r.self && !held[u.id]:
+			gone = append(gone, u.id)
+			listed = max(listed, u.updated)
 		}
+	}
+	// An idle cluster has nothing to write.
+	if len(rows) == 0 && len(gone) == 0 && !stale {
+		return nil
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if len(rows) == 0 {
-		// There are no desired IDs to protect. Recheck both cleanup
-		// predicates in one statement so a peer's fresh rows survive.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM playback_live_sessions WHERE node_id=? OR updated_at<?`, r.self, staleBefore); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
 	for _, u := range rows {
 		if err := upsertUnit(ctx, tx, r.self, u, now); err != nil {
 			return err
 		}
 	}
-	args := []any{r.self}
-	q := `DELETE FROM playback_live_sessions WHERE node_id=? AND id NOT IN (` + store.Placeholders(len(rows)) + `)`
-	for _, u := range rows {
-		args = append(args, u.id)
+	// Any node may sweep rows nobody has refreshed for a long time (a node
+	// that died and never came back).
+	q := `DELETE FROM playback_live_sessions WHERE updated_at<?`
+	args := []any{staleBefore}
+	if len(gone) > 0 {
+		q += ` OR (node_id=? AND updated_at<=? AND id IN (` + store.Placeholders(len(gone)) + `))`
+		args = append(append(args, r.self, listed), gone...)
 	}
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 		return err
 	}
-	// Any node may sweep rows nobody has refreshed for a long time (a node
-	// that died and never came back).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM playback_live_sessions WHERE updated_at<?`, staleBefore); err != nil {
-		return err
-	}
 	return tx.Commit()
+}
+
+type storedRow struct {
+	id, node string
+	updated  int64
+}
+
+// removable reads the rows a heartbeat may delete: this node's and the stale.
+func (r *registry) removable(ctx context.Context, staleBefore int64) ([]storedRow, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id, node_id, updated_at FROM playback_live_sessions WHERE node_id=? OR updated_at<?`,
+		r.self, staleBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []storedRow
+	for rows.Next() {
+		var u storedRow
+		if err := rows.Scan(&u.id, &u.node, &u.updated); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }
 
 func upsertUnit(ctx context.Context, tx *sql.Tx, node string, u unitRow, now int64) error {

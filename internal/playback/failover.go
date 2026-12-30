@@ -1347,7 +1347,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			res, cached, fromResume = nil, nil, false
 			continue
 		}
-		if pinned && !errors.Is(err, core.ErrLocalRootOffline) {
+		// The account may have gone away since we resolved the pin.
+		if pinned && !errors.Is(err, core.ErrLocalRootOffline) && m.playbackAccountAvailable(res.Release) {
 			if !leadInterrupted && !m.notePinnedFailure(ctx, s, res.Release, err) {
 				m.notePreferredOpenFailure(ctx, s, res.PreferenceUsed, res.Release.ID, err)
 			}

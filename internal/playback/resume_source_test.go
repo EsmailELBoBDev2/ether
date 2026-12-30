@@ -149,3 +149,37 @@ func TestOpenLinkSurvivesAccountRefusal(t *testing.T) {
 		t.Fatal("new play reused the refused account")
 	}
 }
+
+// The pin applied throughout resolution. Its account disappears at the
+// playback manager's final check, before the media source opens.
+type disappearingPin struct{ accountResolver }
+
+func (r *disappearingPin) PinnedReleaseID(core.ResolveRequest) string {
+	if r.refused.Load() {
+		return ""
+	}
+	return "pinned"
+}
+
+func (r *disappearingPin) PlaybackAccountAvailable(rel core.Release) bool {
+	if rel.ID == "pinned" {
+		r.refused.Store(true)
+		r.mu.Lock()
+		r.candidates = []core.Release{{ID: "other", Name: "Release.other"}}
+		r.mu.Unlock()
+	}
+	return r.accountResolver.PlaybackAccountAvailable(rel)
+}
+
+func TestPinLosesAccountAtOpen(t *testing.T) {
+	r := &disappearingPin{}
+	h := newHarness(t, []*fakeRelease{mkv("pinned", 10000, time.Minute), mkv("other", 10000, time.Minute)}, []string{"pinned"}, func(h *harness, _ *Options) {
+		r.fakeResolver = h.resolver
+		r.candidates[0].Protocol = core.ProtocolTorrent
+		h.testResolver = r
+	})
+	ps := h.prepare(owner, movieKey, "client")
+	if !r.refused.Load() || ps.Resolution.Release.ID != "other" || r.isBad("pinned") {
+		t.Fatal("account loss during open must skip the pin for this play without marking the copy bad")
+	}
+}

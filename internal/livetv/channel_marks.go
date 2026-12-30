@@ -45,35 +45,60 @@ func (h *SourceHistory) noteAnswer(now time.Time, failure string) {
 // noteChecked records what a check heard of an input: the facts its mark is made
 // of and nothing else. Which input a viewer gets follows plays alone.
 func (s *Service) noteChecked(channelID string, src StreamSource, err error) {
-	failure := ""
+	failure, since := "", time.Time{}
 	if err != nil {
-		if s.silentNow(channelID) {
+		var silent bool
+		if silent, since = s.slotNow(channelID); silent {
 			return
 		}
 		failure = historyErrorClass(err)
 	}
 	now := s.clockNow()
-	s.history.update(channelID, src, func(h *SourceHistory) { h.noteAnswer(now, failure) })
+	s.history.update(channelID, src, func(h *SourceHistory) {
+		h.forgetBefore(since)
+		h.noteAnswer(now, failure)
+	})
 	s.noteChannelFailing(channelID, err)
 }
 
 // silentSlot reports an event slot with nothing on. Silence is what it should
 // send: it is neither checked nor marked, and a failure then counts for nothing.
 func (s *Service) silentSlot(c Channel, now time.Time) bool {
-	t := c.Tidy
-	if l := s.tidyIndex.Load(); l != nil {
-		t = l.byID[c.ID]
-	}
-	if t != nil && t.Event != nil {
-		e := t.Event
+	if e := s.slotEvent(c); e != nil {
 		return e.Empty || now.Before(e.Start) || !now.Before(e.End)
 	}
 	return readChannelLabel(c.sourceName(), time.Time{}, nil).Empty
 }
 
-func (s *Service) silentNow(channelID string) bool {
+func (s *Service) slotEvent(c Channel) *ChannelEvent {
+	t := c.Tidy
+	if l := s.tidyIndex.Load(); l != nil {
+		t = l.byID[c.ID]
+	}
+	if t == nil {
+		return nil
+	}
+	return t.Event
+}
+
+// slotNow reads a channel's event slot for a failure that has just happened:
+// whether it counts, and when the event it belongs to began.
+func (s *Service) slotNow(channelID string) (silent bool, since time.Time) {
 	c, ok := s.cachedChannelByID(channelID)
-	return ok && s.silentSlot(c, s.clockNow())
+	if !ok {
+		return false, time.Time{}
+	}
+	if e := s.slotEvent(c); e != nil {
+		since = e.Start
+	}
+	return s.silentSlot(c, s.clockNow()), since
+}
+
+// forgetBefore drops the failures of an event that is over.
+func (h *SourceHistory) forgetBefore(start time.Time) {
+	if h.DownSince.Before(start) {
+		h.DownSince, h.DownAt = time.Time{}, time.Time{}
+	}
 }
 
 func (h SourceHistory) dead(now time.Time) bool {
@@ -85,13 +110,17 @@ func (s *Service) failingFor(c Channel, now time.Time) string {
 	if c.Kind != "iptv" || s.silentSlot(c, now) || normalizeStreamSources(&c) != nil {
 		return ""
 	}
+	var since time.Time
+	if e := s.slotEvent(c); e != nil {
+		since = e.Start
+	}
 	mark := ""
 	for _, src := range c.StreamSources {
 		if !src.Enabled || !s.autoDonorActive(src.AutoFrom) {
 			continue
 		}
 		h, ok := s.sourceHistory(c.ID, src)
-		if !ok || !h.dead(now) {
+		if !ok || !h.dead(now) || h.DownSince.Before(since) {
 			return ""
 		}
 		if h.DownAt.Sub(h.DownSince) < deadLong {

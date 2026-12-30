@@ -358,3 +358,39 @@ func TestMarkEndsWithAnAnswerAndNeedsTwoFailuresOfOneOutage(t *testing.T) {
 		t.Fatalf("two failures of one outage: %+v", h)
 	}
 }
+
+func TestAnEarlierEventsFailuresAreNotTheNextEvents(t *testing.T) {
+	f := newCheckFixture(t)
+	c := f.channel(t, "game", "1", false, "/game.ts")
+	if _, _, err := f.s.channelSnapshot(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	kickOff := func() {
+		now := f.s.clockNow()
+		f.s.tidyIndex.Store(&tidyLookup{byID: map[string]*ChannelTidy{c.ID: {Event: &ChannelEvent{Start: now, End: now.Add(3 * time.Hour)}}}})
+	}
+	fail := func() {
+		f.s.recordSourceHealth(c.ID, c.StreamSources[0], providerResponseError(http.StatusNotFound), false)
+		f.later.Add(int64(deadApart))
+	}
+	kickOff()
+	fail()
+	fail()
+	if got := f.s.channelFailing(c); got != failingRecently {
+		t.Fatalf("mark %q during the event that fails", got)
+	}
+	f.later.Add(int64(48 * time.Hour))
+	kickOff()
+	f.s.setFailing(c)
+	if got := f.s.channelFailing(c); got != "" {
+		t.Fatalf("the next event starts marked %q", got)
+	}
+	fail()
+	if got := f.s.channelFailing(c); got != "" {
+		t.Fatalf("marked %q after one failure of the new event", got)
+	}
+	fail()
+	if got := f.s.channelFailing(c); got != failingRecently {
+		t.Fatalf("mark %q after the new event failed twice", got)
+	}
+}

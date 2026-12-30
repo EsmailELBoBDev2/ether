@@ -249,7 +249,11 @@ func (s *Service) noteSourceOpen(channelID string, src StreamSource, err error, 
 		return
 	}
 	now := s.o.Now()
-	silent := err != nil && s.silentNow(channelID)
+	var silent bool
+	var since time.Time
+	if err != nil {
+		silent, since = s.slotNow(channelID)
+	}
 	s.history.update(channelID, src, func(h *SourceHistory) {
 		if err != nil {
 			h.Failures++
@@ -259,6 +263,7 @@ func (s *Service) noteSourceOpen(channelID string, src StreamSource, err error, 
 				h.LastError = "upstream"
 			}
 			if !silent {
+				h.forgetBefore(since)
 				h.noteAnswer(now, h.LastError)
 			}
 			return

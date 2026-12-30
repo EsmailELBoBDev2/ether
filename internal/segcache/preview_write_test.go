@@ -731,6 +731,7 @@ func TestPreviewRemoveDuringRename(t *testing.T) {
 					if err := remove(c, "film"); err != nil {
 						t.Fatal(err)
 					}
+					synctest.Wait() // for the sweep that letting go of a pin wakes
 					if !c.evictMu.TryLock() || !allocationFree(c) {
 						t.Fatal("a removal waits with a lock that a play needs")
 					}

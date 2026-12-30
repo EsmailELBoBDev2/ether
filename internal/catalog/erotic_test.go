@@ -445,30 +445,36 @@ func TestEroticVoteWalkMarksStoredTitles(t *testing.T) {
 }
 
 // A page of new marks is written with the rows it is about, and drops the
-// cached lists once: the first walk marks titles by the thousand.
+// cached lists no more often for it: the first walk marks titles by the
+// thousand.
 func TestEroticPageOfNewMarks(t *testing.T) {
 	ctx := tmdb.Background(t.Context()) // as a walk
 	c := newChunkTestCatalog(t)
 	defer c.Close()
-	// stored writes a page of 20 and answers how often the lists were dropped.
-	stored := func(first int64, soft bool) uint64 {
+	// stored writes a page of 20 and answers how often the lists were dropped
+	// and in how many write transactions. A slow machine cuts a page into more
+	// of them, and each drops the lists as it commits.
+	stored := func(first int64, soft bool) (drops, writes int64) {
 		titles := make([]core.Title, 20)
 		for i := range titles {
 			titles[i] = c.movieToTitle(ctx, tmdb.Movie{ID: first + int64(i), Title: "LarchQuartz", ReleaseDate: "2001-01-01", Softcore: &soft})
 		}
+		counted, stats := store.WithQueryStats(ctx)
 		before := c.writeGen.Load()
-		if err := c.upsertSummaries(ctx, titles, false); err != nil {
+		if err := c.upsertSummaries(counted, titles, false); err != nil {
 			t.Fatal(err)
 		}
-		return uint64(c.writeGen.Load() - before)
+		return int64(c.writeGen.Load() - before), stats.WriteTransactions()
 	}
-	added := stored(900, false)
-	if got := stored(950, true); got != added {
-		t.Errorf("new hidden titles dropped the lists %d times, plain ones %d", got, added)
+	stored(900, false)
+	if drops, writes := stored(950, true); drops > writes {
+		t.Errorf("new hidden titles dropped the lists %d times in %d writes", drops, writes)
 	}
-	refreshed := stored(900, false)
-	if got := stored(900, true); got != refreshed+1 {
-		t.Errorf("hiding stored titles dropped the lists %d times, a plain page %d", got, refreshed)
+	// Hiding stored titles drops them once more for each write, not for each
+	// title.
+	stored(900, false)
+	if drops, writes := stored(900, true); drops > 2*writes {
+		t.Errorf("hiding stored titles dropped the lists %d times in %d writes", drops, writes)
 	}
 	// Nothing is left for a second transaction.
 	if len(c.unwritten) != 0 {

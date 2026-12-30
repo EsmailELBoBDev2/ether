@@ -454,8 +454,8 @@ export const entries: Record<string, Explain> = {
     default: msg("50 GiB."),
     related: ["preload-allocation", "retention-strategy", "expire-after-inactivity"],
   },
-  "release-library-limit": {
-    label: msg("Release library limit"),
+  "release-storage-limit": {
+    label: msg("Release storage limit"),
     aliases: ["nzb storage", "saved nzbs", "torrent records", "disk space"],
     config: "cache.libraryBudgetBytes",
     summary: msg("Shared limit for saved NZBs and torrent records; zero means no limit."),
@@ -533,7 +533,7 @@ export const entries: Record<string, Explain> = {
     related: ["keep-resume-points-warm", "resume-protection-share"],
   },
 
-  // ---- Per-library object fields (Cache > Overview "Library caches") ----------
+  // ---- Per-library object fields (Cache > Libraries) ----------
   "library-cache-space-used": {
     label: msg("Space used"),
     summary: msg("How much disk this library's cached files use."),

@@ -39,7 +39,7 @@ func (a *App) openStartupCache(ctx context.Context, cfg config.Config) (vault.St
 		}
 		a.log.Warn("Could not open the default cache folder", "folder", fallback.Dir, "err", err)
 	}
-	// Playback still needs the release library and other small files.
+	// Playback still needs saved releases and other small files.
 	// Keep them away from the unusable default folder in pass-through mode.
 	fallback.Dir = filepath.Join(a.opts.DataDir, "cache-fallback")
 	fallback.Mode = "off"
@@ -104,7 +104,7 @@ func (a *App) tryCacheBackend(ctx context.Context, policy config.Cache, sharedPo
 	})
 	if err != nil {
 		_ = cache.Close()
-		return nil, fmt.Errorf("open release library: %w", err)
+		return nil, fmt.Errorf("open saved releases: %w", err)
 	}
 	disk := a.opts.diskUsage
 	if disk == nil {

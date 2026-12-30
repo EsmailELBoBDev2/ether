@@ -1145,6 +1145,7 @@ export function errorMessage(err: unknown): string {
       return t("More than one guide profile matches. Choose the profile again.");
     if (err.code === "invalid_favorite")
       return t("Choose whether to save this collection as a favorite.");
+    if (err.code === "saved_releases_unavailable") return t("Saved releases are unavailable.");
     if (err.code === "cache_file_retained")
       return t("This file contains saved data and cannot be cleared from the cache.");
     if (err.code === "cache_file_in_use")

@@ -57,6 +57,8 @@ describe("resolveRouteTitle", () => {
     expect(titleFor("/sources/statistics")).toBe("Sources · Statistics — Home");
     expect(titleFor("/releases/rules")).toBe("Releases · Rules — Home");
     expect(titleFor("/cache")).toBe("Cache — Home");
+    expect(titleFor("/cache/libraries")).toBe("Cache · Libraries — Home");
+    expect(titleFor("/cache/releases")).toBe("Cache · Releases — Home");
     expect(titleFor("/cache/explorer")).toBe("Cache · Explorer — Home");
     expect(titleFor("/playback/devices/seen")).toBe(
       "Playback · App compatibility · Seen devices — Home",

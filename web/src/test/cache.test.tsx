@@ -41,8 +41,13 @@ describe("Cache management", () => {
     expect(calls(fake, "DELETE", "/discovery/overlays/cache")).toHaveLength(1);
   });
 
-  it("imports releases from a server folder and refreshes the release library", async () => {
-    const { fake } = renderApp("/cache/library");
+  it("imports releases from a server folder and refreshes the stored releases", async () => {
+    const { fake } = renderApp("/cache/releases");
+    const releases = await screen.findByRole("main", { name: "Releases" }, WAIT);
+    expect(within(releases).getByLabelText("Search releases")).toHaveAttribute(
+      "data-setting",
+      "search-releases",
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Import an existing setup" }, WAIT));
     const dialog = screen.getByRole("dialog", { name: "Import an existing setup" });
     fireEvent.change(within(dialog).getByLabelText("SABnzbd, NZBGet or folder path"), {
@@ -791,7 +796,7 @@ describe("Cache management", () => {
     expect(await screen.findByRole("dialog", { name: "Arrival" }, WAIT)).toBeInTheDocument();
   });
   it("resolves indexer names, defaults to last used desc, and sorts by clicking column headers", async () => {
-    const { fake } = renderApp("/cache/library");
+    const { fake } = renderApp("/cache/releases");
     expect(
       await screen.findByRole("button", { name: "Dune.Part.Two.2024.2160p.WEB-DL" }, WAIT),
     ).toBeInTheDocument();
@@ -892,7 +897,7 @@ describe("Cache management", () => {
       within(drawerFooter as HTMLElement).getByRole("button", { name: "Check now" }),
     ).toBeInTheDocument();
   });
-  it("switches Library rows to stacked cards with a single Filter/Sort control below 768px", async () => {
+  it("switches stored releases to stacked cards with a single Filter/Sort control below 768px", async () => {
     vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
       matches: query === "(max-width: 767px)",
       media: query,
@@ -904,7 +909,7 @@ describe("Cache management", () => {
       dispatchEvent: () => false,
     }));
 
-    const { fake } = renderApp("/cache/library");
+    const { fake } = renderApp("/cache/releases");
     expect(
       await screen.findByText("Dune.Part.Two.2024.2160p.WEB-DL", {}, WAIT),
     ).toBeInTheDocument();

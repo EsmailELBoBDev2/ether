@@ -137,7 +137,7 @@ func (a *App) ManualTitleSuggestions(ctx context.Context, t core.Title) ([]front
 		if err != nil {
 			return nil, err
 		}
-		return a.lookupMetadataMatches(ctx, source, t.Type, refs)
+		return a.lookupMetadataMatches(catalog.Keeping(ctx), source, t.Type, refs)
 	}
 	hits, err := a.SearchMetadataMatches(ctx, core.MetadataTMDB, core.MetadataSearch{Title: t.Title, Year: t.Year, Type: t.Type})
 	if err != nil {

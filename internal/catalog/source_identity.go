@@ -745,8 +745,8 @@ func (c *Catalog) MaterializeSourceTitle(ctx context.Context, ref core.ProviderR
 
 func (c *Catalog) storeSourceDetails(ctx context.Context, t *core.Title, source core.MetadataSourceID, replace bool) error {
 	var aliasLocks sourceAliasLocks
-	c.markMu.RLock()
-	defer c.markMu.RUnlock()
+	wrote := c.writingRows()
+	defer func() { wrote(markKey(t)) }()
 	return c.retryCatalogWrite(ctx, func(ctx context.Context) error {
 		candidate := *t
 		if err := c.tryStoreSourceDetails(ctx, &candidate, source, replace, &aliasLocks); err != nil {

@@ -27,8 +27,7 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 		}
 		defer leave()
 		var aliasLocks sourceAliasLocks
-		c.markMu.RLock()
-		defer c.markMu.RUnlock()
+		defer c.writingRows()(itemMarkKeys(chunk)...)
 		return c.retryCatalogWrite(ctx, func(ctx context.Context) error {
 			return c.tryWriteLocalPage(ctx, chunk, warmSnapshots, &aliasLocks)
 		})
@@ -150,9 +149,10 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	var previousWasShow bool
 	joins := &joinBatch{personFold: c.personFold && bulkSeason, bulk: fold, postgres: postgres}
 	region := c.config().Region
-	for _, item := range items {
+	for i := range items {
+		c.applyMark(&items[i].t, &items[i].o) // in place: the cache takes these too
+		item := items[i]
 		o := item.o
-		c.applyMark(&item.t, &o)
 		o.region = region
 		o.postgres = postgres
 		row, e := prepareTitleUpsert(item.t, o, now)

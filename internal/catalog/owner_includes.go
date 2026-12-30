@@ -87,7 +87,8 @@ func (c *Catalog) SetIncludesBus(bus clusterbus.Bus) {
 	iv := clusterbus.NewInvalidator(bus, "catalog_owner_includes", c.log, func(ctx context.Context, _ []string, _ bool) {
 		c.configUpdateMu.Lock()
 		defer c.configUpdateMu.Unlock()
-		if err := c.reloadOwnerIncludes(ctx); err != nil {
+		// Another node's marks come with this too.
+		if err := errors.Join(c.reloadOwnerIncludes(ctx), c.reloadMarks(ctx)); err != nil {
 			c.log.Error("catalog: reload owner includes", "err", err)
 			return
 		}
@@ -123,7 +124,8 @@ func (c *Catalog) reloadOwnerIncludes(ctx context.Context) error {
 	c.ownerIncludes.Lock()
 	c.ownerIncludes.keys = keys
 	c.ownerIncludes.Unlock()
-	return c.reloadMarks(ctx)
+	c.KeptChanged()
+	return nil
 }
 
 func (c *Catalog) isOwnerIncluded(key core.RatingKey) bool {

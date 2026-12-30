@@ -105,22 +105,6 @@ func TitleKeptSQL(alias string) string {
 		" OR EXISTS (SELECT 1 FROM catalog_titles e JOIN keep_titles k ON k.title_key=e.key" + liveReasonSQL + "WHERE e.show_key=" + alias + ".key))"
 }
 
-// TitleKeys are the titles Keep has a row for, and the shows of those that are
-// episodes.
-func (s *Store) TitleKeys(ctx context.Context) (keys []core.RatingKey, err error) {
-	err = s.each(ctx, `SELECT k.title_key,COALESCE(c.show_key,0) FROM keep_titles k LEFT JOIN catalog_titles c ON c.key=k.title_key`, func(rows *sql.Rows) error {
-		var key, show core.RatingKey
-		if err := rows.Scan(&key, &show); err != nil {
-			return err
-		}
-		if keys = append(keys, key); show != 0 {
-			keys = append(keys, show)
-		}
-		return nil
-	})
-	return keys, err
-}
-
 // listedHere is whether a row of the list says that there is a copy (TitleRow.Plays), for
 // a show one of any episode.
 func listedHere(scope Scope, status ListStatus, state string) bool {

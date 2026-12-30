@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -217,10 +218,12 @@ func TestEroticOwnerAddsThenRemoves(t *testing.T) {
 	if _, err := c.IncludeTitle(ctx, row.Key); err != nil {
 		t.Fatal(err)
 	}
+	looked(c)
 	checkMarkedShelf(t, c, 1)
 	if _, err := c.RemoveInclude(ctx, row.Key); err != nil {
 		t.Fatal(err)
 	}
+	looked(c)
 	checkMarkedShelf(t, c, 0)
 }
 
@@ -333,6 +336,7 @@ func TestEroticKeptFile(t *testing.T) {
 	if err := c.RefreshLibraryMembership(ctx, core.LocalCatalogueSource(core.LibraryMovies)); err != nil {
 		t.Fatal(err)
 	}
+	looked(c)
 	checkMarkedShelf(t, c, 1)
 	family := core.User{ID: 2}
 	if _, err := c.CachedGet(core.WithCatalogViewer(ctx, &family), key); err != nil {
@@ -344,6 +348,7 @@ func TestEroticKeptFile(t *testing.T) {
 	if err := c.RefreshLibraryMembership(ctx, core.LocalCatalogueSource(core.LibraryMovies)); err != nil {
 		t.Fatal(err)
 	}
+	looked(c)
 	checkMarkedShelf(t, c, 0)
 }
 
@@ -656,8 +661,8 @@ func keepTitle(t *testing.T, c *Catalog, id int, key core.RatingKey) {
 	}
 }
 
-// What Keep has is kept, the show of a kept episode with it, also when Keep
-// comes to have it after it was hidden.
+// What Keep has is kept, the show of a kept episode with it. A title Keep comes
+// to have is shown, and one it gives up is hidden again.
 func TestEroticKeptInKeep(t *testing.T) {
 	c := newChunkTestCatalog(t)
 	defer c.Close()
@@ -681,10 +686,18 @@ func TestEroticKeptInKeep(t *testing.T) {
 		}
 	}
 	keepTitle(t, c, 3, later.Key)
-	c.KeptChanged(t.Context())
-	settled(c)
+	c.KeptChanged()
+	looked(c)
 	if _, hidden := hiddenRows(t, c, "key", later.Key); hidden != 0 {
 		t.Error("stayed hidden after Keep took it")
+	}
+	if _, err := c.db.ExecContext(t.Context(), `DELETE FROM keep_titles WHERE id=3`); err != nil {
+		t.Fatal(err)
+	}
+	c.KeptChanged()
+	looked(c)
+	if _, hidden := hiddenRows(t, c, "key", later.Key); hidden != 1 {
+		t.Error("still shown after Keep gave it up")
 	}
 }
 
@@ -708,5 +721,171 @@ func TestEroticKeepImportReadsHiddenShow(t *testing.T) {
 	}
 	if _, err := c.LoadSeasons(Keeping(ctx), show, []int{1}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// looked waits for the look at the marks that a change of who keeps what asks
+// for, and lets the next one start at once.
+func looked(c *Catalog) {
+	settled(c)
+	c.keptMu.Lock()
+	c.keptDue, c.keptLooked = false, time.Time{}
+	c.keptMu.Unlock()
+}
+
+// during runs f when a database call first looks at the context: in the middle
+// of whatever the call belongs to.
+type during struct {
+	context.Context
+	once *sync.Once
+	f    func()
+}
+
+func (d during) Done() <-chan struct{} {
+	d.once.Do(d.f)
+	return d.Context.Done()
+}
+
+func switchedOn(t *testing.T) *Catalog {
+	t.Helper()
+	db, err := store.Open(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	c, err := New(db, nil, config.Catalog{IncludeAdult: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+func stillAdult(t *testing.T, c *Catalog, key core.RatingKey) {
+	t.Helper()
+	written(t, c)
+	if err := c.reloadMarks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, hidden := hiddenRows(t, c, "key", key); hidden != 1 || c.mark(key).raw != "adult" {
+		t.Fatalf("porn shown: %d %+v", hidden, c.mark(key))
+	}
+}
+
+// heardAdult publishes an adult answer as TMDBHidden does, without reading:
+// database/sql holds its pool's lock while it looks at a context.
+func heardAdult(c *Catalog, key core.RatingKey) {
+	c.unwrittenMu.Lock()
+	defer c.unwrittenMu.Unlock()
+	c.wait(key, false, true)
+	c.marks.Store(key, tmdbMark{"adult", true})
+}
+
+// A slow softcore answer does not undo the adult one that came meanwhile.
+func TestEroticSlowAnswerKeepsAdult(t *testing.T) {
+	c := switchedOn(t)
+	row, yes := softFilm(t, c, 81), true
+	ctx := during{tmdb.Background(t.Context()), new(sync.Once), func() { heardAdult(c, row.Key) }}
+	if !c.TMDBHidden(ctx, row.Key, false, &yes) {
+		t.Error("answered shown")
+	}
+	stillAdult(t, c, row.Key)
+}
+
+// An adult answer that arrives while a writer stores the softcore one is
+// written after it.
+func TestEroticAnswerDuringWrite(t *testing.T) {
+	c := switchedOn(t)
+	row := softFilm(t, c, 81)
+	said(t, c, row.Key, true)
+	tx, err := c.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	ctx := during{t.Context(), new(sync.Once), func() { heardAdult(c, row.Key) }}
+	done, err := c.storeMarks(ctx, tx, []core.RatingKey{row.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	done()
+	stillAdult(t, c, row.Key)
+}
+
+// What a page write caches is the row it wrote, not the one it was given.
+func TestEroticCachesCorrectedRows(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	show := core.Title{Key: core.ShowKey(82), Type: core.TypeShow, Title: "CedarQuartz", Released: time.Unix(1e9, 0)}
+	said(t, c, show.Key, true)
+	said(t, c, show.Key, false)
+	stale := show
+	stale.Adult = true
+	if err := c.writeLocalPage(t.Context(), []upsertItem{{t: stale, o: upsertOpts{detail: true, browsable: true}}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.CachedTitle(t.Context(), show.Key); err != nil || got.Adult {
+		t.Fatalf("cached hidden: %v %v", got, err)
+	}
+}
+
+// A title added by hand to a library stays visible when Fix match gives it its
+// TMDB identity.
+func TestEroticFixedMatchStaysVisible(t *testing.T) {
+	ctx := t.Context()
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	manual, film := softFilm(t, c, 84), softFilm(t, c, 81)
+	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET manual_type='movie',manual_library=1 WHERE key=?`, manual.Key); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := RetireManualTitle(ctx, tx, manual.Key, film.Key); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	said(t, c, film.Key, true)
+	written(t, c)
+	if _, hidden := hiddenRows(t, c, "key", film.Key); hidden != 0 {
+		t.Fatal("hidden after Fix match")
+	}
+}
+
+// Neither a save nor a row write waits for a look at the marks that is under
+// way, and what the save kept shows once it has run.
+func TestEroticSaveDoesNotWaitForSettle(t *testing.T) {
+	ctx := t.Context()
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	film := softFilm(t, c, 81)
+	said(t, c, film.Key, true)
+	written(t, c)
+	c.markMu.Lock()
+	saved := make(chan error, 1)
+	go func() {
+		err := c.AttachManualSources(ctx, map[core.RatingKey]core.ManualTitleSource{film.Key: {Plugin: "p", Kind: "k", Ref: "r"}})
+		saved <- errors.Join(err, c.UpsertDetailedTitle(ctx, film))
+	}()
+	select {
+	case err := <-saved:
+		c.markMu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the save waited")
+	}
+	settled(c)
+	if _, hidden := hiddenRows(t, c, "key", film.Key); hidden != 0 {
+		t.Fatal("the saved title stayed hidden")
 	}
 }

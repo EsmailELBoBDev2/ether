@@ -5,6 +5,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"reflect"
 	"sync"
@@ -248,8 +249,15 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
-	markMu                sync.RWMutex // shared to write title rows, alone to settle marks (erotic.go)
+	markMu                sync.Mutex // one flush or reload of the marks at a time
+	settlesBegun          atomic.Uint64
+	settlesEnded          atomic.Uint64
 	settlingMarks         atomic.Bool
+	markSeq               uint64 // under unwrittenMu, as marksStored is
+	marksStored           uint64
+	keptMu                sync.Mutex // keptDue and keptLooked
+	keptDue               bool       // a look at the marks after Keep's changes is to come
+	keptLooked            time.Time
 	marks                 sync.Map   // core.RatingKey -> tmdbMark
 	unwrittenMu           sync.Mutex // held for map access only
 	unwritten             map[core.RatingKey]unwrittenMark
@@ -787,7 +795,7 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 	if err := c.reloadViewerRules(ctx); err != nil {
 		return nil, err
 	}
-	if err := c.reloadOwnerIncludes(ctx); err != nil {
+	if err := errors.Join(c.reloadOwnerIncludes(ctx), c.reloadMarks(ctx)); err != nil {
 		return nil, err
 	}
 	if err := c.rankRatings(ctx); err != nil {

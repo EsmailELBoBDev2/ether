@@ -224,8 +224,7 @@ func (c *Catalog) beginOrderWrite(ctx context.Context, show core.RatingKey) (*sq
 }
 
 func (c *Catalog) storeOrderManifest(ctx context.Context, show *core.Title, order core.EpisodeOrder, rows []core.SeasonSummary) error {
-	c.markMu.RLock()
-	defer c.markMu.RUnlock()
+	defer c.writingRows()(show.Key)
 	tx, err := c.beginOrderWrite(ctx, show.Key)
 	if err != nil {
 		return err
@@ -244,8 +243,7 @@ func (c *Catalog) storeOrderManifest(ctx context.Context, show *core.Title, orde
 // A forced tree refresh publishes the manifest and all validated memberships
 // together, so incomplete provider reads leave the last complete order intact.
 func (c *Catalog) storeOrderTree(ctx context.Context, show *core.Title, order core.EpisodeOrder, summaries []core.SeasonSummary, episodes map[int][]core.EpisodeDetail) error {
-	c.markMu.RLock()
-	defer c.markMu.RUnlock()
+	defer c.writingRows()(show.Key)
 	tx, err := c.beginOrderWrite(ctx, show.Key)
 	if err != nil {
 		return err
@@ -628,8 +626,7 @@ func (c *Catalog) storeOrderSeason(ctx context.Context, show *core.Title, order 
 }
 
 func (c *Catalog) storeOrderSeasons(ctx context.Context, show *core.Title, order core.EpisodeOrder, batch []orderSeasonEpisodes) error {
-	c.markMu.RLock()
-	defer c.markMu.RUnlock()
+	defer c.writingRows()(show.Key)
 	tx, err := c.beginOrderWrite(ctx, show.Key)
 	if err != nil {
 		return err

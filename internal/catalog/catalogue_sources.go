@@ -41,7 +41,7 @@ func (c *Catalog) ensureCatalogueSources(ctx context.Context, f core.Filter) err
 
 func (c *Catalog) CatalogueSourcesChanged() {
 	c.writeGen.Add(1)
-	c.refreshMarks()
+	c.KeptChanged()
 }
 
 func (c *Catalog) BrowseSourceLibrary(ctx context.Context, ids []string) error {

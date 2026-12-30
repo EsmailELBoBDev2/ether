@@ -5,7 +5,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -44,12 +46,55 @@ func TestEroticAddByHand(t *testing.T) {
 	if err != nil || len(found) != 1 {
 		t.Fatalf("found %d err %v", len(found), err)
 	}
-	// Fix Match by a TMDB or IMDb id looks the title up.
-	byID, err := a.lookupMetadataMatches(catalog.Keeping(t.Context()), cat.MetadataSources().Get(core.MetadataTMDB), core.TypeMovie, []core.ProviderRef{found[0].Ref})
+	// The suggestion for a title added by hand with its TMDB number.
+	byID, err := a.ManualTitleSuggestions(t.Context(), core.Title{Type: core.TypeMovie, Title: "SorrelQuartz", IDs: core.IDs{TMDB: 888}})
 	if err != nil || len(byID) != 1 {
 		t.Fatalf("by id: found %d err %v", len(byID), err)
 	}
 	if _, err := a.AttachFileMatch(t.Context(), found[0].Ref, core.ManualTitleSource{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Deleting the only library that holds an erotic film hides it.
+func TestEroticDeletedLibrary(t *testing.T) {
+	a := setupTestApp(t, true)
+	ctx := t.Context()
+	key, yes := core.MovieKey(101), true
+	if err := a.catalog.UpsertTitle(ctx, core.Title{Key: key, Type: core.TypeMovie, Title: "LarchQuartz", Released: time.Unix(1e9, 0)}, true); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := a.libraries.Create(ctx, "Own films", core.TypeMovie, nil, "show", core.Presentations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO local_roots(id,library_id,path,created_at,updated_at) VALUES(901,` + strconv.FormatInt(int64(lib.ID), 10) + `,'/films',1,1)`,
+		`INSERT INTO local_files(id,root_id,relpath,match_state,title_key,created_at,updated_at) VALUES(901,901,'film','matched',` + strconv.FormatInt(int64(key), 10) + `,1,1)`,
+	} {
+		if _, err := a.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hidden := func() (n int) {
+		if idle := a.catalog.BackgroundIdle(); idle != nil {
+			<-idle
+		}
+		if err := a.db.QueryRowContext(ctx, `SELECT adult FROM catalog_titles WHERE key=?`, key).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	a.catalog.TMDBHidden(tmdb.Background(ctx), key, false, &yes)
+	if hidden() != 0 {
+		t.Fatal("hidden while its library holds it")
+	}
+	w := httptest.NewRecorder()
+	(&librariesConsole{app: a}).handler().ServeHTTP(w, httptest.NewRequest("DELETE", "/"+strconv.FormatInt(int64(lib.ID), 10), nil))
+	if w.Code != 204 {
+		t.Fatalf("delete %d %s", w.Code, w.Body)
+	}
+	if hidden() != 1 {
+		t.Fatal("still shown after its library was deleted")
 	}
 }

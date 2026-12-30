@@ -133,6 +133,7 @@ type ownedTimeline struct {
 	resources    map[string]ownedResource
 	nextSeq      int64
 	discSeq      int64
+	joinedSeq    int64         // of discSeq, the joins on a continuous TS clock
 	lastAt       time.Time     // scheduled publication time of the newest segment
 	lastDur      time.Duration // its duration
 	elapsed      time.Duration // end of the newest published segment
@@ -187,6 +188,7 @@ type ownedSegment struct {
 	dur        time.Duration
 	rebase     bool // locally remuxed after a passthrough handoff
 	disc       bool
+	joinedTS   bool // this splice carries the preceding TS clock and counters
 	pdt        time.Time
 	data       []byte
 	disk       *transcode.LiveDVRFile
@@ -1012,6 +1014,7 @@ func (t *ownedTimeline) publishLocked(seg *ownedSegment, at time.Time) {
 		t.tsTicks, t.tsCC = 0, nil
 	} else if t.tsCC != nil {
 		seg.data = shiftTS(seg.data, t.tsTicks, t.tsCC)
+		seg.joinedTS = seg.disc && seg.mapRes == "" && t.mapRes == ""
 	}
 	t.heldPicture, t.holdChecked = nil, false
 	t.slating = 0
@@ -1116,6 +1119,9 @@ func (t *ownedTimeline) unlistOldestLocked() {
 	t.window = t.window[1:]
 	if first.disc {
 		t.discSeq++
+		if first.joinedTS {
+			t.joinedSeq++
+		}
 	}
 	t.history = append(t.history, first)
 	if len(t.history) > ownedHistory {
@@ -1501,6 +1507,7 @@ func (t *ownedTimeline) publishSlateLocked() bool {
 			if t.heldPicture == nil {
 				seg.data = data
 				t.tsTicks, t.tsCC = t.tsJoinLocked(seg)
+				seg.joinedTS = t.tsCC != nil && t.mapRes == ""
 			}
 			if t.tsCC == nil {
 				t.tsCC = map[uint16]byte{}
@@ -1637,12 +1644,29 @@ func (t *ownedTimeline) resource(name string) (ownedResource, bool) {
 
 // render writes the media playlist. seg and res build session-scoped URIs.
 func (t *ownedTimeline) render(seg func(seq int64, ext string) string, res func(name string) string) []byte {
-	body, _ := t.renderSnapshot(seg, res, false)
+	body, _ := t.renderSnapshot(seg, res, core.ClientCaps{})
 	return body
 }
 
+// Plex on tvOS stops fetching media at a discontinuity even when the
+// programme picture and sound configuration have not changed. Only omit
+// the marker for that viewer when the transport clock continued. The
+// splice still belongs to the shared timeline, including recordings.
+func (s *ownedSegment) markDiscontinuity(continuousTS bool) bool {
+	return s.disc && !(continuousTS && s.joinedTS)
+}
+
+func (t *ownedTimeline) discSequenceLocked(continuousTS bool) int64 {
+	if continuousTS {
+		return t.discSeq - t.joinedSeq
+	}
+	return t.discSeq
+}
+
 // renderSnapshot binds the anchor and body under the same publication lock.
-func (t *ownedTimeline) renderSnapshot(seg func(int64, string) string, res func(string) string, exact bool) ([]byte, frontend.LiveWindow) {
+func (t *ownedTimeline) renderSnapshot(seg func(int64, string) string, res func(string) string, caps core.ClientCaps) ([]byte, frontend.LiveWindow) {
+	continuousTS := plexOnAppleTV(caps)
+	exact := caps.Protocol == "vela"
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.leavesStill.Load() && t.copyOutputDeadline && len(t.window) > 0 && t.listsHEVCLocked() {
@@ -1694,11 +1718,11 @@ func (t *ownedTimeline) renderSnapshot(seg func(int64, string) string, res func(
 		first = t.window[0].seq
 	}
 	fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n", first)
-	fmt.Fprintf(&b, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", t.discSeq)
+	fmt.Fprintf(&b, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", t.discSequenceLocked(continuousTS))
 	var key ownedKey
 	mapRes := ""
 	for i, s := range t.window {
-		if s.disc {
+		if s.markDiscontinuity(continuousTS) {
 			b.WriteString("#EXT-X-DISCONTINUITY\n")
 		}
 		if i == 0 && s.key.method != "" || i > 0 && s.key != key {

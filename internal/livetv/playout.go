@@ -1928,7 +1928,7 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 			name = resumeInitPrefix(shift) + name
 		}
 		return withAuth(prefix+"resource/"+name, ss.streamGrant)
-	}, ss.caps.Protocol == "vela")
+	}, ss.caps)
 	first := window.Anchor.MediaSequence + shift
 	if ss.caps.Protocol == "vela" && window.LiveEdgeSeconds > window.Anchor.WindowStartSeconds {
 		window.Anchor.MediaSequence = first

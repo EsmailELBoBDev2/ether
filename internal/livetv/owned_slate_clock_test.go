@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 )
 
@@ -160,6 +161,33 @@ func TestPassthroughJoinsKeepSourceIdentity(t *testing.T) {
 	}
 	if !tl.publishSlateLocked() || !bytes.Equal(tl.window[5].data, clip.data) {
 		t.Fatal("used encrypted input as a clock")
+	}
+
+	// The provider join, card and return have continuous clocks. The
+	// next card follows encrypted media and cannot carry its clock.
+	check := func(caps core.ClientCaps, want ...int64) {
+		t.Helper()
+		body, _ := tl.renderSnapshot(func(int64, string) string { return "cut.ts" }, func(name string) string { return name }, caps)
+		_, cuts := parseOwned(t, body)
+		if len(cuts) != len(want) {
+			t.Fatalf("unexpected window: %s", body)
+		}
+		for i, cut := range cuts {
+			if cut.discSeq != want[i] {
+				t.Fatalf("%s cut %d: discontinuity sequence %d, want %d", caps.Product, cut.seq, cut.discSeq, want[i])
+			}
+		}
+	}
+	android := core.ClientCaps{Protocol: "plex", Product: "Plex for Android (TV)"}
+	check(plexTV, 0, 0, 0, 0, 0, 1)
+	check(android, 0, 1, 2, 3, 3, 4)
+	for range 4 {
+		tl.unlistOldestLocked()
+	}
+	check(plexTV, 0, 1)
+	check(android, 3, 4)
+	if tl.discSeq != 3 || !tl.history[1].disc || !tl.history[2].disc || !tl.history[3].disc {
+		t.Fatal("viewer changed the recorded discontinuities")
 	}
 }
 

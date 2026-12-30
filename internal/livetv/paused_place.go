@@ -171,9 +171,10 @@ func (s *Service) parkViewerLocked(ss *session, keep *parkedLive) func() {
 			p.oldInit = resumeInitPrefix(p.shift) + owned.tl.mapRes
 		}
 		keep.next = p.shift + owned.tl.nextSeq
-		keep.disc = p.discShift + owned.tl.discSeq + 1
+		continuousTS := plexOnAppleTV(ss.caps)
+		keep.disc = p.discShift + owned.tl.discSequenceLocked(continuousTS) + 1
 		for _, seg := range owned.tl.window {
-			if seg.disc {
+			if seg.markDiscontinuity(continuousTS) {
 				keep.disc++
 			}
 		}

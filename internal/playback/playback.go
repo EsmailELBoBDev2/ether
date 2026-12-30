@@ -406,7 +406,7 @@ type Manager struct {
 	previewAheadReading      atomic.Bool        // bounds stalled held reads to one per server
 
 	abandonedPrepares map[*flight]flightKey
-	cooldownFailures  *lru.Cache[flightKey, *core.PlaybackCooldownError]
+	prepareFailures   *lru.Cache[flightKey, prepareFailure]
 
 	// onDemandWarmAt / onDemandWarmByAddon budget add-on streams opened
 	// by warm-ups (onDemandWarmAdmit); lazily created under mu.
@@ -520,15 +520,16 @@ func (m *Manager) hasFlightLocked(id identity) bool {
 
 // flight is one in-progress Prepare shared by concurrent callers.
 type flight struct {
-	sources   *sourceLifetime
-	addonPlay *core.OnDemandPlay
-	done      chan struct{}
-	sourced   chan struct{} // closed when Prepare starts opening a resolved release
-	arrival   *startupArrival
-	headers   plexHeaderProbe
-	cancel    context.CancelFunc
-	waiters   int
-	detached  bool
+	configVersion uint64
+	sources       *sourceLifetime
+	addonPlay     *core.OnDemandPlay
+	done          chan struct{}
+	sourced       chan struct{} // closed when Prepare starts opening a resolved release
+	arrival       *startupArrival
+	headers       plexHeaderProbe
+	cancel        context.CancelFunc
+	waiters       int
+	detached      bool
 	// playRequest: a play request (Prepare, or a bounded PrepareWithin
 	// wait) joined, so the flight outlives its callers for a grace
 	// (abandonFlightLocked). Surface plans and detail pages cancel at once.
@@ -789,8 +790,8 @@ func (m *Manager) Close() error {
 		}
 	}
 	clear(m.abandonedPrepares)
-	if m.cooldownFailures != nil {
-		m.cooldownFailures.Clear()
+	if m.prepareFailures != nil {
+		m.prepareFailures.Clear()
 	}
 	ids := make([]string, 0, len(m.sessions))
 	for id := range m.sessions {
@@ -1645,14 +1646,20 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			}
 		}
 	}
-	if f == nil && m.cooldownFailures != nil {
-		cacheKey := cooldownFlightKey(fk)
-		if failure, ok := m.cooldownFailures.Get(cacheKey); ok {
-			if m.now().Before(failure.Until) {
-				m.mu.Unlock()
-				return nil, nil, failure
+	if f == nil && m.prepareFailures != nil {
+		cacheKey := failureFlightKey(fk)
+		if failure, ok := m.prepareFailures.Get(cacheKey); ok {
+			if m.now().Before(failure.until) {
+				if !failure.final {
+					m.mu.Unlock()
+					return nil, nil, failure.err
+				}
+				if caps.Protocol == "plex" && recordRefusal && !preroll && !caps.Download && failure.settings == m.prepareSettings(key, user, caps) {
+					m.mu.Unlock()
+					return nil, nil, &frontend.RememberedPrepareError{Cause: failure.err, Repeated: true}
+				}
 			}
-			m.cooldownFailures.Remove(cacheKey)
+			m.prepareFailures.Remove(cacheKey)
 		}
 	}
 	warmForeground := recordRefusal && !detail && !unattended && !preroll
@@ -1666,7 +1673,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		}
 		wctx, cancel := m.startupContext(parent, caps, !detail && !unattended && !preroll)
 		wctx, play := core.WithExplicitPlayLatch(wctx)
-		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play, preroll: preroll}
+		f = &flight{configVersion: m.reserveConfigVersion.Load(), addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play, preroll: preroll}
 		f.arrival, _ = wctx.Value(startupArrivalKey{}).(*startupArrival)
 		m.flights[fk] = f
 		u := *user
@@ -1851,7 +1858,65 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 // Keep the result long enough for a feature to follow its trailers.
 const prerollHandoffWindow = 10 * time.Minute
 
-func cooldownFlightKey(fk flightKey) flightKey {
+// A Plex app may issue a new decision, start or file request immediately
+// after a terminal refusal, even with a new session ID. Use the same bounded
+// store and selection key as source cooldowns. A retry never extends the window.
+type prepareFailure struct {
+	err      error
+	until    time.Time
+	final    bool
+	settings prepareSettings
+}
+
+type prepareSettings struct {
+	revision                         uint64
+	pool                             string
+	viewer                           time.Time
+	height, bitrate, preferredHeight int
+	remote                           bool
+}
+
+func (m *Manager) prepareSettings(key core.RatingKey, user *core.User, caps core.ClientCaps) prepareSettings {
+	settings := prepareSettings{
+		revision: m.reserveConfigVersion.Load(), viewer: user.UpdatedAt, remote: caps.Remote,
+		height: caps.MaxHeight, bitrate: caps.MaxBitrateKbps, preferredHeight: caps.PreferredSourceHeight,
+	}
+	if rv, ok := m.deps.Resolver.(candidateRevisioner); ok {
+		settings.pool, _ = rv.CandidateRevision(&core.Title{Key: key})
+	}
+	return settings
+}
+
+func finalPrepareFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if code, _, _ := frontend.PlaybackPending(err); code != "" || !core.SourceRetryAt(err).IsZero() {
+		return false
+	}
+	for _, transient := range []error{context.Canceled, context.DeadlineExceeded, core.ErrJobsBusy,
+		core.ErrPlaybackSourceTimeout, core.ErrSourceUnavailable, core.ErrIndexerHostBusy,
+		core.ErrBudgetExhausted, core.ErrDebridAuth, core.ErrDebridThrottled, core.ErrLocalRootOffline,
+		core.ErrSourceAuth, core.ErrDownloadRefused, core.ErrStreamLimit} {
+		if errors.Is(err, transient) {
+			return false
+		}
+	}
+	var incompatible *frontend.NoCompatiblePathError
+	return errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNotFound) ||
+		errors.Is(err, core.ErrCopyGone) || errors.Is(err, vault.ErrPayloadMissing) ||
+		errors.Is(err, core.ErrNoUsableFile) || errors.Is(err, core.ErrArchiveUnstreamable) ||
+		errors.Is(err, core.ErrClientConversionRefused) || errors.As(err, &incompatible) || settledOpenFailure(err)
+}
+
+func (m *Manager) rememberFailureLocked(fk flightKey, failure prepareFailure) {
+	if m.prepareFailures == nil {
+		m.prepareFailures = lru.New(lru.Options[flightKey, prepareFailure]{MaxEntries: 512})
+	}
+	m.prepareFailures.Add(failureFlightKey(fk), failure)
+}
+
+func failureFlightKey(fk flightKey) flightKey {
 	fk.deferSupersession = false
 	fk.id.replacement = false
 	fk.id.exact = false // fk.exact preserves explicit version selection.
@@ -1905,12 +1970,13 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			// A source that names no time lets a viewer ask again soon. The long
 			// wait is what background work was told, and must not hold a Play.
 			(!cooldown.Assumed || cooldown.Until.Sub(m.now()) <= time.Minute) {
-			if m.cooldownFailures == nil {
-				m.cooldownFailures = lru.New(lru.Options[flightKey, *core.PlaybackCooldownError]{MaxEntries: 512})
-			}
-			m.cooldownFailures.Add(cooldownFlightKey(fk), cooldown)
+			m.rememberFailureLocked(fk, prepareFailure{err: cooldown, until: cooldown.Until})
+		} else if caps.Protocol == "plex" && fk.id.clientID != "" && !fk.id.decisionHead &&
+			f.playRequest && !fk.discPrewarm && !f.preroll && !caps.Download && f.canceledAt.IsZero() &&
+			ctx.Err() == nil && !core.IsPlaybackProbe(ctx) && f.configVersion == m.reserveConfigVersion.Load() && finalPrepareFailure(err) {
+			m.rememberFailureLocked(fk, prepareFailure{err: err, until: m.now().Add(5 * time.Second), final: true, settings: m.prepareSettings(fk.id.key, user, caps)})
+			err = &frontend.RememberedPrepareError{Cause: err}
 		}
-
 	}
 	if err != nil && m.byIdent[fk.id] == nil {
 		delete(m.channelGroups, fk.id)
@@ -3589,9 +3655,9 @@ func (m *Manager) expire() {
 	ctx := perftrace.WithOrigin(context.Background(), "playback session expiry")
 	now := m.now()
 	m.mu.Lock()
-	if m.cooldownFailures != nil {
-		m.cooldownFailures.RemoveFunc(func(_ flightKey, failure *core.PlaybackCooldownError) bool {
-			return !now.Before(failure.Until)
+	if m.prepareFailures != nil {
+		m.prepareFailures.RemoveFunc(func(_ flightKey, failure prepareFailure) bool {
+			return !now.Before(failure.until)
 		})
 	}
 	list := make([]*session, 0, len(m.sessions))

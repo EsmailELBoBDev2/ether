@@ -3518,6 +3518,11 @@ func (m *Manager) InvalidateTitle(key core.RatingKey) int {
 func (m *Manager) invalidateWarm(key core.RatingKey) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.prepareFailures != nil {
+		m.prepareFailures.RemoveFunc(func(k flightKey, failure prepareFailure) bool {
+			return failure.final && titleIncludes(key, k.id.key)
+		})
+	}
 	n := 0
 	for id, e := range m.warm {
 		if titleIncludes(key, id.key) {

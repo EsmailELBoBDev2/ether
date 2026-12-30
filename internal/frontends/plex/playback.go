@@ -1425,6 +1425,10 @@ func (s *Server) reportPlaybackFailure(ctx context.Context, pr *Request, p *play
 	}
 	if reporter, ok := s.playback().(frontend.PlaybackFailureReporter); ok && err != nil {
 		markPlayAttemptReported(ctx)
+		var remembered *frontend.RememberedPrepareError
+		if errors.As(err, &remembered) && remembered.Repeated {
+			return
+		}
 		reporter.ReportPlaybackFailure(ctx, pr.User, p.key, title, p.caps, err)
 	}
 }
@@ -2297,7 +2301,8 @@ func (s *Server) writeDecisionFailure(w http.ResponseWriter, r *http.Request, ct
 	}
 	// A start for this session should receive the same failure without
 	// resolving the title again, unless the session holds the live version.
-	if !holdsLive && r.Method != http.MethodHead {
+	var remembered *frontend.RememberedPrepareError
+	if !holdsLive && r.Method != http.MethodHead && !errors.As(err, &remembered) {
 		s.transcodes.fail(p.sessionID, pr.User.ID, pr.ClientID, p.key, err, s.now())
 	}
 	if p.refuseConversion {

@@ -262,17 +262,20 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 		ctx = context.Background()
 	}
 	var viewerID int64
+	var node string
+	var live bool
 	if ps, ok := (ownerPlayback{Playback: a.playback, app: a}).Session(ctx, id); ok && ps != nil {
-		viewerID = ps.UserID
+		viewerID, node, live = ps.UserID, ps.Node, ps.LiveChannel != nil
 	}
+	var brokerStopped bool
 	if a.frontends != nil {
 		a.frontends.noteOwnerStop(id, message)
 		if a.frontends.broker != nil {
-			a.frontends.broker.StopPlayback(ctx, id)
+			brokerStopped = a.frontends.broker.StopPlayback(ctx, id)
 		}
 	}
 	var stopErr error
-	stoppedLive := false
+	handled := false
 	if !a.liveTVRemote() && a.liveSessionRemote(id) {
 		in := liveTVWorkRequest{ID: id}
 		_, stopErr = callLiveTVWorker[any](ctx, a, "owner-stop", in)
@@ -297,40 +300,39 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 				stopErr = nil
 			}
 		}
-		stoppedLive = true
+		handled = true
+	} else if node != "" && a.cluster != nil && node != a.cluster.Self().ID && !a.liveTVRemote() {
+		// A locally opened channel has no route tag. Legacy film sources
+		// also live only on the full server named by the registry.
+		handled = true
+		if live || !brokerStopped {
+			stopErr = a.stopRegisteredSession(ctx, id, node, viewerID)
+			if brokerStopped && errors.Is(stopErr, core.ErrNotFound) {
+				stopErr = nil
+			}
+		}
 	} else if a.liveTVRemote() {
 		for _, s := range a.placedViewingSessions() {
 			if s.ID == id {
 				_, stopErr = callLiveTVWorker[any](ctx, a, "owner-stop", liveTVWorkRequest{ID: id})
-				stoppedLive = true
+				handled = true
 				break
 			}
 		}
 	}
-	if a.livetv != nil && !stoppedLive {
+	if a.livetv != nil && !handled {
 		for _, s := range a.livetv.DisplayedSessions() {
 			if s.ID == id {
 				stopErr = a.livetv.Stop(ctx, id, &core.User{IsOwner: true})
-				stoppedLive = true
+				handled = true
 				break
 			}
 		}
 	}
-	if !stoppedLive {
+	if !handled {
 		// Broker retirement can leave the source on the owner list. The named
 		// session still has to stop.
-		if a.brokerPlayback != nil {
-			a.brokerPlayback.Stop(id)
-		}
-		if a.spikeLibrary != nil {
-			a.spikeLibrary.Playback().Stop(id)
-		}
-		if a.playback != nil {
-			a.playback.Stop(id)
-		}
-		if a.transcoder != nil {
-			a.transcoder.Stop(id)
-		}
+		a.stopLocalSource(id)
 	}
 	a.publishEvent(
 		events.EventPlaybackSessionTerminated,
@@ -349,4 +351,58 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 		}),
 	)
 	return stopErr
+}
+
+func (a *App) stopLocalSource(id string) {
+	if a.brokerPlayback != nil {
+		a.brokerPlayback.Stop(id)
+	}
+	if a.spikeLibrary != nil {
+		a.spikeLibrary.Playback().Stop(id)
+	}
+	if a.playback != nil {
+		a.playback.Stop(id)
+	}
+	if a.transcoder != nil {
+		a.transcoder.Stop(id)
+	}
+}
+
+func (a *App) stopRegisteredSession(ctx context.Context, id, node string, viewerID int64) error {
+	nodes, err := a.cluster.Nodes(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		if n.ID == node && liveRelayMember(n) && a.autoLiveRelay() {
+			_, err := callLiveTVWorker[any](ctx, a, "owner-stop", liveTVWorkRequest{ID: id, ViewerID: viewerID, target: &n})
+			return err
+		}
+	}
+	return fmt.Errorf("cannot reach session owner %s", node)
+}
+
+// Only stop an untagged source that appears in this server's own Activity
+// for the requested viewer. Never forward a private stop to a third server.
+func (a *App) stopLocalRegistered(ctx context.Context, id string, viewerID int64) error {
+	local := ownerPlayback{Playback: a.playback, app: a}
+	for _, ps := range local.localConsoleSessions() {
+		if ps.ID != id || ps.UserID != viewerID {
+			continue
+		}
+		if a.livetv.Running(id) {
+			return a.livetv.Stop(ctx, id, &core.User{ID: viewerID})
+		}
+		if a.frontends != nil && a.frontends.broker != nil {
+			a.frontends.broker.StopPlayback(ctx, id)
+		}
+		a.stopLocalSource(id)
+		for _, current := range local.localConsoleSessions() {
+			if current.ID == id {
+				return core.ErrNotAvailable
+			}
+		}
+		return nil
+	}
+	return core.ErrNotFound
 }

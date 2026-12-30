@@ -448,7 +448,7 @@ func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer n
 			http.Error(w, "Invalid Live TV request", http.StatusBadRequest)
 			return
 		}
-		if !dedicated && path == "control/owner-stop" && livetv.SessionRoute(input.ID) != liveRoute(a.cluster.Self()) {
+		if tag := livetv.SessionRoute(input.ID); !dedicated && path == "control/owner-stop" && (tag == "" && input.ViewerID <= 0 || tag != "" && tag != liveRoute(a.cluster.Self())) {
 			http.Error(w, "Invalid Live TV session", http.StatusBadRequest)
 			return
 		}
@@ -570,6 +570,9 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 	case "running":
 		return l.Running(in.ID), nil
 	case "owner-stop":
+		if in.ViewerID > 0 && livetv.SessionRoute(in.ID) == "" {
+			return nil, a.stopLocalRegistered(ctx, in.ID, in.ViewerID)
+		}
 		return nil, h.Stop(ctx, in.ID, &core.User{IsOwner: true})
 	case "activity":
 		h.NoteClientActivity()

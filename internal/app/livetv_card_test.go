@@ -521,6 +521,42 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 		}
 		t.Cleanup(func() { base.db.Exec("DELETE FROM playback_live_sessions WHERE grp=?", old) })
 	}
+	t.Run("registry stop without route", func(t *testing.T) {
+		v, err := worker.livetv.TuneWithSession(ctx, viewer, channels[0].ID, caps, "client")
+		if err != nil || livetv.SessionRoute(v.ID) != "" {
+			t.Fatal(v.ID, err)
+		}
+		defer worker.livetv.Stop(ctx, v.ID, viewer)
+		mirror(t, v.ID)
+		if err := public.stopOwnerSession(v.ID); err != nil || worker.livetv.Running(v.ID) {
+			t.Errorf("untagged channel still running=%t, stop error %v", worker.livetv.Running(v.ID), err)
+		}
+
+		films := &activityPlayback{entries: map[string]*core.PlaySession{}}
+		worker.brokerPlayback = films
+		defer func() { worker.brokerPlayback = nil }()
+		film, err := films.Prepare(ctx, viewer, core.MovieKey(1), caps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		film.Liveness = core.SessionLivenessPlaying
+		raw, _ := json.Marshal(film)
+		if _, err := base.db.ExecContext(ctx, "INSERT INTO playback_live_sessions(id,node_id,user_id,client_id,grp,kind,data,updated_at) VALUES(?,'two',?,?,'','session',?,?)", film.ID, viewer.ID, caps.ClientID, string(raw), time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		defer base.db.Exec("DELETE FROM playback_live_sessions WHERE id=?", film.ID)
+		if ps, ok := (ownerPlayback{app: public}).Session(ctx, film.ID); !ok || ps.Node != "two" {
+			t.Fatal("missing film in Activity")
+		}
+		dropStop.Store(true)
+		if err := public.stopOwnerSession(film.ID); err == nil {
+			t.Error("reported success without reaching the owner")
+		}
+		dropStop.Store(false)
+		if err := public.stopOwnerSession(film.ID); err != nil || len(films.Sessions()) != 0 {
+			t.Errorf("remote film still running=%t, stop error %v", len(films.Sessions()) != 0, err)
+		}
+	})
 	t.Run("owner stop", func(t *testing.T) {
 		old, err := tune(ctx)
 		if err != nil {

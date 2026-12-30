@@ -149,10 +149,9 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	var previousWasShow bool
 	joins := &joinBatch{personFold: c.personFold && bulkSeason, bulk: fold, postgres: postgres}
 	region := c.config().Region
-	for i := range items {
-		c.applyMark(&items[i].t, &items[i].o) // in place: the cache takes these too
-		item := items[i]
+	for _, item := range items {
 		o := item.o
+		c.applyMark(&item.t, &o)
 		o.region = region
 		o.postgres = postgres
 		row, e := prepareTitleUpsert(item.t, o, now)
@@ -337,6 +336,9 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 			}
 			detailAt := time.Unix(now, 0)
 			delete(c.titleCache, item.t.Key)
+			if _, marked := c.marks.Load(markKey(&item.t)); marked {
+				continue // what the switch hides is read from the settled row
+			}
 			c.putSnapshotLocked(item.t.Key, gen, c.minuteBucket(), storedTitle{t: cloneTitle(titles[i]), detail: item.o.detail, detailAt: detailAt, fetchedAt: time.Unix(now, 0), browsable: item.o.browsable || !released[item.t.Key].IsZero(), metaKnown: true})
 		}
 		c.cacheMu.Unlock()

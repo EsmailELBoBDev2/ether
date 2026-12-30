@@ -781,15 +781,51 @@ func heardAdult(c *Catalog, key core.RatingKey) {
 	c.marks.Store(key, tmdbMark{"adult", true})
 }
 
-// A slow softcore answer does not undo the adult one that came meanwhile.
-func TestEroticSlowAnswerKeepsAdult(t *testing.T) {
+// A softer answer that was asked before TMDB said adult again is dropped, with
+// the switch on and off.
+func TestEroticOldAnswerKeepsAdult(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		c := switchedOn(t)
+		c.UpdateConfig(config.Catalog{IncludeAdult: on})
+		row, yes, no := softFilm(t, c, 81), true, false
+		adult := func() { c.TMDBHidden(tmdb.Background(t.Context()), row.Key, true, &no) }
+		adult()
+		for _, soft := range []*bool{&yes, &no} {
+			ctx := during{tmdb.Background(t.Context()), new(sync.Once), adult}
+			if !c.TMDBHidden(ctx, row.Key, false, soft) {
+				t.Errorf("switch %t, softcore %t: answered shown", on, *soft)
+			}
+		}
+		stillAdult(t, c, row.Key)
+	}
+}
+
+// Only what TMDB says writes the stored mark: a server that still knows the
+// older word settles by what is stored.
+func TestEroticOtherServersWord(t *testing.T) {
 	c := switchedOn(t)
-	row, yes := softFilm(t, c, 81), true
-	ctx := during{tmdb.Background(t.Context()), new(sync.Once), func() { heardAdult(c, row.Key) }}
-	if !c.TMDBHidden(ctx, row.Key, false, &yes) {
-		t.Error("answered shown")
+	other, err := New(c.db, nil, config.Catalog{IncludeAdult: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	row, no := softFilm(t, c, 81), false
+	said(t, c, row.Key, true)
+	written(t, c)
+	said(t, other, row.Key, true)
+	written(t, other)
+	c.TMDBHidden(tmdb.Background(t.Context()), row.Key, true, &no)
+	written(t, c)
+	// A row write of the other server runs beside a flush of its own.
+	wrote := other.writingRows()
+	written(t, other)
+	wrote(row.Key)
+	written(t, other)
+	if err := other.UpsertDetailedTitle(t.Context(), row); err != nil {
+		t.Fatal(err)
 	}
 	stillAdult(t, c, row.Key)
+	stillAdult(t, other, row.Key)
 }
 
 // An adult answer that arrives while a writer stores the softcore one is
@@ -815,48 +851,20 @@ func TestEroticAnswerDuringWrite(t *testing.T) {
 	stillAdult(t, c, row.Key)
 }
 
-// What a page write caches is the row it wrote, not the one it was given.
-func TestEroticCachesCorrectedRows(t *testing.T) {
+// A hidden show that Keep has come to have opens cold as a kept one.
+func TestEroticKeptShowOpensCold(t *testing.T) {
 	c := newChunkTestCatalog(t)
 	defer c.Close()
 	show := core.Title{Key: core.ShowKey(82), Type: core.TypeShow, Title: "CedarQuartz", Released: time.Unix(1e9, 0)}
 	said(t, c, show.Key, true)
-	said(t, c, show.Key, false)
-	stale := show
-	stale.Adult = true
-	if err := c.writeLocalPage(t.Context(), []upsertItem{{t: stale, o: upsertOpts{detail: true, browsable: true}}}, true); err != nil {
+	keepTitle(t, c, 1, show.Key)
+	fetched := show
+	fetched.Adult = true // as TMDB's answer had it, before Keep had the show
+	if err := c.writeLocalPage(t.Context(), []upsertItem{{t: fetched, o: upsertOpts{detail: true, browsable: true}}}, true); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := c.CachedTitle(t.Context(), show.Key); err != nil || got.Adult {
-		t.Fatalf("cached hidden: %v %v", got, err)
-	}
-}
-
-// A title added by hand to a library stays visible when Fix match gives it its
-// TMDB identity.
-func TestEroticFixedMatchStaysVisible(t *testing.T) {
-	ctx := t.Context()
-	c := newChunkTestCatalog(t)
-	defer c.Close()
-	manual, film := softFilm(t, c, 84), softFilm(t, c, 81)
-	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET manual_type='movie',manual_library=1 WHERE key=?`, manual.Key); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := RetireManualTitle(ctx, tx, manual.Key, film.Key); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	said(t, c, film.Key, true)
-	written(t, c)
-	if _, hidden := hiddenRows(t, c, "key", film.Key); hidden != 0 {
-		t.Fatal("hidden after Fix match")
+	if got, err := c.CachedGet(t.Context(), show.Key); err != nil || got.Adult {
+		t.Fatalf("the kept show is hidden: %v %v", got, err)
 	}
 }
 
@@ -887,5 +895,20 @@ func TestEroticSaveDoesNotWaitForSettle(t *testing.T) {
 	settled(c)
 	if _, hidden := hiddenRows(t, c, "key", film.Key); hidden != 0 {
 		t.Fatal("the saved title stayed hidden")
+	}
+}
+
+// The owner's accepted match counts also when the request that made it is gone.
+func TestEroticChoiceReadAfterRequest(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	key := core.MovieKey(81)
+	if _, err := c.db.ExecContext(t.Context(), `INSERT INTO catalog_owner_includes(key,added_at) VALUES(?,1)`, key); err != nil {
+		t.Fatal(err)
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := c.OwnerChose(gone, key); err != nil || !c.isOwnerIncluded(key) {
+		t.Fatalf("the choice was not read: %v", err)
 	}
 }

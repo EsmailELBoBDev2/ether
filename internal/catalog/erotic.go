@@ -51,6 +51,36 @@ func (c *Catalog) wait(key core.RatingKey, stale, told bool) {
 	c.unwritten[key] = unwrittenMark{seq: c.markSeq, stale: stale || old.stale, told: told || old.told}
 }
 
+// inquiry counts the answers TMDB has given for a key while any of them is
+// being read.
+type inquiry struct {
+	n    uint64
+	open int
+}
+
+// asked notes an answer for key and answers its number; done when it is read.
+func (c *Catalog) asked(key core.RatingKey) (n uint64, done func()) {
+	c.unwrittenMu.Lock()
+	defer c.unwrittenMu.Unlock()
+	if c.asking == nil {
+		c.asking = map[core.RatingKey]inquiry{}
+	}
+	q := c.asking[key]
+	q.n++
+	q.open++
+	c.asking[key] = q
+	return q.n, func() {
+		c.unwrittenMu.Lock()
+		defer c.unwrittenMu.Unlock()
+		q := c.asking[key]
+		if q.open--; q.open == 0 {
+			delete(c.asking, key)
+			return
+		}
+		c.asking[key] = q
+	}
+}
+
 // settling is held by a flush or a reload, and writers can tell that one ran.
 func (c *Catalog) settling() (done func()) {
 	c.markMu.Lock()
@@ -148,45 +178,45 @@ func (c *Catalog) TMDBHidden(ctx context.Context, key core.RatingKey, adult bool
 	case *soft:
 		raw = "softcore"
 	}
-	for {
-		old := c.mark(key)
-		if old.raw == raw {
-			return old.hidden
-		}
-		var shown sql.NullBool // the stored row's, where there is one
-		if err := c.db.QueryRowContext(ctx, `SELECT adult FROM catalog_titles WHERE key=?`, key).Scan(&shown); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			c.log.Debug("catalog: read TMDB classification", "err", err)
-		}
-		m := c.classify(raw, c.isOwnerIncluded(key))
-		if m.hidden && raw == "softcore" && shown.Valid {
-			var kept bool
-			if err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key=? AND `+c.keptSQL()+`)`, key).Scan(&kept); err != nil {
-				c.log.Debug("catalog: read who keeps a title", "err", err)
-			}
-			m = c.classify(raw, kept)
-		}
-		c.unwrittenMu.Lock()
-		if now := c.mark(key); now.raw != old.raw { // another answer came while this one read
-			c.unwrittenMu.Unlock()
-			if now.raw == "adult" {
-				return now.hidden // which no softer answer from before it undoes
-			}
-			continue
-		}
-		differs := shown.Valid && shown.Bool != m.hidden
-		c.wait(key, differs, true)
-		// A cleared mark stays, as raw "": a row queued before the correction
-		// must not bring the old answer back.
-		c.marks.Store(key, m)
-		c.unwrittenMu.Unlock()
-		c.queueMarks()
-		// Browse reads stored rows: where a viewer's request changes one, it is
-		// written now, behind the answer. A walk's batch writes its own.
-		if differs && !tmdb.IsBackground(ctx) {
-			c.settleMarksNow()
-		}
-		return m.hidden
+	// An answer belongs to the moment it was asked: one that TMDB has answered
+	// again since, the same or not, is dropped. A slow softcore answer or an old
+	// correction so never undoes a later adult one.
+	mine, done := c.asked(key)
+	defer done()
+	old := c.mark(key)
+	if old.raw == raw {
+		return old.hidden
 	}
+	var shown sql.NullBool // the stored row's, where there is one
+	if err := c.db.QueryRowContext(ctx, `SELECT adult FROM catalog_titles WHERE key=?`, key).Scan(&shown); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		c.log.Debug("catalog: read TMDB classification", "err", err)
+	}
+	m := c.classify(raw, c.isOwnerIncluded(key))
+	if m.hidden && raw == "softcore" && shown.Valid {
+		var kept bool
+		if err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key=? AND `+c.keptSQL()+`)`, key).Scan(&kept); err != nil {
+			c.log.Debug("catalog: read who keeps a title", "err", err)
+		}
+		m = c.classify(raw, kept)
+	}
+	c.unwrittenMu.Lock()
+	if c.asking[key].n != mine {
+		c.unwrittenMu.Unlock()
+		return c.mark(key).hidden
+	}
+	differs := shown.Valid && shown.Bool != m.hidden
+	c.wait(key, differs, true)
+	// A cleared mark stays, as raw "": a row queued before the correction
+	// must not bring the old answer back.
+	c.marks.Store(key, m)
+	c.unwrittenMu.Unlock()
+	c.queueMarks()
+	// Browse reads stored rows: where a viewer's request changes one, it is
+	// written now, behind the answer. A walk's batch writes its own.
+	if differs && !tmdb.IsBackground(ctx) {
+		c.settleMarksNow()
+	}
+	return m.hidden
 }
 
 // tmdbRefused is whether a search answer leaves the title out for the caller of
@@ -346,6 +376,16 @@ func (c *Catalog) storeMarks(ctx context.Context, tx *sql.Tx, keys []core.Rating
 			continue
 		}
 		m := v.(tmdbMark)
+		id := "tmdb-mark/" + strconv.FormatInt(int64(key), 10)
+		if !pending.told {
+			// Only an answer from TMDB writes the stored mark. Anything else goes
+			// by what is stored: another server may have heard a newer word.
+			var raw string
+			if err := tx.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, id).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			m = c.classify(raw, c.isOwnerIncluded(key))
+		}
 		if m.raw == "softcore" {
 			var kept bool
 			if !c.IncludeErotic() {
@@ -355,8 +395,7 @@ func (c *Catalog) storeMarks(ctx context.Context, tx *sql.Tx, keys []core.Rating
 			}
 			m = c.classify(m.raw, kept || c.isOwnerIncluded(key))
 		}
-		if unwritten {
-			id := "tmdb-mark/" + strconv.FormatInt(int64(key), 10)
+		if pending.told {
 			var err error
 			if m.raw == "" {
 				_, err = tx.ExecContext(ctx, "DELETE FROM catalog_meta WHERE k=?", id)
@@ -384,17 +423,15 @@ func (c *Catalog) storeMarks(ctx context.Context, tx *sql.Tx, keys []core.Rating
 		for key, w := range written {
 			now, waiting := c.unwritten[key]
 			switch {
-			case waiting && now.seq == w.seq:
-				delete(c.unwritten, key)
-			case waiting:
-				continue // a newer word waits, and the flush writes it
-			case w.seq != 0 || c.mark(key).raw != w.m.raw: // a newer one was settled while this ran
-				c.wait(key, true, true)
+			case waiting && now.seq != w.seq:
+				continue // a newer word or look waits for the flush
+			case !waiting && w.seq != 0: // another settle took it while this ran
+				c.wait(key, true, false)
 				again = true
 				continue
 			}
+			delete(c.unwritten, key)
 			c.marks.Store(key, w.m)
-			c.marksStored++
 		}
 		c.unwrittenMu.Unlock()
 		if again {
@@ -507,37 +544,34 @@ func (c *Catalog) reloadMarks(ctx context.Context) error {
 	if err := c.flushMarksLocked(ctx); err != nil {
 		return err
 	}
-	c.unwrittenMu.Lock()
-	before := c.marksStored
-	c.unwrittenMu.Unlock()
 	marks, changes, err := c.readMarks(ctx)
 	if err != nil {
 		return err
 	}
 	visibilityChanged := len(changes) > 0
-	// A mark TMDB gave since the flush is newer than the stored one.
+	// What TMDB told this server and is not stored yet stands. Where memory and
+	// the read say otherwise, the flush reads which holds now.
 	c.unwrittenMu.Lock()
-	// A batch that stored a mark during the read knows more than the read.
-	current := before == c.marksStored
 	c.marks.Range(func(k, v any) bool {
 		key := k.(core.RatingKey)
-		if _, ok := marks[key]; !ok && current && v.(tmdbMark).raw != "" {
-			if _, newer := c.unwritten[key]; !newer {
-				visibilityChanged = true
-				c.marks.Delete(k)
-			}
+		if _, ok := marks[key]; !ok && !c.unwritten[key].told && v.(tmdbMark).raw != "" {
+			c.wait(key, true, false)
 		}
 		return true
 	})
 	for k, m := range marks {
-		_, known := c.marks.Load(k)
-		if _, newer := c.unwritten[k]; !newer && (current || !known) {
+		v, known := c.marks.Load(k)
+		switch {
+		case c.unwritten[k].told:
+		case known && v.(tmdbMark).raw != m.raw:
+			c.wait(k, true, false)
+		default:
 			visibilityChanged = visibilityChanged || c.mark(k).hidden != m.hidden
 			c.marks.Store(k, m)
 		}
 	}
 	for _, k := range changes {
-		if _, newer := c.unwritten[k]; !newer {
+		if !c.unwritten[k].told {
 			c.wait(k, true, false)
 		}
 	}

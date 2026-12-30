@@ -257,6 +257,11 @@ func (a *App) ApplyTitleMatch(ctx context.Context, from core.RatingKey, ref core
 	if err := a.moveTitleBindings(ctx, old, next, ranges); err != nil {
 		return 0, err
 	}
+	if old.ManualType != "" {
+		if err := a.catalog.OwnerChose(ctx, next.Key); err != nil {
+			a.log.Warn("could not read the owner's accepted match", "error", err)
+		}
+	}
 	// The files moved with it: the title is now one somebody keeps.
 	a.catalog.CatalogueSourcesChanged()
 	return next.Key, nil

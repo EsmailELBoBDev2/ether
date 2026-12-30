@@ -128,6 +128,22 @@ func (c *Catalog) reloadOwnerIncludes(ctx context.Context) error {
 	return nil
 }
 
+// OwnerChose reads the owner's choices again after one was stored with other
+// changes, and tells the other servers.
+func (c *Catalog) OwnerChose(ctx context.Context, key core.RatingKey) error {
+	// The choice is stored: who asked may have gone, and it is read all the same.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptTimeout)
+	defer cancel()
+	c.configUpdateMu.Lock()
+	err := c.reloadOwnerIncludes(ctx)
+	c.ownerIncludes.RLock()
+	iv := c.ownerIncludes.bus
+	c.ownerIncludes.RUnlock()
+	c.configUpdateMu.Unlock()
+	iv.Notify(strconv.FormatInt(int64(key), 10))
+	return err
+}
+
 func (c *Catalog) isOwnerIncluded(key core.RatingKey) bool {
 	if c == nil || key == 0 {
 		return false

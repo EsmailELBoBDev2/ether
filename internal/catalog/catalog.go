@@ -253,8 +253,8 @@ type Catalog struct {
 	settlesBegun          atomic.Uint64
 	settlesEnded          atomic.Uint64
 	settlingMarks         atomic.Bool
-	markSeq               uint64 // under unwrittenMu, as marksStored is
-	marksStored           uint64
+	markSeq               uint64 // under unwrittenMu, as asking is
+	asking                map[core.RatingKey]inquiry
 	keptMu                sync.Mutex // keptDue and keptLooked
 	keptDue               bool       // a look at the marks after Keep's changes is to come
 	keptLooked            time.Time

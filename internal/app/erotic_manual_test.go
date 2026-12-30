@@ -98,3 +98,35 @@ func TestEroticDeletedLibrary(t *testing.T) {
 		t.Fatal("still shown after its library was deleted")
 	}
 }
+
+// Metadata, Add title with no library, then Fix match: the film stays visible.
+func TestEroticManualMatchStaysVisible(t *testing.T) {
+	const film = `{"id":888,"title":"SorrelQuartz","release_date":"2001-04-10","softcore":true}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/movie/888" {
+			_, _ = io.WriteString(w, film)
+			return
+		}
+		_, _ = io.WriteString(w, `{"genres":[]}`)
+	}))
+	defer srv.Close()
+	client := tmdb.New("fixture", slog.Default(), tmdb.WithBaseURL(srv.URL), tmdb.WithRateLimit(100000, 100000), tmdb.WithMaxRetries(0))
+	defer client.Close()
+	a := setupTestApp(t, true)
+	a.catalog.SetTMDB(client)
+	ctx := t.Context()
+	manual, err := a.CreateManualTitle(ctx, catalog.ManualTitleInput{Type: "movie", Title: "SorrelQuartz"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := a.ApplyTitleMatch(ctx, manual.Key, core.ProviderRef{Source: core.MetadataTMDB, ID: "888", Type: core.TypeMovie})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idle := a.catalog.BackgroundIdle(); idle != nil {
+		<-idle
+	}
+	if got, err := a.catalog.StoredTitle(ctx, to); err != nil || got.Adult {
+		t.Fatalf("the matched film is hidden: %v %v", got, err)
+	}
+}

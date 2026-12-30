@@ -46,6 +46,12 @@ func (c *KindCatalog) lookupHostKind(pluginID, kindKey string) *HostKind {
 	return c.hostKinds[hostKindKey(pluginID, kindKey)]
 }
 
+// OpensOwnFiles reports a library whose files Ether opens where they are, such
+// as recordings. None of them is ever cached.
+func (c *KindCatalog) OpensOwnFiles(lib core.Library) bool {
+	return lib.Source == core.LibraryPlugin && c.lookupHostKind(lib.PluginID, lib.KindKey) != nil
+}
+
 // RegisterHostKind creates (or reconciles) the kind's library and record
 // and makes it active without a plugin record. It returns the library.
 func (c *KindCatalog) RegisterHostKind(ctx context.Context, hk HostKind) (core.Library, error) {

@@ -64,6 +64,7 @@ GET /api/image
 GET /api/image/generated
 POST /api/image/remote
 GET /api/libraries/child-setup
+GET /api/libraries/cache
 GET /api/libraries/catalogue-sources
 POST /api/libraries/catalogue-sources/{source}/sync
 POST /api/libraries/collection-sources

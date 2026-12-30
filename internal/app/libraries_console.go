@@ -235,6 +235,7 @@ type libraryDTO struct {
 	Kind              *plugins.MediaKindMeta      `json:"kind,omitempty"`
 	Logo              string                      `json:"logo,omitempty"`
 	HasVideo          bool                        `json:"hasVideo"`
+	OwnFiles          bool                        `json:"ownFiles,omitempty"` // nothing of it is ever cached
 	PluginName        string                      `json:"pluginName,omitempty"`
 }
 
@@ -521,6 +522,7 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 	}
 	resolved := c.resolveLibraryPresentations(ctx, lib, dto.Kind)
 	dto.Presentations = &resolved
+	dto.OwnFiles = c.app.ownFilesOnly(lib)
 	dto.HasVideo = !lib.IsPluginBacked() || (resolved.MediaClass == core.MediaClassVideo && !resolved.MetadataOnly)
 	if kind := dto.Kind; kind != nil {
 		for _, level := range kind.Levels {
@@ -1389,6 +1391,7 @@ func (c *librariesConsole) handler() http.Handler {
 	mux.HandleFunc("GET /{id}/item/{ref}/art/{role}", c.handleItemArtwork)
 	mux.HandleFunc("GET /{id}/chapter/{key}", c.handleChapter)
 	mux.HandleFunc("POST /{id}/sync", c.handleSync)
+	mux.HandleFunc("GET /cache", c.handleCacheUse)
 	mux.HandleFunc("GET /{id}/cache", c.handleCacheGet)
 	mux.HandleFunc("PUT /{id}/cache", c.handleCachePut)
 	mux.HandleFunc("POST /{id}/cache/sweep", c.handleCacheSweep)

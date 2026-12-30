@@ -93,7 +93,7 @@ function fields(r: Release) {
   ] as const;
 }
 
-export function CacheLibrary({
+export function CacheReleases({
   importOpen,
   onImportOpenChange,
 }: {
@@ -309,6 +309,7 @@ export function CacheLibrary({
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
           />
           <Input
+            data-setting="search-releases"
             className="pl-9 max-md:h-10"
             aria-label={t("Search releases")}
             placeholder={t("Search releases")}

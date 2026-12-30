@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"strings"
 	"sync"
@@ -223,6 +224,7 @@ type singleWorkerHarness struct {
 	workerEncoder *recoveryTestEncoder
 	workerToggle  *goneToggleEncoder
 	workerServer  *httptest.Server
+	dropProbe     atomic.Bool
 	manager       *playback.Manager
 	localRecovery *fakeLocalRecovery
 	selfID        nodewire.Identity
@@ -332,7 +334,13 @@ func newSingleWorkerHarness(t *testing.T, withLocalRecovery bool) *singleWorkerH
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = workerRT.Close() })
-	workerSrv := httptest.NewUnstartedServer(workerRT.Handler())
+	handler := workerRT.Handler()
+	workerSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.dropProbe.Swap(false) {
+			panic(http.ErrAbortHandler)
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	workerSrv.TLS = guards[1].ServerTLS()
 	workerSrv.Config.SetKeepAlivesEnabled(false)
 	workerSrv.StartTLS()
@@ -405,6 +413,47 @@ func (h *singleWorkerHarness) snapshotNodeChanges() []nodeChangeRecord {
 	h.nodeChangedMu.Lock()
 	defer h.nodeChangedMu.Unlock()
 	return append([]nodeChangeRecord(nil), h.nodeChanges...)
+}
+
+func TestFilmConfirmsWorkerLoss(t *testing.T) {
+	h := newSingleWorkerHarness(t, true)
+	ctx := t.Context()
+	prepared := h.prepareLocalSource(t, ctx)
+	q := core.HLSRequest{
+		SessionID:       "check-worker",
+		Info:            core.MediaInfo{Duration: time.Minute, Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Height: 720}}},
+		SegmentDuration: 4 * time.Second,
+		Decision:        core.Decision{Kind: core.DecisionTranscode, AudioCopy: true, Container: "mpegts", SubtitleStream: -1},
+	}
+	if _, err := h.front.StartPreparedHLS(ctx, 9, prepared, q); err != nil {
+		t.Fatal(err)
+	}
+	h.front.o.EncoderRPCDeadline = 3 * time.Second
+	h.front.o.EncoderFailureGrace = 3 * time.Second
+	h.front.o.FullServerOffload = true
+	h.dropProbe.Store(true)
+	_ = h.front.Tick(ctx)
+	if len(h.localRecovery.snapshotCalls()) != 0 {
+		t.Fatal("one lost reply displaced a running encoder")
+	}
+	_ = h.front.Tick(ctx)
+	h.front.mu.Lock()
+	x := *h.front.executions[q.SessionID]
+	h.front.mu.Unlock()
+	if x.failedProbes != 0 || !x.failedSince.IsZero() {
+		t.Fatal("a good status did not clear suspicion")
+	}
+	h.workerServer.Close()
+	var connects atomic.Int32
+	trace := &httptrace.ClientTrace{ConnectStart: func(string, string) { connects.Add(1) }}
+	detector, err := h.front.probeEncoder(httptrace.WithClientTrace(ctx, trace), &x)
+	if err == nil || detector != "status-unreachable" || connects.Load() != 2 {
+		t.Fatalf("refusal needs confirmation on a fresh connection: %s %v attempts %d", detector, err, connects.Load())
+	}
+	_ = h.front.Tick(ctx)
+	if len(h.localRecovery.snapshotCalls()) != 1 {
+		t.Error("confirmed loss did not start local recovery")
+	}
 }
 
 func TestBufferedWorkerLossFallsBackLocally(t *testing.T) {

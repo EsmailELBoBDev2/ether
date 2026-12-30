@@ -21,10 +21,19 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
+// Leave time in the controller tick for a recovery decision. A slow
+// response still needs repeated failures across the full grace period.
+func (r *Runtime) probeDeadline() time.Duration {
+	if r.o.FullServerOffload {
+		return min(time.Second, r.o.EncoderRPCDeadline)
+	}
+	return r.o.EncoderRPCDeadline
+}
+
 // probeEncoder distinguishes a successful status reporting an active process
 // from transport loss. EncoderErr==pending is normal for an active process.
 func (r *Runtime) probeEncoder(ctx context.Context, x *execution) (string, error) {
-	c, cancel := context.WithTimeout(ctx, r.o.EncoderRPCDeadline)
+	c, cancel := context.WithTimeout(ctx, r.probeDeadline())
 	defer cancel()
 	// A StatefulSet can publish membership with a new TLS incarnation before
 	// the replacement advertises placement capacity. Authenticate that boot
@@ -42,6 +51,11 @@ func (r *Runtime) probeEncoder(ctx context.Context, x *execution) (string, error
 		return "membership-loss", err
 	}
 	err := x.session.Reconcile(c)
+	// Private RPCs use fresh connections. Confirm a refusal or reset on
+	// this boot before displacing it. Neither answer proves retirement.
+	if r.o.FullServerOffload && errors.Is(err, remotetranscode.ErrStatusUnavailable) && c.Err() == nil {
+		err = x.session.Reconcile(c)
+	}
 	if errors.Is(err, core.ErrEncoderPending) {
 		return "healthy", nil
 	}

@@ -897,7 +897,7 @@ func (r *Runtime) Tick(ctx context.Context) error {
 			probeStarted := time.Now()
 			detector, probeErr := r.probeEncoder(ctx, x)
 			probeElapsed := time.Since(probeStarted)
-			slog.Debug("encoder recovery probe", "session", x.route.Fence.Session, "detector", detector, "probe_elapsed", probeElapsed, "probe_deadline", r.o.EncoderRPCDeadline)
+			slog.Debug("encoder recovery probe", "session", x.route.Fence.Session, "detector", detector, "probe_elapsed", probeElapsed, "probe_deadline", r.probeDeadline())
 			// A worker idle close after viewer activity ceased is terminal, not
 			// an invitation to place an endless chain of replacement encoders.
 			if x.session.EncoderErr() == nil && time.Since(x.output.LastAccess()) > 2*time.Minute {
@@ -909,10 +909,10 @@ func (r *Runtime) Tick(ctx context.Context) error {
 				continue
 			}
 			if probe.firstFailure {
-				slog.Warn("encoder recovery probe failed", "session", x.route.Fence.Session, "generation", x.route.Fence.Generation, "detector", detector, "probe_elapsed", probeElapsed, "probe_deadline", r.o.EncoderRPCDeadline, "failure_grace", r.o.EncoderFailureGrace)
+				slog.Warn("encoder recovery probe failed", "session", x.route.Fence.Session, "generation", x.route.Fence.Generation, "detector", detector, "probe_elapsed", probeElapsed, "probe_deadline", r.probeDeadline(), "failure_grace", r.o.EncoderFailureGrace)
 			}
 			if probe.recoverNow {
-				slog.Warn("encoder recovery decision", "session", x.route.Fence.Session, "generation", x.route.Fence.Generation, "worker", x.route.Fence.Target.NodeID, "worker_boot", x.route.Fence.Target.Boot, "detector", detector, "probe_elapsed", probeElapsed, "probe_deadline", r.o.EncoderRPCDeadline, "failure_grace", r.o.EncoderFailureGrace, "failure_since", probe.failedSince, "failure_elapsed", time.Since(probe.failedSince), "consecutive_failures", probe.failedProbes, "continuing_replacement", probe.continuingReplacement)
+				slog.Warn("encoder recovery decision", "session", x.route.Fence.Session, "generation", x.route.Fence.Generation, "worker", x.route.Fence.Target.NodeID, "worker_boot", x.route.Fence.Target.Boot, "detector", detector, "probe_elapsed", probeElapsed, "probe_deadline", r.probeDeadline(), "failure_grace", r.o.EncoderFailureGrace, "failure_since", probe.failedSince, "failure_elapsed", time.Since(probe.failedSince), "consecutive_failures", probe.failedProbes, "continuing_replacement", probe.continuingReplacement)
 				if e := r.recoverEncoder(withoutEncoderWait(ctx), x); e != nil {
 					result = e
 					r.endUnrecoverable(x.route.Fence.Session, e)

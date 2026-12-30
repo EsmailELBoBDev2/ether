@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nodewire/outbound"
+	"github.com/braedonsaunders/ether/internal/sockerr"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -263,7 +264,7 @@ func (a *Adapter) callPayload(ctx context.Context, b []byte, headers http.Header
 		}
 	}
 	if err != nil {
-		if op == "status" && errors.Is(err, outbound.ErrEndpointUnavailable) {
+		if op == "status" && (errors.Is(err, outbound.ErrEndpointUnavailable) || sockerr.IsConnReset(err)) {
 			return nil, ErrStatusUnavailable
 		}
 		if op == "status" && errors.Is(err, outbound.ErrPeerDenied) {

@@ -826,24 +826,11 @@ func (r *Runtime) probeUnbufferedForLocalRecovery(ctx context.Context, x *execut
 		r.stopLocal(x.route.Fence.Session)
 		return true, nil
 	}
-	r.mu.Lock()
-	current := r.executions[x.route.Fence.Session]
-	if probeErr == nil && current != nil {
-		current.failedSince, current.givenUp = time.Time{}, false
-		current.failedProbes = 0
+	probe, current := r.recordBufferedProbe(x, detector, probeErr)
+	if !current {
+		return true, ErrPending
 	}
-	if probeErr != nil && current != nil {
-		current.failedProbes++
-	}
-	if probeErr != nil && current != nil && current.failedSince.IsZero() {
-		current.failedSince = time.Now()
-	}
-	recoverNow := current != nil && current.failedProbes >= 3 && !current.failedSince.IsZero() && time.Since(current.failedSince) >= r.o.EncoderFailureGrace
-	r.mu.Unlock()
-	if !recoverNow && (detector == "worker-boot-replaced" || detector == "encoder-retired" || detector == "status-denied" || detector == "status-unreachable") {
-		recoverNow = true
-	}
-	if recoverNow {
+	if probe.recoverNow {
 		return true, r.recoverUnbufferedLocally(ctx, x)
 	}
 	if probeErr != nil {

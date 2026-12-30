@@ -502,7 +502,6 @@ type run struct {
 	pollNext            int             // next playlist segment the watcher has yet to consume
 	pollDisk            chan struct{}   // fences unlocked file work before a replacement can reuse paths
 	playlist            playlistCache   // the watcher's last parse of ffmpeg's playlist
-	copyCut             relayCopyClock  // read only under Session.mu
 	hevcInBand          hevcInBandTrack // owned by the output collector
 	relayCopyInitReady  bool
 	textSubtitles       map[int]*textSubtitleRead

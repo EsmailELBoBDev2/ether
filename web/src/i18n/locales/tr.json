@@ -15877,5 +15877,9 @@
   "m_187c413742ba23": "Vela tarafından, Jellyfin ve Emby tarafından da destekledikleri yerde kullanılır.",
   "m_1967bbdb72f3ad": "Düğme göster",
   "m_1aa7109521d571": "Bölüm adlarını gizle",
-  "m_1ffff2c38127a4": "Hâlâ izleyip izlemediğini sor"
+  "m_1ffff2c38127a4": "Hâlâ izleyip izlemediğini sor",
+  "m_0666dec7e7801e": "Yeni bir şifre seçebilmesi için bu bağlantıyı gönderin. 24 saat içinde bir kez kullanılabilir ve önceki sıfırlama bağlantılarının yerini alır. O zamana kadar mevcut şifresi geçerlidir.",
+  "m_07a6d895f82b0e": "Şifre sıfırlama bağlantısı gönder",
+  "m_1049769a0b9a5e": "Bu izleyici henüz bir şifre belirlemedi. Bunun yerine davet bağlantısı gönderin.",
+  "m_11184073ff7d20": "Bu sıfırlama bağlantısı zaten kullanılmış veya süresi dolmuş. Gönderen kişiden yenisini isteyin."
 }

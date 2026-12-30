@@ -16543,5 +16543,9 @@
   "m_187c413742ba23": "Používá je Vela a také Jellyfin a Emby tam, kde to podporují.",
   "m_1967bbdb72f3ad": "Zobrazit tlačítko",
   "m_1aa7109521d571": "Skrýt názvy dílů",
-  "m_1ffff2c38127a4": "Ptát se, zda se stále dívá"
+  "m_1ffff2c38127a4": "Ptát se, zda se stále dívá",
+  "m_0666dec7e7801e": "Pošlete mu tento odkaz, aby si mohl zvolit nové heslo. Funguje jednou, po dobu 24 hodin, a nahrazuje dřívější odkaz pro obnovení. Do té doby platí současné heslo.",
+  "m_07a6d895f82b0e": "Odeslat odkaz pro obnovení hesla",
+  "m_1049769a0b9a5e": "Tento divák si ještě nenastavil heslo. Pošlete mu místo toho zvací odkaz.",
+  "m_11184073ff7d20": "Tento odkaz pro obnovení už byl použit nebo vypršel. Požádejte toho, kdo ho poslal, o nový."
 }

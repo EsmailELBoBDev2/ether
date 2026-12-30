@@ -15889,5 +15889,9 @@
   "m_187c413742ba23": "Genutzt von Vela sowie von Jellyfin und Emby, wo sie es unterstützen.",
   "m_1967bbdb72f3ad": "Schaltfläche zeigen",
   "m_1aa7109521d571": "Folgentitel ausblenden",
-  "m_1ffff2c38127a4": "Fragen, ob noch jemand zuschaut"
+  "m_1ffff2c38127a4": "Fragen, ob noch jemand zuschaut",
+  "m_0666dec7e7801e": "Senden Sie diesen Link, damit ein neues Passwort gewählt werden kann. Er funktioniert einmal, 24 Stunden lang, und ersetzt frühere Links zum Zurücksetzen. Das aktuelle Passwort gilt bis dahin weiter.",
+  "m_07a6d895f82b0e": "Link zum Zurücksetzen des Passworts senden",
+  "m_1049769a0b9a5e": "Dieser Zuschauer hat noch kein Passwort eingerichtet. Senden Sie stattdessen einen Einladungslink.",
+  "m_11184073ff7d20": "Dieser Link zum Zurücksetzen wurde bereits verwendet oder ist abgelaufen. Bitte die Person, die ihn geschickt hat, um einen neuen."
 }

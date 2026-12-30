@@ -47,6 +47,8 @@ import { PortalTrakt } from "./PortalTrakt";
 import { SeasonalThemes } from "./SeasonalThemes";
 import { WatchTogether } from "./WatchTogether";
 import SignInMethods, { MIN_LOCAL_PASSWORD } from "./SignInMethods";
+import { PortalError, request } from "./portal-request";
+import { NewPasswordFields, ResetPassword } from "./ResetPassword";
 
 const SESSION_KEY = "ether.viewerPortal";
 const CODE_LENGTH = 6;
@@ -112,66 +114,6 @@ const APP_NAMES: Record<string, string> = {
   silo: "Silo",
   stremio: "Stremio",
 };
-
-class PortalError extends Error {
-  code: string;
-  constructor(
-    code: string,
-    message: string,
-    readonly fields?: { field: string }[],
-  ) {
-    super(message);
-    this.code = code;
-  }
-}
-
-async function request<T>(
-  path: string,
-  token: string,
-  body?: unknown,
-  method?: "POST" | "PUT" | "DELETE",
-  signal?: AbortSignal,
-): Promise<T> {
-  const res = await fetch(`/ether/api/me${path}`, {
-    signal,
-    method: method ?? (body === undefined ? "GET" : "POST"),
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(body === undefined ? {} : { "Content-Type": "application/json", "X-Ether-Request": "1" }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const text = await res.text();
-  const data = text
-    ? (JSON.parse(text) as { error?: { code?: string; fields?: { field: string }[] } })
-    : {};
-  if (!res.ok) {
-    throw new PortalError(
-      data.error?.code ?? "",
-      failureMessage(res.status, data.error?.code),
-      data.error?.fields,
-    );
-  }
-  return (text ? JSON.parse(text) : undefined) as T;
-}
-
-function failureMessage(status: number, code: string | undefined): string {
-  if (code === "invite_unavailable")
-    return t(
-      "This invite link has already been used or has expired. Ask the person who sent it for a new one.",
-    );
-  if (code === "used")
-    return t(
-      "This code has already been used to sign in a device. If the TV still isn't signed in, start again on the TV to get a new code.",
-    );
-  if (code === "expired")
-    return t("That code has expired. Get a new one on your TV and try again.");
-  if (code === "invalid")
-    return t("That code isn't valid. Check the code on your TV and try again.");
-  if (status === 429) return t("Too many tries. Wait a moment, then enter the code again.");
-  if (status === 401) return t("Sign-in failed. Check your credentials.");
-  return t("The request could not be completed. Try again.");
-}
 
 function normalizeCode(raw: string): string {
   return raw
@@ -245,6 +187,7 @@ export default function Me() {
   const [pinURL, setPinURL] = useState("");
   const [inviteSecret, setInviteSecret] = useState("");
   const [inviteUnavailable, setInviteUnavailable] = useState(false);
+  const [resetSecret, setResetSecret] = useState("");
   const cancelled = useRef(false);
   const codeRef = useRef<HTMLInputElement>(null);
   const submitted = useRef("");
@@ -262,8 +205,10 @@ export default function Me() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.hash.slice(1));
     const secret = params.get("invite");
-    if (secret) {
-      setInviteSecret(secret);
+    const reset = params.get("reset");
+    if (secret || reset) {
+      if (secret) setInviteSecret(secret);
+      else if (reset) setResetSecret(reset);
       window.history.replaceState(
         window.history.state,
         "",
@@ -476,14 +421,15 @@ export default function Me() {
   const localOn = methods?.includes("local") ?? false;
   const plexOn = methods?.includes("plex") ?? false;
   const inviting = Boolean(inviteSecret);
-  const settingUp = !inviting && Boolean(token && viewer?.needsSignInSetup);
-  const signedIn = !inviting && !settingUp && Boolean(token && viewer);
+  const resetting = Boolean(resetSecret);
+  const settingUp = !inviting && !resetting && Boolean(token && viewer?.needsSignInSetup);
+  const signedIn = !inviting && !resetting && !settingUp && Boolean(token && viewer);
   const detail = approved ? approvalDetail(approved.device ?? "", approved.app ?? "") : "";
   const heading = inviting
     ? inviteUnavailable
       ? t("Invite link")
       : t("You're invited")
-    : settingUp
+    : settingUp || resetting
       ? t("Choose your password")
       : tvFlow
         ? t("Approve a TV")
@@ -492,12 +438,12 @@ export default function Me() {
     ? inviteUnavailable
       ? ""
       : t("You were invited to watch on this server. Accept to create your account.")
-    : settingUp
+    : settingUp || resetting
       ? t("You'll use it to sign in here and in the Jellyfin and Emby apps.")
       : tvFlow
         ? t("Sign in, then enter the code shown on your TV.")
         : t("Your viewer page: settings, devices and watch history.");
-  const pageTitle = inviting || settingUp || tvFlow ? heading : t("Sign in");
+  const pageTitle = inviting || resetting || settingUp || tvFlow ? heading : t("Sign in");
 
   function signOut() {
     sessionStorage.removeItem(SESSION_KEY);
@@ -750,6 +696,23 @@ export default function Me() {
                 </button>
               </p>
             </div>
+          ) : resetting ? (
+            <ResetPassword
+              secret={resetSecret}
+              onSignIn={() => setResetSecret("")}
+              onDone={(name, session) => {
+                // A different viewer may have been signed in on this browser.
+                signOut();
+                if (session) sessionStorage.setItem(SESSION_KEY, session);
+                setToken(session);
+                setResetSecret("");
+                setMessage(
+                  t("All set. Next time, sign in with {username} and your password.", {
+                    username: name,
+                  }),
+                );
+              }}
+            />
           ) : settingUp && viewer ? (
             methods === null ? (
               loadFailed ? (
@@ -869,12 +832,12 @@ export default function Me() {
           ) : (
             <p role="status">{t("Loading…")}</p>
           )}
-          {token && !inviting && !settingUp ? (
+          {token && !inviting && !resetting && !settingUp ? (
             <Button variant="ghost" type="button" className="w-full" onClick={signOut}>
               {t("Sign out")}
             </Button>
           ) : null}
-          {!inviting && !signedIn && (localOn || plexOn) ? (
+          {!inviting && !resetting && !signedIn && (localOn || plexOn) ? (
             <ServerOwnerCard contact={ownerContact} />
           ) : null}
         </Card>
@@ -916,7 +879,6 @@ function FirstPassword({
   }, []);
 
   const tooShort = password !== "" && password.length < MIN_LOCAL_PASSWORD;
-  const mismatch = confirm !== "" && confirm !== password;
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -998,37 +960,12 @@ function FirstPassword({
               required
             />
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="setup-password">{t("New password")}</Label>
-            <PasswordInput
-              id="setup-password"
-              autoComplete="new-password"
-              aria-invalid={tooShort || undefined}
-              value={password}
-              onChange={(e) => setPassword(e.currentTarget.value)}
-              autoFocus
-              required
-            />
-            <p className={tooShort ? "text-xs text-danger" : "text-xs text-fg-muted"}>
-              {t("Use at least 12 characters.")}
-            </p>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="setup-confirm">{t("Confirm new password")}</Label>
-            <PasswordInput
-              id="setup-confirm"
-              autoComplete="new-password"
-              aria-invalid={mismatch || undefined}
-              value={confirm}
-              onChange={(e) => setConfirm(e.currentTarget.value)}
-              required
-            />
-            {mismatch ? (
-              <p role="alert" className="text-xs text-danger">
-                {t("Passwords do not match.")}
-              </p>
-            ) : null}
-          </div>
+          <NewPasswordFields
+            password={password}
+            confirm={confirm}
+            onPassword={setPassword}
+            onConfirm={setConfirm}
+          />
           <Button
             type="submit"
             className="w-full"

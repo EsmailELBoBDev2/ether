@@ -16209,5 +16209,9 @@
   "m_187c413742ba23": "Los usa Vela, y también Jellyfin y Emby donde lo admiten.",
   "m_1967bbdb72f3ad": "Mostrar un botón",
   "m_1aa7109521d571": "Ocultar nombres de episodios",
-  "m_1ffff2c38127a4": "Preguntar si sigue viendo"
+  "m_1ffff2c38127a4": "Preguntar si sigue viendo",
+  "m_0666dec7e7801e": "Envíale este enlace para que elija una contraseña nueva. Funciona una sola vez, durante 24 horas, y sustituye a cualquier enlace anterior. Su contraseña actual sigue funcionando hasta entonces.",
+  "m_07a6d895f82b0e": "Enviar enlace para restablecer la contraseña",
+  "m_1049769a0b9a5e": "Este espectador aún no ha configurado una contraseña. Envíale un enlace de invitación.",
+  "m_11184073ff7d20": "Este enlace para restablecer la contraseña ya se usó o caducó. Pide uno nuevo a quien te lo envió."
 }

@@ -16213,5 +16213,9 @@
   "m_187c413742ba23": "Usate da Vela, e da Jellyfin ed Emby dove le supportano.",
   "m_1967bbdb72f3ad": "Mostra un pulsante",
   "m_1aa7109521d571": "Nascondi i titoli degli episodi",
-  "m_1ffff2c38127a4": "Chiedi se sta ancora guardando"
+  "m_1ffff2c38127a4": "Chiedi se sta ancora guardando",
+  "m_0666dec7e7801e": "Inviagli questo link per fargli scegliere una nuova password. Funziona una sola volta, per 24 ore, e sostituisce eventuali link precedenti. La password attuale resta valida fino ad allora.",
+  "m_07a6d895f82b0e": "Invia link per reimpostare la password",
+  "m_1049769a0b9a5e": "Questo spettatore non ha ancora impostato una password. Invia invece un link di invito.",
+  "m_11184073ff7d20": "Questo link di reimpostazione è già stato usato o è scaduto. Chiedine uno nuovo a chi te l'ha inviato."
 }

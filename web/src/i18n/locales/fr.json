@@ -16209,5 +16209,9 @@
   "m_187c413742ba23": "Utilisés par Vela, et par Jellyfin et Emby lorsqu’ils les prennent en charge.",
   "m_1967bbdb72f3ad": "Afficher un bouton",
   "m_1aa7109521d571": "Masquer les titres des épisodes",
-  "m_1ffff2c38127a4": "Demander s’il regarde encore"
+  "m_1ffff2c38127a4": "Demander s’il regarde encore",
+  "m_0666dec7e7801e": "Envoyez-lui ce lien pour choisir un nouveau mot de passe. Il fonctionne une seule fois, pendant 24 heures, et remplace tout lien précédent. Son mot de passe actuel reste valable d'ici là.",
+  "m_07a6d895f82b0e": "Envoyer un lien de réinitialisation du mot de passe",
+  "m_1049769a0b9a5e": "Ce spectateur n'a pas encore défini de mot de passe. Envoyez plutôt un lien d'invitation.",
+  "m_11184073ff7d20": "Ce lien de réinitialisation a déjà été utilisé ou a expiré. Demandez-en un nouveau à la personne qui vous l'a envoyé."
 }

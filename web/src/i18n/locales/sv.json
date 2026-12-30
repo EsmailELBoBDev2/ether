@@ -15889,5 +15889,9 @@
   "m_187c413742ba23": "Används av Vela, och av Jellyfin och Emby där de stöder det.",
   "m_1967bbdb72f3ad": "Visa en knapp",
   "m_1aa7109521d571": "Dölj avsnittsnamn",
-  "m_1ffff2c38127a4": "Fråga om de fortfarande tittar"
+  "m_1ffff2c38127a4": "Fråga om de fortfarande tittar",
+  "m_0666dec7e7801e": "Skicka den här länken så kan de välja ett nytt lösenord. Den fungerar en gång i 24 timmar och ersätter tidigare återställningslänkar. Det nuvarande lösenordet fungerar tills dess.",
+  "m_07a6d895f82b0e": "Skicka länk för lösenordsåterställning",
+  "m_1049769a0b9a5e": "Den här tittaren har inte valt något lösenord än. Skicka en inbjudningslänk i stället.",
+  "m_11184073ff7d20": "Den här återställningslänken har redan använts eller har gått ut. Be personen som skickade den om en ny."
 }

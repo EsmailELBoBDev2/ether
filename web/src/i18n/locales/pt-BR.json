@@ -16213,5 +16213,9 @@
   "m_187c413742ba23": "Usadas pelo Vela, e pelo Jellyfin e pelo Emby onde houver suporte.",
   "m_1967bbdb72f3ad": "Mostrar um botão",
   "m_1aa7109521d571": "Ocultar nomes dos episódios",
-  "m_1ffff2c38127a4": "Perguntar se ainda está assistindo"
+  "m_1ffff2c38127a4": "Perguntar se ainda está assistindo",
+  "m_0666dec7e7801e": "Envie este link para que a pessoa escolha uma nova senha. Ele funciona uma vez, por 24 horas, e substitui qualquer link anterior. A senha atual continua valendo até lá.",
+  "m_07a6d895f82b0e": "Enviar link para redefinir a senha",
+  "m_1049769a0b9a5e": "Este espectador ainda não definiu uma senha. Envie um link de convite.",
+  "m_11184073ff7d20": "Este link de redefinição já foi usado ou expirou. Peça um novo a quem o enviou."
 }

@@ -15889,5 +15889,9 @@
   "m_187c413742ba23": "Gebruikt door Vela, en door Jellyfin en Emby waar ze het ondersteunen.",
   "m_1967bbdb72f3ad": "Knop tonen",
   "m_1aa7109521d571": "Afleveringsnamen verbergen",
-  "m_1ffff2c38127a4": "Vragen of ze nog kijken"
+  "m_1ffff2c38127a4": "Vragen of ze nog kijken",
+  "m_0666dec7e7801e": "Stuur deze link zodat ze een nieuw wachtwoord kunnen kiezen. De link werkt één keer, 24 uur lang, en vervangt eerdere herstellinks. Het huidige wachtwoord werkt tot dan.",
+  "m_07a6d895f82b0e": "Link voor wachtwoordherstel sturen",
+  "m_1049769a0b9a5e": "Deze kijker heeft nog geen wachtwoord ingesteld. Stuur in plaats daarvan een uitnodigingslink.",
+  "m_11184073ff7d20": "Deze herstellink is al gebruikt of verlopen. Vraag degene die hem stuurde om een nieuwe."
 }

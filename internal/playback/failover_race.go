@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releasepolicy"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 // failoverRaceWidth is how many alternates a mid-stream failover opens at
@@ -90,12 +92,16 @@ func (m *Manager) mayTakeOver(ctx context.Context, s *session, alt core.Release,
 		!m.releaseRejected(ctx, s, alt) && m.releaseMatchesTitle(ctx, alt, s.title)
 }
 
-func (m *Manager) fetchAlternate(ctx context.Context, alt core.Release, fetch func(context.Context, core.Release) ([]byte, error)) ([]byte, error) {
+func (m *Manager) fetchAlternate(ctx context.Context, s *session, alt core.Release, fetch func(context.Context, core.Release) ([]byte, error)) ([]byte, error) {
 	if payload := verifiedAlternate(ctx, alt); len(payload) > 0 {
 		return payload, nil
 	}
 	if prepared, _ := ctx.Value(readAheadAlternateKey{}).(*core.Resolution); prepared != nil && prepared.Release.ID == alt.ID {
 		return prepared.NZB, nil
+	}
+	if vault.KeyOf(alt) != "" && alt.Protocol == core.ProtocolUsenet {
+		profile := m.selectProfile(s.caps, &s.user, s.ident.key)
+		ctx = core.WithFetchSources(ctx, s.title, releasepolicy.Sources(profile))
 	}
 	ctx = core.WithDebridFailover(ctx)
 	if alt.Protocol == core.ProtocolTorrent {
@@ -174,7 +180,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 				result.interrupted = rctx.Err() != nil
 				results <- result
 			}
-			nzb, err := m.fetchAlternate(rctx, alt, m.deps.FetchNZB)
+			nzb, err := m.fetchAlternate(rctx, s, alt, m.deps.FetchNZB)
 			if err != nil {
 				publish(raceResult{alt: alt, err: err, fetch: true})
 				return
@@ -496,7 +502,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 			} else {
 				var err error
 				fetchCtx, cancelFetch := coldAlternateFetchContext(rctx, s, alt, hasNext)
-				nzb, err = m.fetchAlternate(fetchCtx, alt, m.deps.FetchNZB)
+				nzb, err = m.fetchAlternate(fetchCtx, s, alt, m.deps.FetchNZB)
 				cancelFetch()
 				if err != nil {
 					publish(initialRaceResult{alt: alt, err: err, fetch: true})

@@ -204,7 +204,7 @@ func (m *Manager) resolveVelaReplay(ctx context.Context, s *session, profile cor
 		// open path checks the resulting payload before admitting it.
 		finish := m.velaSelectionStage(ctx, s, "replay_source_fetch")
 		fetchCtx := core.WithPlaybackDelivery(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
-		payload, err := m.fetchAlternate(fetchCtx, chosen.Release, m.deps.FetchNZB)
+		payload, err := m.fetchAlternate(fetchCtx, s, chosen.Release, m.deps.FetchNZB)
 		finish()
 		if err != nil || len(payload) == 0 {
 			return nil, "the selected source could not be prepared"

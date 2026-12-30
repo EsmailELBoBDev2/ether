@@ -35,10 +35,13 @@ func (p payloadIndex) FetchNZB(ctx context.Context, r core.Release) ([]byte, err
 
 // The database and aliases survived a server move but the pack folder didn't.
 func TestVaultMissingPayloadPlay(t *testing.T) {
-	for _, mode := range []string{"auto", "exact", "resume", "session", "next-episode", "old-health", "old-dead", "back-online", "original-id", "search", "same-name", "search-error", "other-account", "budget", "refused", "fallback", "wrong-body", "background"} {
+	for _, mode := range []string{"auto", "exact", "resume", "session", "next-episode", "old-health", "old-dead", "back-online", "original-id", "search", "same-name", "search-error", "other-account", "budget", "refused", "fallback", "wrong-body", "background", "excluded", "named", "anime", "anime-title", "bad-xml", "other-restore", "old-outage"} {
 		t.Run(mode, func(t *testing.T) {
 			req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps()}
-			ctx := core.WithFetchTitle(core.WithExplicitPlay(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)), req.Title)
+			if mode == "anime-title" {
+				req.Title.Keywords = []string{"anime"}
+			}
+			ctx := core.WithFetchSources(core.WithExplicitPlay(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)), req.Title, nil)
 			db, dir := store.OpenTest(t), t.TempDir()
 			lib, err := vault.Open(ctx, vault.Options{Dir: dir, DB: db})
 			if err != nil {
@@ -63,11 +66,22 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 				q := request.URL.Query()
 				switch q.Get("t") {
 				case "caps":
+					if mode == "anime" || mode == "anime-title" {
+						fmt.Fprint(w, `<caps><searching><search available="yes" supportedParams="q"/></searching><categories><category id="5070" name="Anime"/></categories></caps>`)
+						return
+					}
 					fmt.Fprint(w, `<caps><searching><search available="yes" supportedParams="q"/></searching></caps>`)
 				case "search":
 					searches.Add(1)
 					if mode == "search-error" {
 						http.Error(w, "unavailable", http.StatusServiceUnavailable)
+						return
+					}
+					if mode == "other-restore" {
+						if _, err := lib.Put(ctx, vault.PutRequest{Release: r, Source: r.IndexerID, NZB: []byte(payload)}); err != nil {
+							t.Error(err)
+						}
+						fmt.Fprint(w, `<rss><channel></channel></rss>`)
 						return
 					}
 					guid := "original"
@@ -88,6 +102,10 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 						t.Errorf("wrong release %q", q.Get("id"))
 					}
 					switch mode {
+					case "old-outage":
+						http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					case "bad-xml":
+						fmt.Fprint(w, `<nzb><segment number="1"></segment></nzb>`)
 					case "refused", "fallback":
 						http.NotFound(w, request)
 					case "wrong-body":
@@ -107,11 +125,16 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 			if mode == "budget" {
 				cfg.DailyGrabs = 1
 			}
+			cfg.OnlyWhereChosen = mode == "named"
+			if mode == "anime" || mode == "anime-title" {
+				cfg.TVCategories = []int{5070}
+				cfg.MovieCategories = []int{5070}
+			}
 			m := newznab.NewManager(db, []config.Indexer{cfg}, newznab.Options{Vault: lib})
 			t.Cleanup(func() {
 				m.Close() // drain the ordinary asynchronous vault writer
 				switch mode {
-				case "auto", "exact", "resume", "session", "next-episode", "old-health", "old-dead", "back-online", "original-id", "search":
+				case "auto", "exact", "resume", "session", "next-episode", "old-health", "old-dead", "back-online", "original-id", "search", "other-restore", "named", "anime-title":
 					if _, err := lib.Get(context.Background(), key); err != nil {
 						t.Errorf("file not restored: %v", err)
 					}
@@ -133,8 +156,19 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 				}
 			}
 			p := core.QualityProfile{Name: "Library", MaxHeight: 1080, Language: "any"}
+			switch mode {
+			case "named":
+				p.Sources = &core.ReleaseSources{Indexers: []string{"ix"}}
+			case "excluded":
+				p.Sources = &core.ReleaseSources{Indexers: []string{"other"}}
+			case "anime", "anime-title":
+				cl := m.Clients()[0]
+				if _, err := cl.Caps(ctx); err != nil || !cl.AnimeOnly(ctx) {
+					t.Fatalf("anime fixture: %v", err)
+				}
+			}
 			idx := payloadIndex{&fakeIndexer{releases: []core.Release{rel("live", "The.Signal.1999.1080p.BluRay.x264.Proper-GRP", 8100)}}, m}
-			if mode == "auto" {
+			if mode == "auto" || mode == "excluded" {
 				idx.releases = nil
 			} else if mode == "old-dead" {
 				idx.releases = []core.Release{r}
@@ -143,7 +177,10 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 			verifier.healthy.Store(true)
 			s := New(idx, fakeHealth{}, nil, testCfg(), Options{Vault: lib, Verifier: verifier})
 			defer s.Close()
-			if mode != "search" && mode != "same-name" && mode != "search-error" && mode != "old-dead" {
+			switch mode {
+			case "search", "same-name", "search-error", "old-dead", "anime", "anime-title", "other-restore":
+				// No saved indexer result.
+			default:
 				s.unionReleaseSet(req.Title.Key, []core.Release{r})
 			}
 			if mode != "original-id" {
@@ -151,7 +188,7 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if mode != "old-health" {
+			if mode != "old-health" && mode != "old-outage" {
 				if err = lib.MarkHealth(ctx, key, vault.HealthOK); err != nil {
 					t.Fatal(err)
 				}
@@ -190,6 +227,14 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 					}
 				}
 				return
+			case "excluded", "anime", "bad-xml", "old-outage":
+				if mode != "excluded" {
+					req.Prefer, req.PreferredOnly = v.ID, true
+				}
+				_, err := s.resolve(ctx, req, p, config.Quality{}, profileDecision{})
+				if health() == vault.HealthDead || !core.VersionGivesWay(err) {
+					t.Fatalf("health=%v, err=%v", health(), err)
+				}
 			case "old-dead":
 				if err := lib.MarkHealth(ctx, key, vault.HealthDead); err != nil {
 					t.Fatal(err)
@@ -250,13 +295,14 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 				}
 			}
 			wantSearch, wantGrab := int32(0), int32(1)
-			if mode == "search" || mode == "same-name" || mode == "search-error" {
+			switch mode {
+			case "search", "anime-title":
 				wantSearch = 1
-			}
-			if mode == "back-online" {
+			case "same-name", "search-error", "other-restore":
+				wantSearch, wantGrab = 1, 0
+			case "back-online":
 				wantGrab = 2
-			}
-			if mode == "same-name" || mode == "other-account" || mode == "budget" || mode == "search-error" {
+			case "other-account", "budget", "excluded", "anime":
 				wantGrab = 0
 			}
 			if searches.Load() != wantSearch || grabs.Load() != wantGrab {

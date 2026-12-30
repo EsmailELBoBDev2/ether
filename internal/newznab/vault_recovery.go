@@ -42,30 +42,39 @@ func (m *Manager) recoverVaultNZB(ctx context.Context, key vault.Key) ([]byte, e
 		body, err := m.FetchNZB(context.WithValue(ctx, vaultRepairKey{}, key), origin)
 		if err == nil {
 			// The result can also come from a flight somebody else started.
-			if nzb.ContentID(body) == string(key) {
-				return body, nil
-			}
-		} else if !vaultReleaseGone(err) {
+			err = checkVaultContent(body, key)
+		}
+		if err == nil {
+			return body, nil
+		}
+		if !vaultReleaseGone(err) {
 			return nil, err
 		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	// It isn't evidence about articles at the news servers. Leave a later
-	// successful download free to restore the row.
-	var writeErr error
-	if writer, ok := m.opts.Vault.(vault.HealthScope); ok {
-		_, writeErr = writer.MarkCheckedHealthIfUnchanged(ctx, e, vault.HealthDead, "")
-	} else if writer, ok := m.opts.Vault.(vault.ObservedHealthWriter); ok {
-		_, writeErr = writer.MarkHealthIfUnchanged(ctx, e, vault.HealthDead)
-	} else {
-		writeErr = m.opts.Vault.MarkHealth(ctx, key, vault.HealthDead)
-	}
+	// Another Play may have put the file back while the search ran.
+	retired, writeErr := vault.RetireMissing(ctx, m.opts.Vault, e)
 	if writeErr != nil {
 		m.log.WarnContext(ctx, "vault: could not retire missing file", "err", writeErr)
+	} else if !retired {
+		if rec, err := m.opts.Vault.Get(ctx, key); err == nil {
+			return m.vaultNZB(ctx, key, rec)
+		}
 	}
 	return nil, core.ErrNotAvailable
+}
+
+func checkVaultContent(body []byte, key vault.Key) error {
+	switch nzb.ContentID(body) {
+	case "":
+		return ErrNotNZB
+	case string(key):
+		return nil
+	default:
+		return core.ErrWrongContent
+	}
 }
 
 // An account limit, refusal or an unreachable server can clear on the next
@@ -81,14 +90,15 @@ func vaultReleaseGone(err error) bool {
 
 // An empty release with no error means a completed search found no match.
 func (m *Manager) vaultOrigin(ctx context.Context, e vault.Entry) (core.Release, error) {
-	if e.Source == "" || e.Source == vault.IndexerID {
+	sources, anime, scoped := core.FetchSources(ctx)
+	if !scoped || e.Source == "" || e.Source == vault.IndexerID {
 		return core.Release{}, core.ErrSourceUnavailable
 	}
 	cl, err := m.releaseClient(core.Release{IndexerID: e.Source})
 	if err != nil {
 		return core.Release{}, core.ErrSourceUnavailable
 	}
-	req := core.SearchRequest{Type: core.TypeMovie, Title: e.Name, ManualQuery: e.Name, UsenetOnly: true}
+	req := core.SearchRequest{Sources: sources, Anime: anime, Type: core.TypeMovie, Title: e.Name, ManualQuery: e.Name, UsenetOnly: true}
 	if e.Season > 0 || e.Episode > 0 {
 		req.Type = core.TypeEpisode
 	}
@@ -123,7 +133,7 @@ func (m *Manager) vaultOrigin(ctx context.Context, e vault.Entry) (core.Release,
 	if e.Name == "" || credentialLike.MatchString(e.Name) || core.CachedIndexerSearch(ctx) {
 		return core.Release{}, core.ErrSourceUnavailable
 	}
-	searchCtx, coverage := core.WithSearchCoverage(ctx)
+	searchCtx, coverage := core.WithSearchCoverage(context.WithValue(ctx, vaultRepairKey{}, e.Key))
 	rows, err := cl.Search(searchCtx, req)
 	if err != nil {
 		return core.Release{}, err
@@ -133,4 +143,15 @@ func (m *Manager) vaultOrigin(ctx context.Context, e vault.Entry) (core.Release,
 		return core.Release{}, core.ErrSourceUnavailable
 	}
 	return r, err
+}
+
+func (m *Manager) vaultNZB(ctx context.Context, key vault.Key, rec *vault.Record) ([]byte, error) {
+	if rec.Kind != vault.KindUsenet || len(rec.XML) == 0 {
+		return nil, vault.ErrPayloadMissing
+	}
+	if rec.NZB.HasExecutablePayload() {
+		return nil, core.ErrNotMediaFile
+	}
+	touchVaultForRead(ctx, m.opts.Vault, key)
+	return rec.XML, nil
 }

@@ -872,14 +872,7 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 		if err != nil {
 			return nil, err
 		}
-		if rec.Kind != vault.KindUsenet || len(rec.XML) == 0 {
-			return nil, vault.ErrPayloadMissing
-		}
-		if rec.NZB.HasExecutablePayload() {
-			return nil, core.ErrNotMediaFile
-		}
-		touchVaultForRead(ctx, m.opts.Vault, key)
-		return rec.XML, nil
+		return m.vaultNZB(ctx, key, rec)
 	}
 	cl, r, err := m.boundClient(r)
 	if err != nil {

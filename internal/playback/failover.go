@@ -1740,7 +1740,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				fetchCtx, cancelFetch = coldAlternateFetchContext(ctx, s, alt, i+1 < len(alternates))
 			}
 			finishFetch := m.velaSelectionStage(ctx, s, "alternate_source_fetch")
-			nzb, err := m.fetchAlternate(core.WithFetchTitle(fetchCtx, s.title), alt, fetch)
+			nzb, err := m.fetchAlternate(fetchCtx, s, alt, fetch)
 			finishFetch()
 			cancelFetch()
 			if err != nil {

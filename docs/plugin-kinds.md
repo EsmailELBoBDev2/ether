@@ -58,11 +58,12 @@ the `catalog_provider` / `kind_resolver` capabilities (plus optional
 ```
 
 `library` is optional. A kind without it adds no library, but still gives the
-plugin a cache of its own, under the same `libraryKey`
-(`pk-<plugin>-<kind>`). Use that for a plugin that only finds or prepares
-files, such as a source plugin. The cache has the kind's `cache` limits, and
-its files are deleted when the plugin is removed. An update may drop `library`
-from a kind: the library goes, and the cached files stay.
+plugin a cache of its own, with the `libraryKey`
+`pc_<plugin id>_<kind>` (for example `pc_community.example.engine_files`). Use
+that for a plugin that only finds or prepares files, such as a source plugin.
+The cache has the kind's `cache` limits, and its files are deleted when the
+plugin is removed. An update may drop `library` from a kind: the library and its
+cached files go, and the kind starts an empty cache under its new key.
 
 At least one level must be `playable` or `launchable` unless the kind
 declares `"metadataOnly": true`. Facet fields must be `indexed` (except `people`, which is

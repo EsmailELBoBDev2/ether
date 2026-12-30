@@ -5,8 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/blobcache"
@@ -136,6 +140,23 @@ func TestFetchToCacheStoresAPluginRelease(t *testing.T) {
 	}
 }
 
+// A package sent as raw bytes skips the permission review, so it brings no
+// answer: the owner is asked like for any plugin installed earlier.
+func TestARawUploadAllowsNoCopying(t *testing.T) {
+	env := newTestEnv(t)
+	const id = "org.example.raw-upload"
+	req := httptest.NewRequest(http.MethodPost, "/install", bytes.NewReader(buildTestEtherPkg(t, id, "1.0.0", []string{"example.com"}, "search")))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	rec := httptest.NewRecorder()
+	env.m.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+	}
+	if g, err := env.m.GrantsOf(t.Context(), id); err != nil || g.CopyReleases != "" {
+		t.Fatalf("answer after a raw upload = %q (%v)", g.CopyReleases, err)
+	}
+}
+
 // shortMedia announces more bytes than it has.
 type shortMedia struct {
 	releaseMedia
@@ -248,5 +269,23 @@ func TestAReviewedInstallAllowsCopyingReleases(t *testing.T) {
 	}
 	if g, err := env.m.GrantsOf(ctx, rec.ID); err != nil || g.CopyReleases != CopyReleasesAllowed {
 		t.Fatalf("answer after install = %q (%v)", g.CopyReleases, err)
+	}
+}
+
+// Whatever a host call fails with, the plugin reads no address beyond its host:
+// a link can carry another plugin's signature or key.
+func TestHostErrorsNameNoSignedAddress(t *testing.T) {
+	err := mapHostError(fmt.Errorf(`Get "https://user:pw@cdn.example.test/d/TOKEN/f?sig=secret": %w`, core.ErrSourceUnavailable))
+	text := err.Error()
+	for _, secret := range []string{"user", "pw@", "TOKEN", "secret"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("error = %s", text)
+		}
+	}
+	if !strings.Contains(text, "https://cdn.example.test/…") {
+		t.Fatalf("error = %s", text)
+	}
+	if got := RedactAddresses("dial https://api.example.test: refused"); got != "dial https://api.example.test: refused" {
+		t.Fatalf("a bare host changed: %s", got)
 	}
 }

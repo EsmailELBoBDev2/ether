@@ -1138,7 +1138,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // writeHostError emits the EPP error shape (SPEC §5.1.2).
 func writeHostError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, map[string]any{
-		"error": map[string]any{"code": code, "message": message},
+		"error": map[string]any{"code": code, "message": plugins.RedactAddresses(message)},
 	})
 }
 

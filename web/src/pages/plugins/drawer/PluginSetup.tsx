@@ -136,8 +136,11 @@ export function PluginSetup({
     }
   };
 
+  // One at a time: the next switch then builds on what this one saved.
+  const [savingAccess, setSavingAccess] = useState(false);
   const updateGrants = async (next: PluginGrants) => {
     onError(null);
+    setSavingAccess(true);
     try {
       await apiFetch(`/plugins/${encodeURIComponent(id)}/grants`, {
         method: "PUT",
@@ -149,6 +152,8 @@ export function PluginSetup({
       onChanged();
     } catch (e) {
       onError(e);
+    } finally {
+      setSavingAccess(false);
     }
   };
 
@@ -173,7 +178,9 @@ export function PluginSetup({
       {saving ? t("Saving…") : t("Save settings")}
     </Button>
   );
-  const grants = detail.permissions.grants ?? {};
+  // Saving other access leaves the copy answer out, so a page that has not
+  // reloaded yet can't undo it.
+  const { copyReleases, ...grants } = detail.permissions.grants ?? {};
   const revoked = new Set(grants.revoked ?? []);
   const grantItems = buildGrantItems(detail).filter((g) => g.revocable);
   const access =
@@ -346,7 +353,7 @@ export function PluginSetup({
               {grantItems.map((g) => {
                 // Copying releases is its own answer: off until the owner allowed it.
                 const copy = g.key === "sources.copy";
-                const allowed = copy ? grants.copyReleases === "allowed" : !revoked.has(g.key);
+                const allowed = copy ? copyReleases === "allowed" : !revoked.has(g.key);
                 return (
                   <SettingsRow
                     key={g.key}
@@ -356,11 +363,12 @@ export function PluginSetup({
                     control={
                       <Switch
                         checked={allowed}
+                        disabled={savingAccess}
                         aria-label={t("Allow: {permission}", { permission: g.label })}
                         onChange={(e) => {
                           if (copy) {
-                            const copyReleases = e.currentTarget.checked ? "allowed" : "declined";
-                            void updateGrants({ ...grants, copyReleases });
+                            const answer = e.currentTarget.checked ? "allowed" : "declined";
+                            void updateGrants({ ...grants, copyReleases: answer });
                             return;
                           }
                           const next = new Set(revoked);

@@ -306,6 +306,30 @@ describe("Server › Plugins (WS10a)", () => {
     expect(saved.at(-1)?.copyReleases).toBe("allowed");
   });
 
+  it("saves access one switch at a time", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    customIntercept = async (url, init) => {
+      if (url.pathname.endsWith("/community.plutotv.ether/grants") && init?.method === "PUT") {
+        await held;
+      }
+      return null;
+    };
+
+    renderPlugins("/plugins");
+    fireEvent.click(await screen.findByText("Pluto TV"));
+    const tabs = await screen.findByRole("tablist", { name: "Plugin sections" });
+    fireEvent.click(within(tabs).getByRole("tab", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More options" }));
+    const switches = () =>
+      screen.getAllByRole("switch", { name: /^Allow: / }) as HTMLInputElement[];
+    expect(switches().length).toBeGreaterThan(1);
+    fireEvent.click(switches()[0]!);
+    await waitFor(() => expect(switches()[1]!.disabled).toBe(true));
+    release();
+    await waitFor(() => expect(switches()[1]!.disabled).toBe(false));
+  });
+
   it("shows blocked local network hosts with an Allow button and lets the owner list, add, and remove local hosts in Settings", async () => {
     let blocked = ["tuliprox:8901"];
     const savedBodies: { localHosts?: string[] }[] = [];

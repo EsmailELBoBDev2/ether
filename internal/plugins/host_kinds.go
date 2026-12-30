@@ -1723,7 +1723,7 @@ func (h *host) cacheWriteCheck(ctx context.Context, libraryKey, name string) (Me
 	found := false
 	if man.Ether != nil {
 		for _, k := range man.Ether.Contributes.MediaKinds {
-			if core.PluginLibraryKey(h.plugin, k.Key) == libraryKey {
+			if k.CacheKey(h.plugin) == libraryKey {
 				decl, found = k, true
 			}
 		}
@@ -1758,7 +1758,7 @@ func (h *host) archiveExtractCheck(ctx context.Context, explicitLibraryKey strin
 		h.noteDenied(ctx, "cache")
 		return "", fmt.Errorf("%w: cache", ErrPermissionDenied)
 	}
-	return core.PluginLibraryKey(h.plugin, man.Ether.Contributes.MediaKinds[0].Key), nil
+	return man.Ether.Contributes.MediaKinds[0].CacheKey(h.plugin), nil
 }
 
 func (h *host) resolveExtractTarget(ctx context.Context, explicitLibraryKey, sourceLibraryKey, name string) (string, int64, error) {

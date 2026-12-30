@@ -663,6 +663,7 @@ func (m *Manager) handleInstall(w http.ResponseWriter, r *http.Request) {
 		// Command-line clients submit the exact package bytes without a preview.
 		src = Source{Kind: "pkg", Pkg: b}
 		requireReview = false
+		opts.unreviewed = true
 	} else {
 		if err := decode(r, &req); err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid", "The request was not understood.", nil)

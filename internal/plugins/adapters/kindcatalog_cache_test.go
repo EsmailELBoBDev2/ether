@@ -36,7 +36,7 @@ func TestKindWithoutLibraryKeepsItsOwnCache(t *testing.T) {
 	h := newKindTestHarness(t, 0, nil)
 	ctx := t.Context()
 	const id = "community.example.finder"
-	key := core.PluginLibraryKey(id, "recordings")
+	const key = "pc_community.example.finder_recordings"
 	put, open, _ := h.blobs.HostBackends(h.catalog.QuotaFor)
 	held := func(ref string) bool {
 		f, err := open(ctx, id, ref)
@@ -77,105 +77,27 @@ func TestKindWithoutLibraryKeepsItsOwnCache(t *testing.T) {
 	}
 }
 
-func TestKindThatGivesUpItsLibraryKeepsItsCache(t *testing.T) {
-	h := newKindTestHarness(t, 0, nil)
-	ctx := t.Context()
-	const id = "community.example.finder"
-	key := core.PluginLibraryKey(id, "recordings")
-	put, open, _ := h.blobs.HostBackends(h.catalog.QuotaFor)
-
-	installStudioManifest(t, h.mgr, cacheOnlyManifest(id, "1.0.0", true), cacheOnlyFiles)
-	if libs, err := h.libs.List(ctx); err != nil || len(libs) != 3 {
-		t.Fatalf("the library is missing: %+v %v", libs, err)
+// Two ids that give one library key still get a cache each: without a library
+// the key is made so that it can't be equal.
+func TestCachesOfSimilarPluginIDsStayApart(t *testing.T) {
+	const first, second = "community.example.field-finder", "community.example.field.finder"
+	if core.PluginLibraryKey(first, "recordings") != core.PluginLibraryKey(second, "recordings") {
+		t.Fatal("the library keys no longer collide")
 	}
-	ref, err := put(ctx, id, key, "list.json", strings.NewReader("where things are"))
+	h := newKindTestHarness(t, 0, nil)
+	installStudioManifest(t, h.mgr, cacheOnlyManifest(first, "1.0.0", false), cacheOnlyFiles)
+	installStudioManifest(t, h.mgr, cacheOnlyManifest(second, "1.0.0", false), cacheOnlyFiles)
+	mine, theirs := "pc_"+first+"_recordings", "pc_"+second+"_recordings"
+	if !h.catalog.OwnsCacheLibrary(first, mine) || !h.catalog.OwnsCacheLibrary(second, theirs) || h.catalog.OwnsCacheLibrary(second, mine) {
+		t.Fatal("the two plugins don't have a cache each")
+	}
+	put, open, _ := h.blobs.HostBackends(h.catalog.QuotaFor)
+	ref, err := put(t.Context(), first, mine, "list.json", strings.NewReader("where things are"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	installStudioManifest(t, h.mgr, cacheOnlyManifest(id, "1.1.0", false), cacheOnlyFiles)
-	if libs, err := h.libs.List(ctx); err != nil || len(libs) != 2 {
-		t.Fatalf("the library stayed: %+v %v", libs, err)
-	}
-	f, err := open(ctx, id, ref)
-	if err != nil || !h.catalog.OwnsCacheLibrary(id, key) {
-		t.Fatalf("the cached files went with the library: %v", err)
-	}
-	_ = f.Close()
-}
-
-func TestCacheKeyOfAnotherPluginIsRefused(t *testing.T) {
-	for _, withLibrary := range []bool{false, true} {
-		h := newKindTestHarness(t, 0, nil)
-		// Both ids give the same cache key.
-		const first, second = "community.example.field-finder", "community.example.field.finder"
-		key := core.PluginLibraryKey(first, "recordings")
-		if key != core.PluginLibraryKey(second, "recordings") {
-			t.Fatal("the ids no longer collide")
-		}
-		installStudioManifest(t, h.mgr, cacheOnlyManifest(first, "1.0.0", withLibrary), cacheOnlyFiles)
-		installStudioManifest(t, h.mgr, cacheOnlyManifest(second, "1.0.0", false), cacheOnlyFiles)
-		if !h.catalog.OwnsCacheLibrary(first, key) || h.catalog.OwnsCacheLibrary(second, key) {
-			t.Fatalf("library=%v: the second plugin can use the first one's cache", withLibrary)
-		}
-		put, open, _ := h.blobs.HostBackends(h.catalog.QuotaFor)
-		ref, err := put(t.Context(), first, key, "list.json", strings.NewReader("where things are"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := h.mgr.Remove(t.Context(), second, false); err != nil {
-			t.Fatal(err)
-		}
-		f, err := open(t.Context(), first, ref)
-		if err != nil {
-			t.Fatalf("library=%v: removing the second plugin took the first one's files: %v", withLibrary, err)
-		}
+	if f, err := open(t.Context(), second, ref); err == nil {
 		_ = f.Close()
-	}
-}
-
-// A plugin that holds a key without a library loses it to another plugin's
-// library, which starts without its files. It keeps it against another plugin
-// that only asks for a cache later, even one installed first.
-func TestCacheKeyHasOneHolder(t *testing.T) {
-	const holder, other = "community.example.field-finder", "community.example.field.finder"
-	key := core.PluginLibraryKey(holder, "recordings")
-	for _, withLibrary := range []bool{true, false} {
-		h := newKindTestHarness(t, 0, nil)
-		early := cacheOnlyManifest(other, "1.0.0", false)
-		kind := early["ether"].(map[string]any)["contributes"].(map[string]any)["mediaKinds"].([]map[string]any)[0]
-		kind["key"] = "drafts"
-		installStudioManifest(t, h.mgr, early, cacheOnlyFiles)
-		installStudioManifest(t, h.mgr, cacheOnlyManifest(holder, "1.0.0", false), cacheOnlyFiles)
-		put, open, _ := h.blobs.HostBackends(h.catalog.QuotaFor)
-		ref, err := put(t.Context(), holder, key, "list.json", strings.NewReader("where things are"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The update keeps the kind it had and adds one with the holder's key.
-		update := cacheOnlyManifest(other, "1.1.0", withLibrary)
-		kinds := update["ether"].(map[string]any)["contributes"].(map[string]any)
-		kinds["mediaKinds"] = append(kinds["mediaKinds"].([]map[string]any), kind)
-		installStudioManifest(t, h.mgr, update, cacheOnlyFiles)
-		if h.catalog.OwnsCacheLibrary(other, key) != withLibrary || h.catalog.OwnsCacheLibrary(holder, key) == withLibrary {
-			t.Fatalf("library=%v: holder %v, other %v", withLibrary, h.catalog.OwnsCacheLibrary(holder, key), h.catalog.OwnsCacheLibrary(other, key))
-		}
-		f, err := open(t.Context(), holder, ref)
-		if err == nil {
-			_ = f.Close()
-		}
-		if (err == nil) == withLibrary {
-			t.Fatalf("library=%v: the holder's file: %v", withLibrary, err)
-		}
-		if withLibrary {
-			// Nor does it reach what the library's plugin saves there.
-			theirs, err := put(t.Context(), other, key, "theirs.json", strings.NewReader("the library's own"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if f, err := open(t.Context(), holder, theirs); err == nil {
-				_ = f.Close()
-				t.Fatal("the former holder still opens the library's files")
-			}
-		}
+		t.Fatal("the second plugin opens the first one's file")
 	}
 }

@@ -244,7 +244,7 @@ export function InstalledPluginDrawer({
 
   const allowLocalHost = (host: string) =>
     run(`allow:${host}`, async () => {
-      const cur = detail!.permissions.grants ?? {};
+      const { copyReleases: _, ...cur } = detail!.permissions.grants ?? {};
       const existing = cur.localHosts ?? [];
       const localHosts = existing.includes(host) ? existing : [...existing, host];
       await apiFetch(`/plugins/${encodeURIComponent(detail!.id)}/grants`, {
@@ -257,7 +257,7 @@ export function InstalledPluginDrawer({
 
   const approveOperatorHost = (host: string) =>
     run(`approve-host:${host}`, async () => {
-      const cur = detail!.permissions.grants ?? {};
+      const { copyReleases: _, ...cur } = detail!.permissions.grants ?? {};
       const existing = cur.operatorHosts ?? [];
       const operatorHosts = existing.includes(host) ? existing : [...existing, host];
       await apiFetch(`/plugins/${encodeURIComponent(detail!.id)}/grants`, {

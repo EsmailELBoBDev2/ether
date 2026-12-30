@@ -252,9 +252,6 @@ type Manager struct {
 	// degradedSince tracks when a plugin entered an error/attention state
 	// (guarded by healthMu) so recovery reports accurate downtimeMs.
 	degradedSince map[string]time.Time
-	// quietWait marks a plugin whose rate limit wait has not been announced
-	// as degraded (guarded by healthMu), so its recovery stays quiet too.
-	quietWait map[string]bool
 	// rankingSkipping caches whether a plugin's ranking step is currently
 	// being left out (Health.RankingSkipped > 0), so a resolve whose
 	// plugins all ranked in time writes nothing (nil = not loaded).
@@ -1504,7 +1501,9 @@ func (m *Manager) recordUnhealthy(ctx context.Context, pluginID, reason string, 
 		backoff := min(time.Second<<min(len(kept)-1, 8), maxPluginBackoff)
 		h.NextRetry = now.Add(backoff)
 	}
-	wasOK := h.Status == "ok" || h.Status == ""
+	// A plugin already announced as degraded is not healthy yet.
+	_, announced := m.degradedSince[pluginID]
+	wasOK := (h.Status == "ok" || h.Status == "") && !announced
 	h.LastError = reason
 	h.Status = "error"
 	h.Reason = reason
@@ -1512,8 +1511,12 @@ func (m *Manager) recordUnhealthy(ctx context.Context, pluginID, reason string, 
 		m.failing = map[string]bool{}
 	}
 	m.failing[pluginID] = true
-	quiet := m.quietWaitLocked(pluginID, rateLimited, wasOK, now)
-	m.markDegradedSinceLocked(pluginID, now)
+	since := now
+	if !h.QuietSince.IsZero() {
+		since = h.QuietSince
+	}
+	quiet := quietWait(&h, rateLimited, wasOK, now)
+	m.markDegradedSinceLocked(pluginID, since)
 	_ = m.store.putHealth(ctx, pluginID, h)
 	pluginName := m.pluginDisplayName(ctx, pluginID)
 	autoDisabled := false
@@ -1579,13 +1582,7 @@ func (m *Manager) recordTimeout(ctx context.Context, pluginID, reason string) {
 	}
 	h.Slow++
 	h.LastError = reason
-	becameDegraded := false
-	if h.Status == "ok" {
-		h.Status = "attention"
-		h.Reason = "Recent calls were slow."
-		m.markDegradedSinceLocked(pluginID, m.now())
-		becameDegraded = true
-	}
+	becameDegraded := m.degradeSlowLocked(pluginID, &h)
 	_ = m.store.putHealth(ctx, pluginID, h)
 	if becameDegraded {
 		m.emitBusEvent(events.EventPluginHealthDegraded, pluginID, events.PluginHealthDegradedPayload{
@@ -1612,13 +1609,7 @@ func (m *Manager) RecordSlow(ctx context.Context, pluginID string, n int) {
 		return
 	}
 	h.Slow += int64(n)
-	becameDegraded := false
-	if h.Status == "ok" {
-		h.Status = "attention"
-		h.Reason = "Recent calls were slow."
-		m.markDegradedSinceLocked(pluginID, m.now())
-		becameDegraded = true
-	}
+	becameDegraded := m.degradeSlowLocked(pluginID, &h)
 	_ = m.store.putHealth(ctx, pluginID, h)
 	if becameDegraded {
 		m.emitBusEvent(events.EventPluginHealthDegraded, pluginID, events.PluginHealthDegradedPayload{
@@ -1817,6 +1808,7 @@ func (m *Manager) recordOK(ctx context.Context, pluginID string) {
 	// toward auto-disable, and the backoff restarts from its base.
 	h.Failures = nil
 	h.NextRetry = time.Time{}
+	h.QuietSince = time.Time{}
 	// Every successful call lands here: store only a change, or a last
 	// good time grown older than healthOKRefresh.
 	if !sameHealth(stored, h) || stored.LastOK.IsZero() || now.Sub(stored.LastOK) >= healthOKRefresh {
@@ -1827,10 +1819,8 @@ func (m *Manager) recordOK(ctx context.Context, pluginID string) {
 	}
 	m.failing[pluginID] = false
 	if wasDegraded && h.Status == "ok" {
-		quiet := m.quietWait[pluginID]
-		delete(m.quietWait, pluginID)
 		downtimeMS := m.clearDegradedSinceLocked(pluginID, now)
-		if quiet {
+		if !stored.QuietSince.IsZero() {
 			return
 		}
 		m.emitBusEvent(events.EventPluginHealthRecovered, pluginID, events.PluginHealthRecoveredPayload{
@@ -1927,6 +1917,7 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, enabled bool) error
 		h.NextRetry = time.Time{}
 		if h.Status == "disabled" {
 			h.Status, h.Reason = "ok", ""
+			h.QuietSince = time.Time{}
 		}
 		_ = m.store.putHealth(ctx, id, h)
 		if m.failing == nil {

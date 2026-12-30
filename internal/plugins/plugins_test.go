@@ -408,6 +408,8 @@ func TestShortRateLimitWaitIsNotAnnounced(t *testing.T) {
 	limited := Response{Status: 429, Body: json.RawMessage(`{"error":{"code":"rate_limited","message":"Pacing the sync","retryAfterSeconds":60}}`)}
 	outage := Response{Status: 503, Body: json.RawMessage(`{"message":"Upstream is down"}`)}
 	ok := Response{Status: 200, Body: json.RawMessage(`{}`)}
+	timeout := Response{}           // the call runs past its deadline
+	restart := Response{Status: -1} // Ether restarts
 	type step struct {
 		after time.Duration
 		resp  Response
@@ -424,6 +426,15 @@ func TestShortRateLimitWaitIsNotAnnounced(t *testing.T) {
 		}},
 		{"an outage is announced at once", []step{{0, outage, []string{degraded}}, {time.Second, ok, []string{recovered}}}},
 		{"an outage during a wait is announced", []step{{0, limited, nil}, {time.Minute, outage, []string{degraded}}, {time.Second, ok, []string{recovered}}}},
+		{"a timeout during a wait is announced once", []step{
+			{0, limited, nil}, {time.Minute, timeout, []string{degraded}}, {time.Minute, timeout, nil}, {time.Minute, limited, []string{degraded}}, {time.Minute, ok, []string{recovered}},
+		}},
+		{"a restart during a wait keeps it quiet", []step{{0, limited, nil}, {time.Second, restart, nil}, {time.Minute, ok, nil}}},
+		{"a wait lasting across a restart is announced", []step{
+			{0, limited, nil}, {time.Second, restart, nil}, {5 * time.Minute, limited, []string{degraded}}, {time.Second, restart, nil}, {time.Minute, ok, []string{recovered}},
+		}},
+		// It asked for each wait and came back by itself: nothing to do for the owner.
+		{"waits that end by themselves stay quiet", []step{{0, limited, nil}, {2 * time.Minute, limited, nil}, {2 * time.Minute, limited, nil}, {2 * time.Minute, ok, nil}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newTestEnv(t)
@@ -438,9 +449,16 @@ func TestShortRateLimitWaitIsNotAnnounced(t *testing.T) {
 			env.m.deps.EventBus = bus
 			for i, s := range tc.steps {
 				now = now.Add(s.after)
-				env.fake.routes["/ether/v1/sync"] = func(Request) (Response, error) { return s.resp, nil }
-				if _, err := env.m.Call(ctx, rec.ID, Request{Method: "POST", Path: "/ether/v1/sync"}); err != nil {
-					t.Fatalf("step %d: %v", i, err)
+				switch s.resp.Status {
+				case restart.Status:
+					env.m.failing, env.m.degradedSince = nil, nil
+				case timeout.Status:
+					env.m.recordTimeout(ctx, rec.ID, "The call timed out.")
+				default:
+					env.fake.routes["/ether/v1/sync"] = func(Request) (Response, error) { return s.resp, nil }
+					if _, err := env.m.Call(ctx, rec.ID, Request{Method: "POST", Path: "/ether/v1/sync"}); err != nil {
+						t.Fatalf("step %d: %v", i, err)
+					}
 				}
 				var got []string
 				for len(sub.C()) > 0 {

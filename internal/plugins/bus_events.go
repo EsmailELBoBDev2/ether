@@ -50,20 +50,38 @@ func (m *Manager) markDegradedSinceLocked(pluginID string, at time.Time) {
 // with no successful call in between, before it is announced as degraded.
 const rateLimitGrace = 5 * time.Minute
 
-// quietWaitLocked reports whether a failure is a rate limit wait too short to
-// announce. Only a wait that starts from good health is quiet, and any other
-// failure ends the quiet. Call it before markDegradedSinceLocked.
-func (m *Manager) quietWaitLocked(pluginID string, rateLimited, wasOK bool, now time.Time) bool {
-	since, degraded := m.degradedSince[pluginID]
-	quiet := rateLimited && (m.quietWait[pluginID] && now.Sub(since) < rateLimitGrace || !degraded && wasOK)
-	if !quiet {
-		delete(m.quietWait, pluginID)
+// quietWait reports whether a failure is a rate limit wait too short to
+// announce, and keeps when the wait began in h.QuietSince. Only a wait that
+// starts from good health is quiet, and any other failure ends the quiet.
+func quietWait(h *Health, rateLimited, wasOK bool, now time.Time) bool {
+	switch {
+	case !rateLimited:
+	case wasOK:
+		h.QuietSince = now
+		return true
+	case !h.QuietSince.IsZero() && now.Sub(h.QuietSince) < rateLimitGrace:
+		return true
+	}
+	h.QuietSince = time.Time{}
+	return false
+}
+
+// degradeSlowLocked marks a plugin whose call was slow or timed out and
+// reports whether that has to be announced: it was healthy, or its owner has
+// not been told about the rate limit wait it is in.
+func (m *Manager) degradeSlowLocked(pluginID string, h *Health) bool {
+	since := m.now()
+	switch {
+	case h.Status == "ok":
+		h.Status = "attention"
+		h.Reason = "Recent calls were slow."
+	case h.Status == "error" && !h.QuietSince.IsZero():
+		since = h.QuietSince
+	default:
 		return false
 	}
-	if m.quietWait == nil {
-		m.quietWait = map[string]bool{}
-	}
-	m.quietWait[pluginID] = true
+	h.QuietSince = time.Time{}
+	m.markDegradedSinceLocked(pluginID, since)
 	return true
 }
 

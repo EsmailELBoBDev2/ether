@@ -1871,6 +1871,9 @@ func decodeStartupConfig(defaults Config, b, previous []byte) (Config, bool, err
 	if migrateUsenetMetered(file) {
 		dropped = true
 	}
+	if restoreBuiltInAI(file) {
+		dropped = true
+	}
 	if stripFrontendServerNames(file) {
 		dropped = true
 	}

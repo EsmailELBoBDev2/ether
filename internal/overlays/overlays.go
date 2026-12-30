@@ -483,6 +483,20 @@ func (s *Service) SaveArtwork(ctx context.Context, key core.RatingKey, v Artwork
 	_, e = s.db.ExecContext(ctx, `INSERT INTO overlays_artwork(item_key,value) VALUES(?,?) ON CONFLICT(item_key) DO UPDATE SET value=excluded.value`, key, string(raw))
 	return e
 }
+
+// tasteDecides reports whether a viewer's taste can change what choose picks:
+// it only breaks a tie between two saved images, by their tags.
+func tasteDecides(variants []Variant, pinned string) bool {
+	return pinned == "" && len(variants) > 1 && slices.ContainsFunc(variants, func(v Variant) bool { return len(v.Tags) > 0 })
+}
+
+func (s *Service) tasteFor(ctx context.Context, u *core.User, cfg Settings, decides bool) []string {
+	if !decides || !cfg.Personalize || s.o.Taste == nil {
+		return nil
+	}
+	return s.o.Taste(ctx, u)
+}
+
 func choose(variants []Variant, pinned, fallback string, pref selection.Preference, taste []string) string {
 	path, _ := selection.Pick(pref, variants, pinned, fallback, func(v Variant) (string, string, int) {
 		score := 0
@@ -597,15 +611,12 @@ func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Titl
 	if e != nil {
 		return res
 	}
-	var taste []string
-	if cfg.Personalize && s.o.Taste != nil {
-		taste = s.o.Taste(ctx, u)
-	}
 	var pref selection.Preference
 	if cfg.Localize {
 		pref = selection.New(lang, t.Language)
 	}
 	posters, backdrops := automaticSavedVariants(v.Posters), automaticSavedVariants(v.Backdrops)
+	taste := s.tasteFor(ctx, u, cfg, tasteDecides(posters, v.PinnedPoster) || tasteDecides(backdrops, v.PinnedBackdrop))
 	chosenPoster := choose(posters, v.PinnedPoster, t.PosterPath, pref, taste)
 	chosenBackdrop := choose(backdrops, v.PinnedBackdrop, t.BackdropPath, pref, taste)
 	res.Poster = chosenPoster

@@ -46,6 +46,8 @@ type routedPlay struct {
 	offset, edge         float64
 	saved                livetv.Continuation
 	savedAt              time.Time
+	write                sync.Mutex
+	writing, dirty       bool
 }
 
 type liveFormat struct {
@@ -385,11 +387,13 @@ func (a *App) reopenLive(ctx context.Context, p *routedPlay, id string) {
 				if p.record.ID != "" {
 					p.workerNode(a)
 					p.offset = p.edge
-					stopped = p.save(ctx, a.playStore()) != nil
 				}
 			}
 			a.retireLiveWorker(id, in.ViewerID)
 			p.mu.Unlock()
+			if !stopped {
+				a.checkpointPlaylist(p, info.ID, "", true)
+			}
 			if stopped {
 				a.forgetTune(p)
 				a.cleanupLiveTVSession(p.id)
@@ -559,6 +563,12 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, in live
 			return out, core.ErrNotFound
 		}
 	}
+	if w, ok := any(&out).(*frontend.LiveWindow); ok && err == nil {
+		p.mu.Lock()
+		w.Anchor.WindowStartSeconds += p.offset
+		w.LiveEdgeSeconds += p.offset
+		p.mu.Unlock()
+	}
 	if info, ok := any(&out).(*frontend.LiveTVSessionInfo); ok && err == nil {
 		info.ID, info.SubscriptionID = p.id, p.subscription
 	}
@@ -570,7 +580,7 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, in live
 // Pieces have no cached bytes and use the player's fragment retry budget.
 func (p *routedPlay) pendingReply(w http.ResponseWriter, r *http.Request, action string, in liveTVMediaRequest, allowed func() bool) bool {
 	p.mu.Lock()
-	pending, last := p.opening != nil && !p.stopped && p.current == in.ID, p.last
+	pending, last := (p.opening != nil || !p.replayUntil.IsZero()) && !p.stopped && p.current == in.ID, p.last
 	if !p.replayUntil.IsZero() && !time.Now().Before(p.replayUntil) {
 		last = nil
 	}
@@ -671,7 +681,11 @@ func (a *App) serveRoutedPlay(w http.ResponseWriter, r *http.Request, action str
 		}
 		found, next := a.routedPlay(p.id)
 		if found == nil {
-			http.Error(w, "Live session ended", http.StatusGone)
+			if p.snapshotRecord().ID == "" {
+				http.Error(w, "Live session ended", http.StatusGone)
+				return nil
+			}
+			http.NotFound(w, r)
 			return nil
 		}
 		if p.matchesViewer(in.ViewerID, in.Delegated) && next != id {
@@ -682,13 +696,7 @@ func (a *App) serveRoutedPlay(w http.ResponseWriter, r *http.Request, action str
 	if pw.playlist && (pw.status == 0 || pw.status == http.StatusOK) && p.matchesViewer(in.ViewerID, in.Delegated) {
 		p.playlist(id, action, in, pw)
 		if liveIndex(action, in) {
-			if e := a.checkpointPlaylist(r.Context(), p, id, pw.holder); e != nil {
-				if _, err := a.playStore().Lookup(r.Context(), "live", p.id); errors.Is(err, core.ErrNotFound) {
-					http.NotFound(w, r)
-					return nil
-				}
-				return e
-			}
+			a.checkpointPlaylist(p, id, pw.holder, false)
 		}
 	}
 	pw.finish()

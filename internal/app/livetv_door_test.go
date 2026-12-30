@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -59,7 +60,35 @@ func TestLiveChannelAcrossDoors(t *testing.T) {
 		}
 		return w.Body.String()
 	}
+	// Stall the play table itself. The owner must be able to answer from
+	// its valid cached record while the first checkpoint is blocked.
+	lockCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	tx, err := b.db.BeginTx(lockCtx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(lockCtx, "LOCK TABLE clusterplayback_plays IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	blocked := time.Now()
 	read(first, 200)
+	read(first, 200)
+	if delay := time.Since(blocked); delay >= time.Second {
+		t.Fatalf("cached reads waited for a checkpoint: %v", delay)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "playlist checkpoint", func() bool {
+		r, err := a.playStore().Lookup(ctx, "live", info.ID)
+		if err != nil {
+			return false
+		}
+		p, err := decodeLive(r)
+		return err == nil && p.position.Next >= 2
+	})
 	start := time.Now()
 	read(second, 200)
 	t.Logf("same worker through second door in %v", time.Since(start))

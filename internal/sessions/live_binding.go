@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -41,7 +42,7 @@ func (b *Broker) bindLive(ctx context.Context, s *brokerSession, plan json.RawMe
 	return backend.BindLive(ctx, s.playID, s.public.ID, raw)
 }
 
-func (b *Broker) restoreLiveBinding(ctx context.Context, id string, access *frontend.SessionAccess, grant, protocol string) error {
+func (b *Broker) restoreLiveBinding(ctx context.Context, id string, access *frontend.SessionAccess, grant, protocol string) (result error) {
 	store := b.deps.Plays
 	if store == nil || b.deps.Live == nil {
 		return core.ErrNotFound
@@ -115,6 +116,13 @@ func (b *Broker) restoreLiveBinding(ctx context.Context, id string, access *fron
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if result != nil {
+			op, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_ = store.Yield(op, rec)
+		}
+	}()
 	if !b.currentMediaPolicy(ctx, v, s) {
 		return core.ErrUnauthorized
 	}
@@ -125,25 +133,6 @@ func (b *Broker) restoreLiveBinding(ctx context.Context, id string, access *fron
 	}
 	if b.sessions[id] == nil {
 		b.sessions[id] = s
-	}
-	return nil
-}
-
-func (b *Broker) restoreLiveScope(ctx context.Context, a frontend.SessionAccess) error {
-	if b.deps.Plays == nil || a.VisibleOnly || a.Viewer == nil || a.Device.ID == "" {
-		return nil
-	}
-	records, err := b.deps.Plays.List(ctx, "live", a.Viewer.ID, clientKey(a.Protocol, a.Device))
-	if err != nil {
-		return err
-	}
-	for _, rec := range records {
-		if rec.Pending || rec.Alias == "" {
-			continue
-		}
-		if err := b.restoreLiveBinding(ctx, rec.Alias, &a, "", string(a.Protocol)); err != nil && !errors.Is(err, core.ErrNotFound) {
-			return err
-		}
 	}
 	return nil
 }

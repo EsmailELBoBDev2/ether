@@ -51,13 +51,14 @@ func (p *routedPlay) workerNode(a *App) {
 	}
 }
 
-// Caller holds p.mu through publication. A Stop or a new epoch invalidates
-// the write before the playlist can advertise the new sequence numbers.
+// Serialize writers separately. A slow store must not block a worker read,
+// playlist update, or the in-memory access check.
 func (p *routedPlay) save(ctx context.Context, store *playstate.PlayStore) error {
-	if p.record.ID == "" {
-		return nil
-	}
-	if p.stopped {
+	p.write.Lock()
+	defer p.write.Unlock()
+	p.mu.Lock()
+	if p.record.ID == "" || p.stopped {
+		p.mu.Unlock()
 		return core.ErrNotFound
 	}
 	in := p.tune
@@ -70,6 +71,7 @@ func (p *routedPlay) save(ctx context.Context, store *playstate.PlayStore) error
 		Grant: p.grant, Position: p.position, Last: p.last, ReplayUntil: p.replayUntil, Offset: p.offset, Edge: p.edge, Broker: p.broker,
 	}
 	rec := p.record
+	p.mu.Unlock()
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
@@ -77,10 +79,13 @@ func (p *routedPlay) save(ctx context.Context, store *playstate.PlayStore) error
 	rec.Payload = raw
 	rec, err = store.Save(ctx, rec)
 	if err == nil {
+		p.mu.Lock()
 		rec.Payload = nil
+		rec.Alias = p.record.Alias
 		p.record = rec
-		p.saved = p.position
+		p.saved = snapshot.Position
 		p.savedAt = time.Now()
+		p.mu.Unlock()
 	}
 	return err
 }
@@ -94,11 +99,12 @@ func (l sessionLive) BindLive(ctx context.Context, id, alias string, binding jso
 		return nil
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.record.ID == "" {
+		p.mu.Unlock()
 		return nil
 	}
 	p.record.Alias, p.broker = alias, binding
+	p.mu.Unlock()
 	return p.save(ctx, l.app.playStore())
 }
 
@@ -125,7 +131,7 @@ func (a *App) findLive(ctx context.Context, id string) (*routedPlay, string, err
 		p.mu.Lock()
 		rec := p.record
 		p.mu.Unlock()
-		if rec.ID == "" || a.playStore().Current(ctx, rec) {
+		if rec.ID == "" || a.playStore().Readable(ctx, rec) {
 			return p, current, nil
 		}
 	}
@@ -347,17 +353,52 @@ func (a *App) serveLiveDoor(w http.ResponseWriter, r *http.Request, action strin
 	return a.serveRoutedPlay(w, r, action, in, p, current)
 }
 
-func (a *App) checkpointPlaylist(ctx context.Context, p *routedPlay, id string, holder string) error {
+// Only the latest position matters. Coalesce updates while a write is in
+// flight and retry the latest snapshot without tying it to a client request.
+func (a *App) checkpointPlaylist(p *routedPlay, id, holder string, moved bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.record.ID == "" || p.record.Pending || p.current != id {
-		return nil
+	if p.record.ID == "" || p.record.Pending || p.current != id || p.stopped {
+		return
 	}
-	if p.saved == p.position && p.holder == holder && time.Since(p.savedAt) < 30*time.Second {
-		return nil
+	if !moved && p.saved == p.position && p.holder == holder && time.Since(p.savedAt) < 30*time.Second {
+		return
 	}
 	p.holder = holder
-	return p.save(ctx, a.playStore())
+	p.dirty = true
+	if p.writing {
+		return
+	}
+	p.writing = a.background.Start(func(ctx context.Context) {
+		for {
+			p.mu.Lock()
+			if !p.dirty || p.stopped || ctx.Err() != nil {
+				p.writing = false
+				p.mu.Unlock()
+				return
+			}
+			p.dirty = false
+			p.mu.Unlock()
+			call, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			err := p.save(call, a.playStore())
+			cancel()
+			if err == nil {
+				continue
+			}
+			p.mu.Lock()
+			if errors.Is(err, core.ErrNotFound) || errors.Is(err, playstate.ErrDenied) {
+				p.writing = false
+				p.mu.Unlock()
+				return
+			}
+			p.dirty = true
+			p.mu.Unlock()
+			select {
+			case <-ctx.Done():
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	})
 }
 
 func (l sessionLive) DetachLive(id string) bool {

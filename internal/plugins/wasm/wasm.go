@@ -1,7 +1,9 @@
 package wasm
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,8 +72,12 @@ var ErrRequestTooDeep = errors.New("request body nested too deeply")
 // guest can catch. Real requests stay below a few dozen.
 const maxBodyDepth = 512
 
-// tooDeep reports whether valid JSON nests past maxBodyDepth.
+// tooDeep reports whether a body that starts as JSON nests past maxBodyDepth.
 func tooDeep(raw []byte) bool {
+	raw = bytes.TrimLeft(bytes.TrimPrefix(raw, []byte("\ufeff")), " \t\r\n")
+	if len(raw) == 0 || raw[0] != '[' && raw[0] != '{' {
+		return false
+	}
 	depth, quoted := 0, false
 	for i := 0; i < len(raw); i++ {
 		switch c := raw[i]; {
@@ -1872,7 +1878,13 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 		out.Status = StatusError
 		return Response{}, out, &Error{Status: StatusError, Message: "plugin does not export handle"}
 	}
-	if tooDeep(req.Body) {
+	body := []byte(req.Body)
+	if len(body) == 0 {
+		// Body is left out when Go does not read the bytes as JSON, which is
+		// also so past its own depth limit. The guest still gets them.
+		body, _ = base64.StdEncoding.DecodeString(req.BodyBase64)
+	}
+	if tooDeep(body) {
 		out.Status = StatusError
 		return Response{}, out, &Error{Status: StatusError, Message: ErrRequestTooDeep.Error(), Err: fmt.Errorf("%w: %w", ErrRequestEncode, ErrRequestTooDeep)}
 	}

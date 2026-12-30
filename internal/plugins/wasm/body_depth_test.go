@@ -2,6 +2,7 @@ package wasm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -46,6 +47,18 @@ func TestDeeplyNestedBodyNeverReachesTheGuest(t *testing.T) {
 		if err := call(nested(n)); !errors.Is(err, ErrRequestTooDeep) || !errors.Is(err, ErrRequestEncode) {
 			t.Fatalf("depth %d: %v", n, err)
 		}
+	}
+	// Past Go's own depth limit a body arrives as bytes only.
+	raw := func(s string) error {
+		_, _, err := p.CallDetailed(t.Context(), Request{Method: "POST", Path: "/frontend/demo/x", BodyBase64: base64.StdEncoding.EncodeToString([]byte(s))})
+		return err
+	}
+	if err := raw(string(nested(10001))); !errors.Is(err, ErrRequestTooDeep) {
+		t.Fatalf("bytes only: %v", err)
+	}
+	// Bytes that are no JSON are not judged by their brackets.
+	if err := raw("x" + strings.Repeat("[", 2000)); err != nil {
+		t.Fatal(err)
 	}
 	if logs.String() != "" {
 		t.Fatalf("a refused body is not an error of the plugin: %s", logs.String())

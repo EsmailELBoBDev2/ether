@@ -540,12 +540,12 @@ func (s *Service) sourceStopped(channelID string, src StreamSource) bool {
 // while it played (noteStop), steps back from its place. With recent playback evidence, compare health and measured
 // quality. Otherwise keep the existing fallback order. Exclude skips source IDs.
 func (s *Service) orderedSourceCandidates(c Channel, exclude ...string) []StreamSource {
-	return s.rankInputs(c, s.orders.Load().preference(c), false, exclude...)
+	return s.rankInputs(c, s.orders.Load().preference(c), false, append(s.closedInputs(c), exclude...)...)
 }
 
 // pressCandidates is the order for a new press.
 func (s *Service) pressCandidates(c Channel) []StreamSource {
-	return s.rankInputs(c, s.orders.Load().preference(c), true)
+	return s.rankInputs(c, s.orders.Load().preference(c), true, s.closedInputs(c)...)
 }
 
 func (s *Service) rankInputs(c Channel, pref string, press bool, exclude ...string) []StreamSource {
@@ -833,6 +833,7 @@ func (s *Service) expandChannelForTune(ctx context.Context, c Channel) (Channel,
 				continue
 			}
 			seenURL[sub.URL] = true
+			sub.AutoFrom = src.AutoFrom
 			sub.Priority = len(expanded)
 			expanded = append(expanded, sub)
 			if byID != nil {

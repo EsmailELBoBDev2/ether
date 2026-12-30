@@ -21,7 +21,8 @@ type relayOutputKey struct {
 	copyOnly, hdr, dv bool
 	copyFirst         bool
 	cut               time.Duration
-	viewer            int64 // personal channels are private to a viewer
+	viewer            int64  // personal channels are private to a viewer
+	audience          string // viewers who may not see the same backups don't share
 }
 
 type sharedRelay struct {
@@ -41,7 +42,7 @@ func outputKey(ss *session, caps core.ClientCaps, dec core.Decision, cut time.Du
 		channel: ss.info.Channel.ID, decision: string(encoded), cut: cut, copyFirst: ss.copyFirst,
 		audioShaping: strings.Join(liveAudioFilters(caps, 2), ","),
 		video:        strings.Join(caps.VideoCodecs, ","), audio: strings.Join(caps.AudioCodecs, ","),
-		height: caps.MaxHeight, bitrate: caps.MaxBitrateKbps,
+		height: caps.MaxHeight, bitrate: caps.MaxBitrateKbps, audience: ss.info.Channel.audience,
 		copyOnly: caps.NoVideoTranscode, hdr: caps.HDR10, dv: caps.DolbyVision,
 	}
 	if ss.info.Channel.Personal != nil {

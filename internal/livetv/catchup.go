@@ -316,7 +316,11 @@ func (s *Service) openCatchUpInput(ctx context.Context, ss *session, info CatchU
 	for _, input := range c.StreamSources {
 		priorities[input.ID] = input.Priority
 	}
-	candidates := s.orderedSourceCandidates(c)
+	ss.mu.Lock()
+	viewer := backupViewer{ss.user, ss.channelPIN}
+	ss.mu.Unlock()
+	closed := inputsFrom(c, s.closedBackups([]backupViewer{viewer}, c, start, start.Add(duration), true))
+	candidates := s.rankInputs(c, s.orders.Load().preference(c), false, closed...)
 	if own, ok := c.archiveOnly(); ok {
 		candidates = append(candidates, own)
 	}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -855,9 +856,13 @@ func (p *passthroughProducer) failover(ctx context.Context) bool {
 	} else if len(candidates) == 0 {
 		candidates = []StreamSource{failed}
 	}
+	closed := p.s.closedInputs(c)
 	for _, src := range candidates {
 		if ctx.Err() != nil {
 			return false
+		}
+		if slices.Contains(closed, src.ID) {
+			continue
 		}
 		rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		raw, headers, err := p.s.resolveStreamSource(rctx, c, &src)

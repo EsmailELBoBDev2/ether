@@ -725,6 +725,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		tunedCh = c
 		tunedProg = p
 	}
+	c.audience = s.backupAudience(u, pin, c)
 	if err := switchTx.lockAdmission(ctx, u, c); err != nil {
 		return SessionInfo{}, err
 	}

@@ -59,7 +59,7 @@ func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *cor
 	if input == "" {
 		return nil, core.ErrNotAvailable
 	}
-	key := broadcastKey{channelID: c.ID}
+	key := broadcastKey{channelID: c.ID, audience: c.audience}
 	if position.valid {
 		// An existing broadcast has its own clock and may be behind the
 		// passthrough that is handing off. Start a positioned feed instead.

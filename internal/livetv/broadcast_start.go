@@ -461,7 +461,7 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		}
 		return nil, core.ErrNotAvailable
 	}
-	key := broadcastKey{channelID: c.ID}
+	key := broadcastKey{channelID: c.ID, audience: c.audience}
 	if c.Personal != nil {
 		key.viewerID = user.ID
 	}

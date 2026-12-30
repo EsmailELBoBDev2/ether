@@ -91,6 +91,30 @@ describe("Cluster › Transcode offload controls and remote encodes", () => {
     expect(drawer.queryByRole("switch", { name: "Accept transcodes from other nodes" })).toBeNull();
   });
 
+  it("counts conversions without a total on a node that has no limit", async () => {
+    renderApp("/cluster?tab=nodes", { cluster: true }, (fake) => {
+      const baseFetch = fake.fetch;
+      fake.fetch = async (input, init) => {
+        const response = await baseFetch(input, init);
+        const path = new URL(String(input), "http://localhost").pathname;
+        if (!path.endsWith("/cluster/")) return response;
+        const status = (await response.json()) as ClusterStatus;
+        for (const n of status.nodes ?? []) {
+          if (n.id !== "n-den" || !n.caps.diagnostics) continue;
+          n.caps.diagnostics.transcodes = 1;
+          n.caps.diagnostics.transcodeCapacity = 0;
+        }
+        return Response.json(status);
+      };
+    });
+    const row = await screen.findByRole("row", { name: /den/ }, WAIT);
+    await within(row).findByText(/1 in use/, {}, WAIT);
+    expect(within(row).queryByText(/slots/)).toBeNull();
+    const drawer = within(await openNodeDrawer("den"));
+    await drawer.findByText(/1 in use/, {}, WAIT);
+    expect(drawer.queryByText(/1\/0 slots/)).toBeNull();
+  });
+
   it("displays active remote encodes served for other nodes inside NodeDrawer", async () => {
     const consolePayload: ClusterConsole = {
       sampledAt: new Date().toISOString(),

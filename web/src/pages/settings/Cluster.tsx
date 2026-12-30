@@ -1797,10 +1797,7 @@ function Nodes({
                 const hasSlots =
                   diagFresh && d?.transcodes !== undefined && d.transcodeCapacity !== undefined;
                 const slotText = hasSlots
-                  ? t("{used}/{total} slots", {
-                      used: d!.transcodes!,
-                      total: d!.transcodeCapacity!,
-                    })
+                  ? transcodeSlots(d!.transcodes!, d!.transcodeCapacity!)
                   : null;
                 const subline = [
                   slotText,
@@ -2334,10 +2331,7 @@ function NodeDrawer({
                 {(() => {
                   const slotText =
                     diagFresh && d?.transcodes !== undefined && d.transcodeCapacity !== undefined
-                      ? t("{used}/{total} slots", {
-                          used: d.transcodes,
-                          total: d.transcodeCapacity,
-                        })
+                      ? transcodeSlots(d.transcodes, d.transcodeCapacity)
                       : null;
                   const canTranscode =
                     (!node.caps?.roles?.length || node.caps.roles.includes("transcode")) &&
@@ -2400,7 +2394,7 @@ function NodeDrawer({
                 ))}
               </div>
             ) : null}
-            {d?.sourceConnections !== undefined && d.sourceConnectionCapacity !== undefined ? (
+            {d?.sourceConnections !== undefined && d.sourceConnectionCapacity ? (
               <div className="min-w-0">
                 <dt className="text-xs text-fg-muted">{t("Source connections")}</dt>
                 <dd className="mt-0.5 tabular-nums">
@@ -2902,6 +2896,13 @@ function JoinTokenDrawer({ onClose, onCreated }: { onClose: () => void; onCreate
       </div>
     </Drawer>
   );
+}
+
+// A capacity of 0 means the server has no limit, not that it has no room.
+function transcodeSlots(used: number, total: number): string {
+  return total > 0
+    ? t("{used}/{total} slots", { used, total })
+    : tn(used, "{count} in use", "{count} in use");
 }
 
 /** Why a ready node is idle on purpose. */

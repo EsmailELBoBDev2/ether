@@ -73,7 +73,6 @@ type SourceHistory struct {
 	Answered  time.Time `json:"answered,omitzero"`  // the last open that worked
 	DownSince time.Time `json:"downSince,omitzero"` // the first failure since one worked
 	DownAt    time.Time `json:"downAt,omitzero"`    // the latest
-	PlayDown  bool      `json:"playDown,omitempty"` // a play failed and none has worked since
 
 	// Height is the largest picture seen here. A viewer's limits can choose a
 	// smaller variant, which says nothing about the source.
@@ -260,11 +259,11 @@ func (s *Service) noteSourceOpen(channelID string, src StreamSource, err error, 
 				h.LastError = "upstream"
 			}
 			if !silent {
-				h.noteAnswer(now, h.LastError, false)
+				h.noteAnswer(now, h.LastError)
 			}
 			return
 		}
-		h.noteAnswer(now, "", false)
+		h.noteAnswer(now, "")
 		h.Failures, h.RetryAfter = 0, time.Time{}
 		if played {
 			h.LastPlayed = now

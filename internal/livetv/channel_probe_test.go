@@ -293,41 +293,29 @@ func TestSilentEventSlotIsNeitherCheckedNorMarked(t *testing.T) {
 	}
 }
 
-// A check reads a few seconds: it may not decide which input a viewer gets, nor
-// take back what a play met.
+// A check reads a few seconds: it decides the mark and never which input a
+// viewer gets.
 func TestCheckLeavesWhatPlaysLearned(t *testing.T) {
 	f := newCheckFixture(t)
 	c := f.channel(t, "news", "1", true, "/one.ts")
 	src := c.StreamSources[0]
-	play := func(err error) SourceHistory {
-		f.s.recordSourceHealth(c.ID, src, err, err == nil)
-		h, _ := f.s.sourceHistory(c.ID, src)
-		return h
-	}
-	check := func(err error) SourceHistory {
-		f.later.Add(int64(time.Hour))
-		f.s.noteChecked(c.ID, src, err)
+	history := func() SourceHistory {
 		h, _ := f.s.sourceHistory(c.ID, src)
 		return h
 	}
 	dead := providerResponseError(http.StatusNotFound)
 
-	// A check that fails changes nothing a press goes by.
-	h := check(dead)
-	if h.Failures != 0 || h.LastError != "" || !h.RetryAfter.IsZero() || h.DownSince.IsZero() {
+	f.s.noteChecked(c.ID, src, dead)
+	if h := history(); h.Failures != 0 || h.LastError != "" || !h.RetryAfter.IsZero() || h.DownSince.IsZero() {
 		t.Fatalf("after a failed check: %+v", h)
 	}
-	if h = check(nil); !h.DownSince.IsZero() {
-		t.Fatal("a check did not take back its own failure")
-	}
 
-	// A check that answers leaves a play's failure alone; a play clears it.
-	before := play(dead)
-	h = check(nil)
-	if h.Failures != before.Failures || h.LastError != before.LastError || !h.RetryAfter.Equal(before.RetryAfter) || !h.DownSince.Equal(before.DownSince) {
+	// A check that answers ends a mark that a play began: a repaired channel
+	// needn't wait for somebody to dare a press.
+	f.s.recordSourceHealth(c.ID, src, dead, false)
+	before := history()
+	f.s.noteChecked(c.ID, src, nil)
+	if h := history(); !h.DownSince.IsZero() || h.Failures != before.Failures || h.LastError != before.LastError || !h.RetryAfter.Equal(before.RetryAfter) {
 		t.Fatalf("after a check answered: %+v, before %+v", h, before)
-	}
-	if h = play(nil); !h.DownSince.IsZero() || h.Failures != 0 {
-		t.Fatalf("after it played: %+v", h)
 	}
 }

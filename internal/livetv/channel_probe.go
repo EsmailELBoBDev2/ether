@@ -49,7 +49,7 @@ type dueInput struct {
 // after it last worked, and after a failure with growing rests, so that a dead
 // input is asked less and less and still often enough to see a day of it.
 func checkAfter(h SourceHistory) time.Time {
-	if !h.DownSince.IsZero() && !h.Answered.After(h.DownAt) {
+	if !h.DownSince.IsZero() {
 		return h.DownAt.Add(min(max(h.DownAt.Sub(h.DownSince), deadApart), checkRetryMost))
 	}
 	worked := h.Answered

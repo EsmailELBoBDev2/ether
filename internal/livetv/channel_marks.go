@@ -24,23 +24,15 @@ const (
 
 type failingMark struct{ signature, value string }
 
-// noteAnswer records what an open of this input said. A refusal of the login, a
-// full line or a request limit says nothing about the channel. A check reads a
-// few seconds and can be fooled, so what it hears never takes back a failure
-// that a play has met since the last play that worked.
-func (h *SourceHistory) noteAnswer(now time.Time, failure string, check bool) {
+// noteAnswer records what an open of this input said, for the marks. A refusal
+// of the login, a full line or a request limit says nothing about the channel.
+func (h *SourceHistory) noteAnswer(now time.Time, failure string) {
 	switch failure {
 	case "":
-		h.Answered = now
-		h.PlayDown = h.PlayDown && check
-		if !h.PlayDown {
-			h.DownSince, h.DownAt = time.Time{}, time.Time{}
-		}
+		h.Answered, h.DownSince, h.DownAt = now, time.Time{}, time.Time{}
 	case "auth", "refused", "rate_limited":
 	default:
-		h.PlayDown = h.PlayDown || !check
-		// An answer since a single failure starts the count anew.
-		if h.DownSince.IsZero() || now.Sub(h.DownAt) > watchedFor || h.Answered.After(h.DownAt) && h.DownAt.Sub(h.DownSince) < deadApart {
+		if h.DownSince.IsZero() || now.Sub(h.DownAt) > watchedFor {
 			h.DownSince = now
 		}
 		h.DownAt = now
@@ -58,7 +50,7 @@ func (s *Service) noteChecked(channelID string, src StreamSource, err error) {
 		failure = historyErrorClass(err)
 	}
 	now := s.clockNow()
-	s.history.update(channelID, src, func(h *SourceHistory) { h.noteAnswer(now, failure, true) })
+	s.history.update(channelID, src, func(h *SourceHistory) { h.noteAnswer(now, failure) })
 	s.noteChannelFailing(channelID, err)
 }
 

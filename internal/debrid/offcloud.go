@@ -122,6 +122,7 @@ func (p *offcloud) do(ctx context.Context, r apiRequest, body any) (_ json.RawMe
 		if (t[0] != '{' && t[0] != '[') || !json.Valid(t) {
 			return nil, fmt.Errorf("offcloud: unexpected response: %w", ErrTransport)
 		}
+		p.api.notePlanAccess(r)
 		return t, nil
 	}
 	msg := e.Error
@@ -142,15 +143,17 @@ func ocClassify(status int, e ocError) error {
 	if e.NotAvailable != "" {
 		// The account must buy the named addon (premium, links, proxy,
 		// video, cloud): a plan problem, not a release failure.
-		return fmt.Errorf("offcloud: not available on this plan (%s): %w", e.NotAvailable, ErrAuth)
+		return fmt.Errorf("offcloud: not available on this plan (%s): %w", e.NotAvailable, errPlan)
 	}
 	msg := e.Error
 	lower := strings.ToLower(msg)
 	switch {
 	case status == http.StatusUnauthorized || strings.EqualFold(msg, "NOAUTH") ||
 		strings.Contains(lower, "log in") || strings.Contains(lower, "logged in") || strings.Contains(lower, "api key") ||
-		strings.Contains(lower, "apikey") || strings.Contains(lower, "premium"):
+		strings.Contains(lower, "apikey"):
 		return fmt.Errorf("offcloud: %s: %w", msg, ErrAuth)
+	case strings.Contains(lower, "premium"):
+		return fmt.Errorf("offcloud: %s: %w", msg, errPlan)
 	case (status == http.StatusOK || status == http.StatusForbidden) && unauthorizedWording(msg):
 		// Offcloud also sends file refusals inside HTTP 200 responses.
 		return statusError("offcloud", http.StatusForbidden, msg)

@@ -83,16 +83,21 @@ func (p *premiumize) do(ctx context.Context, r apiRequest, out any) (retErr erro
 	derr := decodeJSON("premiumize", body, &st)
 	if status >= 200 && status < 300 && derr == nil && st.Status == "success" {
 		if out != nil {
-			return decodeJSON("premiumize", body, out)
+			if err := decodeJSON("premiumize", body, out); err != nil {
+				return err
+			}
 		}
+		p.api.notePlanAccess(r)
 		return nil
 	}
 	msg := st.Message
 	logProviderResponse(ctx, p.key, status, st.Status, msg)
 	lower := strings.ToLower(msg)
 	switch {
-	case status == http.StatusUnauthorized || strings.Contains(lower, "logged in") || strings.Contains(lower, "api key") || strings.Contains(lower, "apikey") || strings.Contains(lower, "premium account") || strings.Contains(lower, "premium membership"):
+	case status == http.StatusUnauthorized || strings.Contains(lower, "logged in") || strings.Contains(lower, "api key") || strings.Contains(lower, "apikey"):
 		return fmt.Errorf("premiumize: %s: %w", msg, ErrAuth)
+	case strings.Contains(lower, "premium account") || strings.Contains(lower, "premium membership"):
+		return fmt.Errorf("premiumize: %s: %w", msg, errPlan)
 	case strings.Contains(lower, "not cached") || strings.Contains(lower, "no cached") || strings.Contains(lower, "content not in cache"):
 		return fmt.Errorf("premiumize: %s: %w", msg, core.ErrNotCached)
 	case strings.Contains(lower, "too many") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "rate-limit"):

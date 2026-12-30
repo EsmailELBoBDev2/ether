@@ -249,6 +249,7 @@ func (p *torBox) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retEr
 	var env tbEnvelope
 	derr := decodeJSON("torbox", body, &env)
 	if status >= 200 && status < 300 && derr == nil && env.Success {
+		p.api.notePlanAccess(r)
 		return env.Data, nil
 	}
 	if derr != nil {
@@ -274,7 +275,9 @@ func (p *torBox) classify(status int, env tbEnvelope) error {
 	switch {
 	case code == "DUPLICATE_ITEM" || strings.Contains(strings.ToLower(msg), "already queued"):
 		return errDuplicateTorrent
-	case strings.Contains(code, "AUTH") || strings.Contains(code, "TOKEN") || strings.Contains(code, "PLAN") || code == "NO_AUTH":
+	case strings.Contains(code, "PLAN") || status == http.StatusForbidden && strings.Contains(strings.ToLower(msg), "not available on your plan"):
+		return fmt.Errorf("torbox: %s: %w", msg, errPlan)
+	case strings.Contains(code, "AUTH") || strings.Contains(code, "TOKEN"):
 		return fmt.Errorf("torbox: %s: %w", msg, ErrAuth)
 	case strings.Contains(code, "NOT_CACHED") || strings.Contains(strings.ToLower(msg), "not cached"):
 		return fmt.Errorf("torbox: %s: %w", msg, core.ErrNotCached)

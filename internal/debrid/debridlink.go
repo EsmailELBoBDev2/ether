@@ -119,6 +119,7 @@ func (p *debridLink) request(ctx context.Context, r apiRequest) (json.RawMessage
 	var env dlEnvelope
 	derr := decodeJSON("debrid-link", body, &env)
 	if status >= 200 && status < 300 && derr == nil && env.Success {
+		p.pace.notePlanAccess(r)
 		return env.Value, nil
 	}
 	if derr != nil && status >= 200 && status < 300 {
@@ -170,10 +171,12 @@ func dlClassify(status int, env dlEnvelope) error {
 		return errDuplicateTorrent
 	}
 	switch env.Error {
-	case "badToken", "unverifiedEmail", "access_denied", "invalid_client", "unauthorized_client", "invalid_grant", "notFreeHost",
+	case "notFreeHost":
+		return fmt.Errorf("debrid-link: %s: %w", msg, errPlan)
+	case "badToken", "unverifiedEmail", "access_denied", "invalid_client", "unauthorized_client", "invalid_grant",
 		"expired_token", "invalid_scope":
 		// Invalid or expired key, a free account that must verify its email,
-		// an app without permission, or a feature that needs premium.
+		// or an app without permission.
 		return fmt.Errorf("debrid-link: %s: %w", msg, ErrAuth)
 	case "maxTransfer":
 		// The simultaneous-transfer limit: nothing new is added for now.

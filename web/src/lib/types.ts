@@ -393,6 +393,7 @@ export interface DebridProviderStatus {
   enabled: boolean;
   priority: number;
   state: "ok" | "backoff" | "auth_failed" | "disabled" | string;
+  authReason?: string;
   lastError?: string;
   backoffUntil?: string;
   rateLimitedUntil?: string;

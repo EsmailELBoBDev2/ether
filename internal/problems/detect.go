@@ -575,7 +575,7 @@ func (s *Service) changeStatusAt(ctx context.Context, id, status, by, kind, text
 			return nil, nil
 		}
 	}
-	if by == "quiet" && (was != StatusOpen || at.Sub(r.LastSeen) < quietFor(r.Type)) {
+	if by == "quiet" && (was != StatusOpen || planRefused(r) || at.Sub(r.LastSeen) < quietFor(r.Type)) {
 		return nil, nil
 	}
 	r.Status, r.ResolvedBy = status, by

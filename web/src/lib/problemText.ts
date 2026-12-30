@@ -190,6 +190,8 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.plugin.job.summary_no_job": (p) => t("A background task of the {name} plugin failed more than once.", p),
   "problems.provider.auth.done.stopped": (p) => t("Stopped using this provider so other sources are tried first", p),
   "problems.provider.auth.headline": (p) => t("{name} rejected Ether's sign-in", p),
+  "problems.provider.auth.plan.headline": (p) => t("{name} refuses because of your plan", p),
+  "problems.provider.auth.plan.summary": (p) => t("{name} no longer accepts requests from this account. The plan may have run out, or it doesn't include this. Renew or upgrade it with {name}; nothing needs changing in Ether.", p),
   "problems.provider.auth.summary": (p) => t("{name} won't accept the saved account details, so nothing can be played through it. The password or key may have changed, or the account may have expired.", p),
   "problems.provider.debrid_failed.done.other_copies": (p) => t("Tried other copies of each title", p),
   "problems.provider.debrid_failed.fix.settings": (p) => t("Open debrid settings", p),

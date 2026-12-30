@@ -260,8 +260,9 @@ var rules = map[string]rule{
 	}},
 	events.EventProviderAuthRejected: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := providerSubject(p)
-		o := Occurrence{Type: TypeProviderAuth, Subject: s, Detail: p.detail("kind", "statusCode", "error"), Facts: map[string]string{"kind": p.str("kind")}, Correlate: []string{s.Name, s.ID}}
-		o.Text = fmt.Sprintf("%s rejected Ether's sign-in", s.Name)
+		o := Occurrence{Type: TypeProviderAuth, Subject: s, Detail: p.detail("kind", "statusCode", "error"),
+			Facts: map[string]string{"kind": p.str("kind"), "authReason": cmp.Or(p.str("reason"), "credentials")}, Correlate: []string{s.Name, s.ID}}
+		o.Text = problemHeadline(&record{Type: o.Type, Subject: s, Facts: o.Facts}).english
 		return o, true
 	}},
 	events.EventProviderServiceOutage: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {

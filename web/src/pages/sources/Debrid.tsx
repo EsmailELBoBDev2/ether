@@ -238,7 +238,11 @@ function StateBadge({ p, s }: { p: DebridProvider; s?: DebridProviderStatus }) {
         </Badge>
       );
     case "auth_failed":
-      return <Badge variant="destructive">{t("Key rejected")}</Badge>;
+      return (
+        <Badge variant="destructive">
+          {s.authReason === "plan" ? t("Check your plan") : t("Key rejected")}
+        </Badge>
+      );
     case "disabled":
       return <Badge variant="secondary">{t("Inactive")}</Badge>;
     default:
@@ -283,6 +287,7 @@ export function DebridSources({
   const location = useLocation();
   const navigate = useNavigate();
   const providerParam = params.get("provider");
+  const providerId = params.get("providerId");
 
   const cfg = config.data;
   const kinds = debridKindsFrom(status.data?.kinds, boot.debridKinds);
@@ -332,17 +337,22 @@ export function DebridSources({
     // Open once per gallery choice. `open` closes over the list at that moment.
   }, [addKind, debrid, kinds, providers.length]);
   useEffect(() => {
-    if (providerParam === null || !debrid) return;
-    const provider = debrid.providers?.[Number(providerParam)];
+    if (!debrid || (providerParam === null && providerId === null)) return;
+    // Config warnings identify a position. Problems identify the saved account.
+    const provider =
+      providerId === null
+        ? debrid.providers?.[Number(providerParam)]
+        : providers.find((p) => p.id === providerId);
     const index = provider ? providers.indexOf(provider) : -1;
     if (provider && index >= 0 && editing?.index !== index) open(index, provider);
     const next = new URLSearchParams(location.search);
     next.delete("provider");
+    next.delete("providerId");
     void navigate(
       { pathname: location.pathname, search: next.toString(), hash: location.hash },
       { replace: true },
     );
-  }, [providerParam, debrid, providers, editing?.index, location, navigate]);
+  }, [providerParam, providerId, debrid, providers, editing?.index, location, navigate]);
   const close = () => {
     if (!saving) setEditing(null);
   };
@@ -523,7 +533,7 @@ export function DebridSources({
                         seconds: formatNumber(retrySeconds),
                       })}
                     </span>
-                  ) : s?.lastError ? (
+                  ) : s?.lastError && s.authReason !== "plan" ? (
                     <span className="block break-words text-danger sm:truncate" title={s.lastError}>
                       {s.lastError}
                     </span>
@@ -540,7 +550,7 @@ export function DebridSources({
                   name={label}
                   position={i + 1}
                   description={details}
-                  problem={retrySeconds > 0 ? null : debridFix(p.enabled, s?.state)}
+                  problem={retrySeconds > 0 ? null : debridFix(p.enabled, s)}
                   meta={
                     <>
                       {isDeclaredSource(p.id) ? (

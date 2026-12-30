@@ -116,6 +116,7 @@ func (p *allDebrid) request(ctx context.Context, r apiRequest) (json.RawMessage,
 				return nil, adRequestError(r.path, status, e.Code, cleanProviderDiagnostic(ctx, e.Message, p.key))
 			}
 		}
+		p.pace.notePlanAccess(r)
 		return env.Data, nil
 	}
 	if derr != nil && status >= 200 && status < 300 {
@@ -145,7 +146,9 @@ func adError(status int, code, msg string) error {
 		return ErrBlocked
 	case code == "MAGNET_PROCESSING":
 		return fmt.Errorf("alldebrid: %s: %w", msg, errDuplicateTorrent)
-	case strings.HasPrefix(code, "AUTH_") || strings.HasSuffix(code, "MUST_BE_PREMIUM") || code == "MUST_BE_PREMIUM" || code == "FREE_TRIAL_LIMIT_REACHED" || code == "ACCOUNT_INVALID":
+	case strings.HasSuffix(code, "MUST_BE_PREMIUM") || code == "FREE_TRIAL_LIMIT_REACHED":
+		return fmt.Errorf("alldebrid: %s: %w", msg, errPlan)
+	case strings.HasPrefix(code, "AUTH_") || code == "ACCOUNT_INVALID":
 		return fmt.Errorf("alldebrid: %s: %w", msg, ErrAuth)
 	case code == "MAGNET_INVALID_ID" || code == "LINK_DOWN" || code == "LINK_NOT_FOUND" || code == "MAGNET_NOT_FOUND" || code == "LINK_NOT_SUPPORTED" || code == "LINK_HOST_NOT_SUPPORTED" || code == "MAGNET_LINKS_REMOVED":
 		return fmt.Errorf("alldebrid: %s: %w", msg, ErrGone)

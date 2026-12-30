@@ -79,7 +79,16 @@ func (r *accountPaces) forAccount(kind, key string, now func() time.Time) *accou
 	return r.accounts[id]
 }
 
+// Only successful provider responses count. A remembered link never passes
+// through here, nor does an HTTP 200 carrying an API refusal.
+func (p *accountPacer) notePlanAccess(r apiRequest) {
+	if op := endpointClass(r); op == "add" || op == "link" {
+		p.planAccess.Store(p.clock().UnixNano())
+	}
+}
+
 type accountPacer struct {
+	planAccess                                      atomic.Int64
 	reads                                           keepReadWindow
 	mu                                              sync.Mutex
 	adds, other                                     []time.Time

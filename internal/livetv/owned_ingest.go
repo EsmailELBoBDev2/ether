@@ -349,6 +349,12 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			part.disc = part.disc || in.gapNext || disc
 			part.rebase = in.rebaseMedia
 			in.gapNext, disc = false, false
+			// Renewal matches the original source. Publication may replace
+			// seg.data with a copy on the viewer's clock.
+			if in.passthrough {
+				in.position = sourcePosition{segment: s, valid: true, hasMSN: m.hasSequence, digest: sha256.Sum256(seg.data)}
+				in.renewing = false
+			}
 			if batchOpening {
 				opening = append(opening, part)
 				if len(opening) == browserOpeningSegments {
@@ -360,10 +366,6 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 				in.tl.ingest(part)
 			}
 			in.media += part.dur
-			if in.passthrough {
-				in.position = sourcePosition{segment: s, valid: true, hasMSN: m.hasSequence, digest: sha256.Sum256(seg.data)}
-				in.renewing = false
-			}
 			progress = true
 		}
 	}

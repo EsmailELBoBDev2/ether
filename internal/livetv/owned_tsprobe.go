@@ -13,11 +13,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-// The owned timeline republishes provider segments byte for byte. These
-// helpers read just enough of an MPEG-TS segment (PAT, PMT, the first SPS and
-// audio frame header per stream) to notice a format change the provider did
-// not mark, and shift slate timestamps so consecutive slate segments play as
-// one continuous clip. Nothing here decodes media.
+// These helpers read transport headers to notice unannounced format
+// changes and align clocks and counters on a copy at a span boundary.
+// Nothing here decodes media.
 
 // mediaFormat is what a player's decoder chain is configured from. Unknown
 // fields (zero values) never count as a change.

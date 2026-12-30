@@ -116,9 +116,9 @@ type ownedTimeline struct {
 	// published fMP4 segment's decode times so its media time is its place
 	// on the session clock (seg.start, the plan's windowStartSeconds): a
 	// relay whose opening cut was dropped, or a producer or slate spliced
-	// in later, starts its media where the playlist says. Provider bytes
-	// (a passthrough) stay untouched. A TS relay also joins the clocks
-	// on both sides of a generated reconnect screen.
+	// in later, starts its media where the playlist says. Clear TS joins
+	// use the last published clock even on a passthrough. The opening
+	// span, encrypted media and the source buffers stay untouched.
 	rebaseMedia  bool
 	spanShift    map[uint32]int64 // the current span's per-track tfdt delta
 	spanMeasured bool             // spanShift was measured for the current span
@@ -144,8 +144,7 @@ type ownedTimeline struct {
 	holdChecked  bool // attempt extraction only once for each published source cut
 	slating      int  // consecutive slate segments in the current run
 	tsCC         map[uint16]byte
-	tsTicks      int64 // TS offset for the current slate or resumed media span
-	joinedSlate  bool  // the generated slate was aligned to a measured relay clock
+	tsTicks      int64 // TS offset for the current span
 	notify       chan struct{}
 	inflight     bool // a producer is fetching a segment it has seen listed
 	closed       bool
@@ -945,12 +944,11 @@ func (t *ownedTimeline) relayFailure() *TuneError {
 	return t.recoveryFailed
 }
 
-// A player may demux TS continuously across HLS discontinuities. A
-// reconnect screen starts near zero, so its clock can look like a 33-bit
-// wrap. Keep the discontinuities for decoder changes, but carry the relay
-// clock and packet counters across both joins.
-func (t *ownedTimeline) relaySlateJoinLocked(seg *ownedSegment) (int64, map[uint16]byte) {
-	if !t.rebaseMedia || seg.ext != "ts" || seg.key.method != "" || len(t.window) == 0 {
+// A player may demux TS continuously across HLS discontinuities. A new
+// encoder clock can look like a reset or a 33-bit wrap. Keep the tags for
+// decoder changes, but join clear cuts to the last published clock.
+func (t *ownedTimeline) tsJoinLocked(seg *ownedSegment) (int64, map[uint16]byte) {
+	if seg.ext != "ts" || seg.key.method != "" || len(t.window) == 0 || len(seg.data)%tsPacket != 0 {
 		return 0, nil
 	}
 	last := t.window[len(t.window)-1]
@@ -962,7 +960,7 @@ func (t *ownedTimeline) relaySlateJoinLocked(seg *ownedSegment) (int64, map[uint
 	if !ok || previous == nil || previous.Video != timing.video {
 		return 0, nil
 	}
-	return timing.shiftAfter(previous), previous.Counters
+	return timing.shiftAfter(previous, seg.data), previous.Counters
 }
 
 func (t *ownedTimeline) publishLocked(seg *ownedSegment, at time.Time) {
@@ -996,9 +994,7 @@ func (t *ownedTimeline) publishLocked(seg *ownedSegment, at time.Time) {
 	if seg.disc {
 		cc := t.tsCC
 		t.tsTicks, t.tsCC = 0, nil
-		if t.joinedSlate {
-			t.tsTicks, t.tsCC = t.relaySlateJoinLocked(seg)
-		} else if t.heldPicture != nil && t.heldPicture.ext == "ts" && seg.ext == "ts" && seg.key.method == "" {
+		if t.heldPicture != nil && t.heldPicture.ext == "ts" && seg.ext == "ts" && seg.key.method == "" {
 			last := t.window[len(t.window)-1]
 			prev, havePrev := tsSegmentFirstPTS(last.data)
 			here, ok := tsSegmentFirstPTS(seg.data)
@@ -1006,14 +1002,18 @@ func (t *ownedTimeline) publishLocked(seg *ownedSegment, at time.Time) {
 				t.tsCC = cc
 				t.tsTicks = ptsDiff(prev, here) + int64(last.dur.Seconds()*90000+0.5)
 			}
+		} else {
+			t.tsTicks, t.tsCC = t.tsJoinLocked(seg)
 		}
 	}
-	if t.tsCC != nil && seg.ext == "ts" && seg.key.method == "" {
+	if seg.ext != "ts" || seg.key.method != "" {
+		// Never carry a shift across an interval we cannot measure.
+		t.tsTicks, t.tsCC = 0, nil
+	} else if t.tsCC != nil {
 		seg.data = shiftTS(seg.data, t.tsTicks, t.tsCC)
 	}
 	t.heldPicture, t.holdChecked = nil, false
 	t.slating = 0
-	t.joinedSlate = false
 	t.format = mergeFormat(t.format, seg.format)
 	seg.format = t.format
 	t.mapRes = seg.mapRes
@@ -1491,8 +1491,7 @@ func (t *ownedTimeline) publishSlateLocked() bool {
 			t.tsTicks, t.tsCC = 0, nil
 			if t.heldPicture == nil {
 				seg.data = data
-				t.tsTicks, t.tsCC = t.relaySlateJoinLocked(seg)
-				t.joinedSlate = t.tsCC != nil
+				t.tsTicks, t.tsCC = t.tsJoinLocked(seg)
 			}
 			if t.tsCC == nil {
 				t.tsCC = map[uint16]byte{}

@@ -77,7 +77,7 @@ func dvrTSTiming(data []byte, duration time.Duration) (dvrTSClockRange, bool) {
 	return timing, hasPES
 }
 
-func (timing dvrTSClockRange) shiftAfter(previous *dvr.CaptureTSClock) int64 {
+func (timing dvrTSClockRange) shiftAfter(previous *dvr.CaptureTSClock, data []byte) int64 {
 	delta := tsClockDistance(previous.EndPTS, timing.firstPTS)
 	// One shift for all streams. If the new encoder reorders more
 	// pictures or leads them by a different PCR interval, leave
@@ -85,6 +85,13 @@ func (timing dvrTSClockRange) shiftAfter(previous *dvr.CaptureTSClock) int64 {
 	adjust := max(0, tsClockDistance(previous.LastDTS, timing.firstDTS+delta)+1)
 	if previous.HasPCR && timing.hasPCR {
 		adjust = max(adjust, tsClockDistance(previous.LastPCR, timing.firstPCR+delta)+1)
+	}
+	// The last audio PES can hold several frames. The next encoder's
+	// priming audio may start before the final one has played.
+	if previous.AudioEndPTS != nil && timing.video {
+		if audio, ok := dvrPESTiming(data, "audio", 0); ok {
+			adjust = max(adjust, tsClockDistance(*previous.AudioEndPTS, audio.firstPTS+delta))
+		}
 	}
 	return delta + adjust
 }
@@ -114,7 +121,7 @@ func dvrTransportPiece(data []byte, duration time.Duration, previous *dvr.Captur
 			next.PendingShift = !hasPES || (previous.Video && !timing.video)
 			next.Rewrite = true
 			if hasPES {
-				next.Delta = timing.shiftAfter(previous)
+				next.Delta = timing.shiftAfter(previous, data)
 			} else if previous.HasPCR && timing.hasPCR {
 				next.Delta = tsClockDistance(previous.LastPCR+1, timing.firstPCR)
 			}
@@ -132,6 +139,24 @@ func dvrTransportPiece(data []byte, duration time.Duration, previous *dvr.Captur
 	}
 	if incoming := dvrTransportProgram(data); incoming != nil || newSpan {
 		next.Source = incoming
+	}
+	next.AudioEndPTS = nil
+	if timing.video && next.Source != nil {
+		var sound holdSound
+		for _, track := range next.Source.Tracks {
+			switch track.Codec {
+			case "aac", "ac3", "eac3":
+				if sound.pid == 0 || track.PID < sound.pid {
+					sound.pid, sound.codec = track.PID, track.Codec
+				}
+			}
+		}
+		if sound.pid != 0 {
+			if end, ok := sound.endPTS(data); ok {
+				end = (end + next.Delta) & (tsClockWrap - 1)
+				next.AudioEndPTS = &end
+			}
+		}
 	}
 	if !next.Rewrite || next.Program == nil {
 		next.Program = next.Source

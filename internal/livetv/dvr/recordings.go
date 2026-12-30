@@ -86,6 +86,7 @@ type CaptureProgress struct {
 // values are 90 kHz ticks in the MPEG-TS timestamp domain.
 type CaptureTSClock struct {
 	EndPTS       int64             `json:"pictureEnd"`
+	AudioEndPTS  *int64            `json:"audioEnd,omitempty"`
 	LastDTS      int64             `json:"lastDts"`
 	LastPCR      int64             `json:"lastPcr"`
 	HasPCR       bool              `json:"hasPcr,omitempty"`

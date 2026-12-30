@@ -66,6 +66,18 @@ func (a holdSound) endPTS(data []byte) (int64, bool) {
 			es = append(es, pl...)
 		}
 	}
+	// A clock carried from a transport segment may have only the PMT.
+	if a.rate == 0 {
+		switch a.codec {
+		case "aac":
+			a.rate, _ = adtsParams(es)
+		case "ac3", "eac3":
+			a.rate, _ = ac3Params(es)
+		}
+		if a.rate == 0 {
+			return 0, false
+		}
+	}
 	samples := 0
 	for len(es) > 0 {
 		if len(es) < 7 || sniffAudioCodec(es) != a.codec {

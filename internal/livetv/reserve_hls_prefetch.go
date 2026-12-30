@@ -278,7 +278,7 @@ func (s *Service) servePrefetched(w http.ResponseWriter, r *http.Request, g *inp
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(cached.body)))
 		w.Header().Set("Cache-Control", "no-store")
-		if n, err := w.Write(cached.body); err == nil && n == len(cached.body) {
+		if writeRelayPiece(w, cached.body) {
 			h.gave(raw)
 			if g.refreshable && g.ownedRelay.Load() {
 				h.deliveredForRenewal(raw, sha256.Sum256(cached.body), 0, 0)
@@ -329,7 +329,7 @@ wait:
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(f.body)))
 	w.Header().Set("Cache-Control", "no-store")
-	if n, err := w.Write(f.body); err == nil && n == len(f.body) {
+	if writeRelayPiece(w, f.body) {
 		h.gave(raw)
 		if isTS(f.body) {
 			g.offerSample(nil, f.body)

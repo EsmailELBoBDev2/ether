@@ -116,7 +116,7 @@ type tsSplicer struct {
 	format                   int    // bumped whenever pmtSig changes
 
 	// Splice state.
-	epoch   int
+	tsCounters
 	seeking bool // after a reconnect: waiting for the splice point
 	follow  bool // the new connection carries the committed frame: continue after it
 	// dedupe waits for the new connection to pass content the readers
@@ -128,8 +128,6 @@ type tsSplicer struct {
 	named     bool              // it has sent something of the program it names
 	waitKey   bool              // entered with the sound: the picture joins at a keyframe
 	tsOff     int64             // added to PCR/PTS/DTS in this epoch (mod 2^33)
-	ccOff     map[int]byte      // per-PID continuity adjustment in this epoch
-	lastCC    map[int]byte      // last continuity counter committed per PID
 	guard     map[int]int64     // per-PID floor a PES must reach after a splice
 	dropPES   map[int]bool      // dropping the rest of a PES that failed the guard
 	lastDTS   map[int]int64     // last committed PES DTS (or PTS) per PID, output timeline
@@ -172,7 +170,7 @@ type tsSplicer struct {
 
 func newTSSplicer() *tsSplicer {
 	return &tsSplicer{pmtPID: tsNoPID, pcrPID: tsNoPID, videoPID: tsNoPID, pesPIDs: map[int]bool{},
-		ccOff: map[int]byte{}, lastCC: map[int]byte{}, guard: map[int]int64{}, dropPES: map[int]bool{},
+		guard: map[int]int64{}, dropPES: map[int]bool{},
 		lastDTS: map[int]int64{}, lastStep: map[int]int64{}, heard: map[int]time.Time{}, clockPID: tsNoPID, behind: -1, maxPTS: -1, lastPCR: -1, lastPAT: -1, frameDur: 3600,
 		inputCC: map[int]byte{}, lastKey: -1, prevVideo: tsNoPID}
 }
@@ -203,7 +201,6 @@ func (s *tsSplicer) reconnect(dedupe bool) {
 	s.held, s.heldFor, s.pieceAt = s.held[:0], 0, 0
 	s.running, s.silence, s.waiting = 0, 0, nil
 	s.synced = false
-	s.epoch++
 	s.seeking = true
 	s.follow = false
 	s.seekBytes, s.noPicture = 0, 0
@@ -1016,9 +1013,14 @@ func (s *tsSplicer) monotonic(pkt []byte, pl, id int, pusi bool) bool {
 	return true
 }
 
+type tsCounters struct {
+	lastCC map[int]byte // last continuity counter committed per PID
+	ccOff  map[int]byte // per-PID adjustment, only after a reconnect
+}
+
 // continuity renumbers the packet's continuity counter so each PID stays
 // continuous across epochs.
-func (s *tsSplicer) continuity(pkt []byte) {
+func (s *tsCounters) continuity(pkt []byte) {
 	id := pid(pkt)
 	if id == 0x1fff {
 		return
@@ -1033,9 +1035,8 @@ func (s *tsSplicer) continuity(pkt []byte) {
 		return
 	}
 	off, ok := s.ccOff[id]
-	if !ok {
-		last, seen := s.lastCC[id]
-		if seen && s.epoch > 0 {
+	if !ok && s.ccOff != nil {
+		if last, seen := s.lastCC[id]; seen {
 			next := last
 			if hasPayload {
 				next = (last + 1) & 0x0f
@@ -1046,6 +1047,9 @@ func (s *tsSplicer) continuity(pkt []byte) {
 	}
 	cc = (cc + off) & 0x0f
 	pkt[3] = pkt[3]&0xf0 | cc
+	if s.lastCC == nil {
+		s.lastCC = make(map[int]byte)
+	}
 	s.lastCC[id] = cc
 }
 

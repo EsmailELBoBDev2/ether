@@ -200,13 +200,20 @@ func (m *Manager) weighPlayed(ctx context.Context, id identity, user *core.User,
 
 // recordAuto tells the resolver which copy Auto takes, for the version menu.
 func (m *Manager) recordAuto(ctx context.Context, req core.ResolveRequest, res *core.Resolution) {
+	if note := m.autoNote(ctx, req, res); note != nil {
+		note()
+	}
+}
+
+// autoNote looks up what recordAuto writes, and returns the write, which only
+// touches memory.
+func (m *Manager) autoNote(ctx context.Context, req core.ResolveRequest, res *core.Resolution) func() {
 	if observer, ok := m.deps.Resolver.(interface {
 		PrepareDeliveredAutoNote(context.Context, core.ResolveRequest, *core.Resolution) func()
 	}); ok {
-		if note := observer.PrepareDeliveredAutoNote(ctx, req, res); note != nil {
-			note()
-		}
+		return observer.PrepareDeliveredAutoNote(ctx, req, res)
 	}
+	return nil
 }
 
 // autoMovedOn reports that Auto was weighed for an opened page after played was

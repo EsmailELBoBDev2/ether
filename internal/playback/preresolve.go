@@ -2260,10 +2260,12 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			prefetchBytes = openingPrefetchBytes(prefetchBytes, generation.src.Size(), generation.infoSnapshot().Duration)
 		}
 
-		if e.reweighed && facts != nil && !detailOnly {
-			// Auto kept the played copy until the page's search named this
-			// one. The page must not find the earlier answer once it asks.
-			m.recordAuto(ctx, core.ResolveRequest{Title: title, Client: caps, User: &u}, res)
+		// A page prepared for Auto names the copy prepared for it, also when
+		// the best ranked one could not be fetched.
+		var note func()
+		if e.detailPreparation && auto && facts != nil && !detailOnly && session.pickedVersionSlot() == "" &&
+			!core.IsExplicitVersionSlotSelector(res.VersionSelector) {
+			note = m.autoNote(ctx, core.ResolveRequest{Title: title, Client: caps, User: &u}, res)
 		}
 
 		// Publish the probe before optional window I/O. If the opening
@@ -2272,6 +2274,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if m.warm[id] != e || ctx.Err() != nil || e.openingAborted() {
 			m.mu.Unlock()
 			return
+		}
+		// The page must not find an earlier answer once it finds this copy. A
+		// Play that has started notes its own.
+		if note != nil && m.byIdent[id] == nil {
+			note()
 		}
 		e.res, e.probe, e.runtime, e.detailOnly = res, facts, title.Runtime, detailOnly
 		e.resolvedAt = m.now()

@@ -23,6 +23,8 @@ import (
 type pageMedia struct {
 	*operabilityMedia
 	both atomic.Bool
+	lost atomic.Bool // B's payload cannot be fetched
+	dead atomic.Bool // B cannot be opened
 }
 
 func (m *pageMedia) Search(ctx context.Context, q core.SearchRequest) ([]core.Release, error) {
@@ -37,10 +39,16 @@ func (m *pageMedia) Search(ctx context.Context, q core.SearchRequest) ([]core.Re
 }
 
 func (m *pageMedia) FetchNZB(_ context.Context, r core.Release) ([]byte, error) {
+	if r.ID == "B" && m.lost.Load() {
+		return nil, core.ErrNotFound
+	}
 	return []byte("copy-" + r.ID), nil
 }
 
 func (m *pageMedia) Open(_ context.Context, id string, _ []byte) (core.MediaSource, error) {
+	if id == "B" && m.dead.Load() {
+		return nil, core.ErrNotFound
+	}
 	return &operabilitySource{id: id, body: m.body}, nil
 }
 
@@ -75,6 +83,9 @@ func openPageApp(t *testing.T, dir string, media *pageMedia, protocol core.Proto
 			product = "Emby"
 		}
 		return a, v, newMountedClient(ctx, t, a, v, protocol, product)
+	}
+	if protocol == "plex" {
+		return a, v, newMountedClient(ctx, t, a, v, protocol, "Plex for Android")
 	}
 	inst, err := a.frontends.registry.Mount(ctx, protocol)
 	if err != nil {

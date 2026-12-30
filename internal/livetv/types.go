@@ -544,6 +544,8 @@ type Options struct {
 	// AskPlaces asks another server which of its places (HeldPlaces) it still
 	// shows. One that doesn't answer shows none.
 	AskPlaces func(ctx context.Context, node string, holders []string) []string
+	// Transferable reports whether another full server can recover a viewer.
+	Transferable func() bool
 	// AskRenewal asks peers to extend this server's viewer places while its DB is unavailable.
 	AskRenewal      func(ctx context.Context, holders []string) ([]string, bool)
 	AdmitWork       func(context.Context) (context.Context, func(), error)

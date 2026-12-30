@@ -209,7 +209,7 @@ func TestTransferableLoginFencesBeforeReuse(t *testing.T) {
 	}
 	db := store.OpenTest(t)
 	synctest.Test(t, func(t *testing.T) {
-		s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return true }})
+		s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }})
 		defer s.Close()
 		l, cut := placedStream(t, s)
 		close(l.transferable)
@@ -247,7 +247,7 @@ func TestViewerLoginPeerCoversDatabasePause(t *testing.T) {
 	db := store.OpenTest(t)
 	synctest.Test(t, func(t *testing.T) {
 		var answered int
-		s := testService(t, Options{DB: db, Node: "worker", AskRenewal: func(ctx context.Context, holders []string) ([]string, bool) {
+		s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }, AskRenewal: func(ctx context.Context, holders []string) ([]string, bool) {
 			answered++
 			return holders, true
 		}})
@@ -269,7 +269,7 @@ func TestViewerLoginPeerCoversDatabasePause(t *testing.T) {
 }
 
 func TestThawedViewerChecksHolderBeforeReading(t *testing.T) {
-	s := testService(t, Options{Node: "worker"})
+	s := testService(t, Options{Node: "worker", Alone: func() bool { return false }})
 	l, cut := placedStream(t, s)
 	// Simulate the process waking after ten seconds. The read wins the
 	// scheduling race with the renewal ticker.
@@ -291,5 +291,85 @@ func TestThawedViewerChecksHolderBeforeReading(t *testing.T) {
 	var holder string
 	if err := s.o.DB.QueryRowContext(t.Context(), "SELECT holder FROM livetv_login_slots").Scan(&holder); err != nil || holder != "other.new" {
 		t.Fatalf("removed replacement holder: %q %v", holder, err)
+	}
+}
+
+func TestViewerPromiseNeedsContinuousGuard(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		t.Skip("virtual clock uses the in-memory database")
+	}
+	db := store.OpenTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }, AskRenewal: func(_ context.Context, holders []string) ([]string, bool) {
+			return holders, false // peers also lost their database
+		}})
+		defer s.Close()
+		l, cut := placedStream(t, s)
+		close(l.transferable)
+		synctest.Wait()
+		conn, err := db.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if !l.mayRead(t.Context()) || cut.Err() != nil {
+			t.Fatal("cut a running input during a shared outage")
+		}
+		l.guard.Store(&viewerGuard{s, time.Now().Add(-6 * time.Second)})
+		time.Sleep(1800 * time.Millisecond)
+		synctest.Wait()
+		if l.mayRead(t.Context()) || !l.lost.Load() {
+			t.Fatal("an unanswered ownership check resumed a frozen input")
+		}
+	})
+}
+
+func TestViewerRestoresLongLoginBeforeSharing(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		t.Skip("virtual clock uses the in-memory database")
+	}
+	for _, reason := range []string{"recording", "peer left"} {
+		t.Run(reason, func(t *testing.T) {
+			db := store.OpenTest(t)
+			synctest.Test(t, func(t *testing.T) {
+				capable := true
+				s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }, Transferable: func() bool { return capable }})
+				defer s.Close()
+				l, cut := placedStream(t, s)
+				close(l.transferable)
+				synctest.Wait()
+				if l.guard.Load() == nil {
+					t.Fatal("no initial fence")
+				}
+				if reason == "recording" {
+					s.mu.Lock()
+					s.sessions["recording"] = &session{recorder: &dvrRecorder{}}
+					s.mu.Unlock()
+					defer func() { s.mu.Lock(); delete(s.sessions, "recording"); s.mu.Unlock() }()
+				} else {
+					capable = false
+				}
+				s.refreshViewerLogins(t.Context(), nil)
+				synctest.Wait()
+				var until int64
+				if err := db.QueryRowContext(t.Context(), "SELECT until_ms FROM livetv_login_slots WHERE holder=?", l.holder).Scan(&until); err != nil {
+					t.Fatal(err)
+				}
+				if time.Until(time.UnixMilli(until)) != loginSlotFor || l.guard.Load() != nil {
+					t.Fatal("kept a short lease")
+				}
+				conn, err := db.Conn(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(12 * time.Second)
+				conn.Close()
+				if cut.Err() != nil {
+					t.Fatal("lost ordinary hold")
+				}
+			})
+		})
 	}
 }

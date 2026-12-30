@@ -271,7 +271,9 @@ func (a *App) askViewerRenewal(ctx context.Context, holders []string) ([]string,
 		unanimous = unanimous && answer.Away
 	}
 	if unanimous {
-		return holders, true
+		// A promise can preserve continuous reads, but cannot prove a
+		// paused worker still holds a slot that may have changed hands.
+		return holders, false
 	}
 	return nil, false
 }

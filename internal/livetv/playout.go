@@ -784,6 +784,10 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			_ = s.stop(ss.info.ID, u, false)
 		}
 	}()
+	if ss.recorder != nil && s.o.Transferable != nil {
+		// Restore the ordinary hold before joining any shared viewer input.
+		s.refreshViewerLogins(ctx, nil)
+	}
 	s.notifySessionsChanged()
 	s.beginPersonal(c, u)
 	limiter, _ := s.o.Playback.(channelLimiter)

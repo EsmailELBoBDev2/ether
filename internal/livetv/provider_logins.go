@@ -419,7 +419,7 @@ type loginLease struct {
 	label                                      string
 	grants                                     map[*inputGrant]struct{}
 	onLost                                     context.CancelFunc
-	transferable                               chan struct{}
+	transferable, ordinary                     chan struct{}
 	enableTransfer                             sync.Once
 }
 
@@ -641,6 +641,7 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 			l := &loginLease{number: number, source: source, login: slotLogin, accountID: candidate.ID, key: key, holder: holder, slot: slot, until: claimed.Add(loginSlotFor), limit: limit, label: label, refs: 1, raw: target, headers: h, cancel: cancel, grants: map[*inputGrant]struct{}{}}
 			if s.o.Node != "" {
 				l.transferable = make(chan struct{})
+				l.ordinary = make(chan struct{})
 			}
 			p.mu.Lock()
 			p.live[key] = l
@@ -672,7 +673,7 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 		return -1, false, err
 	}
 	now := time.Now()
-	if s.o.Node != "" && store.DialectOf(s.o.DB) == store.Postgres {
+	if s.o.Node != "" && !s.alone() && store.DialectOf(s.o.DB) == store.Postgres {
 		ms, err := store.ClockMillis(ctx, store.Postgres, tx)
 		if err != nil {
 			return -1, false, err
@@ -732,6 +733,7 @@ func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
 	timer := time.NewTimer(loginRenewEvery)
 	defer timer.Stop()
 	failing := false
+	transfer := l.transferable
 	for {
 		select {
 		case <-ctx.Done():
@@ -741,9 +743,13 @@ func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
 			}
 			s.loginPool.mu.Unlock()
 			return
-		case <-l.transferable:
-			s.watchViewerLogin(ctx, l)
-			return
+		case <-transfer:
+			transfer = nil
+			if !s.watchViewerLogin(ctx, l) {
+				return
+			}
+			timer.Reset(loginRenewEvery)
+			continue
 		case <-timer.C:
 		}
 		now := time.Now()
@@ -832,7 +838,7 @@ func (s *Service) renewRunOut(ctx context.Context, tx *sql.Tx, source, login str
 	var out []*loginLease
 	s.loginPool.mu.Lock()
 	for _, l := range s.loginPool.live {
-		if l.source == source && l.login == login && !l.lost.Load() && !now.Before(l.until) {
+		if l.source == source && l.login == login && l.guard.Load() == nil && !l.lost.Load() && !now.Before(l.until) {
 			out = append(out, l)
 		}
 	}

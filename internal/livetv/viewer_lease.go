@@ -28,8 +28,26 @@ func (s *Service) ViewerLogin(id string) string {
 	if l == nil || l.transferable == nil || l.lost.Load() {
 		return ""
 	}
-	l.enableTransfer.Do(func() { close(l.transferable) })
+	if s.transferViewerPlaces() {
+		l.enableTransfer.Do(func() { close(l.transferable) })
+	}
 	return l.holder
+}
+
+// A recorder can join an existing relay or a broadcast without taking a
+// second grant. Keep the original lease policy while it can share inputs.
+func (s *Service) transferViewerPlaces() bool {
+	if s.alone() || s.o.Transferable != nil && !s.o.Transferable() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ss := range s.sessions {
+		if ss.recorder != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // RetireViewerLogin only matches the original random holder, never a reused
@@ -47,41 +65,50 @@ type viewerGuard struct {
 	until time.Time
 }
 
+func (g *viewerGuard) valid(now time.Time) bool {
+	return g == nil || now.Before(g.until) && now.Round(0).Before(g.until.Round(0))
+}
+
 // Check on the read side too. After a process pause the ticker may not have
 // run yet. An expired guard never authorizes a read on its own.
 func (l *loginLease) mayRead(ctx context.Context) bool {
 	if l == nil {
 		return true
 	}
-	if g := l.guard.Load(); g != nil && !time.Now().Before(g.until) {
+	if g := l.guard.Load(); !g.valid(time.Now()) {
 		g.s.refreshViewerLogins(ctx, l)
-		if !time.Now().Before(l.guard.Load().until) {
+		if !l.guard.Load().valid(time.Now()) {
 			return false
 		}
 	}
 	return !l.lost.Load()
 }
 
-func (s *Service) watchViewerLogin(ctx context.Context, l *loginLease) {
+func (s *Service) watchViewerLogin(ctx context.Context, l *loginLease) bool {
 	p := &s.loginPool
 	p.mu.Lock()
 	if p.viewers == nil {
 		p.viewers = make(map[string]*loginLease)
 	}
 	p.viewers[l.holder] = l
-	l.guard.Store(&viewerGuard{s, time.Now().Add(viewerFenceAfter)})
+	l.guard.Store(&viewerGuard{s, l.until})
 	if !p.running {
 		p.running = true
 		go s.renewViewerLogins(s.serviceContext())
 	}
 	p.mu.Unlock()
-	<-ctx.Done()
+	select {
+	case <-l.ordinary:
+		return true
+	case <-ctx.Done():
+	}
 	p.mu.Lock()
 	delete(p.viewers, l.holder)
-	if l.onLost != nil {
+	if l.onLost != nil && !l.lost.Load() {
 		l.onLost()
 	}
 	p.mu.Unlock()
+	return false
 }
 
 func (s *Service) renewViewerLogins(ctx context.Context) {
@@ -109,7 +136,7 @@ func (s *Service) refreshViewerLogins(ctx context.Context, expired *loginLease) 
 	p.batch.Lock()
 	defer p.batch.Unlock()
 	start := time.Now()
-	if expired != nil && (expired.lost.Load() || start.Before(expired.guard.Load().until)) {
+	if expired != nil && (expired.lost.Load() || expired.guard.Load().valid(start)) {
 		return
 	}
 	p.mu.Lock()
@@ -121,10 +148,18 @@ func (s *Service) refreshViewerLogins(ctx context.Context, expired *loginLease) 
 	if len(holders) == 0 || ctx.Err() != nil {
 		return
 	}
+	short := s.transferViewerPlaces()
+	span := loginSlotFor
+	if short {
+		span = viewerSlotFor
+	}
 	call, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
-	held, err := s.RenewViewerPlaces(call, s.o.Node, holders)
+	held, err := s.renewViewerPlaces(call, s.o.Node, holders, span)
 	cancel()
 	confirmed := err == nil
+	if !confirmed {
+		held = nil
+	}
 	if !confirmed && s.o.AskRenewal != nil {
 		call, cancel = context.WithTimeout(ctx, 900*time.Millisecond)
 		held, confirmed = s.o.AskRenewal(call, holders)
@@ -140,10 +175,19 @@ func (s *Service) refreshViewerLogins(ctx context.Context, expired *loginLease) 
 		if l == nil {
 			continue
 		}
-		if confirmed && slices.Contains(held, holder) {
+		// A unanimous promise covers a continuous outage only. Once the
+		// guard has lapsed (including a process freeze), require a DB
+		// answer from this server or a peer before allowing another read.
+		if !short && err == nil && slices.Contains(held, holder) {
+			// Only the successful long write permits the old cadence.
+			delete(p.viewers, holder)
+			l.until = start.Add(loginSlotFor)
+			l.guard.Store(nil)
+			close(l.ordinary)
+		} else if (confirmed || l.guard.Load().valid(time.Now())) && slices.Contains(held, holder) {
 			l.until = start.Add(viewerFenceAfter)
 			l.guard.Store(&viewerGuard{s, l.until})
-		} else if confirmed || !time.Now().Before(l.guard.Load().until) {
+		} else if confirmed || !l.guard.Load().valid(time.Now()) {
 			delete(p.viewers, holder)
 			l.lost.Store(true)
 			lost = append(lost, l)
@@ -158,14 +202,18 @@ func (s *Service) refreshViewerLogins(ctx context.Context, expired *loginLease) 
 // RenewViewerPlaces extends only the exact claims this server (or the
 // requesting peer) still holds. The database clock determines reuse.
 func (s *Service) RenewViewerPlaces(ctx context.Context, node string, holders []string) ([]string, error) {
+	return s.renewViewerPlaces(ctx, node, holders, viewerSlotFor)
+}
+
+func (s *Service) renewViewerPlaces(ctx context.Context, node string, holders []string, span time.Duration) ([]string, error) {
 	if node == "" || len(holders) == 0 {
 		return nil, nil
 	}
 	expiry := "?"
-	at := time.Now().Add(viewerSlotFor).UnixMilli()
+	at := time.Now().Add(span).UnixMilli()
 	if store.DialectOf(s.o.DB) == store.Postgres {
 		expiry = store.ClockMillisSQL(store.Postgres) + " + ?"
-		at = viewerSlotFor.Milliseconds()
+		at = span.Milliseconds()
 	}
 	args := []any{at}
 	for _, holder := range holders {

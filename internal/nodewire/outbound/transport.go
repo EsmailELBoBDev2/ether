@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,10 +17,6 @@ import (
 // ErrEndpointUnavailable means a refusal or reset, absent DNS name, or no
 // network/host route. It allows replacement, never resource retirement.
 var ErrEndpointUnavailable = errors.New("outbound: endpoint unavailable")
-
-// ErrConnectionRefused distinguishes a closed listening port from a reset,
-// a timeout or a missing route. It still matches ErrEndpointUnavailable.
-var ErrConnectionRefused = fmt.Errorf("%w: connection refused", ErrEndpointUnavailable)
 
 // ErrPeerDenied identifies explicit TLS identity/policy refusal, not a timeout
 // or connection failure. Callers may replace work but cannot infer retirement.
@@ -108,10 +103,7 @@ func New(endpoint string, config *tls.Config, timeout time.Duration, check func(
 		raw, e := (&net.Dialer{}).DialContext(ctx, network, addr)
 		if e != nil {
 			var dns *net.DNSError
-			if ctx.Err() == nil && sockerr.IsConnRefused(e) {
-				return nil, ErrConnectionRefused
-			}
-			if ctx.Err() == nil && (sockerr.IsConnReset(e) || sockerr.IsUnreachable(e) || errors.As(e, &dns) && dns.IsNotFound) {
+			if ctx.Err() == nil && (sockerr.IsConnRefused(e) || sockerr.IsConnReset(e) || sockerr.IsUnreachable(e) || errors.As(e, &dns) && dns.IsNotFound) {
 				return nil, ErrEndpointUnavailable
 			}
 			return nil, errors.New("outbound: connection denied")

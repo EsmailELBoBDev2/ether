@@ -223,7 +223,7 @@ func (a *App) lostLiveWorker(ctx context.Context, p *routedPlay, id string) bool
 			_ = a.livetv.RetireViewerLogin(ctx, worker, holder)
 		}
 	}
-	var previousRefusal, closed bool
+	var previousRefusal bool
 	for ctx.Err() == nil {
 		check, cancel := context.WithTimeout(ctx, time.Second)
 		running, err := sendLiveTVWorker[bool](check, a, "running", liveTVWorkRequest{ID: id})
@@ -235,10 +235,6 @@ func (a *App) lostLiveWorker(ctx context.Context, p *routedPlay, id string) bool
 			return false
 		}
 		refused := errors.Is(err, outbound.ErrEndpointUnavailable) || sockerr.IsConnReset(err)
-		if closed && errors.Is(err, outbound.ErrConnectionRefused) {
-			retire()
-		}
-		closed = errors.Is(err, outbound.ErrConnectionRefused)
 		if refused && previousRefusal {
 			return true
 		}

@@ -907,8 +907,7 @@ func probePrivateTCP(ctx context.Context, hostPort, hostName string, guard *node
 // prepareAutoPrivateRuntime registers a dormant auto-managed deploymentRuntime
 // shell for standard PostgreSQL full-server cluster nodes (without
 // ETHER_DEPLOYMENT_FILE). No CA, certificate, listener, advertised internal
-// address, or placement clock bound is activated until at least one node in
-// the cluster enables AcceptRemoteTranscodes.
+// address, or placement clock bound is activated until the cluster needs it.
 func (a *App) prepareAutoPrivateRuntime(ctx context.Context) {
 	if a.deployment != nil || !a.clustered() || a.cfg == nil || a.db == nil || a.cluster == nil {
 		return
@@ -1080,12 +1079,9 @@ func (a *App) buildAutoSpecialistPrivate(ctx context.Context, cfg config.Config)
 	return nil
 }
 
-// clusterWantsAutoPrivate reports whether this node's auto-managed private mTLS
-// runtime should be active: always true for specialist nodes, and true for full
-// servers whenever this node accepts remote transcodes, any live non-draining
-// full-server peer accepts remote transcodes, or any live non-draining
-// specialist peer is present in the cluster. Full servers with no offload and
-// no specialist peers stay completely dormant (0 CA rows, no listener).
+// The supervisor discovers peers before opening a listener. A card can
+// therefore wake the first server without waiting for another node to
+// advertise a private endpoint or understand automatic sharing.
 func (a *App) clusterWantsAutoPrivate(ctx context.Context) (active bool, known bool) {
 	if a.cfg == nil || a.cluster == nil {
 		return false, true
@@ -1097,18 +1093,26 @@ func (a *App) clusterWantsAutoPrivate(ctx context.Context) (active bool, known b
 	if a.autoPrivateLoopbackBlocked(cfg) {
 		return false, true
 	}
-	if cfg.Transcode.AcceptRemoteTranscodes || cfg.LiveTV.NodeID != "" {
+	if cfg.Transcode.AcceptRemoteTranscodes {
 		return true, true
 	}
 	nodes, err := a.cluster.Nodes(ctx)
 	if err != nil {
-		return false, false
+		return cfg.LiveTV.NodeID != "", cfg.LiveTV.NodeID != ""
 	}
 	selfID := a.cluster.Self().ID
-	localCard := a.autoLiveRelay() && a.localHardwareEncoderWorking()
+	if a.autoManagedPrivate() {
+		peer := slices.ContainsFunc(nodes, func(n cluster.Node) bool {
+			return n.ID != selfID && n.Live && !n.Draining && n.Caps.Roles.FullServer()
+		})
+		a.deployment.fullServerPeer.Store(peer)
+	}
+	if cfg.LiveTV.NodeID != "" || a.localAcceptingRemoteTranscodes() {
+		return true, true
+	}
 	for _, n := range nodes {
 		if n.ID != selfID && n.Live && n.Caps.Roles.FullServer() && n.Caps.LiveTVRelay &&
-			(localCard || liveCard(n) || n.Caps.LiveTVRouted) {
+			(liveCard(n) || n.Caps.LiveTVRouted) {
 			return true, true
 		}
 		if n.ID == selfID || !n.Live || n.Draining {

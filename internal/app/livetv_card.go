@@ -16,15 +16,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/nodewire/outbound"
 )
 
-func (a *App) automaticSharing() bool {
-	if !a.autoManagedPrivate() || !a.clustered() {
-		return false
-	}
-	cfg := a.cfg.Get()
-	return cfg.Server.NodeRoles.FullServer() && !a.autoPrivateLoopbackBlocked(*cfg) &&
-		(cfg.Transcode.AcceptRemoteTranscodes || a.cfg.EnvironmentLock("transcode.acceptRemoteTranscodes") == "")
-}
-
 func (a *App) autoLiveRelay() bool {
 	return a.automaticSharing() && a.cfg.Get().LiveTV.NodeID == "" && a.livetv != nil
 }

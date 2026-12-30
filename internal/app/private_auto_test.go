@@ -297,7 +297,7 @@ func TestSharedRemoteEncoderBudgetAndPreemption(t *testing.T) {
 			c.Transcode.AcceptRemoteTranscodes = accepting.Load()
 			return c
 		},
-		hwWorkingFunc:   hwWorking.Load,
+		acceptingFunc:   func() bool { return accepting.Load() && hwWorking.Load() },
 		acquireSlotFunc: acquireSlot,
 		newWorkerFunc: func(config.Config) (remoteWorkerBackend, error) {
 			workerBuilds.Add(1)

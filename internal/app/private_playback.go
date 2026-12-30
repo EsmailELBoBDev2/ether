@@ -301,7 +301,7 @@ func (a *App) reconcilePrivatePlacement(ctx context.Context, observation *privat
 		}
 		roles = config.NodeRoles{config.RoleTranscode}
 		scopes[config.RoleTranscode] = []string{scope}
-	} else if p.autoManaged && p.settings.Roles.FullServer() && a.transcoder != nil && cfg.Transcode.AcceptRemoteTranscodes && !a.autoPrivateLoopbackBlocked(*cfg) && !cfg.Transcode.VideoTranscodingOff() && a.localHardwareEncoderWorking() && !a.nodeDraining() && pb.Ready() && p.quotaOpen.Load() && a.privateClockReady() {
+	} else if p.autoManaged && p.settings.Roles.FullServer() && a.localAcceptingRemoteTranscodes() && pb.Ready() && p.quotaOpen.Load() && a.privateClockReady() {
 		scope := p.settings.ResourceScope
 		if scope == "" {
 			scope = "node:" + self.ID

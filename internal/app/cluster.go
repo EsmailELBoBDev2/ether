@@ -199,7 +199,7 @@ func (a *App) nodeCaps() cluster.Caps {
 		EgressDirectIP:         direct,
 		EgressRoutes:           routes,
 		WebPlayers:             a.nodeWebPlayers(cfg),
-		AcceptRemoteTranscodes: cfg.Transcode.AcceptRemoteTranscodes && !a.autoPrivateLoopbackBlocked(*cfg),
+		AcceptRemoteTranscodes: (cfg.Transcode.AcceptRemoteTranscodes && !a.autoPrivateLoopbackBlocked(*cfg)) || a.localAcceptingRemoteTranscodes(),
 	}
 	if cfg.Transcode.VideoTranscodingOff() {
 		caps.VideoTranscoding = "off"

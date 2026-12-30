@@ -50,12 +50,27 @@ func (a *App) localEncodingCount() int {
 	return a.transcoder.LocalEncodingCount()
 }
 
+// A saved false was the default in older releases. Only an explicit
+// environment lock opts a full server out of automatic sharing.
+func (a *App) automaticSharing() bool {
+	if !a.autoManagedPrivate() || !a.clustered() {
+		return false
+	}
+	cfg := a.cfg.Get()
+	return cfg.Server.NodeRoles.FullServer() && !a.autoPrivateLoopbackBlocked(*cfg) &&
+		(cfg.Transcode.AcceptRemoteTranscodes || a.cfg.EnvironmentLock("transcode.acceptRemoteTranscodes") == "")
+}
+
 func (a *App) localAcceptingRemoteTranscodes() bool {
 	if a.cfg == nil {
 		return false
 	}
 	cfg := a.cfg.Get()
-	return cfg.Transcode.AcceptRemoteTranscodes && !a.autoPrivateLoopbackBlocked(*cfg) && !cfg.Transcode.VideoTranscodingOff() && a.localHardwareEncoderWorking() && !a.nodeDraining()
+	enabled := cfg.Transcode.AcceptRemoteTranscodes && !a.autoPrivateLoopbackBlocked(*cfg)
+	if !enabled {
+		enabled = a.automaticSharing() && a.deployment.fullServerPeer.Load()
+	}
+	return enabled && a.localHardwareEncoderWorking() && !a.nodeDraining()
 }
 
 // localEncoderLimit is how many videos this node converts at once: the owner's
@@ -103,21 +118,20 @@ func effectiveRemoteWorkerCap(cfg config.Config) int {
 // sharedRemoteEncoder serves remote transcode requests on a full-server node
 // while sharing the single local MaxTranscodes budget with a.transcoder and
 // lazily creating an isolated private-worker transcode.Manager only when
-// AcceptRemoteTranscodes is enabled and a working hardware encoder is present.
+// the server can admit a remote conversion.
 type sharedRemoteEncoder struct {
 	mu     sync.Mutex
 	initMu sync.Mutex
 	closed bool
 	worker remoteWorkerBackend
 
-	cfgFunc             func() config.Config
-	hwWorkingFunc       func() bool
-	loopbackBlockedFunc func(config.Config) bool
-	acquireSlotFunc     func(ctx context.Context, onPreempt func()) (func(), error)
-	fallbackChecker     distributedSupportChecker
-	newWorkerFunc       func(cfg config.Config) (remoteWorkerBackend, error)
-	onSlotChange        func()
-	onPreemptNotify     func(sessionID string)
+	cfgFunc         func() config.Config
+	acceptingFunc   func() bool
+	acquireSlotFunc func(ctx context.Context, onPreempt func()) (func(), error)
+	fallbackChecker distributedSupportChecker
+	newWorkerFunc   func(cfg config.Config) (remoteWorkerBackend, error)
+	onSlotChange    func()
+	onPreemptNotify func(sessionID string)
 }
 
 func (s *sharedRemoteEncoder) setPreemptNotify(fn func(sessionID string)) {
@@ -149,8 +163,7 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 			}
 			return a.cfg.Read()
 		},
-		hwWorkingFunc:       a.localHardwareEncoderWorking,
-		loopbackBlockedFunc: a.autoPrivateLoopbackBlocked,
+		acceptingFunc: a.localAcceptingRemoteTranscodes,
 		onSlotChange: func() {
 			if beat, ok := a.cluster.(interface{ Beat() }); ok {
 				beat.Beat()
@@ -201,14 +214,7 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 }
 
 func (s *sharedRemoteEncoder) accepting() bool {
-	if s == nil || s.cfgFunc == nil || s.hwWorkingFunc == nil {
-		return false
-	}
-	cfg := s.cfgFunc()
-	if s.loopbackBlockedFunc != nil && s.loopbackBlockedFunc(cfg) {
-		return false
-	}
-	return cfg.Transcode.AcceptRemoteTranscodes && !cfg.Transcode.VideoTranscodingOff() && s.hwWorkingFunc()
+	return s != nil && s.acceptingFunc != nil && s.acceptingFunc()
 }
 
 func (s *sharedRemoteEncoder) currentWorker() remoteWorkerBackend {

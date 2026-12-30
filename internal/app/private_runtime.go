@@ -44,6 +44,7 @@ type privatePlayback interface {
 
 type deploymentRuntime struct {
 	autoManaged            bool
+	fullServerPeer         atomic.Bool
 	boundInternalAddr      atomic.Value
 	mu                     sync.RWMutex
 	sharedEncoder          *sharedRemoteEncoder

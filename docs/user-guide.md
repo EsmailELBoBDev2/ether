@@ -1589,7 +1589,7 @@ Choose **Event schedule**, check the names and start times, then choose **Apply*
 follow the schedule. The channels keep their numbers and stay in their groups.
 
 A slot such as **PPV 01: Otters @ Comets 13:00–15:00 UTC** appears as
-**Otters at Comets** from noon until 15:15 UTC. Apps see the change when they
+**Otters at Comets** from noon until 16:00 UTC. Apps see the change when they
 refresh. Ether uses the channel time zone or UTC when the title has no offset.
 Check the preview carefully for times without a date. Ether uses the nearest
 start to the time it first saw the title. An end time can be an estimate.
@@ -1597,6 +1597,11 @@ start to the time it first saw the title. An end time can be an estimate.
 Empty slots stay editable in the console. Titles without a clear start time
 stay on the list. While a schedule is on, a channel name fills empty guide
 space. These labels cannot be recorded. Real programmes keep their listings.
+
+The preview has two times for all event channels. **Show before the start** is
+1 hour unless you change it (up to 24). **Keep after the end** is 1 hour (up to
+12). Both apply to the guide and to M3U and Xtream lists. Anyone already
+watching stays on.
 
 Select the groups and choose **Turn off schedule** to preview and apply the
 change. Other selected groups and **Clean up** keep working.

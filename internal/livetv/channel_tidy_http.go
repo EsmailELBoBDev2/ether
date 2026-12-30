@@ -91,7 +91,7 @@ func (s *Service) tidyChannels(ctx context.Context, d tidyDraft, save bool) (res
 	if d.Offset < 0 || d.Limit < 1 || d.Limit > channelPageMax || len(d.Keep) > 200000 || len(d.Groups) > 200000 {
 		return result, errors.New("invalid channel selection")
 	}
-	if len(d.Schedule) > 200000 {
+	if len(d.Schedule) > 200000 || d.EventLead < 0 || d.EventLead > 24*60 || d.EventStay < 0 || d.EventStay > 12*60 {
 		return result, errors.New("invalid schedule")
 	}
 	for _, g := range append(d.Groups[:len(d.Groups):len(d.Groups)], d.Schedule...) {

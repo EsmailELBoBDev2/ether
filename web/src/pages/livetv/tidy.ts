@@ -15,6 +15,9 @@ export type Request = {
 };
 export type Rule = {
   schedule?: TidyGroup[];
+  /** Minutes a game channel is listed before and after; 0 is one hour. */
+  eventLead?: number;
+  eventStay?: number;
   revision: string;
   groups: TidyGroup[] | null;
   keep: Record<string, boolean> | null;

@@ -2081,6 +2081,7 @@ export function ChannelsWorkspace({
                         onHandleKeyDown={handleHandleKeyDown}
                         onRowKeyDown={handleRowKeyDown}
                         onMoveToPosition={setMoveChannel}
+                        eventStay={rules.rule?.eventStay}
                       />
                     );
                   })}
@@ -2289,6 +2290,7 @@ const ChannelListRow = memo(function ChannelListRow({
   onHandleKeyDown,
   onRowKeyDown,
   onMoveToPosition,
+  eventStay,
 }: {
   channel: ChannelSummary;
   rowIndex: number;
@@ -2324,11 +2326,15 @@ const ChannelListRow = memo(function ChannelListRow({
     e: React.KeyboardEvent<HTMLDivElement>,
   ) => void;
   onMoveToPosition: (channel: ChannelSummary) => void;
+  /** How long a finished game stays listed, in minutes. */
+  eventStay?: number;
 }) {
   const event = c.tidy?.event;
   const when = event?.start ? Date.parse(event.start) : 0;
   const status = event
-    ? event.empty || !when || (event.end && Date.parse(event.end) + 900000 <= Date.now())
+    ? event.empty ||
+      !when ||
+      (event.end && Date.parse(event.end) + (eventStay || 60) * 60000 <= Date.now())
       ? t("Hidden now")
       : when > Date.now()
         ? clock(new Date(when))

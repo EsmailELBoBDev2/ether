@@ -18,7 +18,7 @@ func (s *Service) wakeSlots(ctx context.Context, u *core.User, cs []Channel) err
 		return nil
 	}
 	now := s.availabilityNow(ctx)
-	ahead, after := listingWindow(ctx)
+	ahead, after := s.listingWindow(ctx)
 	var batch []Channel
 	var positions []int
 	flush := func() error {

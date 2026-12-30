@@ -330,7 +330,7 @@ func (b *Broker) openLive(ctx context.Context, req frontend.OpenRequest, p broke
 			return frontend.Session{}, err
 		}
 	}
-	if err := b.bindLive(ctx, s); err != nil {
+	if err := b.bindLive(ctx, s, nil); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if b.cluster != nil {

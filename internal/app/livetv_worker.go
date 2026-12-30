@@ -1057,7 +1057,7 @@ func (a *App) subscribeLiveTVWorker() {
 }
 
 func (a *App) liveTVSessionExpired(id string) {
-	if id == "" {
+	if id == "" || a.nodeDraining() && a.playStore() != nil && livetv.SessionRoute(id) != "" {
 		return
 	}
 	a.publishLiveTVNotice("expired", id)
@@ -1069,10 +1069,17 @@ func (a *App) cleanupLiveTVSession(id string) {
 		return
 	}
 	if p := a.publicPlay(id); p != nil {
-		if rec := p.snapshotRecord(); rec.ID != "" && a.playStore().Owns(rec) {
+		if rec := p.snapshotRecord(); rec.ID != "" {
+			// An expiry belongs to this worker and epoch only. In particular
+			// shutdown is no authority to retire a play another server took.
+			if a.nodeDraining() {
+				return
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = a.stopLiveRecord(ctx, rec)
-			cancel()
+			defer cancel()
+			if !a.playStore().Current(ctx, rec) || a.playStore().Stop(ctx, rec) != nil {
+				return
+			}
 		}
 		a.forgetTune(p)
 		id = p.id

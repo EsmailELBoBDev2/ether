@@ -55,7 +55,10 @@ func (l sessionLive) AllowedSession(ctx context.Context, viewer *core.Viewer, id
 		// is established, the entry can recheck the current channel and
 		// programme locally even when the worker has stopped answering.
 		// Leave session-only grants (such as a PIN) with the worker.
-		p, current := l.app.routedPlay(sessionID)
+		p, current, err := l.app.findLive(ctx, sessionID)
+		if err != nil {
+			return err
+		}
 		if p != nil && viewer != nil && p.matchesViewer(viewer.ID, viewer.Delegated) && p.tune.ID == id && l.app.liveSessionRemote(current) {
 			p.mu.Lock()
 			established := p.last != nil && !p.stopped
@@ -66,7 +69,7 @@ func (l sessionLive) AllowedSession(ctx context.Context, viewer *core.Viewer, id
 		}
 		in := liveTVWorkFor(ctx, viewer)
 		in.ID, in.Session = id, sessionID
-		_, err := callLiveTVWorker[any](ctx, l.app, "allowed-session", in)
+		_, err = callLiveTVWorker[any](ctx, l.app, "allowed-session", in)
 		return err
 	}
 	if l.app != nil && !l.app.cfg.Read().LiveTV.AppsOffered() {

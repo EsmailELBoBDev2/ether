@@ -63,6 +63,15 @@ func TestLiveBrokerChangesDoor(t *testing.T) {
 		}
 	}
 	get(a, pub.MediaPath, 200)
+	original, err := a.playStore().Lookup(ctx, "live", pub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.draining.Store(true)
+	a.cleanupLiveTVSession(original.ID)
+	if !(sessionLive{app: a}).DetachLive(original.ID) {
+		t.Fatal("shutdown would stop a transferable play")
+	}
 	a.playStore().Close()
 	start := time.Now()
 	get(b, strings.Replace(pub.MediaPath, "/live/", "-changed/live/", 1), 404)
@@ -79,4 +88,36 @@ func TestLiveBrokerChangesDoor(t *testing.T) {
 		t.Fatal(err)
 	}
 	get(b, pub.MediaPath, 404)
+	a.draining.Store(false)
+	until(t, "peer accepting live plays", func() bool { return b.playStore().Enabled() })
+	// The frontend projection, like the grant, survives a playlist write.
+	req.Protocol = "vela"
+	req.Caps.ClientID = frontend.PlaybackClientID(req.Protocol, device.ID)
+	plan, err = b.frontends.broker.Plan(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err = b.frontends.broker.Open(ctx, frontend.OpenRequest{Protocol: req.Protocol, Viewer: viewer, PlanID: plan.ID, Device: device})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"channel":"broker"}`
+	if err := b.frontends.broker.SaveLivePlan(ctx, pub.ID, []byte(want)); err != nil {
+		t.Fatal(err)
+	}
+	get(b, pub.MediaPath, 200)
+	grant, _, _ := strings.Cut(strings.TrimPrefix(pub.MediaPath, "/sessions/media/"+pub.ID+"/"), "/")
+	for _, tc := range []struct {
+		grant  string
+		viewer int64
+		device string
+		ok     bool
+	}{
+		{grant, 0, "", true}, {grant + "x", 0, "", false}, {"", viewer.ID, device.ID, true}, {"", viewer.ID, "another", false}, {"", viewer.ID + 1, device.ID, false},
+	} {
+		raw, err := a.frontends.broker.LivePlan(ctx, pub.ID, tc.grant, tc.viewer, tc.device)
+		if tc.ok && (err != nil || string(raw) != want) || !tc.ok && (err == nil || len(raw) != 0) {
+			t.Fatalf("projection authorization: expected access %t, error %v", tc.ok, err)
+		}
+	}
 }

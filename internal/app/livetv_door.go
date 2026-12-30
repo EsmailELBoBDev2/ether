@@ -168,10 +168,11 @@ func (a *App) installLive(rec playstate.PlayRecord) (*routedPlay, string, error)
 	for {
 		p.mu.Lock()
 		p.expire = time.AfterFunc(core.PausedSessionRetention, func() { a.forgetTune(p) })
+		installed := p.current
 		prev, loaded := a.livePlays.LoadOrStore(p.id, p)
 		p.mu.Unlock()
 		if !loaded {
-			return p, p.current, nil
+			return p, installed, nil
 		}
 		p.expire.Stop()
 		old := prev.(*routedPlay)
@@ -357,4 +358,55 @@ func (a *App) checkpointPlaylist(ctx context.Context, p *routedPlay, id string, 
 	}
 	p.holder = holder
 	return p.save(ctx, a.playStore())
+}
+
+func (l sessionLive) DetachLive(id string) bool {
+	if l.app == nil || l.app.playStore() == nil || livetv.SessionRoute(id) == "" {
+		return false
+	}
+	p, _ := l.app.routedPlay(id)
+	return p != nil && p.snapshotRecord().ID != ""
+}
+
+// Activity names a physical worker session, which may differ from both the
+// original tune and broker alias. Stop the exact record we resolved, then
+// send Stop directly to the worker named by the winning version.
+func (a *App) stopOwnerLive(ctx context.Context, id string, viewer int64) (*routedPlay, error) {
+	store := a.playStore()
+	if store == nil || livetv.SessionRoute(id) == "" {
+		return nil, nil
+	}
+	rec, err := store.Lookup(ctx, "live", id)
+	if errors.Is(err, core.ErrNotFound) && viewer > 0 {
+		records, e := store.List(ctx, "live", viewer, "")
+		if e != nil {
+			return nil, e
+		}
+		for _, candidate := range records {
+			if p, e := decodeLive(candidate); e == nil && p.current == id {
+				rec, err = candidate, nil
+				break
+			}
+		}
+	}
+	for err == nil {
+		p, e := decodeLive(rec)
+		if e != nil {
+			return nil, e
+		}
+		if err = store.Stop(ctx, rec); !errors.Is(err, playstate.ErrDenied) {
+			if err != nil {
+				return nil, err
+			}
+			if local, _ := a.routedPlay(rec.ID); local != nil {
+				a.forgetTune(local)
+			}
+			return p, nil
+		}
+		rec, err = store.Lookup(ctx, "live", rec.ID)
+	}
+	if errors.Is(err, core.ErrNotFound) {
+		return nil, nil
+	}
+	return nil, err
 }

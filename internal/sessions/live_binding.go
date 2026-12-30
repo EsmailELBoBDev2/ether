@@ -20,9 +20,10 @@ type liveBrokerBinding struct {
 	Direct                          *frontend.DirectLiveTarget
 	BaseMaxHeight, KnownVideoHeight int
 	Sequence                        uint64
+	Plan                            json.RawMessage `json:",omitempty"`
 }
 
-func (b *Broker) bindLive(ctx context.Context, s *brokerSession) error {
+func (b *Broker) bindLive(ctx context.Context, s *brokerSession, plan json.RawMessage) error {
 	if b.deps.Plays == nil {
 		return nil
 	}
@@ -32,7 +33,7 @@ func (b *Broker) bindLive(ctx context.Context, s *brokerSession) error {
 	if !ok {
 		return nil
 	}
-	snap := liveBrokerBinding{Public: s.public, Grant: s.grant, ClientID: s.clientID, Caps: s.caps, Direct: s.directLive, BaseMaxHeight: s.baseMaxHeight, KnownVideoHeight: s.knownVideoHeight, Sequence: s.sequence}
+	snap := liveBrokerBinding{Plan: plan, Public: s.public, Grant: s.grant, ClientID: s.clientID, Caps: s.caps, Direct: s.directLive, BaseMaxHeight: s.baseMaxHeight, KnownVideoHeight: s.knownVideoHeight, Sequence: s.sequence}
 	raw, err := json.Marshal(snap)
 	if err != nil {
 		return err
@@ -145,4 +146,53 @@ func (b *Broker) restoreLiveScope(ctx context.Context, a frontend.SessionAccess)
 		}
 	}
 	return nil
+}
+
+// SaveLivePlan adds the frontend's projection to the existing sealed binding.
+func (b *Broker) SaveLivePlan(ctx context.Context, id string, raw []byte) error {
+	if b.deps.Plays == nil {
+		return nil
+	}
+	b.mu.Lock()
+	s := b.sessions[id]
+	if s == nil || !s.live {
+		b.mu.Unlock()
+		return core.ErrNotFound
+	}
+	copy := *s
+	b.mu.Unlock()
+	return b.bindLive(ctx, &copy, raw)
+}
+
+func (b *Broker) LivePlan(ctx context.Context, id, grant string, viewer int64, device string) ([]byte, error) {
+	if b.deps.Plays == nil || id == "" {
+		return nil, core.ErrNotFound
+	}
+	rec, err := b.deps.Plays.Lookup(ctx, "live", id)
+	if err != nil {
+		return nil, err
+	}
+	var data struct{ Broker liveBrokerBinding }
+	if rec.Alias != id || json.Unmarshal(rec.Payload, &data) != nil || len(data.Broker.Plan) == 0 {
+		return nil, core.ErrNotFound
+	}
+	s := data.Broker
+	if s.Public.ID != id || s.Public.ViewerID != rec.Viewer || s.Public.Protocol != "vela" {
+		return nil, core.ErrNotFound
+	}
+	if viewer != 0 {
+		if viewer != rec.Viewer || device == "" || device != s.Public.Device.ID {
+			return nil, core.ErrUnauthorized
+		}
+	} else if grant == "" || subtle.ConstantTimeCompare([]byte(grant), []byte(s.Grant)) != 1 {
+		return nil, core.ErrUnauthorized
+	}
+	return s.Plan, nil
+}
+
+// Called under the broker lock during shutdown. Do not remove the alias or
+// stop a remote input that the next coordinator can still use.
+func (b *Broker) detachLive(id string) bool {
+	backend, ok := b.deps.Live.(interface{ DetachLive(string) bool })
+	return ok && b.deps.Plays != nil && backend.DetachLive(id)
 }

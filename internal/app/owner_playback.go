@@ -270,8 +270,15 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 	// The broker keeps the original ID through takeover. Activity on
 	// the replacement reports the new source. Stop both by their own ID.
 	public := id
+	retired, err := a.stopOwnerLive(ctx, id, viewerID)
+	if err != nil {
+		return err
+	}
 	routed, current := a.routedPlay(id)
-	if routed != nil {
+	if retired != nil {
+		public, id = retired.id, retired.current
+		node = retired.worker
+	} else if routed != nil {
 		id = current
 	} else if routed = a.publicPlay(id); routed != nil {
 		public = routed.id
@@ -287,7 +294,11 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 	handled := false
 	if !a.liveTVRemote() && a.liveSessionRemote(id) {
 		in := liveTVWorkRequest{ID: id}
-		_, stopErr = callLiveTVWorker[any](ctx, a, "owner-stop", in)
+		if retired != nil {
+			_, stopErr = sendLiveTVWorker[any](ctx, a, "owner-stop", in)
+		} else {
+			_, stopErr = callLiveTVWorker[any](ctx, a, "owner-stop", in)
+		}
 		// The broker above can already have retired this exact source.
 		// If the answer was lost, verify on its owner. A failed check
 		// cannot establish that the viewer is gone.
@@ -298,7 +309,7 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 			stopErr = nil
 		} else if errors.Is(stopErr, core.ErrNotAvailable) {
 			check, cancel := context.WithTimeout(ctx, 2*time.Second)
-			running, err := callLiveTVWorker[bool](check, a, "running", in)
+			running, err := sendLiveTVWorker[bool](check, a, "running", in)
 			cancel()
 			switch {
 			case err != nil:

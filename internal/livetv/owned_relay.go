@@ -1321,6 +1321,10 @@ func (p *relayProducer) run(ctx context.Context) {
 			noSegment = max(noSegment, copyCutWait)
 		}
 		ended := errors.Is(err, errOriginEnded) || failures >= 15
+		// While no encoder can take over a web page's copy, none is asked for: asking
+		// would end its checks.
+		noEncoder := p.web && now.Before(p.damageRetryAt)
+		escalated = escalated || noEncoder
 		var next *pieceStart
 		if started && copyMode && !p.copyFirst && !escalated {
 			next = p.nextPiece()
@@ -1336,6 +1340,10 @@ func (p *relayProducer) run(ctx context.Context) {
 			if p.churn(now) {
 				p.wantSteady(ctx, "format")
 			}
+		case noEncoder && started && since > producerHangs && p.hasBackup():
+			// The page has had nothing for that long, however the input arrives: another
+			// input may do better.
+			p.recover(ctx, "input damaged")
 		case started && p.tl.leavesStill.Load() && copyMode && !p.copyFirst && !escalated && !h.silent() &&
 			(p.overlong || starvedFor > appleLimit || next.tooLong(td)):
 			// This player does not wait for a late keyframe. The encoder begins
@@ -1349,10 +1357,6 @@ func (p *relayProducer) run(ctx context.Context) {
 			// elapsed-time check to distinguish timestamp jumps.
 			p.encodeFrom = next
 			p.escalate(ctx, "a gap between keyframes is too long to copy")
-		case p.web && started && starvedFor > starveLimit && !h.silent() && now.Before(p.damageRetryAt) && p.hasBackup():
-			// A web page got nothing of a damaged copy for that long, and no encoder can
-			// take over. Another input may do better.
-			p.recover(ctx, "input damaged")
 		case started && cold && copyMode && !p.copyFirst && !escalated && !h.silent() &&
 			(ended && starvedFor > copyCutWait || starvedFor > producerHangs):
 			// A copy that was started anew brings nothing either while the
@@ -2043,7 +2047,7 @@ func (p *relayProducer) escalate(ctx context.Context, why string) {
 	p.dropHedge()
 	next, ok := p.reencodeDecision()
 	if !ok {
-		if p.web && p.damaged.Load() {
+		if p.web {
 			p.staysCopied() // and goes on being looked at, for the page's sake
 		}
 		return

@@ -15,7 +15,7 @@ import (
 // devices on the home network and requests whose address isn't known are not
 // held back.
 const (
-	callerChecks  = 4   // at once, of MaxConcurrentValidations
+	callerChecks  = 8   // at once, of MaxConcurrentValidations
 	callerWaiting = 256 // more that may wait behind them
 	// Running or waiting, for all addresses: what is detached from a request
 	// ends here, also when the database or plex.tv stand still.

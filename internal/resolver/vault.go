@@ -136,9 +136,12 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 	}
 	play, cancel := context.WithTimeout(ctx, playStartDeadline)
 	defer cancel()
+	i := -1
+	var payload []byte
 	if s.deferFixedUsenetHealth(ctx, req, nil, ranked[pickIdx].rel) {
 		// Saved a moment ago and never judged: it opens as fast as one that is not saved.
-		if start := s.fetchOptimisticUsenet(play, req.Title.Key, ranked[pickIdx], &local, true); start.outcome == attemptReady {
+		start := s.fetchOptimisticUsenet(play, req.Title.Key, ranked[pickIdx], &local, true)
+		if start.outcome == attemptReady {
 			ranked[pickIdx].rel = start.rel
 			tr.Candidates, tr.Winner, tr.Unverified = local.Candidates, local.Winner, true
 			tr.Discovery = append(tr.Discovery, DiscoveryTrace{Path: "vault", Count: len(releases)})
@@ -146,8 +149,12 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 			res.DeferredPlaybackHealth = true
 			return nil, res, false, nil
 		}
+		// The fetch already failed. Validating the same copy would repeat
+		// the download in this press.
+		err = start.err
+	} else {
+		i, payload, err = s.validateCandidates(play, ranked[pickIdx:pickIdx+1], &local, 1)
 	}
-	i, payload, err := s.validateCandidates(play, ranked[pickIdx:pickIdx+1], &local, 1)
 	if i < 0 || err != nil {
 		if ctx.Err() != nil {
 			return nil, nil, false, ctx.Err()

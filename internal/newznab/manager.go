@@ -860,23 +860,19 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 	if r.ExecutablePayload || releaseparse.HasExecutableName(r) {
 		return nil, core.ErrNotMediaFile
 	}
-	// A library release is answered from the vault, never an indexer.
+	// Only an attended Play can repair a missing library file.
 	if key := vault.KeyOf(r); key != "" {
 		if m.opts.Vault == nil {
 			return nil, vault.ErrPayloadMissing
 		}
 		rec, err := m.opts.Vault.Get(ctx, key)
+		if errors.Is(err, vault.ErrPayloadMissing) {
+			return m.recoverVaultNZB(ctx, key)
+		}
 		if err != nil {
 			return nil, err
 		}
-		if rec.Kind != vault.KindUsenet || len(rec.XML) == 0 {
-			return nil, vault.ErrPayloadMissing
-		}
-		if rec.NZB.HasExecutablePayload() {
-			return nil, core.ErrNotMediaFile
-		}
-		touchVaultForRead(ctx, m.opts.Vault, key)
-		return rec.XML, nil
+		return m.vaultNZB(ctx, key, rec)
 	}
 	cl, r, err := m.boundClient(r)
 	if err != nil {

@@ -2226,6 +2226,9 @@ func (c *Client) search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		return nil, err
 	}
 	if !isAnimeSearch(req) && (namedAnimeSource(cfg) || (!cfg.UsesBackend() && animeOnly(cfg, c.cachedCaps(ctx)))) {
+		if ctx.Value(vaultRepairKey{}) != nil {
+			core.NoteSearchIncomplete(ctx)
+		}
 		return nil, nil
 	}
 	if err := c.checkSearchCategory(ctx, cfg, req.Category, cats); err != nil {
@@ -2385,6 +2388,9 @@ func (c *Client) search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	}
 	cats = routedCategories(cfg, caps, req)
 	if len(cats) == 0 {
+		if ctx.Value(vaultRepairKey{}) != nil {
+			core.NoteSearchIncomplete(ctx)
+		}
 		return nil, nil
 	}
 	attempts := c.primarySearchAttempts(req, caps, catState.mode)
@@ -3661,7 +3667,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		}
 		body = nzb.WithoutHints(body)
 		if err := c.keepPlaybackNZB(ctx, r, body); err != nil {
-			if errors.Is(err, core.ErrNotMediaFile) {
+			if errors.Is(err, core.ErrNotMediaFile) || errors.Is(err, core.ErrWrongContent) || errors.Is(err, ErrNotNZB) {
 				return nil, reserved, err
 			}
 			if isPluginSearchNZB(r) {
@@ -3761,7 +3767,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		c.noteAccountAccepted(functionDownload, began)
 	}
 	body = nzb.WithoutHints(doc)
-	if err := c.keepPlaybackNZB(ctx, r, body); errors.Is(err, core.ErrNotMediaFile) {
+	if err := c.keepPlaybackNZB(ctx, r, body); errors.Is(err, core.ErrNotMediaFile) || errors.Is(err, core.ErrWrongContent) || errors.Is(err, ErrNotNZB) {
 		return nil, true, err
 	}
 	return body, true, nil

@@ -40,6 +40,7 @@ func (pass *resolvePass) openContext() passAnswer {
 		pass.ctx = context.WithValue(pass.ctx, streamingVersionKey{}, true)
 	}
 	if s.vault != nil {
+		pass.ctx = core.WithFetchSources(pass.ctx, pass.req.Title, s.playSources(pass.profile))
 		pass.fingerprint = ProfileFingerprint(pass.profile, wantedAudio(pass.profile, pass.req.User, s.catalogLanguage()))
 		pass.choiceFingerprint = pass.fingerprint
 		if pass.req.Prefer != "" && !autoVersion(pass.req.Prefer) {

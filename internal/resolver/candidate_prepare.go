@@ -569,7 +569,9 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		}
 		err := s.verifyVault(checkCtx, key)
 		endWatch()
-		if err != nil {
+		// A missing file still gets the normal playback fetch and checks
+		// below, just like one whose last health check is still fresh.
+		if err != nil && !(errors.Is(err, vault.ErrPayloadMissing) && core.AttendedPlay(ctx)) {
 			if ctx.Err() != nil || !silent() || !wasGivenUp(err) {
 				return validation{err: err}
 			}

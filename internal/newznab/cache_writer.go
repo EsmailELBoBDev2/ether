@@ -120,6 +120,12 @@ func (c *Client) nzbCacheKey(r core.Release) string {
 
 func (c *Client) keepPlaybackNZB(ctx context.Context, r core.Release, body []byte) error {
 	fetchRecordFrom(ctx).downloaded()
+	// A recycled download link must not reassign the original aliases.
+	if key, ok := ctx.Value(vaultRepairKey{}).(vault.Key); ok {
+		if err := checkVaultContent(body, key); err != nil {
+			return err
+		}
+	}
 	// Plugin references and PostgreSQL's cross-node grab lock require the
 	// descriptor to be durable before the flight releases it.
 	if c.cacheWriter == nil || !c.playbackAccounting(ctx) || isPluginSearchNZB(r) || store.DialectOf(c.db) == store.Postgres {

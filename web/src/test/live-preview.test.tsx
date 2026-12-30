@@ -7,6 +7,9 @@ const mocks = vi.hoisted(() => ({
   stop: vi.fn(),
   destroy: vi.fn(),
   config: vi.fn(),
+  on: vi.fn(),
+  recover: vi.fn(),
+  startLoad: vi.fn(),
 }));
 vi.mock("../pages/livetv/model", () => ({
   hueOf: () => 120,
@@ -23,7 +26,10 @@ vi.mock("hls.js", () => ({
     static Events = { ERROR: "error", LEVEL_SWITCHED: "level" };
     loadSource() {}
     attachMedia() {}
-    on() {}
+    on = mocks.on;
+    recoverMediaError = mocks.recover;
+    startLoad = mocks.startLoad;
+    latestLevelDetails = { targetduration: 6 };
     destroy = mocks.destroy;
   },
 }));
@@ -84,6 +90,56 @@ it("bounds cold manifest retries and refuses permanent HTTP errors", async () =>
   const clock = vi.spyOn(performance, "now").mockReturnValue(Infinity);
   expect(retry.shouldRetry(retry, 1, false, { code: 503 })).toBe(false);
   clock.mockRestore();
+  view.unmount();
+});
+
+it("starts the decoder again past the place where it broke", async () => {
+  mocks.play.mockResolvedValue(session("a"));
+  const view = render(<LivePreview channel={channel("a")} onClose={() => {}} />);
+  await waitFor(() => expect(mocks.on).toHaveBeenCalledWith("error", expect.any(Function)));
+  const fail = mocks.on.mock.calls.find(([event]) => event === "error")![1];
+  let at = 100;
+  Object.defineProperty(document.querySelector("video")!, "currentTime", { get: () => at });
+  // Starting anew leaves the element without a position.
+  mocks.recover.mockImplementation(() => void (at = 0));
+  const broken = () => act(() => fail("error", { fatal: true, details: "bufferAppendError" }));
+  broken();
+  expect(mocks.recover).toHaveBeenCalledTimes(1);
+  expect(mocks.startLoad).toHaveBeenLastCalledWith(106);
+  expect(view.queryByText(/Playback stopped/)).toBeNull();
+  broken();
+  expect(mocks.startLoad).toHaveBeenLastCalledWith(112);
+  broken();
+  broken();
+  // Nothing played in between: the fourth time it says so and stops trying.
+  expect(mocks.recover).toHaveBeenCalledTimes(3);
+  expect(view.getByText(/Playback stopped \(bufferAppendError\)/)).toBeTruthy();
+  view.unmount();
+});
+
+it("earns new recoveries once the picture has played again", async () => {
+  mocks.play.mockResolvedValue(session("a"));
+  const view = render(<LivePreview channel={channel("a")} onClose={() => {}} />);
+  await waitFor(() => expect(mocks.on).toHaveBeenCalledWith("error", expect.any(Function)));
+  const fail = mocks.on.mock.calls.find(([event]) => event === "error")![1];
+  const video = document.querySelector("video")!;
+  Object.defineProperty(video, "played", {
+    value: { length: 1, start: () => 0, end: () => 60 },
+  });
+  for (let i = 0; i < 5; i++)
+    act(() => fail("error", { fatal: true, details: "mediaSourceRequiresReset" }));
+  expect(mocks.recover).toHaveBeenCalledTimes(5);
+  view.unmount();
+});
+
+it("says at once that the browser cannot play the codecs", async () => {
+  mocks.play.mockResolvedValue(session("a"));
+  const view = render(<LivePreview channel={channel("a")} onClose={() => {}} />);
+  await waitFor(() => expect(mocks.on).toHaveBeenCalledWith("error", expect.any(Function)));
+  const fail = mocks.on.mock.calls.find(([event]) => event === "error")![1];
+  act(() => fail("error", { fatal: true, details: "manifestIncompatibleCodecsError" }));
+  expect(mocks.recover).not.toHaveBeenCalled();
+  expect(view.getByText(/manifestIncompatibleCodecsError/)).toBeTruthy();
   view.unmount();
 });
 

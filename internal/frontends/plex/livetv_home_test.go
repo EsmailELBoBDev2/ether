@@ -45,13 +45,16 @@ func TestLiveHomeNoGuideCardAndTune(t *testing.T) {
 			broadcast := block["Media"].([]any)[0].(map[string]any)
 			media := card["Media"].([]any)[0].(map[string]any)
 			start, end := broadcast["beginsAt"].(float64), broadcast["endsAt"].(float64)
-			duration := (end - start) * 1000
-			if start != float64(fixedNow.UTC().Truncate(24*time.Hour).Unix()) || duration != 86_400_000 ||
+			if start != float64(fixedNow.UTC().Truncate(24*time.Hour).Unix()) || end-start != 86_400 ||
 				media["beginsAt"] != start || media["endsAt"] != end ||
-				card["duration"] != duration || media["duration"] != duration ||
-				card["onAir"] != true || media["onAir"] != true {
-				t.Errorf("Home window %v..%v, duration %v/%v, onAir %v/%v, grid %.0f..%.0f (%.0f ms)",
-					media["beginsAt"], media["endsAt"], card["duration"], media["duration"], card["onAir"], media["onAir"], start, end, duration)
+				card["duration"] != nil || media["duration"] != nil || card["onAir"] != nil || media["onAir"] != true {
+				t.Errorf("Home window %v..%v, duration %v/%v, onAir %v/%v, grid %.0f..%.0f",
+					media["beginsAt"], media["endsAt"], card["duration"], media["duration"], card["onAir"], media["onAir"], start, end)
+			}
+			images, _ := card["Image"].([]any)
+			if len(images) != 1 || images[0].(map[string]any)["type"] != "clearLogo" ||
+				images[0].(map[string]any)["url"] != card["thumb"] || card["thumb"] != media["channelThumb"] {
+				t.Error("Home needs the channel thumbnail as a clearLogo image")
 			}
 			if card["ratingKey"] != "channel-"+ch.ID || card["key"] != liveProviderPath+"/channels/"+ch.ID ||
 				card["type"] != "clip" || card["guid"] != "ether://livetv/channel/"+ch.ID ||

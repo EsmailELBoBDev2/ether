@@ -440,13 +440,10 @@ func (s *Server) liveDiscoveryToMetadata(r *http.Request, ps []frontend.LiveTVPr
 	for _, p := range ps {
 		c := cs[p.ChannelID]
 		if p.ID == "" {
-			// On Now needs both durations and both onAir flags even without
-			// listings. Keep the channel key and skipDetails for direct tuning.
+			// Match the grid's validity window without giving a channel a
+			// programme duration. Keep its key and skipDetails for tuning.
 			start, end := liveNoGuideWindow(now)
 			md := s.liveChannelCard(r, c, start.Unix(), end.Unix())
-			md.Duration = end.Sub(start).Milliseconds()
-			md.Media[0].Duration = md.Duration
-			md.Extra = append(md.Extra, model.A("onAir", true))
 			md.LiveChannel, md.LiveEnd = c.ID, end.Unix()
 			responseexpiry.Note(r.Context(), end)
 			out = append(out, md)

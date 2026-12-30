@@ -29,7 +29,7 @@ func (f *logoFetcher) GetUntrustedURL(_ context.Context, u string) ([]byte, stri
 }
 
 func TestPlexWebGuideLogoUsesServerOriginAndViewer(t *testing.T) {
-	for _, product := range []string{"Plex Web", "Plex for Windows"} {
+	for _, product := range []string{"Plex Web", "Plex for Windows", "Plex for Mac", "Plex for Linux"} {
 		t.Run(product, func(t *testing.T) {
 			f, service, channel := liveFixture(t)
 			response := f.get(t, liveProviderPath+"/lineups/dvr/channels", "Accept", "application/json", "X-Plex-Product", product)

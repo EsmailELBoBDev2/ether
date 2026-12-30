@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"strings"
 	"testing"
@@ -31,19 +32,28 @@ func TestASteadyHandOffTakesTheRateOfTheCopiedPictures(t *testing.T) {
 	for i := range 3 {
 		p.tl.pending = append(p.tl.pending, &ownedSegment{ext: "ts", dur: 2 * time.Second, data: picturesAt(i*120, 1501.5, 120)})
 	}
+	var log lockedBuffer
+	s.o.Logger = slog.New(slog.NewTextHandler(&log, nil))
 	ctx, cancel := context.WithCancel(direct.ctx)
 	t.Cleanup(cancel)
 	p.wantSteady(ctx, "format")
-	var b *broadcast
-	for until := time.Now().Add(20 * time.Second); b == nil && time.Now().Before(until); time.Sleep(100 * time.Microsecond) {
-		b = s.broadcasts.running(broadcastKey{channelID: direct.info.Channel.ID})
+	if line := outputChosen(t, &log); !strings.Contains(line, " fps=59.9") {
+		t.Errorf("a copy of 59.94 pictures a second was handed off as: %s", line)
 	}
-	if b == nil {
-		t.Fatal("no Steady output started")
+}
+
+// outputChosen waits for the line that says what a Steady output was to make.
+func outputChosen(t *testing.T, log *lockedBuffer) string {
+	t.Helper()
+	for until := time.Now().Add(20 * time.Second); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+		for _, line := range strings.Split(log.String(), "\n") {
+			if strings.Contains(line, "path=steady") {
+				return line
+			}
+		}
 	}
-	if b.format.FPSNum != 60000 || b.format.FPSDen != 1001 {
-		t.Errorf("a copy of 59.94 pictures a second was handed off at %d/%d", b.format.FPSNum, b.format.FPSDen)
-	}
+	t.Fatalf("no Steady output started:\n%s", log.String())
+	return ""
 }
 
 func TestPictureRate(t *testing.T) {
@@ -65,5 +75,35 @@ func TestPictureRate(t *testing.T) {
 		if got := pictureRate([][]byte{tc.piece}); math.Abs(got-tc.want) > 0.005 {
 			t.Errorf("%s: counted %.3f, want %.3f", tc.name, got, tc.want)
 		}
+	}
+}
+
+// room is a server with that many processor cores for continuous outputs.
+type room struct {
+	budgetTranscoder
+	cores float64
+}
+
+func (r room) ContinuousBudget() (float64, bool) { return r.cores, false }
+
+// A server with room for 30 pictures a second and none for 59.94 still hands the
+// channel off, at 30, and says so.
+func TestASteadyHandOffWithoutRoomForEveryPictureStillHappens(t *testing.T) {
+	s, direct := directHandoffSession(t)
+	s.setTranscoder(room{budgetTranscoder{&fakeTranscoder{}}, 1.2})
+	info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 1280, Height: 720}, {Type: "audio", Codec: "ac3"}}}
+	p := s.newRelayProducer(direct, info, core.ClientCaps{}, core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true, AudioCopy: true}, 2*time.Second)
+	p.tl.pending = []*ownedSegment{{ext: "ts", dur: 2 * time.Second, data: picturesAt(0, 1501.5, 120)}}
+	var log lockedBuffer
+	s.o.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	p.log = s.o.Logger
+	ctx, cancel := context.WithCancel(direct.ctx)
+	t.Cleanup(cancel)
+	p.wantSteady(ctx, "format")
+	if line := outputChosen(t, &log); !strings.Contains(line, " fps=30 ") {
+		t.Errorf("handed off as: %s", line)
+	}
+	if !strings.Contains(log.String(), "cannot keep the picture rate") {
+		t.Errorf("the lost rate was not said:\n%s", log.String())
 	}
 }

@@ -583,11 +583,13 @@ func TestARestingInputTakesNoTurnOnItsLogin(t *testing.T) {
 		}
 		rests := door.inputs[key].next()
 
-		// Another channel of the login waits for its own turn only.
+		// Another channel of the login waits for the line only.
+		lineJustFreed := func() { s.inputRelay.taps.streamEndedLocked("login", time.Now()) }
+		lineJustFreed()
 		if _, err := s.paceGrant(ctx, grant("b")); err != nil {
 			t.Fatal(err)
 		}
-		before := s.inputRelay.taps.pace["login"].next
+		lineJustFreed()
 		a := grant("a")
 		for range 6 {
 			_, err := s.paceGrant(ctx, a)
@@ -595,11 +597,11 @@ func TestARestingInputTakesNoTurnOnItsLogin(t *testing.T) {
 			if !errors.As(err, &early) || a.paced.Load() {
 				t.Fatalf("an input that rests was let into the queue: %v", err)
 			}
-			if want := rests.Add(-s.inputRelay.taps.queued("login", time.Now())); !early.until.Equal(want) {
+			if want := rests.Add(-5 * time.Second); !early.until.Equal(want) {
 				t.Fatalf("asked again at %s, want %s", early.until, want)
 			}
 		}
-		if opened() != 1 || !s.inputRelay.taps.pace["login"].next.Equal(before) || door.inputs[key].failed != openingBurst {
+		if opened() != 1 || door.inputs[key].failed != openingBurst {
 			t.Fatal("a start that was refused was counted")
 		}
 		if _, err := s.paceGrant(ctx, grant("c")); err != nil {

@@ -557,13 +557,16 @@ func (s *Service) paceGrant(ctx context.Context, g *inputGrant) (time.Duration, 
 		return 0, nil
 	}
 	e, _ := s.sourceEntry(ctx, g.source)
-	wait, booked, err := s.inputRelay.taps.reserveOpen(g.source, e.gap, e.perHour, time.Now())
+	now := time.Now()
+	booked := s.newStreamAt(g, e, now)
+	wait := booked.Sub(now)
+	err := s.inputRelay.taps.reserveOpen(g.source, e.perHour, booked)
 	if err != nil || wait <= 0 {
 		return 0, err
 	}
 	if g.retryAfter.Load() != 0 {
-		// Another tune booked the gap between the check and admission.
-		s.inputRelay.taps.giveBack(g.source, e.gap, booked, time.Now())
+		// A stream of the line ended between the check and admission.
+		s.inputRelay.taps.giveBack(g.source, booked, time.Now())
 		g.paced.Store(false)
 		return 0, ErrProviderPaced
 	}
@@ -583,7 +586,7 @@ func (s *Service) paceGrant(ctx context.Context, g *inputGrant) (time.Duration, 
 	case <-g.ctx.Done():
 		err = context.Cause(g.ctx)
 	}
-	s.inputRelay.taps.giveBack(g.source, e.gap, booked, time.Now())
+	s.inputRelay.taps.giveBack(g.source, booked, time.Now())
 	g.paced.Store(false)
 	return 0, err
 }
@@ -1854,7 +1857,9 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 			res.Body = &openingBody{ReadCloser: res.Body, door: door, key: opening, input: policy.openingAddress(raw), opened: time.Now(), turn: g.turn.Load()}
 		}
 		if err == nil && res.StatusCode < 500 && res.StatusCode != 429 {
-			if opening != "" && res.StatusCode >= 400 {
+			if res.StatusCode < 400 {
+				s.inputRelay.taps.noteDelivered(g.inputRef)
+			} else if opening != "" {
 				door.failed(opening, providerResponseError(res.StatusCode))
 			}
 			return res, nil

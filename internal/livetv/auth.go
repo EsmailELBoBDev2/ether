@@ -871,9 +871,11 @@ func (s *Service) sourcePaused(ctx context.Context, c Channel) bool {
 	return true
 }
 
-// defaultTuneGap spaces new streams on a connection-limited account: a
-// viewer flicking through channels must not look like a scan.
-const defaultTuneGap = 2 * time.Second
+// defaultTuneGap is how long after the end of a stream a connection-limited account
+// with no free line is asked for the next one. Providers normally stop counting a
+// closed stream at once, some a few seconds later; those are asked again
+// (askAfterClose).
+const defaultTuneGap = time.Second
 
 func (s *Service) sourceEntry(ctx context.Context, id string) (authEntry, error) {
 	if id == "" {

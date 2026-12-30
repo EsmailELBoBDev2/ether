@@ -393,9 +393,10 @@ type Source struct {
 
 	// Provider etiquette for the source's streams. MaxConnections caps
 	// simultaneous provider connections below what the panel allows (0 uses
-	// the panel's limit; it can never raise it). TuneGapSeconds is the least
-	// time between two new provider streams: 0 is the default (2 s on a
-	// connection-limited account, none otherwise), negative turns it off.
+	// the panel's limit; it can never raise it). TuneGapSeconds is how long
+	// after the end of a stream the next one is opened when no connection is
+	// free (newStreamAt): 0 is the default (1 s on a connection-limited
+	// account, none otherwise), negative turns it off.
 	// SlotWaitSeconds is the viewer's capacity wait, from 0 to 10 seconds.
 	// TunesPerHour caps new provider streams per hour; 0 is no cap.
 	MaxConnections  int `json:"maxConnections,omitempty"`

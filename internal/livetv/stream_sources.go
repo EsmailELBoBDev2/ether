@@ -1540,7 +1540,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			}
 			return retry.why
 		}
-		if retry.after > 0 && (admissionStarted.After(retry.until) || s.inputRelay.taps.queued(providerSourceID(c, src), admissionStarted) > 0) {
+		if retry.after > 0 && (admissionStarted.After(retry.until) || s.lineWaits(ctx, providerSourceID(c, src), admissionStarted)) {
 			return retry.why
 		}
 		if admitted != nil {

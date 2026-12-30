@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"time"
 )
 
 func providerInputKey(raw string, headers http.Header, rawHeaders map[string]string) string {
@@ -47,7 +48,7 @@ func (s *Service) acquireProviderInput(ctx context.Context, source, key string, 
 	}
 	r := &s.inputRelay.taps
 	if ctx.Value(spareKey{}) == nil {
-		if limit <= 0 {
+		if limit <= 0 || recorderOf(ctx) != nil {
 			r.endBorrowed(ctx, source)
 		}
 		release, err := s.takeProviderInput(ctx, source, key, limit)
@@ -92,6 +93,10 @@ func (s *Service) takeProviderInput(ctx context.Context, source, key string, lim
 			keys[key]--
 			if keys[key] == 0 {
 				delete(keys, key)
+				if ref := (providerInputRef{source, key}); r.delivered[ref] {
+					delete(r.delivered, ref)
+					r.streamEndedLocked(source, time.Now())
+				}
 			}
 			if len(keys) == 0 {
 				delete(r.inputs, source)

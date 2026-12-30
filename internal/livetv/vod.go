@@ -1156,12 +1156,20 @@ func (s *Service) reserveVODProvider(ctx context.Context, id string, limit int, 
 		accepted = true
 		return func() {
 			once.Do(func() {
+				if !background {
+					lease.served.Store(true) // a viewer's film ends like any stream (releaseLogin)
+				}
 				s.releaseLogin(lease)
 				release()
 			})
 		}, nil
 	}
-	return s.inputRelay.taps.reserve(id, limit, background)
+	release, err := s.inputRelay.taps.reserve(id, limit, background)
+	if err != nil || background {
+		return release, err
+	}
+	// A viewer's film is a stream like any other: the next one on its line may have to wait.
+	return sync.OnceFunc(func() { release(); s.inputRelay.taps.streamEnded(id) }), nil
 }
 
 // Connection identity changes invalidate the previous account's catalogue in

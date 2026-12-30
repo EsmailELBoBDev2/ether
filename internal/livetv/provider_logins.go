@@ -300,6 +300,7 @@ type loginPool struct {
 	refused  map[string]loginRefusal
 	asked    map[string]*loginAnswer
 	ended    map[string]time.Time    // when a stream last ended on a sign-in
+	before   map[string][]time.Time  // and the ends before that one, for a sign-in with more than one line
 	who      map[string]string       // whose sign-in all this is about (know)
 	promised map[string]placePromise // to other servers, by theirs
 }
@@ -481,7 +482,7 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 		}()
 		break
 	}
-	l, ended, err := s.claimLogin(ctx, src, source, raw, headers, key)
+	l, ended, err := s.claimLogin(ctx, src, source, raw, headers, key, e.gap)
 	if len(ended) > 0 && err != nil && s.loginRenewed(ctx, source, ended) {
 		// A renewal can share a clock tick with the refusal. On a tie
 		// newestLocked keeps the source snapshot, so read the one the
@@ -494,14 +495,14 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 			return nil, err
 		}
 		p.know(source, fresh)
-		l, _, err = s.claimLogin(ctx, fresh.pool, source, raw, headers, key)
+		l, _, err = s.claimLogin(ctx, fresh.pool, source, raw, headers, key, fresh.gap)
 	}
 	return l, err
 }
 
 // claimLogin takes a place at the first sign-in that has one. ended names those the
 // provider reports disabled or expired.
-func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw string, headers http.Header, key string) (_ *loginLease, ended []string, _ error) {
+func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw string, headers http.Header, key string, gap time.Duration) (_ *loginLease, ended []string, _ error) {
 	p := &s.loginPool
 	candidates := append([]ProviderLogin{{ID: "primary", Account: src.Account}}, src.Logins...)
 	now := time.Now()
@@ -518,7 +519,7 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 	// reason, and the tune says so instead of "all connections in use".
 	refused, other := 0, 0
 	asked := map[string]bool{} // the servers asked for their places (askHolders)
-	recording, order := recorderOf(ctx), p.loginOrder(source, candidates, now)
+	recording, order := recorderOf(ctx), p.loginOrder(source, candidates, now, gap)
 	slices.SortStableFunc(order, func(a, b int) int {
 		return recording.keptLast(source, candidates[a].ID) - recording.keptLast(source, candidates[b].ID)
 	})
@@ -849,10 +850,7 @@ func (s *Service) releaseLogin(l *loginLease) {
 	}
 	account := l.source + "\x00" + l.accountID
 	if l.served.Load() {
-		if p.ended == nil {
-			p.ended = map[string]time.Time{}
-		}
-		p.ended[account] = time.Now()
+		p.noteEndLocked(account, time.Now())
 	}
 	r := p.refused[account]
 	room := (p.full[account] > 0 || !r.full.IsZero()) && !l.lost.Load()

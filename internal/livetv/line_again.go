@@ -76,6 +76,120 @@ func nextAsk(closed, now time.Time) time.Time {
 	return time.Time{}
 }
 
+// longestGap is the longest wait between streams a source can be set to.
+const longestGap = time.Minute
+
+func (r *tapRegistry) streamEnded(account string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.streamEndedLocked(account, time.Now())
+}
+
+// streamEndedLocked notes that a stream the provider counted has ended. What Ether fetches
+// ahead or keeps ready beside a stream is none.
+func (r *tapRegistry) streamEndedLocked(account string, now time.Time) {
+	p := r.sourcePaceLocked(account)
+	p.ends = append(slices.DeleteFunc(p.ends, func(end time.Time) bool { return now.Sub(end) >= longestGap }), now)
+}
+
+// noteDelivered notes that the provider delivers on an input: it counts that as a stream,
+// and a while after its end perhaps still.
+func (r *tapRegistry) noteDelivered(ref providerInputRef) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inputs[ref.source][ref.key] == 0 {
+		return
+	}
+	if r.delivered == nil {
+		r.delivered = map[providerInputRef]bool{}
+	}
+	r.delivered[ref] = true
+}
+
+// freeAt is when a line of an account is free for a new stream, by the ends of earlier ones
+// (oldest first): now while the lines in use and those ended less than gap ago leave one of
+// limit free, and otherwise gap after the end of the one whose line it takes. Where nobody
+// says how many lines there are, the last end counts.
+func freeAt(ends []time.Time, limit, others int, gap time.Duration, now time.Time) time.Time {
+	for len(ends) > 0 && !ends[0].Add(gap).After(now) {
+		ends = ends[1:]
+	}
+	free := 0
+	if limit > 0 {
+		free = max(limit-others-1, 0)
+	}
+	if gap <= 0 || len(ends) <= free {
+		return now
+	}
+	return ends[len(ends)-free-1].Add(gap)
+}
+
+// newStreamAt is when the provider may be asked for the stream of g, which holds its line
+// already. With a free line nobody waits.
+func (s *Service) newStreamAt(g *inputGrant, e authEntry, now time.Time) time.Time {
+	if l := g.login; l != nil {
+		p := &s.loginPool
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.freeAtLocked(l.source, l.accountID, l, l.limit, e.gap, now)
+	}
+	r := &s.inputRelay.taps
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	others := r.inUseLocked(g.source)
+	if g.releaseSlot != nil {
+		others--
+	}
+	var ends []time.Time
+	if p := r.pace[g.source]; p != nil {
+		ends = p.ends
+	}
+	return freeAt(ends, e.limit, others, e.gap, now)
+}
+
+// noteEndLocked notes that a stream of a sign-in has ended.
+func (p *loginPool) noteEndLocked(account string, now time.Time) {
+	if p.ended == nil {
+		p.ended = map[string]time.Time{}
+	}
+	if last := p.ended[account]; !last.IsZero() {
+		if p.before == nil {
+			p.before = map[string][]time.Time{}
+		}
+		p.before[account] = append(slices.DeleteFunc(p.before[account], func(end time.Time) bool { return now.Sub(end) >= longestGap }), last)
+	}
+	p.ended[account] = now
+}
+
+// freeAtLocked is when a sign-in is free for a new stream, beside its leases other than l.
+func (p *loginPool) freeAtLocked(source, id string, l *loginLease, limit int, gap time.Duration, now time.Time) time.Time {
+	others := 0
+	for _, other := range p.live {
+		if other != l && other.source == source && other.accountID == id && !other.lost.Load() {
+			others++
+		}
+	}
+	var ends []time.Time
+	if at := p.ended[source+"\x00"+id]; !at.IsZero() {
+		ends = append(slices.Clone(p.before[source+"\x00"+id]), at)
+	}
+	return freeAt(ends, limit, others, gap, now)
+}
+
+// lineWaits reports that a new stream of account would have to wait for its line. Of a
+// pool of sign-ins only the one that is taken can tell (newStreamAt).
+func (s *Service) lineWaits(ctx context.Context, account string, now time.Time) bool {
+	e, err := s.sourceEntry(ctx, account)
+	if err != nil || e.pool != nil && (e.pool.LoginPool || len(e.pool.Logins) > 0) {
+		return false
+	}
+	r := &s.inputRelay.taps
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.pace[account]
+	return p != nil && freeAt(p.ends, e.limit, r.inUseLocked(account), e.gap, now).After(now)
+}
+
 // noSpareLocked reports that an account has no line left beside the one that is being
 // opened.
 func (r *tapRegistry) noSpareLocked(account string, limit int) bool {
@@ -747,48 +861,70 @@ func (s *Service) borrowLine(ctx context.Context, c Channel, src StreamSource, s
 	}
 	taps := &s.inputRelay.taps
 	pooled := entry.pool != nil && (entry.pool.LoginPool || len(entry.pool.Logins) > 0)
-	if s.recordingOn(account) || pooled && s.loginPool.playing(account) {
-		return "", nil, nil, ErrProviderBusy
-	}
 	var release func()
 	switch {
 	case entry.limit > 0:
 		release, err = taps.reserveSpare(account, entry.limit, false)
-	case taps.inUse(account) == 0 && !taps.wanted(account) && time.Since(taps.closed(account)) >= heldAfterClose:
-		release, err = taps.reserve(account, 0, false)
+	case !taps.wanted(account) && time.Since(taps.closed(account)) >= heldAfterClose:
+		release, err = taps.reserve(account, 1, false) // only one with nothing open
 	default:
 		err = ErrProviderBusy
 	}
 	if err != nil {
 		return "", nil, nil, err
 	}
+	// The line is there to be taken back before anything else is looked at: whoever comes
+	// from here on finds it, and has it once this call is through.
+	var (
+		lease *loginLease // written before settled is closed
+		gone  atomic.Bool // somebody took the line back
+	)
+	settled := make(chan struct{})
+	defer close(settled)
+	free := sync.OnceFunc(func() {
+		release()
+		if lease != nil {
+			s.releaseLogin(lease)
+		}
+	})
+	// The provider counted it, and a while after its end perhaps still.
+	closed := sync.OnceFunc(func() {
+		free()
+		taps.noteProviderRelease(account, false, time.Now())
+		taps.streamEnded(account)
+	})
+	forget := taps.hold(account, &spareLine{borrowed: true, end: func() <-chan struct{} {
+		gone.Store(true)
+		return aside(func() { stop(); <-settled; closed() })
+	}})
+	drop := func() {
+		forget()
+		free()
+	}
+	if s.recordingOn(account) || pooled && s.loginPool.playing(account) {
+		drop()
+		return "", nil, nil, ErrProviderBusy
+	}
 	raw = src.URL
 	if pooled {
-		lease, err := s.leaseLoginFor(ctx, entry, account, src.URL, headers, providerInputKey(src.URL, headers, src.Headers))
-		if err != nil {
-			release()
+		if lease, err = s.leaseLoginFor(ctx, entry, account, src.URL, headers, providerInputKey(src.URL, headers, src.Headers)); err != nil {
+			drop()
 			return "", nil, nil, err
 		}
 		if lease != nil {
+			lease.served.Store(true) // its end is a stream's end (releaseLogin)
 			s.loginPool.mu.Lock()
-			lease.onLost = stop
+			lease.onLost = func() { go stop() } // called under the pool's lock, which done needs
 			s.loginPool.mu.Unlock()
 			raw, headers = lease.raw, lease.headers
-			free := release
-			release = func() { s.releaseLogin(lease); free() }
 		}
 	}
-	free := sync.OnceFunc(release)
-	end := func() {
-		stop()
-		free()
-		taps.noteProviderRelease(account, false, time.Now())
+	if gone.Load() { // taken back before it could be used
+		return "", nil, nil, ErrProviderBusy
 	}
-	forget := taps.hold(account, &spareLine{borrowed: true, end: func() <-chan struct{} { return aside(end) }})
 	return raw, headers, sync.OnceFunc(func() {
 		forget()
-		free()
-		taps.noteProviderRelease(account, false, time.Now())
+		closed()
 	}), nil
 }
 
@@ -849,6 +985,7 @@ func (r *tapRegistry) lendLine(account string, release, stop func()) (done func(
 		stop()
 		free()
 		r.noteProviderRelease(account, false, time.Now())
+		r.streamEnded(account) // in use until now, for whoever takes it (freeAt)
 	})
 	return func() { forget(); free() }
 }

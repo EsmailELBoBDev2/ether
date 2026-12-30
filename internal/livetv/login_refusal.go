@@ -455,15 +455,18 @@ func forgetGuessedLogins(src *Source) {
 }
 
 // loginOrder is the order in which a tune asks the sign-ins: one that has just
-// refused a stream, or wasn't read at the last import, after the others.
-func (p *loginPool) loginOrder(source string, logins []ProviderLogin, now time.Time) []int {
+// refused a stream, or wasn't read at the last import, after the others, and so
+// one that would have to be waited for, its lines taken until a moment ago (newStreamAt).
+func (p *loginPool) loginOrder(source string, logins []ProviderLogin, now time.Time, gap time.Duration) []int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	order := make([]int, len(logins))
 	late := make([]bool, len(logins))
 	for i, l := range logins {
 		order[i] = i
-		late[i] = l.Error != "" || now.Before(p.refused[source+"\x00"+l.ID].last)
+		account := source + "\x00" + l.ID
+		free := p.freeAtLocked(source, l.ID, nil, loginLimit(p.newestLocked(account, l.Account)), gap, now)
+		late[i] = l.Error != "" || now.Before(p.refused[account].last) || free.After(now)
 	}
 	slices.SortStableFunc(order, func(a, b int) int {
 		switch {

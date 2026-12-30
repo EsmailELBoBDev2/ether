@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"strconv"
@@ -45,5 +46,26 @@ func TestABorrowedLineIsNeverTheLastAndComesBack(t *testing.T) {
 				t.Fatal("the borrowed line was not taken back")
 			}
 		})
+	}
+}
+
+// A recording that starts beside a borrowed line has it back, lines to spare or not.
+func TestARecordingTakesABorrowedLineBack(t *testing.T) {
+	s := &Service{ctx: t.Context(), o: Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler)}}
+	s.authCache.m = map[string]authEntry{"login": {limit: 3}}
+	var stopped atomic.Bool
+	src := StreamSource{ID: "one", URL: "http://provider.test/a", AuthSourceID: "login"}
+	_, _, done, err := s.borrowLine(t.Context(), Channel{SourceID: "login"}, src, func() { stopped.Store(true) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	release, err := s.acquireProviderInput(context.WithValue(t.Context(), dvrTuneKey{}, &dvrRecorder{}), "login", "a", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if !stopped.Load() {
+		t.Fatal("the background look ran on beside the recording")
 	}
 }

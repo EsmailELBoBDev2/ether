@@ -184,14 +184,15 @@ type tapRegistry struct {
 	byKey          map[string]*upstreamTap
 	bySource       map[string]map[*upstreamTap]struct{}
 	pace           map[string]*sourcePace
+	delivered      map[providerInputRef]bool
 	booted         time.Time            // when Live TV started
 	fromBefore     map[string]time.Time // when streams from before that count as ended (oldStreams)
 	asking         map[string]*turnAsk
 }
 
-// sourcePace spaces a source's new provider streams.
+// sourcePace is what a source's next provider stream has to wait for.
 type sourcePace struct {
-	next      time.Time   // earliest start of the next stream
+	ends      []time.Time // when streams the provider delivered ended, for as long as a wait can be
 	opens     []time.Time // starts in the last hour
 	closedAt  time.Time   // last streaming response closed
 	refusedAt time.Time   // last connection-limit response
@@ -284,64 +285,34 @@ func (r *tapRegistry) sourcePaceLocked(source string) *sourcePace {
 	return p
 }
 
-// reserveOpen books the source's next stream start and returns how long the
-// caller waits for it, and the booked time for giveBack. A spent hourly
-// allowance refuses the stream.
-func (r *tapRegistry) reserveOpen(source string, gap time.Duration, perHour int, now time.Time) (time.Duration, time.Time, error) {
+// reserveOpen books a stream start at a time in the source's hourly allowance.
+// A spent allowance refuses the stream.
+func (r *tapRegistry) reserveOpen(source string, perHour int, at time.Time) error {
 	if source == "" {
-		return 0, now, nil
+		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.sourcePaceLocked(source)
-	kept := p.opens[:0]
-	for _, at := range p.opens {
-		if now.Sub(at) < time.Hour {
-			kept = append(kept, at)
-		}
-	}
-	p.opens = kept
+	p.opens = slices.DeleteFunc(p.opens, func(start time.Time) bool { return at.Sub(start) >= time.Hour })
 	if perHour > 0 && len(p.opens) >= perHour {
-		return 0, time.Time{}, ErrProviderPaced
+		return ErrProviderPaced
 	}
-	start := now
-	if p.next.After(start) {
-		start = p.next
-	}
-	p.next = start.Add(gap)
-	p.opens = append(p.opens, start)
-	return start.Sub(now), start, nil
+	p.opens = append(p.opens, at)
+	return nil
 }
 
-// giveBack returns a booked start whose caller left before its time came. The
-// next start keeps the gap to the latest one left, used or still waited for.
-// Those already waiting keep their time.
-func (r *tapRegistry) giveBack(source string, gap time.Duration, booked, now time.Time) {
+// giveBack returns a booked start whose caller left before its time came.
+func (r *tapRegistry) giveBack(source string, booked, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.pace[source]
 	if p == nil || !booked.After(now) {
 		return
 	}
-	i := slices.IndexFunc(p.opens, booked.Equal)
-	if i < 0 {
-		return
+	if i := slices.IndexFunc(p.opens, booked.Equal); i >= 0 {
+		p.opens = slices.Delete(p.opens, i, i+1)
 	}
-	p.opens = slices.Delete(p.opens, i, i+1)
-	p.next = time.Time{}
-	for _, at := range p.opens {
-		p.next = maxTime(p.next, at.Add(gap))
-	}
-}
-
-// queued is how long an opening of source would wait now. It books nothing.
-func (r *tapRegistry) queued(source string, now time.Time) time.Duration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if p := r.pace[source]; p != nil {
-		return max(p.next.Sub(now), 0)
-	}
-	return 0
 }
 
 // tapReader is one reader's position, for health and for resuming a
@@ -2816,7 +2787,10 @@ func (s *Service) startTapRace(t *upstreamTap, decision tapStallDecision) bool {
 			candCancel()
 			close(done)
 		}
-		return released
+		return aside(func() {
+			<-released
+			t.reg.streamEnded(source) // in use until now, for whoever takes it (freeAt)
+		})
 	})
 	go func() {
 		defer close(released)
@@ -2862,19 +2836,9 @@ func (s *Service) runTapRace(candCtx context.Context, candCancel context.CancelF
 
 	if g.source != "" {
 		e, _ := s.sourceEntry(candCtx, g.source)
-		wait, booked, err := t.reg.reserveOpen(g.source, e.gap, e.perHour, time.Now())
-		if err != nil {
+		if err := t.reg.reserveOpen(g.source, e.perHour, time.Now()); err != nil {
 			finishLose(err)
 			return
-		}
-		if wait > 0 {
-			select {
-			case <-time.After(wait):
-			case <-candCtx.Done():
-				t.reg.giveBack(g.source, e.gap, booked, time.Now())
-				finishLose(nil)
-				return
-			}
 		}
 	}
 
@@ -3089,17 +3053,8 @@ func (t *upstreamTap) reconnectCount() int {
 func (s *Service) reopenTap(ctx context.Context, t *upstreamTap, g *inputGrant, raw string) (io.Reader, error) {
 	if g.source != "" {
 		e, _ := s.sourceEntry(ctx, g.source)
-		wait, booked, err := t.reg.reserveOpen(g.source, e.gap, e.perHour, time.Now())
-		if err != nil {
+		if err := t.reg.reserveOpen(g.source, e.perHour, time.Now()); err != nil {
 			return nil, err
-		}
-		if wait > 0 {
-			select {
-			case <-time.After(wait):
-			case <-ctx.Done():
-				t.reg.giveBack(g.source, e.gap, booked, time.Now())
-				return nil, ctx.Err()
-			}
 		}
 	}
 	actx, cancel := context.WithCancel(ctx)

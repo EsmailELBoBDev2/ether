@@ -252,13 +252,20 @@ func (s *Service) earlyForDoor(g *inputGrant) error {
 		return nil
 	}
 	now := time.Now()
-	queue := s.inputRelay.taps.queued(g.source, now)
+	entry, _ := s.sourceEntry(g.ctx, g.source)
+	queue := s.newStreamAt(g, entry, now).Sub(now)
 	d := &s.inputRelay.door
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	o := d.inputs[g.openingKey(raw)]
 	if o == nil || !o.next().After(now.Add(queue+openingWait)) {
 		return nil
+	}
+	// Where the number of lines is stated, the start comes back a moment before the rest ends,
+	// which the door holds: a press that began the rest with its own first question then sees
+	// it to its end (startWhenOpen). A burst spread over more than that moment does not.
+	if entry.limit > 0 {
+		queue = max(queue, openingGap/2)
 	}
 	return &earlyOpeningError{until: o.next().Add(-queue), why: o.why}
 }

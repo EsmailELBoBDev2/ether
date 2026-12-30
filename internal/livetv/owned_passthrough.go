@@ -417,6 +417,7 @@ func (p *passthroughProducer) open(ctx context.Context, src StreamSource, raw st
 	}
 	p.releaseInput()
 	p.s.loginServed(lease, source)
+	p.s.inputRelay.taps.noteDelivered(providerInputRef{source, key})
 	p.login, p.releaseSlot = lease, release
 	p.inputKey, p.inputAccount = key, source
 	at := src

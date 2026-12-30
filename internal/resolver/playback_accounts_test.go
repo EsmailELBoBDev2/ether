@@ -185,3 +185,17 @@ func TestAccountLostAfterSearch(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedAddonKeepsDirectLink(t *testing.T) {
+	idx := debrid.NewIndexer(&fakeIndexer{}, nil)
+	idx.SetUsenetReady(func() bool { return false })
+	s := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+	defer s.Close()
+	for _, protocol := range []string{core.ProtocolTorrent, core.ProtocolUsenet} {
+		stored := []core.Release{{ID: "addon", Protocol: protocol, StreamURL: "https://example.invalid/video"}}
+		rows := s.routedReleases(t.Context(), stored)
+		if len(rows) != 1 || rows[0].Protocol != core.ProtocolHTTP || rows[0].StreamURL != stored[0].StreamURL || stored[0].Protocol != protocol {
+			t.Errorf("direct link lost or stored release changed for %q", protocol)
+		}
+	}
+}

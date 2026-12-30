@@ -30,14 +30,20 @@ func TestSearchSkipsRefusedAccounts(t *testing.T) {
 	entries := h.svc.active()
 	check := func(want bool) {
 		t.Helper()
-		result := idx.filterControlledSearch(t.Context(), core.IndexerSearchResult{Releases: []core.Release{{ID: "stored", Protocol: core.ProtocolTorrent}}}, true)
-		if (len(result.Releases) > 0) != want {
-			t.Errorf("torrent offered: %t, want %t", len(result.Releases) > 0, want)
+		ctx, coverage := core.WithSearchCoverage(t.Context())
+		result := idx.filterControlledSearch(ctx, core.IndexerSearchResult{Releases: []core.Release{
+			{ID: "news", Protocol: core.ProtocolUsenet}, {ID: "stored", Protocol: core.ProtocolTorrent},
+		}}, true)
+		if until, gap := coverage.GapOnly(); gap == want || gap && !until.Equal(now.Add(authBackoff)) {
+			t.Errorf("retry gap %v at %v for available=%t", gap, until, want)
+		}
+		if len(result.Releases) == 0 || result.Releases[0].ID != "news" || (len(result.Releases) > 1) != want {
+			t.Errorf("want the NZB, torrent offered=%t, got %v", want, result.Releases)
 		}
 	}
 	for i, e := range entries {
 		e.mu.Lock()
-		e.state, e.until = "auth_failed", now.Add(authBackoff)
+		e.state, e.until = "auth_failed", now.Add(time.Duration(i+1)*authBackoff)
 		e.mu.Unlock()
 		check(i == 0)
 	}

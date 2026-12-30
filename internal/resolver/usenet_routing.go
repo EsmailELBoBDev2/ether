@@ -143,12 +143,23 @@ func (s *Service) routedReleases(ctx context.Context, releases []core.Release) [
 	}
 	// Saved searches, pins and prepared choices can predate an account change.
 	rows := expandReleaseFallbacks(releases)
-	skip := func(rel core.Release) bool { return !accounts.Allows(rel.Protocol) || !route.allows(rel) }
-	if route == nil && !slices.ContainsFunc(rows, skip) {
+	if route == nil && !slices.ContainsFunc(rows, func(r core.Release) bool { return !accounts.Allows(r.Protocol) }) {
 		return releases
 	}
 	core.NotePrivate(ctx, releases)
-	return slices.DeleteFunc(slices.Clone(rows), skip)
+	out := make([]core.Release, 0, len(rows))
+	for _, r := range rows {
+		if !accounts.Allows(r.Protocol) {
+			var ok bool
+			if r, ok = accounts.Playable(ctx, r); !ok {
+				continue
+			}
+		}
+		if route.allows(r) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // fallbackHasPlayable ranks the search rows Pass 2 will inherit under its

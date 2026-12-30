@@ -270,7 +270,7 @@ func (x *Indexer) filterFinishedSearch(ctx context.Context, res core.IndexerSear
 	var torrents []string
 	out := res.Releases[:0:0]
 	for _, r := range res.Releases {
-		r, ok := x.playable(r, accounts)
+		r, ok := accounts.Playable(ctx, r)
 		if !ok {
 			continue
 		}
@@ -383,7 +383,7 @@ func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 		if req.UsenetOnly {
 			return r, r.Protocol == core.ProtocolUsenet && accounts.Usenet
 		}
-		return x.playable(r, accounts)
+		return accounts.Playable(ctx, r)
 	}
 	emit := func(batch []core.Release) {
 		if !req.UsenetOnly {
@@ -655,21 +655,28 @@ func (x *Indexer) UsenetReady() bool { return x.usenetReady == nil || x.usenetRe
 // search results or stored releases. Other protocols supply their own link.
 type PlaybackAccounts struct {
 	Debrid, Usenet bool
+	cachedOnly     bool
+	retryAt        time.Time
 }
 
 func (x *Indexer) PlaybackAccounts() PlaybackAccounts {
 	accounts := PlaybackAccounts{Usenet: x.UsenetReady()}
 	if x.svc != nil {
+		accounts.cachedOnly = x.svc.Config().CachedOnly
 		now := x.svc.now()
 		for _, e := range x.svc.active() {
 			// A refused login cannot serve a copy. Once the pause ends,
 			// a real open must be allowed to establish recovery.
 			e.mu.Lock()
-			refused := e.state == "auth_failed" && now.Before(e.until)
+			until := e.until
+			refused := e.state == "auth_failed" && now.Before(until)
 			e.mu.Unlock()
 			if !refused {
 				accounts.Debrid = true
 				break
+			}
+			if accounts.retryAt.IsZero() || until.Before(accounts.retryAt) {
+				accounts.retryAt = until
 			}
 		}
 	}
@@ -680,17 +687,21 @@ func (a PlaybackAccounts) Allows(protocol string) bool {
 	return (protocol != core.ProtocolTorrent || a.Debrid) && (protocol != core.ProtocolUsenet || a.Usenet)
 }
 
-// An add-on may supply its own play link as well as a torrent or NZB.
-// Without the corresponding account only the direct link can play.
-func (x *Indexer) playable(r core.Release, accounts PlaybackAccounts) (core.Release, bool) {
-	if !accounts.Allows(r.Protocol) {
+// Playable also accepts an add-on's own link when the underlying torrent
+// or NZB cannot be opened. Leave the stored release unchanged.
+func (a PlaybackAccounts) Playable(ctx context.Context, r core.Release) (core.Release, bool) {
+	if !a.Allows(r.Protocol) {
+		if r.Protocol == core.ProtocolTorrent && !a.retryAt.IsZero() {
+			// An answer missing refused torrents lasts only to the first retry.
+			core.NoteSearchGap(ctx, a.retryAt)
+		}
 		if r.StreamURL == "" {
 			return r, false
 		}
 		r.Protocol = core.ProtocolHTTP
 	}
 	if r.Protocol == core.ProtocolHTTP {
-		return r, r.StreamURL != "" && (!x.svc.Config().CachedOnly || !r.AddonMarkedUncached())
+		return r, r.StreamURL != "" && (!a.cachedOnly || !r.AddonMarkedUncached())
 	}
 	return r, true
 }
@@ -781,7 +792,7 @@ func (x *Indexer) SearchRescue(ctx context.Context, req core.SearchRequest) ([]c
 	var torrents []string
 	out := results[:0:0]
 	for _, r := range results {
-		r, ok := x.playable(r, accounts)
+		r, ok := accounts.Playable(ctx, r)
 		if !ok {
 			continue
 		}

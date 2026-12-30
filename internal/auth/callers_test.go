@@ -45,8 +45,7 @@ func until(t *testing.T, done func() bool) {
 }
 
 func TestOneAddressCannotHoldEveryTokenCheck(t *testing.T) {
-	s, _, c := setup(t)
-	s.callers.sleep = func(_ context.Context, d time.Duration) error { c.add(d); return nil }
+	s, _, _ := setup(t)
 	v := &heldValidator{release: make(chan struct{})}
 	s.o.Validator = v
 	const many = 30
@@ -80,114 +79,43 @@ func TestOneAddressCannotHoldEveryTokenCheck(t *testing.T) {
 	}
 }
 
-func TestRefusedTokensOfOneAddressAreSpacedOut(t *testing.T) {
+func TestAcceptedTokensAreNotHeldBack(t *testing.T) {
 	s, v, c := setup(t)
-	s.SetUnknownTokenRefresher(func(context.Context) error { return nil })
-	var waited []time.Duration
-	s.callers.sleep = func(_ context.Context, d time.Duration) error {
-		waited = append(waited, d)
-		c.add(d)
-		return nil
-	}
-	const attacker = "203.0.113.7"
-	if _, err := s.Authenticate(from(attacker), "owner-device"); err != nil {
+	const address = "203.0.113.7"
+	// Refused once, let in afterwards: it is remembered like any other.
+	if _, err := s.Authenticate(from(address), "late"); !errors.Is(err, core.ErrUnauthorized) {
 		t.Fatal(err)
 	}
-	refuse := func(addr, token string) {
-		t.Helper()
-		if _, err := s.Authenticate(from(addr), token); !errors.Is(err, core.ErrUnauthorized) {
-			t.Fatal(token, err)
-		}
-	}
-	for i := range callerRefusals {
-		refuse(attacker, fmt.Sprint("made-up-", i))
-	}
-	if len(waited) != 0 {
-		t.Fatalf("held back within the allowance: %v", waited)
-	}
-	refuse(attacker, "one-more")
-	if len(waited) != 1 || waited[0] != refusalEvery {
-		t.Fatalf("waited %v, want one wait of %v", waited, refusalEvery)
-	}
-
-	// Another address, a device at home and a request without an address go on.
-	refuse("198.51.100.4", "elsewhere")
-	refuse("192.168.1.20", "at-home")
-	if _, err := s.Authenticate(context.Background(), "no-address"); !errors.Is(err, core.ErrUnauthorized) {
-		t.Fatal(err)
-	}
-	// So does an app let in before, after its cached answer and a restart.
+	v.mu.Lock()
+	v.accounts["late"] = v.accounts["owner-device"]
+	v.mu.Unlock()
 	c.add(11 * time.Minute)
-	s.callers.byAddr[attacker] = &caller{turns: make(chan struct{}, callerChecks), clearAt: c.now().Add(time.Hour)}
-	s.mu.Lock()
-	clear(s.pos)
-	s.mu.Unlock()
-	if u, err := s.Authenticate(from(attacker), "owner-device"); err != nil || !u.IsOwner {
-		t.Fatal(u, err)
-	}
-	if len(waited) != 1 {
-		t.Fatalf("waited %v", waited)
-	}
-	// A token plex.tv does know is let in after the wait, not turned away.
-	v.mu.Lock()
-	v.accounts["new-device"] = v.accounts["owner-device"]
-	v.mu.Unlock()
-	s.callers.byAddr[attacker].clearAt = c.now().Add(callerRefusals * refusalEvery)
-	if u, err := s.Authenticate(from(attacker), "new-device"); err != nil || !u.IsOwner || len(waited) != 2 {
-		t.Fatal(u, err, waited)
-	}
-}
-
-func TestRepeatedRefusedTokenIsNotAskedAgainAndAgain(t *testing.T) {
-	s, v, c := setup(t)
-	ctx := from("203.0.113.7")
-	for range 50 {
-		if _, err := s.Authenticate(ctx, "stale"); !errors.Is(err, core.ErrUnauthorized) {
-			t.Fatal(err)
+	for _, token := range []string{"late", "owner-device"} {
+		if u, err := s.Authenticate(from(address), token); err != nil || !u.IsOwner {
+			t.Fatal(token, u, err)
 		}
 	}
-	if n := v.calls.Load(); n != 2 {
-		t.Fatalf("plex.tv was asked %d times", n)
-	}
-	c.add(refusedAgain)
-	v.mu.Lock()
-	v.accounts["stale"] = v.accounts["owner-device"]
-	v.mu.Unlock()
-	if u, err := s.Authenticate(ctx, "stale"); err != nil || !u.IsOwner {
-		t.Fatal(u, err)
-	}
-	// Refused before and let in since: after a restart it is not held back.
-	s.mu.Lock()
-	clear(s.pos)
-	s.mu.Unlock()
 	if idle := store.BookkeepingIdle(s.db); idle != nil {
 		<-idle
 	}
-	if !s.acceptedBefore(context.Background(), HashToken("stale")) {
-		t.Fatal("an accepted token was not remembered")
-	}
-}
-
-func TestRefusalsNeverHoldACheckLongerThanOneInterval(t *testing.T) {
-	c := &callers{}
-	now := time.Unix(1700000000, 0)
-	for range 10 * callerRefusals {
-		c.leave("a", c.join("a", now), true, now)
-	}
-	if d := c.spacing(c.join("a", now), now); d != refusalEvery {
-		t.Fatalf("waits %v, want %v", d, refusalEvery)
-	}
-}
-
-func TestWaitingTokenChecksHaveACeiling(t *testing.T) {
-	c := &callers{}
-	now := time.Unix(1700000000, 0)
-	for i := range allChecks {
-		if c.join(fmt.Sprint(i/callerWaiting), now) == nil {
-			t.Fatal("turned away below the ceiling", i)
+	// With the address's share full and after a restart, they still get in.
+	full := &caller{turns: make(chan struct{}, callerChecks), checks: callerChecks + callerWaiting}
+	s.callers.byAddr = map[string]*caller{address: full}
+	s.mu.Lock()
+	clear(s.pos)
+	s.mu.Unlock()
+	for _, token := range []string{"late", "owner-device"} {
+		if u, err := s.Authenticate(from(address), token); err != nil || !u.IsOwner {
+			t.Fatal(token, u, err)
 		}
 	}
-	if c.join("another", now) != nil {
-		t.Fatal("waiting checks have no end")
+	// An unknown one is turned away there, and nowhere else.
+	if _, err := s.Authenticate(from(address), "unknown"); errors.Is(err, core.ErrUnauthorized) || err == nil {
+		t.Fatal(err)
+	}
+	for _, ctx := range []context.Context{from("198.51.100.4"), from("192.168.1.20"), context.Background()} {
+		if _, err := s.Authenticate(ctx, "unknown"); !errors.Is(err, core.ErrUnauthorized) {
+			t.Fatal(err)
+		}
 	}
 }

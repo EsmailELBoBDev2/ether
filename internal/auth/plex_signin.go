@@ -182,7 +182,7 @@ func (s *Service) validateResultMode(ctx context.Context, token, h string, owner
 		// Do not join a validation that can reconcile shares or write profiles.
 		key = "owner-read:" + h
 	}
-	out, err := s.inflight.DoDetached(ctx, key, func(ctx context.Context) (validation, error) {
+	out, err := s.inflight.DoDetachedLimit(ctx, key, maxTokenChecks, func(ctx context.Context) (validation, error) {
 		return s.checkToken(ctx, token, h, ownerRead)
 	})
 	// Only the direct admission refusal takes this path; validation errors may

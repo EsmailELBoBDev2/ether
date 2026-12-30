@@ -1240,7 +1240,6 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 	if err != nil {
 		if errors.Is(err, core.ErrUnauthorized) {
 			s.discardPositivePlexValidation(h)
-			s.refusedByPlex(h)
 			return validation{}, core.ErrUnauthorized
 		}
 		u, acc, staleErr := s.stale(h, err)

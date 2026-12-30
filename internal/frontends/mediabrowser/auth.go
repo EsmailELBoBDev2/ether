@@ -246,6 +246,19 @@ func (i *instance) authenticate(r *http.Request) (*frontend.Viewer, string, erro
 					return nil, "", e
 				}
 			}
+			// Nuvio copies one server sign-in to every device on its account, and
+			// each device sends its own ID with it. Accept the token as Jellyfin
+			// does, but keep the caller's ID so that two devices never share a
+			// playback session. Its direct-play links name no client.
+			if bindingErr != nil && claim.ID != "" && (claim.Client == "" || claim.Client == nuvioClient) {
+				if bv, st, _, e := grants.ResolveGrantDevice(r.Context(), token, ""); e == nil && st.Client == nuvioClient {
+					st.ID = claim.ID
+					boundViewer, stored, bindingErr = bv, st, nil
+				} else if temporaryIdentityFailure(e) {
+					i.logIdentityFailure("device-binding", e)
+					return nil, "", e
+				}
+			}
 			if bindingErr != nil || boundViewer == nil || boundViewer.ID != v.ID || stored.ID == "" || (claim.ID != "" && claim.ID != stored.ID) {
 				i.logIdentityFailure("device-binding", frontend.ErrNotFound)
 				return nil, "", errors.New("invalid device grant")
@@ -268,6 +281,9 @@ func (i *instance) authenticate(r *http.Request) (*frontend.Viewer, string, erro
 	}
 	return v, token, err
 }
+
+// nuvioClient is the name Nuvio's apps send to Jellyfin and Emby servers.
+const nuvioClient = "Nuvio"
 
 // userScopedDeviceID strips a trailing user id from a device id when it is
 // exactly this viewer's id as a dashed UUID ("<device><uuid>").

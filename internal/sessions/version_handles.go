@@ -179,9 +179,21 @@ func (v *versionHandles) addActiveOffers(viewer int64, device string, item core.
 	}
 }
 
-func (v *versionHandles) IssueProjectedVersions(_ context.Context, scope frontend.VersionScope, item core.RatingKey, releases []string) (map[string]string, error) {
+func (v *versionHandles) VersionMenuCaps(scope frontend.VersionScope) core.ClientCaps {
+	return v.broker.playCaps(scope.Viewer, v.protocol, scope.Device, scope.Caps)
+}
+
+func (v *versionHandles) IssueProjectedVersions(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, releases []string) (map[string]string, error) {
 	if scope.Protocol != v.protocol || scope.Viewer == nil || scope.Device.ID == "" || len(scope.Device.ID) > 512 || item == 0 || len(releases) == 0 || len(releases) > 128 {
 		return nil, core.ErrNotFound
+	}
+	if frontend.QuietIdentity(ctx) && (v.protocol == "jellyfin" || v.protocol == "emby") {
+		// A quiet menu still needs admission preview (including remote access,
+		// bedtime and title visibility). Its sources have already been ranked
+		// with VersionMenuCaps. Play will check the selected source again.
+		if _, _, err := v.authorizeVersionParent(core.WithLocalResponse(ctx), scope, item); err != nil {
+			return nil, err
+		}
 	}
 	week := versionWeek(v.broker.deps.Now())
 	out := make(map[string]string, len(releases))

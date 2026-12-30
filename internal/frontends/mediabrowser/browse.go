@@ -782,7 +782,8 @@ func (i *instance) browseRoutes() error {
 			return
 		}
 		r = r.WithContext(frontend.WithTitleTrackDetail(r.Context(), key))
-		d, err := i.host.Experience.Item(frontend.WithColdDetail(i.identityContext(r), key), frontend.ItemRequest{Viewer: v, Device: device(r), Key: key})
+		req := i.detailItemRequest(r, v, key)
+		d, err := i.host.Experience.Item(frontend.WithColdDetail(i.identityContext(r), key), req)
 		if err != nil {
 			if key.Kind() == frontend.KindShow && (errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrDetailPending)) {
 				writeShowLookupError(w, r, err)

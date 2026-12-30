@@ -515,6 +515,9 @@ type ItemRequest struct {
 	// VersionsOnly refreshes the authorized title's version menu after a
 	// release search completes during an open detail request.
 	VersionsOnly bool
+	// VersionCaps carries the host's device and viewer limits for an opened
+	// item's version menu, including a refresh during the same request.
+	VersionCaps *core.ClientCaps
 }
 
 // DateFilter is the date predicate accepted by the shared catalogue boundary.

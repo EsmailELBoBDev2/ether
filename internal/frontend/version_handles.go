@@ -109,6 +109,13 @@ type ProjectedVersionHandles interface {
 	IssueProjectedVersions(context.Context, VersionScope, RatingKey, []string) (map[string]string, error)
 }
 
+// VersionMenuPreview prepares the caps used to rank a catalogue menu and
+// checks viewer and title access when signing that projection.
+type VersionMenuPreview interface {
+	ProjectedVersionHandles
+	VersionMenuCaps(VersionScope) ClientCaps
+}
+
 // VersionHandleBatch is an optional bounded batch capability. It validates the
 // whole requested offer set once and issues all handles atomically.
 type VersionHandleBatch interface {

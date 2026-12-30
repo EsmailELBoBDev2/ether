@@ -643,6 +643,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				ctx = core.WithTitleTrackDetail(ctx, title.Key)
 			}
 			menuCaps := caps
+			if req.VersionCaps != nil && (protocol == "jellyfin" || protocol == "emby") {
+				menuCaps = *req.VersionCaps
+			}
 			if protocol == "silo" {
 				// Silo binds a listed file to a concrete release. Look up the
 				// last Auto winner under the same client key as playback.

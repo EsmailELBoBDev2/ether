@@ -1025,6 +1025,13 @@ func (s *tsSplicer) continuity(pkt []byte) {
 	}
 	cc := pkt[3] & 0x0f
 	hasPayload := (pkt[3]>>4)&1 != 0
+	// A packet without payload does not count on: it carries the counter of the
+	// last one with payload (ISO 13818-1, 2.4.3.3). Some providers send another,
+	// and ffmpeg then takes the pictures around it for damaged.
+	if last, seen := s.lastCC[id]; seen && !hasPayload && !announcedBreak(pkt) {
+		pkt[3] = pkt[3]&0xf0 | last
+		return
+	}
 	off, ok := s.ccOff[id]
 	if !ok {
 		last, seen := s.lastCC[id]
@@ -1118,6 +1125,11 @@ func (s *tsSplicer) observe(pkt []byte, video bool) (anew bool) {
 	return anew
 }
 
+// announcedBreak reports a discontinuity indicator: the counter may be anything.
+func announcedBreak(pkt []byte) bool {
+	return (pkt[3]>>4)&2 != 0 && pkt[4] > 0 && pkt[4] <= tsPacket-5 && pkt[5]&0x80 != 0
+}
+
 // inspect counts provider damage for the source history: transport-error
 // packets and continuity-counter breaks the provider did not announce with
 // a discontinuity indicator. Duplicates (a repeated counter) are legal.
@@ -1135,8 +1147,7 @@ func (s *tsSplicer) inspect(pkt []byte, id int) {
 		return
 	}
 	cc := pkt[3] & 0x0f
-	announced := (pkt[3]>>4)&2 != 0 && pkt[4] > 0 && pkt[4] <= tsPacket-5 && pkt[5]&0x80 != 0
-	if last, ok := s.inputCC[id]; ok && !announced && cc != last && cc != (last+1)&0x0f {
+	if last, ok := s.inputCC[id]; ok && !announcedBreak(pkt) && cc != last && cc != (last+1)&0x0f {
 		s.damage++
 	}
 	s.inputCC[id] = cc

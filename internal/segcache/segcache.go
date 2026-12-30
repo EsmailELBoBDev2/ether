@@ -1334,13 +1334,13 @@ func (c *Cache) Close() error {
 	c.listers.Wait()
 	if c.shared != nil {
 		var writesErr error
-		if c.shared.pinWrites != nil {
+		if c.shared.writes != nil {
 			// Start the drain budget once the last pin past the closed
 			// check has finished enqueueing. Drain outside the lock.
 			c.shared.pinMu.Lock()
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			c.shared.pinMu.Unlock()
-			writesErr = c.shared.pinWrites.Close(ctx)
+			writesErr = c.shared.writes.Close(ctx)
 			cancel()
 		}
 		if c.shared.smb != nil {
@@ -1349,7 +1349,7 @@ func (c *Cache) Close() error {
 				_ = c.shared.fallback.Close()
 			}
 		}
-		if c.shared.pinWrites != nil {
+		if c.shared.writes != nil {
 			return writesErr
 		}
 	}
@@ -2693,7 +2693,7 @@ func (c *Cache) clearUnpinned(id string, discard []string, blocked bool) error {
 
 func (c *Cache) releasePinned(id string) (bool, error) {
 	if c.shared != nil {
-		if c.shared.pinWrites != nil {
+		if c.shared.writes != nil {
 			c.shared.pinMu.Lock()
 			active := len(c.shared.active[id]) != 0
 			c.shared.pinMu.Unlock()

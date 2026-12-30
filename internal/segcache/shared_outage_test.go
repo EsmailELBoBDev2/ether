@@ -76,7 +76,7 @@ func TestSharedPinsDuringPoolCleanup(t *testing.T) {
 	if err := b.Pin("two", "playback:inprogress"); err != nil {
 		t.Fatal(err)
 	}
-	if depth := a.shared.pinWrites.Depth(); depth != 3 {
+	if depth := a.shared.writes.Depth(); depth != 3 {
 		t.Fatalf("renewals piled up: %d pending", depth)
 	}
 	if pinned, err := a.releasePinned("one"); !pinned || err != nil {
@@ -85,8 +85,8 @@ func TestSharedPinsDuringPoolCleanup(t *testing.T) {
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	waitPinWrites(a)
-	waitPinWrites(b)
+	waitWrites(a)
+	waitWrites(b)
 	for _, c := range []*Cache{a, b} {
 		pins := c.Pins()
 		if len(pins["one"]) != 1 || len(pins["two"]) != 2 || len(pins["ended"]) != 0 {
@@ -109,8 +109,8 @@ func TestSharedPinsDuringPoolCleanup(t *testing.T) {
 	}
 }
 
-func waitPinWrites(c *Cache) {
-	if q := c.shared.pinWrites; q != nil {
+func waitWrites(c *Cache) {
+	if q := c.shared.writes; q != nil {
 		if idle := q.Idle(); idle != nil {
 			<-idle
 		}

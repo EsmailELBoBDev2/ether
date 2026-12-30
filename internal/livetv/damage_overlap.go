@@ -8,7 +8,8 @@ import (
 
 // A copy whose picture stays damaged is converted by an encoder started beside it. The
 // copy goes on until that encoder has caught up with it, so the viewer and a recording
-// of the channel miss nothing while it starts.
+// of the channel do not wait for it. At the change up to half of one of the encoder's
+// pieces is repeated or missed where the two sides do not cut at the same places.
 const (
 	// overlapLimit is how long the encoder has to catch up. After that the channel
 	// stays a copy, and this producer asks for no other encoder.

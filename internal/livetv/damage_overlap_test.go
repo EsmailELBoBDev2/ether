@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,19 +18,24 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-// The stand-in source sends nothing for a while and then that much picture at once, in
-// pieces of two seconds. Source piece i is there at sourceAt(i).
-func (e *burstSource) sourceAt(i int) time.Time {
-	return e.start.Add(time.Duration(i/e.burst*e.burst) * 2 * time.Second)
+// The stand-in source sends nothing for a while and then that much picture at once, as
+// many of the copy's pieces as burst says. The picture at media time t is there at
+// sourceAt(t).
+func (e *burstSource) sourceAt(t time.Duration) time.Time {
+	return e.start.Add(t.Truncate(time.Duration(e.burst) * e.cut))
 }
 
+// The encoder's pieces are two seconds, whatever the copy's are.
+const burstEncoderCut = 2 * time.Second
+
 // burstSource is the copy of that source and the encoder that takes over from it. The
-// pieces of both are named after the source piece they hold.
+// pieces of both are named after the stretch of the source they hold, in milliseconds.
 type burstSource struct {
 	decisionTranscoder
 	g       *inputGrant
 	start   time.Time
-	burst   int // pieces that come at once
+	cut     time.Duration // the length of the copy's pieces
+	burst   int           // pieces of the copy that come at once
 	damaged map[int]bool
 	warmUp  time.Duration // until the encoder has its first piece; 0 it never has one
 	pace    time.Duration // the least between two pieces of the encoder; 0 is none
@@ -47,7 +53,7 @@ type burstPieces struct {
 	core.HLSSession
 	src     *burstSource
 	encoder bool
-	first   int // the source piece the encoder begins with
+	first   time.Duration // where in the source the encoder begins
 	started time.Time
 	listed  time.Time // when the first list with a piece went out
 	closed  time.Time
@@ -59,9 +65,9 @@ func (e *burstSource) StartHLS(_ context.Context, req core.HLSRequest) (core.HLS
 	if req.Decision.VideoCopy {
 		return &burstPieces{src: e, started: time.Now()}, nil
 	}
-	first := 0
+	var first time.Duration
 	for !e.sourceAt(first).After(time.Now()) {
-		first++
+		first += e.cut
 	}
 	p := &burstPieces{src: e, encoder: true, first: first, started: time.Now()}
 	e.encoders = append(e.encoders, p)
@@ -89,9 +95,13 @@ func (p *burstPieces) ServePlaylist(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n")
+	cut := p.src.cut
+	if p.encoder {
+		cut = burstEncoderCut
+	}
+	fmt.Fprintf(w, "#EXTM3U\n#EXT-X-TARGETDURATION:%.0f\n#EXT-X-MEDIA-SEQUENCE:0\n", math.Ceil(cut.Seconds()))
 	for i := 0; ; i++ {
-		at := p.src.sourceAt(p.first + i)
+		at := p.src.sourceAt(p.first + time.Duration(i)*cut)
 		if p.encoder {
 			if p.src.warmUp == 0 {
 				return
@@ -104,14 +114,14 @@ func (p *burstPieces) ServePlaylist(w http.ResponseWriter, _ *http.Request) {
 		if p.encoder && p.listed.IsZero() {
 			p.listed = time.Now()
 		}
-		fmt.Fprintf(w, "#EXTINF:2.000,\n%05d.ts\n", i)
+		fmt.Fprintf(w, "#EXTINF:%.3f,\n%05d.ts\n", cut.Seconds(), i)
 	}
 }
 
 func (p *burstPieces) ServeSegment(w http.ResponseWriter, _ *http.Request, n int) {
-	name := "cut"
+	name, cut := "cut", p.src.cut
 	if p.encoder {
-		name = "conv"
+		name, cut = "conv", burstEncoderCut
 	} else if p.src.damaged[n] {
 		// Packets of this piece's picture are missing in the input.
 		p.src.mu.Lock()
@@ -119,7 +129,8 @@ func (p *burstPieces) ServeSegment(w http.ResponseWriter, _ *http.Request, n int
 		p.src.g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts", Connected: true, LiveSocket: true, torn: p.src.torn}})
 		p.src.mu.Unlock()
 	}
-	fmt.Fprintf(w, "%s-%d", name, p.first+n)
+	from := p.first + time.Duration(n)*cut
+	fmt.Fprintf(w, "%s-%d-%d", name, from.Milliseconds(), (from + cut).Milliseconds())
 }
 
 // burstTap is the input's store with a full picture every two seconds and the copy
@@ -150,11 +161,14 @@ func burstTap(g *inputGrant) {
 
 // A copied channel whose picture stays damaged is converted. The copy goes on until the
 // encoder has caught up with it, and no piece is lost or comes twice, which is what a
-// recording of the channel keeps. An encoder that fails or does not catch up leaves the
+// recording of the channel keeps. Where the copy's pieces are no multiple of the
+// encoder's, the change misses or repeats at most half an encoder's piece. An encoder that fails or does not catch up leaves the
 // channel a copy, and is not tried again and again.
 func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
+		cut       time.Duration // of the copy's pieces; 0 is two seconds
+		slack     time.Duration // the most the change may repeat or miss
 		burst     int
 		warmUp    time.Duration
 		pace      time.Duration
@@ -165,6 +179,8 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 	}{
 		{name: "ten seconds at once", burst: 5, warmUp: 3300 * time.Millisecond, converted: true},
 		{name: "a source without gaps", burst: 1, warmUp: 3300 * time.Millisecond, within: 6 * time.Second, converted: true},
+		{name: "copy pieces of 3.2 seconds", cut: 3200 * time.Millisecond, slack: time.Second, burst: 1, warmUp: 3300 * time.Millisecond, converted: true},
+		{name: "copy pieces of 3.2 seconds, three at once", cut: 3200 * time.Millisecond, slack: time.Second, burst: 3, warmUp: 3300 * time.Millisecond, converted: true},
 		{name: "the encoder is slower than the channel", burst: 1, warmUp: 3300 * time.Millisecond, pace: 3300 * time.Millisecond},
 		{name: "the encoder never has a piece", burst: 5},
 		{name: "the encoder fails", burst: 5, warmUp: time.Second, broken: true},
@@ -172,10 +188,14 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				cut := tc.cut
+				if cut == 0 {
+					cut = 2 * time.Second
+				}
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				g := &inputGrant{ctx: ctx, cancel: func() {}, reserve: 12 * time.Second}
-				src := &burstSource{g: g, start: time.Now(), burst: tc.burst, warmUp: tc.warmUp, pace: tc.pace, broken: tc.broken,
+				src := &burstSource{g: g, start: time.Now(), cut: cut, burst: tc.burst, warmUp: tc.warmUp, pace: tc.pace, broken: tc.broken,
 					damaged: map[int]bool{10: true, 11: true, 12: true, 40: true, 41: true, 42: true}}
 				var log lockedBuffer
 				s := &Service{ctx: ctx, o: Options{Logger: slog.New(slog.NewTextHandler(&log, nil)), Now: time.Now}}
@@ -187,12 +207,12 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 				s.inputRelay.bySess = map[*session]*inputGrant{ss: g}
 				info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 1920, Height: 1080}, {Type: "audio", Codec: "ac3"}}}
 				dec := core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true, AudioCopy: true}
-				p := s.newRelayProducer(ss, info, ss.caps, dec, 2*time.Second)
+				p := s.newRelayProducer(ss, info, ss.caps, dec, cut)
 				p.tl.slates = func(slateProfile) *slateClip {
 					return &slateClip{ext: "ts", dur: 2 * time.Second, data: slateTS(0)}
 				}
 				copying := &burstPieces{src: src, started: time.Now()}
-				if err := p.adopt("copied", copying, func() {}, info, dec, 2*time.Second, true); err != nil {
+				if err := p.adopt("copied", copying, func() {}, info, dec, cut, true); err != nil {
 					t.Fatal(err)
 				}
 				burstTap(g)
@@ -237,18 +257,27 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 					pieces = append(pieces, got[seq])
 				}
 
-				next := 0
-				for _, piece := range pieces {
-					_, n, _ := strings.Cut(piece, "-")
-					i, err := strconv.Atoi(n)
-					if err != nil || i != next {
-						t.Errorf("after source piece %d came %q: %v", next-1, piece, pieces)
-						break
+				var end int64
+				for i, piece := range pieces {
+					_, span, _ := strings.Cut(piece, "-")
+					a, b, _ := strings.Cut(span, "-")
+					from, err := strconv.ParseInt(a, 10, 64)
+					to, err2 := strconv.ParseInt(b, 10, 64)
+					if err != nil || err2 != nil {
+						t.Fatalf("a piece is %q: %v", piece, pieces)
 					}
-					next++
+					if off := time.Duration(from-end) * time.Millisecond; off != 0 {
+						t.Logf("before %s: %s of picture (negative: repeated, positive: missing)", piece, off)
+						changes := i > 0 && strings.HasPrefix(piece, "conv-") && strings.HasPrefix(pieces[i-1], "cut-")
+						if !changes || off.Abs() > tc.slack {
+							t.Errorf("%s of picture off before %s: %v", off, piece, pieces)
+							break
+						}
+					}
+					end = to
 				}
-				if next < 30 {
-					t.Errorf("only %d pieces reached the recording", next)
+				if end < 60000 {
+					t.Errorf("only %d ms of the source reached the recording", end)
 				}
 				src.mu.Lock()
 				defer src.mu.Unlock()

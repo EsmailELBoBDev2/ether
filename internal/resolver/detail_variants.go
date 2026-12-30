@@ -587,3 +587,7 @@ func (s *Service) InvalidateDetailVariants() {
 	}
 	s.bgMu.Unlock()
 }
+
+// SourceGeneration changes when a local scan or source change invalidates
+// the available versions, even when no search has ranked the new files yet.
+func (s *Service) SourceGeneration() uint64 { return s.detailGeneration.Load() }

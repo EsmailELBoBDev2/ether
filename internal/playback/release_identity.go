@@ -522,7 +522,7 @@ func pinnedOpenError(rel core.Release, err error) error {
 	if errors.Is(err, core.ErrNotAvailable) && reason == core.ErrNotAvailable.Error() {
 		reason = "the media file could not be opened"
 	}
-	return &core.PinnedReleaseError{Release: OwnerError(errors.New(rel.Name)), Reason: reason}
+	return &core.PinnedReleaseError{Release: OwnerError(errors.New(rel.Name)), Reason: reason, Cause: err}
 }
 
 func (m *Manager) notePinnedFailure(ctx context.Context, s *session, rel core.Release, err error) bool {

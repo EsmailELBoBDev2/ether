@@ -10,6 +10,16 @@ import (
 	"golang.org/x/text/language"
 )
 
+// RememberedPrepareError is a final refusal already held by the source
+// manager. An adapter must not extend its lifetime in a session binding.
+type RememberedPrepareError struct {
+	Cause    error
+	Repeated bool
+}
+
+func (e *RememberedPrepareError) Error() string { return e.Cause.Error() }
+func (e *RememberedPrepareError) Unwrap() error { return e.Cause }
+
 var playbackPendingText = [...]string{
 	"Getting playback ready…",
 	"Wiedergabe wird vorbereitet…",

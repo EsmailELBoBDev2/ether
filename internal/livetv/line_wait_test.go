@@ -90,10 +90,10 @@ func TestAPooledSignInIsWaitedForByItself(t *testing.T) {
 		grant := func(account string) *inputGrant {
 			return &inputGrant{source: "pool", login: &loginLease{source: "pool", accountID: account, limit: 1}}
 		}
-		if wait := s.newStreamAt(grant("primary"), e, time.Now()).Sub(time.Now()); wait != time.Second {
+		if wait := time.Until(s.newStreamAt(grant("primary"), e, time.Now())); wait != time.Second {
 			t.Fatalf("the sign-in that was just full: %s", wait)
 		}
-		if wait := s.newStreamAt(grant("second"), e, time.Now()).Sub(time.Now()); wait != 0 {
+		if wait := time.Until(s.newStreamAt(grant("second"), e, time.Now())); wait != 0 {
 			t.Fatalf("a free sign-in waited %s", wait)
 		}
 		logins := []ProviderLogin{{ID: "primary"}, {ID: "second"}}
@@ -109,14 +109,14 @@ func TestAPooledSignInIsWaitedForByItself(t *testing.T) {
 		two := []ProviderLogin{{ID: "two", Account: &ProviderAccount{MaxConnections: 2}}, {ID: "second"}}
 		lease := &inputGrant{source: "pool", login: &loginLease{source: "pool", accountID: "two", limit: 2}}
 		s.loginPool.noteEndLocked("pool\x00two", time.Now())
-		if wait := s.newStreamAt(lease, e, time.Now()).Sub(time.Now()); wait != 0 {
+		if wait := time.Until(s.newStreamAt(lease, e, time.Now())); wait != 0 {
 			t.Fatalf("one of two lines just freed: %s", wait)
 		}
 		if order := s.loginPool.loginOrder("pool", two, time.Now(), e.gap); order[0] != 0 {
 			t.Fatalf("order %v: a line of the first is free", order)
 		}
 		s.loginPool.noteEndLocked("pool\x00two", time.Now())
-		if wait := s.newStreamAt(lease, e, time.Now()).Sub(time.Now()); wait != time.Second {
+		if wait := time.Until(s.newStreamAt(lease, e, time.Now())); wait != time.Second {
 			t.Fatalf("both lines just freed: %s", wait)
 		}
 		time.Sleep(2 * time.Second)

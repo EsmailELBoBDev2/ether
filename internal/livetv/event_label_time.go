@@ -351,8 +351,9 @@ func parseEventTime(when eventTimeText, now time.Time, zone *time.Location) (sta
 		if eventPlaces[z] == "" {
 			z = strings.ToUpper(z)
 		}
-		other, second := eventZoneFor(z), time.Time{}
-		if second, err = eventHour(parts[4]); err != nil || other == nil {
+		other := eventZoneFor(z)
+		second, err := eventHour(parts[4])
+		if err != nil || other == nil {
 			return time.Time{}, time.Time{}
 		}
 		if at := start.In(other); at.Hour() != second.Hour() || at.Minute() != second.Minute() {

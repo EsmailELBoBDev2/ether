@@ -331,7 +331,8 @@ func TestAWebPageGetsTheNextProgramme(t *testing.T) {
 			t.Fatalf("programme %d: its sound first piece is not listed", programme)
 		}
 		p.tl.window = []*ownedSegment{{}} // the channel is running
-		if p.accept(piece(bad)) || p.accept(piece(bad)) || !p.damaged.Load() {
+		first, again := p.accept(piece(bad)), p.accept(piece(bad))
+		if first || again || !p.damaged.Load() {
 			t.Fatalf("programme %d: two damaged pieces in a row did not end its copy", programme)
 		}
 	}

@@ -416,6 +416,11 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 	defer func() {
 		if err != nil {
 			release()
+			// An ended ctx breaks the connection under the statement, and the
+			// driver may name only that. The caller gave up; say so.
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
 		}
 	}()
 	var since time.Time
@@ -465,9 +470,6 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 			return tx, release, nil
 		}
 		if err := tx.Rollback(); err != nil {
-			if ctx.Err() != nil {
-				err = ctx.Err() // the end of ctx has rolled it back already
-			}
 			return nil, nil, err
 		}
 		if since.IsZero() {

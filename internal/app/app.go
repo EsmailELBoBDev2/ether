@@ -488,9 +488,7 @@ type App struct {
 	trackprefs         *trackprefs.Service
 	markers            *markers.Service
 	extras             *extras.Service
-	// sideClips is a second extras service for viewers' side clips: the same
-	// yt-dlp fetch and cache code as trailers, in its own folder and log.
-	sideClips          *extras.Service
+	sideClips          *extras.Service // viewers' side clips: trailer code with its own folder and log
 	prerolls           *prerolls.Service
 	pluginContent      *onair.PluginContentCache
 	onair              *onair.Service

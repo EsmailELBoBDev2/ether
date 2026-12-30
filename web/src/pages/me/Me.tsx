@@ -13,7 +13,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Loader2 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { HeaderTabs } from "../../components/PageHeader";
 import {
@@ -49,6 +49,22 @@ import SignInMethods, { MIN_LOCAL_PASSWORD } from "./SignInMethods";
 
 const SESSION_KEY = "ether.viewerPortal";
 const CODE_LENGTH = 6;
+const STARTUP_POLL_MS = 3000;
+
+/** False while Ether is still starting or can't be reached. */
+async function etherReady(): Promise<boolean> {
+  try {
+    const res = await fetch("/ether/api/startup-status", {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return false;
+    const status = (await res.json()) as { ready?: boolean } | null;
+    return status?.ready !== false;
+  } catch {
+    return false;
+  }
+}
 
 function portalTabs() {
   return [
@@ -205,7 +221,13 @@ export default function Me() {
   const navigate = useNavigate();
   const tabs = portalTabs();
   const activeTab = tabs.find(({ key }) => location.pathname === `/me/${key}`) ?? tabs[0]!;
+  const [tvFlow] = useState(() => Boolean(new URLSearchParams(location.search).get("code")));
   const [token, setToken] = useState(() => sessionStorage.getItem(SESSION_KEY) ?? "");
+  const [starting, setStarting] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [viewerStarting, setViewerStarting] = useState(false);
+  const [viewerAttempt, setViewerAttempt] = useState(0);
   const [editingProfile, setEditingProfile] = useState(false);
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [methods, setMethods] = useState<Method[] | null>(null);
@@ -249,29 +271,52 @@ export default function Me() {
     }
   }, []);
 
+  // While Ether starts, bootstrap fails or is not ready yet: wait and ask
+  // again instead of saying there is no way to sign in. When it keeps failing
+  // although Ether is ready, waiting won't help: show the error.
   useEffect(() => {
     let stop = false;
-    fetch("/ether/api/bootstrap", {
-      headers: { Accept: "application/json", "X-Requested-With": "XMLHttpRequest" },
-    })
-      .then((res) => (res.ok ? (res.json() as Promise<Bootstrap>) : null))
-      .then((boot) => {
+    let timer: number | undefined;
+    async function load(again = false) {
+      let boot: Bootstrap | null = null;
+      try {
+        const res = await fetch("/ether/api/bootstrap", {
+          headers: { Accept: "application/json", "X-Requested-With": "XMLHttpRequest" },
+        });
+        if (res.ok) boot = (await res.json()) as Bootstrap;
+      } catch {
+        boot = null;
+      }
+      if (stop) return;
+      const offered = (boot?.viewerSignInMethods ?? boot?.signInMethods ?? []).filter(
+        (item): item is Method => item === "local" || item === "plex",
+      );
+      if (!boot || offered.length === 0) {
+        const ready = await etherReady();
         if (stop) return;
-        const offered = (boot?.viewerSignInMethods ?? boot?.signInMethods ?? []).filter(
-          (item): item is Method => item === "local" || item === "plex",
-        );
-        setMethods(offered);
-        setMethod(offered.includes("plex") ? "plex" : "local");
-      })
-      .catch(() => {
-        if (!stop) {
-          setMethods([]);
+        if (!ready) {
+          setStarting(true);
+          timer = window.setTimeout(() => void load(), STARTUP_POLL_MS);
+          return;
         }
-      });
+        if (!boot) {
+          // Ether may have become ready just after bootstrap failed.
+          if (!again) return load(true);
+          setStarting(false);
+          setLoadFailed(true);
+          return;
+        }
+      }
+      setStarting(false);
+      setMethods(offered);
+      setMethod(offered.includes("plex") ? "plex" : "local");
+    }
+    void load();
     return () => {
       stop = true;
+      window.clearTimeout(timer);
     };
-  }, []);
+  }, [loadAttempt]);
 
   useEffect(() => {
     if (!token) {
@@ -279,11 +324,14 @@ export default function Me() {
       return;
     }
     let stop = false;
+    let timer: number | undefined;
     request<Viewer>("", token)
       .then((v) => {
-        if (!stop) setViewer(v);
+        if (stop) return;
+        setViewerStarting(false);
+        setViewer(v);
       })
-      .catch((err) => {
+      .catch(async (err) => {
         if (stop) return;
         if (err instanceof PortalError && err.code === "unauthorized") {
           sessionStorage.removeItem(SESSION_KEY);
@@ -291,16 +339,30 @@ export default function Me() {
           setError(t("Your session has expired. Sign in again."));
           return;
         }
+        const ready = await etherReady();
+        if (stop) return;
+        if (!ready) {
+          setViewerStarting(true);
+          timer = window.setTimeout(() => setViewerAttempt((n) => n + 1), STARTUP_POLL_MS);
+          return;
+        }
+        setViewerStarting(false);
         setError(t("The request could not be completed. Try again."));
       });
     return () => {
       stop = true;
+      window.clearTimeout(timer);
     };
-  }, [token]);
+  }, [token, viewerAttempt]);
 
   useEffect(() => {
     if (viewer && !approved) codeRef.current?.focus();
   }, [viewer, approved]);
+
+  function retryLoad() {
+    setLoadFailed(false);
+    setLoadAttempt((n) => n + 1);
+  }
 
   async function redeemInvite() {
     setBusy(true);
@@ -422,14 +484,19 @@ export default function Me() {
       : t("You're invited")
     : settingUp
       ? t("Choose your password")
-      : t("Approve a TV");
+      : tvFlow
+        ? t("Approve a TV")
+        : t("Sign in to Ether");
   const subheading = inviting
     ? inviteUnavailable
       ? ""
       : t("You were invited to watch on this server. Accept to create your account.")
     : settingUp
       ? t("You'll use it to sign in here and in the Jellyfin and Emby apps.")
-      : t("Sign in, then enter the code shown on your TV.");
+      : tvFlow
+        ? t("Sign in, then enter the code shown on your TV.")
+        : t("Your viewer page: settings, devices and watch history.");
+  const pageTitle = inviting || settingUp || tvFlow ? heading : t("Sign in");
 
   function signOut() {
     sessionStorage.removeItem(SESSION_KEY);
@@ -445,7 +512,7 @@ export default function Me() {
 
   useRouteDocumentTitle({
     matched: true,
-    parts: signedIn ? [activeTab.label, t("Viewer portal")] : [heading],
+    parts: signedIn ? [activeTab.label, t("Viewer portal")] : [pageTitle],
   });
 
   if (signedIn && viewer) {
@@ -683,7 +750,13 @@ export default function Me() {
             </div>
           ) : settingUp && viewer ? (
             methods === null ? (
-              <p role="status">{t("Loading…")}</p>
+              loadFailed ? (
+                <LoadFailed onRetry={retryLoad} />
+              ) : starting ? (
+                <StartingNotice />
+              ) : (
+                <p role="status">{t("Loading…")}</p>
+              )
             ) : !localOn && !plexOn ? (
               <ContactOwnerHint
                 text={t("No sign-in method is available. Contact the server owner.")}
@@ -703,9 +776,15 @@ export default function Me() {
             )
           ) : !token ? (
             methods == null ? (
-              <p role="status" className="text-center text-sm text-fg-muted">
-                {t("Loading…")}
-              </p>
+              loadFailed ? (
+                <LoadFailed onRetry={retryLoad} />
+              ) : starting ? (
+                <StartingNotice />
+              ) : (
+                <p role="status" className="text-center text-sm text-fg-muted">
+                  {t("Loading…")}
+                </p>
+              )
             ) : !localOn && !plexOn ? (
               <ContactOwnerHint
                 text={t("No sign-in method is available. Contact the server owner.")}
@@ -750,6 +829,9 @@ export default function Me() {
                     <Button type="submit" className="w-full" disabled={busy}>
                       {t("Sign in")}
                     </Button>
+                    <p className="text-center text-xs text-fg-muted">
+                      {t("Use the same username and password as your Jellyfin or Emby apps.")}
+                    </p>
                   </form>
                 ) : null}
                 {method === "plex" && plexOn ? (
@@ -762,6 +844,9 @@ export default function Me() {
                     >
                       {t("Sign in with Plex")}
                     </Button>
+                    <p className="text-center text-xs text-fg-muted">
+                      {t("Use the Plex account this server is shared with.")}
+                    </p>
                     {pinURL ? (
                       <p className="text-center text-sm">
                         <a href={pinURL} target="_blank" rel="noreferrer">
@@ -777,6 +862,8 @@ export default function Me() {
             <Button type="button" variant="outline" onClick={() => window.location.reload()}>
               {t("Try again")}
             </Button>
+          ) : viewerStarting ? (
+            <StartingNotice />
           ) : (
             <p role="status">{t("Loading…")}</p>
           )}
@@ -973,6 +1060,30 @@ function FirstPassword({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** The sign-in choices couldn't be loaded, and waiting won't change that. */
+function LoadFailed({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="space-y-4">
+      <Alert variant="destructive" role="alert">
+        <AlertDescription>{t("The request could not be completed. Try again.")}</AlertDescription>
+      </Alert>
+      <Button type="button" variant="outline" className="w-full" onClick={onRetry}>
+        {t("Try again")}
+      </Button>
+    </div>
+  );
+}
+
+/** Ether is still starting; the page asks again by itself. */
+function StartingNotice() {
+  return (
+    <p role="status" className="flex flex-col items-center gap-2 text-center text-sm text-fg-muted">
+      <Loader2 size={16} aria-hidden="true" className="shrink-0 animate-spin" />
+      {t("Ether is starting. This page continues by itself in a moment.")}
+    </p>
   );
 }
 

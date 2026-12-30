@@ -417,3 +417,83 @@ it("supports URL-backed subtab selection and keyboard focus movement", async () 
   expect(screen.getByRole("heading", { name: "Sign-in methods" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Your contact info" })).toBeInTheDocument();
 });
+
+it("calls the signed-out page Sign in and explains each method", async () => {
+  vi.stubGlobal("fetch", portalFetch());
+  renderPortal();
+  expect(await screen.findByRole("heading", { name: "Sign in to Ether" })).toBeInTheDocument();
+  expect(screen.getByText("Use the Plex account this server is shared with.")).toBeInTheDocument();
+  await choosePassword();
+  expect(
+    screen.getByText("Use the same username and password as your Jellyfin or Emby apps."),
+  ).toBeInTheDocument();
+});
+
+it("keeps Approve a TV when a TV code is in the link", async () => {
+  vi.stubGlobal("fetch", portalFetch());
+  renderPortal("/me?code=ABC123");
+  expect(await screen.findByRole("heading", { name: "Approve a TV" })).toBeInTheDocument();
+});
+
+it("waits for Ether to start instead of saying there is no sign-in method", async () => {
+  let ready = false;
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) => {
+      if (url.endsWith("/startup-status")) return new Response(JSON.stringify({ ready }));
+      if (url.endsWith("/bootstrap") && !ready) return new Response("", { status: 503 });
+    }),
+  );
+  renderPortal();
+  expect(
+    await screen.findByText("Ether is starting. This page continues by itself in a moment."),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByText("No sign-in method is available. Contact the server owner."),
+  ).not.toBeInTheDocument();
+  ready = true;
+  expect(
+    await screen.findByRole("radio", { name: "Sign in with Plex" }, { timeout: 5000 }),
+  ).toBeChecked();
+}, 10000);
+
+it("shows an error with Try again when Ether is ready but the page can't load", async () => {
+  let blocked = true;
+  let asked = 0;
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) => {
+      if (url.endsWith("/startup-status")) return new Response(JSON.stringify({ ready: true }));
+      if (url.endsWith("/bootstrap")) {
+        asked++;
+        if (blocked) return new Response("", { status: 403 });
+      }
+    }),
+  );
+  renderPortal();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The request could not be completed. Try again.",
+  );
+  expect(asked).toBe(2);
+  expect(
+    screen.queryByText("Ether is starting. This page continues by itself in a moment."),
+  ).not.toBeInTheDocument();
+  blocked = false;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("radio", { name: "Sign in with Plex" })).toBeChecked();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("shows no error when Ether gets ready between the two questions", async () => {
+  let asked = 0;
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) => {
+      if (url.endsWith("/startup-status")) return new Response(JSON.stringify({ ready: true }));
+      if (url.endsWith("/bootstrap") && ++asked === 1) return new Response("", { status: 503 });
+    }),
+  );
+  renderPortal();
+  expect(await screen.findByRole("radio", { name: "Sign in with Plex" })).toBeChecked();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});

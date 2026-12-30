@@ -263,6 +263,11 @@ func (e *entry) config() config.DebridProvider {
 	return *e.cfg.Load()
 }
 
+func (e *entry) sameAccount(cfg config.DebridProvider) bool {
+	current := e.config()
+	return current.ID == cfg.ID && current.Kind == cfg.Kind && current.APIKey == cfg.APIKey && current.BaseURL == cfg.BaseURL
+}
+
 const (
 	// addRefusedTTL is how long a refused add skips that hash: short, since
 	// a refusal may be the account's add throttle rather than the torrent.
@@ -466,10 +471,10 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 	defer s.notifyChange()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	old := map[[4]string]*entry{}
+	old := map[[2]string]*entry{}
 	for _, e := range s.entries {
 		pc := e.config()
-		old[[4]string{pc.ID, pc.Kind, pc.APIKey, pc.BaseURL}] = e
+		old[[2]string{pc.ID, pc.Kind}] = e
 	}
 	next := make([]*entry, 0, len(cfg.Providers))
 	invalid := cfg.InvalidProviderIndexes()
@@ -481,7 +486,8 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 		if pc.ID == "" {
 			pc.ID = fmt.Sprintf("%s-%d", pc.Kind, i)
 		}
-		if e, ok := old[[4]string{pc.ID, pc.Kind, pc.APIKey, pc.BaseURL}]; ok && (!pc.Enabled || e.p != nil) {
+		previous := old[[2]string{pc.ID, pc.Kind}]
+		if e := previous; e != nil && e.sameAccount(pc) && (!pc.Enabled || e.p != nil) {
 			e.mu.Lock()
 			if e.config() != pc {
 				e.keepLogin = time.Time{}
@@ -498,6 +504,15 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 			continue
 		}
 		e := newEntry(pc, s.slotsFor(providerParallel))
+		// A new credential or enabling the account lets us try again.
+		// Neither action proves the account has a paid plan.
+		if previous != nil {
+			previous.mu.Lock()
+			if previous.authReason == events.ProviderAuthPlan {
+				e.restorePlanRefusal(previous.outageAt, s.now())
+			}
+			previous.mu.Unlock()
+		}
 		s.wireLimiterEvents(e)
 		if pc.Enabled && config.DebridKindAllowed(pc.Kind) {
 			e.p, e.err = s.opts.NewProvider(pc, s.opts.ProviderOptions)
@@ -593,14 +608,21 @@ func (s *Service) Enabled() bool { return len(s.active()) > 0 }
 // RestorePlanRefusal remembers an open problem without restarting the
 // pause or publishing a second refusal. Requests may retry immediately.
 func (s *Service) RestorePlanRefusal(id, kind string, at time.Time) {
-	e := s.entryByID(id)
-	if e == nil || e.config().Kind != kind {
-		return
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, e := range s.entries {
+		if cfg := e.config(); cfg.ID == id && cfg.Kind == kind {
+			e.mu.Lock()
+			e.restorePlanRefusal(at, s.now())
+			e.mu.Unlock()
+			return
+		}
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+}
+
+func (e *entry) restorePlanRefusal(at, now time.Time) {
 	e.state, e.authReason = "auth_failed", events.ProviderAuthPlan
-	e.outageAt, e.until = at, s.now()
+	e.outageAt, e.until = at, now
 }
 
 func (e *entry) blocked(now time.Time) error {
@@ -693,7 +715,7 @@ func (e *entry) observeTransition(now time.Time, err error, paidTest bool) (ev *
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	prevState = e.state
-	if paidTest && e.authReason != events.ProviderAuthPlan {
+	if paidTest && e.state != "auth_failed" {
 		return nil, prevState, 0
 	}
 	e.stats.Requests++
@@ -751,13 +773,15 @@ func (e *entry) observeTransition(now time.Time, err error, paidTest bool) (ev *
 		return nil, prevState, 0 // the account adapter holds the request until it can succeed
 	case errors.Is(err, ErrAuth):
 		e.state, e.until = "auth_failed", now.Add(authBackoff)
-		if errors.Is(err, errPlan) && e.authReason != events.ProviderAuthPlan {
-			e.authReason = events.ProviderAuthPlan
-			// A more specific refusal updates an existing sign-in problem.
-			if prevState == "auth_failed" {
-				prevState = ""
-			}
+		reason := ""
+		if errors.Is(err, errPlan) {
+			reason = events.ProviderAuthPlan
 		}
+		// A changed reason updates the existing problem without closing it.
+		if prevState == e.state && reason != e.authReason {
+			prevState = ""
+		}
+		e.authReason = reason
 	case e.authReason == events.ProviderAuthPlan:
 		// A transient failure must not replace an account refusal.
 		return nil, prevState, 0
@@ -3834,8 +3858,7 @@ func (s *Service) Test(ctx context.Context, cfg config.DebridProvider) error {
 	var p Provider
 	saved := s.entryByID(cfg.ID)
 	if saved != nil {
-		current := saved.config()
-		if current.Kind != cfg.Kind || current.APIKey != cfg.APIKey || current.BaseURL != cfg.BaseURL {
+		if !saved.sameAccount(cfg) {
 			saved = nil
 		} else if cfg.Kind == config.DebridDebridge {
 			p = saved.p
@@ -3860,6 +3883,8 @@ func (s *Service) Test(ctx context.Context, cfg config.DebridProvider) error {
 		saved.accountWarning = a.Warning
 		saved.mu.Unlock()
 		s.notifyChange()
+	} else if saved != nil && errors.Is(err, ErrAuth) {
+		s.observe(saved, err)
 	}
 	if err != nil {
 		if errors.Is(err, errPlan) {

@@ -150,3 +150,55 @@ func TestPaidAccountTestEndsPlanPause(t *testing.T) {
 		t.Fatalf("renewed account still paused: %v, state %q", err, e.state)
 	}
 }
+
+func TestPlanRefusalReplacedByKeyRefusal(t *testing.T) {
+	bus := events.NewBus(events.BusOptions{})
+	defer bus.Close()
+	sub := bus.Subscribe(events.SubscriptionOptions{Patterns: []string{events.EventProviderAuthRejected, events.EventProviderServiceRecovered}})
+	cfg := config.DebridProvider{ID: "account", Kind: config.DebridPremiumize, Enabled: true, APIKey: testKey}
+	account := &quotaFakeProvider{callErr: ErrAuth}
+	s := NewService(config.Debrid{Providers: []config.DebridProvider{cfg}}, Options{
+		Events:      bus,
+		NewProvider: func(config.DebridProvider, ProviderOptions) (Provider, error) { return account, nil },
+	})
+	defer s.Close()
+	s.observe(s.active()[0], errPlan)
+	if err := s.Test(t.Context(), cfg); err == nil || s.Stats()[0].AuthReason != "" {
+		t.Errorf("bad key did not replace plan advice: %v", err)
+	}
+	sub.Unsubscribe()
+	var reasons []string
+	for ev := range sub.C() {
+		p, err := events.DecodePayload[events.ProviderAuthRejectedPayload](ev)
+		if err != nil || ev.Type != events.EventProviderAuthRejected {
+			t.Fatalf("unexpected event %s: %v", ev.Type, err)
+		}
+		reasons = append(reasons, p.Reason)
+	}
+	if len(reasons) != 2 || reasons[0] != events.ProviderAuthPlan || reasons[1] != "" {
+		t.Fatalf("expected plan then key refusal, got %q", reasons)
+	}
+}
+
+func TestPlanRefusalSurvivesAccountChange(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		cfg := config.DebridProvider{ID: "account", Kind: config.DebridPremiumize, Enabled: enabled, APIKey: testKey}
+		account := &quotaFakeProvider{acc: Account{Premium: true}}
+		s := NewService(config.Debrid{Providers: []config.DebridProvider{cfg}}, Options{
+			NewProvider: func(config.DebridProvider, ProviderOptions) (Provider, error) { return account, nil },
+		})
+		defer s.Close()
+		s.RestorePlanRefusal(cfg.ID, cfg.Kind, s.now())
+		if enabled {
+			cfg.APIKey = "replacement"
+		}
+		cfg.Enabled = true
+		s.UpdateConfig(config.Debrid{Providers: []config.DebridProvider{cfg}})
+		if st := s.Stats()[0]; st.AuthReason != events.ProviderAuthPlan || st.BackoffUntil != nil {
+			t.Errorf("lost problem on account change (was enabled %v): %s", enabled, st.State)
+		}
+		if err := s.Test(t.Context(), cfg); err != nil || s.Stats()[0].State != "ok" {
+			t.Errorf("paid Test did not clear restored plan: %v", err)
+		}
+	}
+}

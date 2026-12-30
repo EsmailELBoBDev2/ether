@@ -419,7 +419,7 @@ func (e *entry) applyRemote(now time.Time, ev backoffEvent) {
 		if !until.After(now) || !until.After(e.until) {
 			return
 		}
-		if e.authReason != "" && ev.Reason == "" {
+		if e.authReason != "" && ev.State != "auth_failed" {
 			return
 		}
 		e.state, e.authReason, e.until = ev.State, ev.Reason, until

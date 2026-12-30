@@ -208,7 +208,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	}, DB: a.db, Logger: log.With("component", "debrid"), OnChange: a.publishDashboard, Events: a.eventBus, InstallID: installID, ProviderLinkKey: a.cfg.DerivedKey("debrid-provider-link/v1")})
 	// Own the writer even if startup ends before the plugin runtime is built.
 	a.closers = append(a.closers, a.shutdownCloser("debrid workers", "services", a.debrid.Close))
-	if a.debrid.Enabled() {
+	if len(cfg.Debrid.Providers) > 0 {
 		if err := a.problemsService().RestorePlanRefusals(ctx, a.debrid); err != nil {
 			log.Warn("read open account refusals", "err", err)
 		}

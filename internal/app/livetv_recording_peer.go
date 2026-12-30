@@ -17,7 +17,7 @@ func (a *App) recordingPeersEnabled() bool {
 
 // The writer ID survives restarts. A parallel check by ID also finds older
 // recordings and volumes that moved to another server. Never send a path.
-func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove, owner bool) (cluster.Node, error) {
+func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove bool) (cluster.Node, error) {
 	lookup, done := context.WithTimeout(ctx, time.Second)
 	nodes, err := a.cluster.AllNodes(lookup)
 	done()
@@ -37,10 +37,14 @@ func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove, owne
 	}
 	// A sleeping disk can take several seconds to answer the first read.
 	// Search elsewhere only for legacy or moved files.
-	direct := !remove && holder.ID != "" && holder.ID != a.clusterNodeID()
+	direct := holder.ID != "" && holder.ID != a.clusterNodeID()
 	if direct {
 		if !liveRelayMember(holder) {
 			return cluster.Node{}, &core.RecordingNodeOfflineError{Node: writer}
+		}
+		// The writer rechecks the root and file before unlinking.
+		if remove {
+			return holder, nil
 		}
 		spin, cancel := context.WithTimeout(ctx, 10*time.Second)
 		status := a.checkRecording(spin, holder, rec.ID, false)
@@ -61,7 +65,7 @@ func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove, owne
 	}
 	answers := make(chan result, len(nodes))
 	waiting := 0
-	missing := false
+
 	for _, n := range nodes {
 		if direct && n.ID == holder.ID {
 			continue
@@ -86,23 +90,11 @@ func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove, owne
 		case http.StatusOK:
 			return answer.node, nil
 		case http.StatusNotFound:
-			if answer.node.ID == rec.Writer {
-				missing = true
-			}
+			continue
 		default:
 			if writer == "" {
 				writer = answer.node.ID
 			}
-		}
-	}
-	// Only the actual writer can confirm an unlink that outlived a
-	// failed commit. An owner can also forget a decommissioned writer.
-	if remove && owner && rec.Writer != "" {
-		if holder.ID == "" {
-			return cluster.Node{}, nil
-		}
-		if missing {
-			return holder, nil
 		}
 	}
 	if writer != "" {
@@ -137,15 +129,8 @@ func (a *App) removeRemoteRecording(ctx context.Context, rec dvr.Recording, owne
 	if !a.recordingPeersEnabled() || a.liveDVRLibrary == nil {
 		return core.ErrNotAvailable
 	}
-	peer, err := a.recordingPeer(ctx, rec, true, owner)
+	peer, err := a.recordingPeer(ctx, rec, true)
 	if err != nil {
-		return err
-	}
-	if peer.ID == "" {
-		err := a.liveDVRLibrary.store.RemoveHeldRecording(ctx, rec, true, nil, func() error { return nil })
-		if err == nil && a.liveDVRLibrary.items != nil {
-			a.liveDVRLibrary.changed()
-		}
 		return err
 	}
 	_, err = sendLiveTVWorker[bool](ctx, a, "remove-recording", liveTVWorkRequest{target: &peer, ID: rec.ID, OwnerRemoval: owner, Retention: policy})

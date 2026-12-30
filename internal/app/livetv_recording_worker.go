@@ -48,7 +48,7 @@ func (a *App) recordingTransport(ctx context.Context, id string) (*url.URL, *out
 	if err != nil {
 		return nil, nil, err
 	}
-	peer, err := a.recordingPeer(ctx, rec, false, false)
+	peer, err := a.recordingPeer(ctx, rec, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -106,11 +106,15 @@ func (a *App) servePlacedRecording(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 	rec, err := a.liveDVRLibrary.store.Recording(r.Context(), id)
-	if err == nil && r.Method == http.MethodHead && r.URL.Query().Get("presence") == "1" && a.livetv.HasRecordingFile(rec) {
+	if err != nil || a.recordingPeersEnabled() && !a.livetv.MatchesRecordingFile(rec) {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodHead && r.URL.Query().Get("presence") == "1" {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if err != nil || (rec.Status != dvr.JobCompleted && rec.Status != dvr.JobPartial) {
+	if rec.Status != dvr.JobCompleted && rec.Status != dvr.JobPartial {
 		http.NotFound(w, r)
 		return
 	}

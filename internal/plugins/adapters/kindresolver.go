@@ -3297,6 +3297,17 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 		},
 		OpenFile: func(ctx context.Context, src core.PlayableSource) (kindstream.ByteSource, error) {
 			if hk := r.catalog.lookupHostKind(rec.PluginID, rec.KindKey); hk != nil {
+				if hk.ResolveFileAtOpen && src.Path != "" {
+					// A saved path may belong to the server that resolved it.
+					local, err := hk.Resolve(ctx, item)
+					if err != nil {
+						return nil, err
+					}
+					if len(local) != 1 {
+						return nil, core.ErrSourceUnavailable
+					}
+					src = local[0]
+				}
 				file, err := openHostFile(hk, src)
 				if err != nil && hk.OpenPlacedFile != nil {
 					return hk.OpenPlacedFile(ctx, src)

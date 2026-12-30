@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,5 +56,41 @@ func TestPeerDeferredUnlink(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestPeerRecordingUnlinkOnReturn(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		ctx := t.Context()
+		dir := t.TempDir()
+		settings := func() DVRSettings { return DVRSettings{Dir: dir, PeerFiles: true} }
+		s := testService(t, Options{Node: "writer", DVR: settings})
+		other := testService(t, Options{DB: s.o.DB, Node: "other", DVR: settings, RemoveRemoteRecording: func(context.Context, dvr.Recording, bool, *dvr.RetentionPolicy) error { return os.ErrPermission }})
+		rec := dvr.Recording{Writer: "writer", UserID: 1, Path: filepath.Join(dir, "recording.ts"), Status: dvr.JobCompleted, SizeBytes: 4}
+		if !missing {
+			if err := os.WriteFile(rec.Path, []byte("part"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		st := s.recorder.store
+		if err := st.SaveRecording(ctx, &rec); err != nil {
+			t.Fatal(err)
+		}
+		// An unlink failure must leave work for the writer alone.
+		if err := other.recorder.removeRecording(ctx, dir, rec, "owner delete", true, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, peer := range []*Service{other, s} {
+			if err := peer.recorder.retryRecordingRemovals(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err := s.o.DB.QueryRowContext(ctx, "SELECT count(*) FROM livetv_dvr_removals").Scan(&count); err != nil || (count == 1) != (peer == other) {
+				t.Fatal(count, err)
+			}
+			if _, err := os.Stat(rec.Path); os.IsNotExist(err) != (peer == s || missing) {
+				t.Fatal(err)
+			}
+		}
 	}
 }

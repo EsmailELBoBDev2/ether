@@ -239,7 +239,17 @@ func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64, check dvr
 
 // HasRecordingFile checks both names inside the configured recordings root.
 func (s *Service) HasRecordingFile(rec dvr.Recording) bool {
-	if s.recorder == nil {
+	if s.recorder == nil || rec.Writer != "" && rec.Writer != s.o.Node {
+		return false
+	}
+	return s.MatchesRecordingFile(rec)
+}
+
+// MatchesRecordingFile permits a relocated volume only when the
+// original bytes can be verified. A peer asks after the writer is
+// absent from membership or could not find the recording itself.
+func (s *Service) MatchesRecordingFile(rec dvr.Recording) bool {
+	if s.recorder == nil || rec.Writer != "" && rec.Writer != s.o.Node && rec.MediaPrefix == nil {
 		return false
 	}
 	root, rel, err := openRecordingRemoval(s.recorder.settings().Dir, rec.Path)
@@ -247,9 +257,26 @@ func (s *Service) HasRecordingFile(rec dvr.Recording) bool {
 		return false
 	}
 	defer root.Close()
-	_, finalErr := root.Lstat(rel)
-	_, partialErr := root.Lstat(rel + dvrPartialSuffix)
-	return finalErr == nil || partialErr == nil
+	found, err := recordingIdentity(root, rel, rec)
+	return err == nil && found
+}
+
+// Both names are removed together. A same-named file with another
+// checkpoint must never be served or removed as this recording.
+func recordingIdentity(root *os.Root, rel string, rec dvr.Recording) (bool, error) {
+	found := false
+	for _, name := range []string{rel, rel + dvrPartialSuffix} {
+		size, err := checkedDVRFileSize(root, name, rec)
+		if err != nil {
+			return false, err
+		}
+		// Legacy removals carry only the final byte count.
+		if size >= 0 && rec.MediaPrefix == nil && size != rec.SizeBytes {
+			return false, errDVRMediaUnavailable
+		}
+		found = found || size >= 0
+	}
+	return found, nil
 }
 
 // RemoveHeldRecording accepts only an ID from the requesting peer.
@@ -263,7 +290,7 @@ func (s *Service) RemoveHeldRecording(ctx context.Context, id string, owner bool
 	if err != nil {
 		return err
 	}
-	if !s.HasRecordingFile(rec) && !(owner && rec.Writer != "" && rec.Writer == s.o.Node) {
+	if !s.MatchesRecordingFile(rec) && !(owner && rec.Writer != "" && rec.Writer == s.o.Node) {
 		return ErrDVRFileUnavailableHere
 	}
 	return d.unlinkHeld(ctx, d.settings().Dir, rec, owner, policy)
@@ -280,6 +307,10 @@ func (d *dvrRuntime) unlinkHeld(ctx context.Context, dir string, rec dvr.Recordi
 		return err
 	}
 	defer root.Close()
+	found, err := recordingIdentity(root, rel, rec)
+	if err != nil || !found && !(owner && rec.Writer != "" && rec.Writer == d.s.o.Node) {
+		return ErrDVRFileUnavailableHere
+	}
 	err = d.store.RemoveHeldRecording(ctx, rec, owner, policy, func() error {
 		return removeRecordingFiles(root, rel)
 	})
@@ -298,13 +329,24 @@ func (d *dvrRuntime) removeRecordingChecked(ctx context.Context, dir string, r d
 		if err := check.beforeDelete(ctx); err != nil {
 			return err
 		}
+		var err error
 		if d.s.HasRecordingFile(r) || owner && r.Writer != "" && r.Writer == d.s.o.Node {
-			return d.unlinkHeld(ctx, dir, r, owner, policy)
-		}
-		if d.s.o.RemoveRemoteRecording == nil {
+			err = d.unlinkHeld(ctx, dir, r, owner, policy)
+		} else if d.s.o.RemoveRemoteRecording != nil {
+			err = d.s.o.RemoveRemoteRecording(ctx, r, owner, policy)
+		} else {
 			return ErrDVRFileUnavailableHere
 		}
-		return d.s.o.RemoveRemoteRecording(ctx, r, owner, policy)
+		if !owner || err == nil || errors.Is(err, ErrDVRFileUnavailableHere) {
+			return err
+		}
+		// Clean shutdown also removes membership. It is never proof that
+		// the disk is gone for good. Preserve the exact removal until it returns.
+		if err := d.store.QueuePeerRemoval(ctx, r); err != nil {
+			return err
+		}
+		d.recordingsChanged()
+		return nil
 	}
 	root, rel, err := openRecordingRemoval(dir, r.Path)
 	if err != nil {
@@ -381,32 +423,41 @@ func removeRecordingFiles(root *os.Root, rel string) error {
 }
 
 func (d *dvrRuntime) retryRecordingRemovals(ctx context.Context, check dvrDeletionCheck) error {
-	pending, err := d.store.PendingRecordingRemovals(ctx)
+	pending, err := d.store.RemovalsFor(ctx, d.s.o.Node)
 	if err != nil {
 		return err
 	}
 	set := d.settings()
 	dir := set.Dir
 	for _, rec := range pending {
-		if (set.PeerFiles || set.Placed) && !d.s.HasRecordingFile(rec) {
+		if rec.Writer != "" && rec.Writer != d.s.o.Node {
 			continue
 		}
-		claimed, err := d.store.DeferRecordingRemoval(ctx, rec.ID)
-		if err != nil {
-			return err
-		}
-		if !claimed {
+		if rec.Writer == "" && (set.PeerFiles || set.Placed) && !d.s.HasRecordingFile(rec) {
 			continue
 		}
 		root, rel, err := openRecordingRemoval(dir, rec.Path)
-		if err == nil {
-			if err = check.beforeDelete(ctx); err != nil {
-				root.Close()
+		if err != nil {
+			continue
+		}
+		if _, err := recordingIdentity(root, rel, rec); err != nil {
+			root.Close()
+			continue
+		}
+		claimed, err := d.store.DeferRecordingRemoval(ctx, rec.ID)
+		if err != nil || !claimed {
+			root.Close()
+			if err != nil {
 				return err
 			}
-			err = removeRecordingFiles(root, rel)
-			root.Close()
+			continue
 		}
+		if err = check.beforeDelete(ctx); err != nil {
+			root.Close()
+			return err
+		}
+		err = removeRecordingFiles(root, rel)
+		root.Close()
 		if err != nil {
 			d.s.logger().Warn("dvr cannot finish deleting recording", "path", rec.Path, "error", err)
 			continue

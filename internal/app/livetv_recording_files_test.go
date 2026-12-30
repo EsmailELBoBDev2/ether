@@ -3,7 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -172,12 +174,6 @@ func TestPeerRecordingFiles(t *testing.T) {
 	if code, _, text := frontend.PlaybackSourceProblem(err); code != "recording_unavailable" {
 		t.Error("playback lost the offline reason", text, err)
 	}
-	if code := deletePeerRecording(t, entry, rec.ID); code == 200 {
-		t.Fatal("deleted while offline")
-	}
-	if _, err := entry.liveDVRLibrary.store.Recording(ctx, rec.ID); err != nil {
-		t.Fatal(err)
-	}
 	nodes[1].Live = true
 	if code := deletePeerRecording(t, entry, rec.ID); code != 200 {
 		t.Fatal("delete", code)
@@ -222,7 +218,8 @@ func TestPeerRecordingRelocation(t *testing.T) {
 	ctx := t.Context()
 	entry, worker := recordingPeers(t, nil)
 	for _, present := range []bool{true, false} {
-		rec, _ := savePeerRecording(t, worker)
+		rec, raw := savePeerRecording(t, worker)
+		rec.MediaPrefix = &dvr.MediaPrefix{Size: 4096, Hash: fmt.Sprintf("%x", sha256.Sum256(raw[:4096]))}
 		rec.Writer = "former"
 		if err := worker.liveDVRLibrary.store.SaveRecording(ctx, &rec); err != nil {
 			t.Fatal(err)
@@ -322,8 +319,65 @@ func TestPeerRecordingKnownWriter(t *testing.T) {
 	m.nodes = func() []cluster.Node { return nodes }
 	var attempts atomic.Int32
 	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{ConnectStart: func(string, string) { attempts.Add(1) }})
-	peer, err := entry.recordingPeer(ctx, rec, false, false)
+	peer, err := entry.recordingPeer(ctx, rec, false)
 	if err != nil || peer.ID != rec.Writer || attempts.Load() != 1 {
 		t.Fatal(peer.ID, attempts.Load(), err)
+	}
+}
+
+func TestPeerRecordingIdentity(t *testing.T) {
+	for _, mode := range []string{"clean exit", "other disk", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			entry, worker := recordingPeers(t, nil)
+			rec, raw := savePeerRecording(t, worker)
+			rec.Writer = worker.clusterNodeID()
+			if mode == "legacy" {
+				rec.Writer = ""
+			}
+			rec.MediaPrefix = &dvr.MediaPrefix{Size: 4096, Hash: fmt.Sprintf("%x", sha256.Sum256(raw[:4096]))}
+			st := entry.liveDVRLibrary.store
+			if err := st.SaveRecording(ctx, &rec); err != nil {
+				t.Fatal(err)
+			}
+			m := entry.cluster.(*stubMembership)
+			nodes := m.nodes()
+			nodes[1].Live = false
+			if mode == "clean exit" {
+				m.nodes = func() []cluster.Node { return nodes[:1] }
+			} else {
+				entry.opts.DataDir = worker.opts.DataDir
+				root := entry.liveTVDVRSettings().Dir
+				if err := os.Rename(root, root+".away"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Dir(rec.Path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				wrong := bytes.Repeat([]byte("x"), len(raw))
+				if err := os.WriteFile(rec.Path, wrong, 0600); err != nil {
+					t.Fatal(err)
+				}
+				tv, _ := dvrLibraryItems([]dvr.Recording{rec})
+				item := tv[len(tv)-1]
+				item.Ref = core.NewItemRef(dvrLibraryPlugin, dvrTVKind, item.ID)
+				if sources, err := entry.liveDVRLibrary.resolve(ctx, item); err == nil && len(sources) > 0 && sources[0].Path != "" {
+					t.Error("selected unrelated file")
+				}
+			}
+			if code := deletePeerRecording(t, entry, rec.ID); code != 200 {
+				t.Fatal(code)
+			}
+			if _, err := st.Recording(ctx, rec.ID); !errors.Is(err, core.ErrNotFound) {
+				t.Fatal("delete left row", err)
+			}
+			if _, err := os.Stat(rec.Path); err != nil {
+				t.Error("wrong file removed", err)
+			}
+			pending, err := st.PendingRecordingRemovals(ctx)
+			if err != nil || len(pending) != 1 || pending[0].Writer != rec.Writer || pending[0].MediaPrefix == nil {
+				t.Fatal("lost queued identity", pending, err)
+			}
+		})
 	}
 }

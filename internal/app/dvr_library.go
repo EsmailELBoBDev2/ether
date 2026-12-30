@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -244,7 +243,7 @@ func (a *App) buildDVRLibrary(ctx context.Context) {
 	l.register = func(ctx context.Context) error {
 		for _, k := range dvrKinds() {
 			_, err := kinds.RegisterHostKind(ctx, adapters.HostKind{PluginID: dvrLibraryPlugin, Kind: k, Root: root, Resolve: l.resolve,
-				OpenPlacedFile: a.openPlacedRecording, WrapLocalFile: l.wrapLocalRecording})
+				ResolveFileAtOpen: a.liveTVDVRSettings().PeerFiles, OpenPlacedFile: a.openPlacedRecording, WrapLocalFile: l.wrapLocalRecording})
 			if err != nil && !errors.Is(err, libraries.ErrDeleted) {
 				return fmt.Errorf("register %s: %w", k.Key, err)
 			}
@@ -733,24 +732,18 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 // dvrResolve opens a recording's file. The host kind confines it to the
 // recordings folder.
 func (l *dvrLibrary) resolve(ctx context.Context, item core.KindItem) ([]core.PlayableSource, error) {
-	sources, err := dvrResolve(ctx, item)
-	peers := l.a.recordingPeersEnabled()
-	if err == nil {
-		if !peers {
+	peers := l.a != nil && l.a.clustered() && l.a.liveTVDVRSettings().PeerFiles
+	if !peers {
+		sources, err := dvrResolve(ctx, item)
+		if err == nil {
 			return sources, nil
 		}
-		if rel, e := filepath.Rel(l.a.liveTVDVRSettings().Dir, sources[0].Path); e == nil && filepath.IsLocal(rel) {
-			return sources, nil
+		if !l.a.liveTVRemote() {
+			if node := l.a.offlineLiveTVNodeName(ctx); node != "" {
+				return nil, &core.RecordingNodeOfflineError{Node: node}
+			}
+			return nil, err
 		}
-		err = core.ErrSourceUnavailable
-	}
-	if !peers && !l.a.liveTVRemote() {
-		// Serving Live TV in place of the dedicated node: a recording that
-		// is not on this node's disk was made there.
-		if node := l.a.offlineLiveTVNodeName(ctx); node != "" {
-			return nil, &core.RecordingNodeOfflineError{Node: node}
-		}
-		return sources, err
 	}
 	id, ok := strings.CutPrefix(item.Ref.External(), "rec-")
 	if !ok || id == "" {
@@ -759,6 +752,20 @@ func (l *dvrLibrary) resolve(ctx context.Context, item core.KindItem) ([]core.Pl
 	recording, err := l.store.Recording(ctx, id)
 	if err != nil || recording.SizeBytes <= 0 || (recording.Status != dvr.JobCompleted && recording.Status != dvr.JobPartial) {
 		return nil, core.ErrSourceUnavailable
+	}
+	if peers {
+		if l.a.livetv.HasRecordingFile(recording) {
+			sources, err := dvrResolve(ctx, item)
+			if err == nil && sources[0].Path == recording.Path {
+				return sources, nil
+			}
+		}
+		if !l.a.recordingPeersEnabled() {
+			if recording.Writer != "" && recording.Writer != l.a.clusterNodeID() {
+				return nil, &core.RecordingNodeOfflineError{Node: recording.Writer}
+			}
+			return nil, core.ErrSourceUnavailable
+		}
 	}
 	if recording.Gaps > 0 {
 		id += recordingClockProbe

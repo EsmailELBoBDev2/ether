@@ -28,6 +28,8 @@ type HostKind struct {
 	Root func() string
 	// Resolve returns an item's playable sources.
 	Resolve func(context.Context, core.KindItem) ([]core.PlayableSource, error)
+	// ResolveFileAtOpen checks a shared resolution against this server's disk.
+	ResolveFileAtOpen bool
 	// OpenPlacedFile can open a file held by another node after local open fails.
 	OpenPlacedFile func(context.Context, core.PlayableSource) (kindstream.ByteSource, error)
 	// WrapLocalFile can supply a different byte view of an opened host file.

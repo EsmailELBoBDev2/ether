@@ -3661,7 +3661,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		}
 		body = nzb.WithoutHints(body)
 		if err := c.keepPlaybackNZB(ctx, r, body); err != nil {
-			if errors.Is(err, core.ErrNotMediaFile) {
+			if errors.Is(err, core.ErrNotMediaFile) || errors.Is(err, core.ErrWrongContent) {
 				return nil, reserved, err
 			}
 			if isPluginSearchNZB(r) {
@@ -3761,7 +3761,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		c.noteAccountAccepted(functionDownload, began)
 	}
 	body = nzb.WithoutHints(doc)
-	if err := c.keepPlaybackNZB(ctx, r, body); errors.Is(err, core.ErrNotMediaFile) {
+	if err := c.keepPlaybackNZB(ctx, r, body); errors.Is(err, core.ErrNotMediaFile) || errors.Is(err, core.ErrWrongContent) {
 		return nil, true, err
 	}
 	return body, true, nil

@@ -446,6 +446,9 @@ that Jellyfin apps send to the server are kept there too, as
 `clientlog-<app>-<UTC time>.log`: the newest 20, at most 10 MiB together and
 30 days old. Ether masks the credentials it recognises before saving them.
 
+When moving a server, stop Ether and copy the whole data directory, including
+`cache/vault`, where Ether stores the NZB files.
+
 On Linux, burned-in text subtitles (Plex Web asks for its ASS tracks to
 be burned) need fontconfig and at least one font. Without them the burned
 cues are blank. Desktop installs already have both; on a headless host,

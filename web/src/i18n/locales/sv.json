@@ -15860,5 +15860,17 @@
   "m_1dff69b0a6ae72": {
     "one": "Välj en tittare som mall. Strömgräns, åldersgräns, tillåtna bibliotek, föräldrakontroll, ljud- och undertextval samt åtkomst till live-tv kopieras till den {count} markerade tittaren. Inloggning, visningshistorik och smak förblir oförändrade.",
     "other": "Välj en tittare som mall. Strömgräns, åldersgräns, tillåtna bibliotek, föräldrakontroll, ljud- och undertextval samt åtkomst till live-tv kopieras till de {count} markerade tittarna. Inloggning, visningshistorik och smak förblir oförändrade."
-  }
+  },
+  "m_00e2e16a91e0b8": "Dölj avsnittsbilder",
+  "m_0126f4d776a0b1": "Dölj avsnittsbeskrivningar",
+  "m_0427f88bd8cbf9": "Appinställningar",
+  "m_1089974a12bf4c": "Spela nästa avsnitt automatiskt",
+  "m_109f71cb5bbe14": "Hoppa över automatiskt",
+  "m_135e59e2ce3243": "Efter 3 avsnitt",
+  "m_1399c24fc69a2c": "Hoppa över sammanfattning",
+  "m_172679b927d8c8": "Efter 5 avsnitt",
+  "m_187c413742ba23": "Används av Vela, och av Jellyfin och Emby där de stöder det.",
+  "m_1967bbdb72f3ad": "Visa en knapp",
+  "m_1aa7109521d571": "Dölj avsnittsnamn",
+  "m_1ffff2c38127a4": "Fråga om de fortfarande tittar"
 }

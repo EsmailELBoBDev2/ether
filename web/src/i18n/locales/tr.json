@@ -15848,5 +15848,17 @@
   "m_1dff69b0a6ae72": {
     "one": "Şablon olarak kullanılacak bir izleyici seçin. Yayın sınırı, yaş derecelendirme sınırı, izin verilen kitaplıklar, ebeveyn denetimleri, ses ve altyazı tercihleri ile Canlı TV erişimi seçili {count} izleyiciye kopyalanır. Oturum açma, izleme geçmişi ve zevkler olduğu gibi kalır.",
     "other": "Şablon olarak kullanılacak bir izleyici seçin. Yayın sınırı, yaş derecelendirme sınırı, izin verilen kitaplıklar, ebeveyn denetimleri, ses ve altyazı tercihleri ile Canlı TV erişimi seçili {count} izleyiciye kopyalanır. Oturum açma, izleme geçmişi ve zevkler olduğu gibi kalır."
-  }
+  },
+  "m_00e2e16a91e0b8": "Bölüm görsellerini gizle",
+  "m_0126f4d776a0b1": "Bölüm özetlerini gizle",
+  "m_0427f88bd8cbf9": "Uygulama ayarları",
+  "m_1089974a12bf4c": "Sonraki bölümü otomatik oynat",
+  "m_109f71cb5bbe14": "Otomatik atla",
+  "m_135e59e2ce3243": "3 bölümden sonra",
+  "m_1399c24fc69a2c": "Özeti atla",
+  "m_172679b927d8c8": "5 bölümden sonra",
+  "m_187c413742ba23": "Vela tarafından, Jellyfin ve Emby tarafından da destekledikleri yerde kullanılır.",
+  "m_1967bbdb72f3ad": "Düğme göster",
+  "m_1aa7109521d571": "Bölüm adlarını gizle",
+  "m_1ffff2c38127a4": "Hâlâ izleyip izlemediğini sor"
 }

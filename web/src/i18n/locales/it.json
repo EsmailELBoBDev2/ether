@@ -16184,5 +16184,17 @@
     "one": "Scegli uno spettatore come modello. Il suo limite di streaming, il limite di classificazione, le librerie consentite, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono copiati su {count} spettatore selezionato. Accesso, cronologia di visione e gusti restano invariati.",
     "many": "Scegli uno spettatore come modello. Il suo limite di streaming, il limite di classificazione, le librerie consentite, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono copiati sui {count} spettatori selezionati. Accesso, cronologia di visione e gusti restano invariati.",
     "other": "Scegli uno spettatore come modello. Il suo limite di streaming, il limite di classificazione, le librerie consentite, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono copiati sui {count} spettatori selezionati. Accesso, cronologia di visione e gusti restano invariati."
-  }
+  },
+  "m_00e2e16a91e0b8": "Nascondi le immagini degli episodi",
+  "m_0126f4d776a0b1": "Nascondi le trame degli episodi",
+  "m_0427f88bd8cbf9": "Impostazioni dell’app",
+  "m_1089974a12bf4c": "Riproduci automaticamente l’episodio successivo",
+  "m_109f71cb5bbe14": "Salta automaticamente",
+  "m_135e59e2ce3243": "Dopo 3 episodi",
+  "m_1399c24fc69a2c": "Salta il riassunto",
+  "m_172679b927d8c8": "Dopo 5 episodi",
+  "m_187c413742ba23": "Usate da Vela, e da Jellyfin ed Emby dove le supportano.",
+  "m_1967bbdb72f3ad": "Mostra un pulsante",
+  "m_1aa7109521d571": "Nascondi i titoli degli episodi",
+  "m_1ffff2c38127a4": "Chiedi se sta ancora guardando"
 }

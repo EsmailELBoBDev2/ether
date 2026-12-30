@@ -15860,5 +15860,17 @@
   "m_1dff69b0a6ae72": {
     "one": "Wählen Sie einen Zuschauer als Vorlage. Dessen Stream-Limit, Altersfreigabe, erlaubte Bibliotheken, Jugendschutz, Audio- und Untertitelwahl sowie Live-TV-Zugriff werden auf den {count} ausgewählten Zuschauer kopiert. Anmeldung, Wiedergabeverlauf und Geschmack bleiben unverändert.",
     "other": "Wählen Sie einen Zuschauer als Vorlage. Dessen Stream-Limit, Altersfreigabe, erlaubte Bibliotheken, Jugendschutz, Audio- und Untertitelwahl sowie Live-TV-Zugriff werden auf die {count} ausgewählten Zuschauer kopiert. Anmeldung, Wiedergabeverlauf und Geschmack bleiben unverändert."
-  }
+  },
+  "m_00e2e16a91e0b8": "Folgenbilder ausblenden",
+  "m_0126f4d776a0b1": "Folgenbeschreibungen ausblenden",
+  "m_0427f88bd8cbf9": "App-Einstellungen",
+  "m_1089974a12bf4c": "Nächste Folge automatisch abspielen",
+  "m_109f71cb5bbe14": "Automatisch überspringen",
+  "m_135e59e2ce3243": "Nach 3 Folgen",
+  "m_1399c24fc69a2c": "Rückblick überspringen",
+  "m_172679b927d8c8": "Nach 5 Folgen",
+  "m_187c413742ba23": "Genutzt von Vela sowie von Jellyfin und Emby, wo sie es unterstützen.",
+  "m_1967bbdb72f3ad": "Schaltfläche zeigen",
+  "m_1aa7109521d571": "Folgentitel ausblenden",
+  "m_1ffff2c38127a4": "Fragen, ob noch jemand zuschaut"
 }

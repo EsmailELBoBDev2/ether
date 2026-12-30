@@ -181,6 +181,7 @@ type Deps struct {
 	ClearProfileHistory func(context.Context, int64) error
 	MyKids              MyKids
 	SelfService         SelfService
+	AppSettings         frontend.AppSettings
 	WatchTogether       WatchTogetherRooms
 	CreateDLNAGuest     func(context.Context) (*core.Viewer, error)
 	LocalIdentity       *identity.Local
@@ -707,6 +708,8 @@ func (h *Handler) routes() *route.Mux {
 	api("GET /api/viewers/{id}/self-service", h.handleViewerSelfService)
 	api("PUT /api/viewers/{id}/self-service", h.handleViewerSelfService)
 	api("GET /api/viewers/{id}/self-service/titles", h.handleViewerSelfServiceTitles)
+	api("GET /api/viewers/{id}/app-settings", h.handleViewerAppSettings)
+	api("PUT /api/viewers/{id}/app-settings", h.handleViewerAppSettings)
 	mux.HandleFunc("GET /api/me/content-guide", h.handleMyContentGuide)
 	mux.HandleFunc("PUT /api/me/content-guide", h.handleMyContentGuide)
 	mux.HandleFunc("GET /api/me/kids/{id}/policy", h.handleMyKidPolicy)

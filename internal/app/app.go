@@ -587,6 +587,7 @@ type App struct {
 	pluginLiveOnce     sync.Once
 	pluginLive         *PluginLiveService
 	selfService        selfServiceRuntime
+	appSettings        appSettingsRuntime
 }
 
 func (a *App) fixtureClock() func() time.Time {

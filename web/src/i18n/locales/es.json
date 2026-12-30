@@ -16180,5 +16180,17 @@
     "one": "Elige un espectador como plantilla. Su límite de reproducciones, límite de clasificación, bibliotecas permitidas, control parental, opciones de audio y subtítulos y acceso a TV en directo se copian al {count} espectador seleccionado. El inicio de sesión, el historial de reproducción y los gustos se mantienen intactos.",
     "many": "Elige un espectador como plantilla. Su límite de reproducciones, límite de clasificación, bibliotecas permitidas, control parental, opciones de audio y subtítulos y acceso a TV en directo se copian a los {count} espectadores seleccionados. El inicio de sesión, el historial de reproducción y los gustos se mantienen intactos.",
     "other": "Elige un espectador como plantilla. Su límite de reproducciones, límite de clasificación, bibliotecas permitidas, control parental, opciones de audio y subtítulos y acceso a TV en directo se copian a los {count} espectadores seleccionados. El inicio de sesión, el historial de reproducción y los gustos se mantienen intactos."
-  }
+  },
+  "m_00e2e16a91e0b8": "Ocultar imágenes de episodios",
+  "m_0126f4d776a0b1": "Ocultar resúmenes de episodios",
+  "m_0427f88bd8cbf9": "Ajustes de la app",
+  "m_1089974a12bf4c": "Reproducir el siguiente episodio automáticamente",
+  "m_109f71cb5bbe14": "Saltar automáticamente",
+  "m_135e59e2ce3243": "Después de 3 episodios",
+  "m_1399c24fc69a2c": "Saltar resumen",
+  "m_172679b927d8c8": "Después de 5 episodios",
+  "m_187c413742ba23": "Los usa Vela, y también Jellyfin y Emby donde lo admiten.",
+  "m_1967bbdb72f3ad": "Mostrar un botón",
+  "m_1aa7109521d571": "Ocultar nombres de episodios",
+  "m_1ffff2c38127a4": "Preguntar si sigue viendo"
 }

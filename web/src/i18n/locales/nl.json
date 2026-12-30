@@ -15860,5 +15860,17 @@
   "m_1dff69b0a6ae72": {
     "one": "Kies een kijker als sjabloon. De streamlimiet, leeftijdsgrens, toegestane bibliotheken, ouderlijk toezicht, audio- en ondertitelkeuzes en Live TV-toegang worden gekopieerd naar de {count} geselecteerde kijker. Aanmelden, kijkgeschiedenis en smaak blijven ongewijzigd.",
     "other": "Kies een kijker als sjabloon. De streamlimiet, leeftijdsgrens, toegestane bibliotheken, ouderlijk toezicht, audio- en ondertitelkeuzes en Live TV-toegang worden gekopieerd naar de {count} geselecteerde kijkers. Aanmelden, kijkgeschiedenis en smaak blijven ongewijzigd."
-  }
+  },
+  "m_00e2e16a91e0b8": "Afleveringsbeelden verbergen",
+  "m_0126f4d776a0b1": "Afleveringssamenvattingen verbergen",
+  "m_0427f88bd8cbf9": "App-instellingen",
+  "m_1089974a12bf4c": "Volgende aflevering automatisch afspelen",
+  "m_109f71cb5bbe14": "Automatisch overslaan",
+  "m_135e59e2ce3243": "Na 3 afleveringen",
+  "m_1399c24fc69a2c": "Terugblik overslaan",
+  "m_172679b927d8c8": "Na 5 afleveringen",
+  "m_187c413742ba23": "Gebruikt door Vela, en door Jellyfin en Emby waar ze het ondersteunen.",
+  "m_1967bbdb72f3ad": "Knop tonen",
+  "m_1aa7109521d571": "Afleveringsnamen verbergen",
+  "m_1ffff2c38127a4": "Vragen of ze nog kijken"
 }

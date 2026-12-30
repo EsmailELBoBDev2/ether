@@ -15860,5 +15860,17 @@
   "m_1dff69b0a6ae72": {
     "one": "Vælg en seer som skabelon. Deres streamgrænse, aldersgrænse, tilladte biblioteker, forældrekontrol, lyd- og undertekstvalg samt adgang til live-tv kopieres til den {count} valgte seer. Login, afspilningshistorik og smag forbliver uændrede.",
     "other": "Vælg en seer som skabelon. Deres streamgrænse, aldersgrænse, tilladte biblioteker, forældrekontrol, lyd- og undertekstvalg samt adgang til live-tv kopieres til de {count} valgte seere. Login, afspilningshistorik og smag forbliver uændrede."
-  }
+  },
+  "m_00e2e16a91e0b8": "Skjul afsnitsbilleder",
+  "m_0126f4d776a0b1": "Skjul afsnitsresuméer",
+  "m_0427f88bd8cbf9": "Appindstillinger",
+  "m_1089974a12bf4c": "Afspil næste afsnit automatisk",
+  "m_109f71cb5bbe14": "Spring automatisk over",
+  "m_135e59e2ce3243": "Efter 3 afsnit",
+  "m_1399c24fc69a2c": "Spring resumé over",
+  "m_172679b927d8c8": "Efter 5 afsnit",
+  "m_187c413742ba23": "Bruges af Vela og af Jellyfin og Emby, hvor de understøtter det.",
+  "m_1967bbdb72f3ad": "Vis en knap",
+  "m_1aa7109521d571": "Skjul afsnitsnavne",
+  "m_1ffff2c38127a4": "Spørg, om de stadig ser med"
 }

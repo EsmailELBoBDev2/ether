@@ -16184,5 +16184,17 @@
     "one": "Escolha um espectador para usar como modelo. O limite de transmissões, o limite de classificação, as bibliotecas permitidas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são copiados para o {count} espectador selecionado. Login, histórico de reprodução e gostos permanecem como estão.",
     "many": "Escolha um espectador para usar como modelo. O limite de transmissões, o limite de classificação, as bibliotecas permitidas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são copiados para os {count} espectadores selecionados. Login, histórico de reprodução e gostos permanecem como estão.",
     "other": "Escolha um espectador para usar como modelo. O limite de transmissões, o limite de classificação, as bibliotecas permitidas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são copiados para os {count} espectadores selecionados. Login, histórico de reprodução e gostos permanecem como estão."
-  }
+  },
+  "m_00e2e16a91e0b8": "Ocultar imagens dos episódios",
+  "m_0126f4d776a0b1": "Ocultar resumos dos episódios",
+  "m_0427f88bd8cbf9": "Configurações do app",
+  "m_1089974a12bf4c": "Reproduzir o próximo episódio automaticamente",
+  "m_109f71cb5bbe14": "Pular automaticamente",
+  "m_135e59e2ce3243": "Depois de 3 episódios",
+  "m_1399c24fc69a2c": "Pular a recapitulação",
+  "m_172679b927d8c8": "Depois de 5 episódios",
+  "m_187c413742ba23": "Usadas pelo Vela, e pelo Jellyfin e pelo Emby onde houver suporte.",
+  "m_1967bbdb72f3ad": "Mostrar um botão",
+  "m_1aa7109521d571": "Ocultar nomes dos episódios",
+  "m_1ffff2c38127a4": "Perguntar se ainda está assistindo"
 }

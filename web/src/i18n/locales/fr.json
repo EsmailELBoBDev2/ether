@@ -16180,5 +16180,17 @@
     "one": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers le {count} spectateur sélectionné. La connexion, l’historique de lecture et les goûts restent inchangés.",
     "many": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers les {count} spectateurs sélectionnés. La connexion, l’historique de lecture et les goûts restent inchangés.",
     "other": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers les {count} spectateurs sélectionnés. La connexion, l’historique de lecture et les goûts restent inchangés."
-  }
+  },
+  "m_00e2e16a91e0b8": "Masquer les images des épisodes",
+  "m_0126f4d776a0b1": "Masquer les résumés des épisodes",
+  "m_0427f88bd8cbf9": "Réglages de l’app",
+  "m_1089974a12bf4c": "Lire l’épisode suivant automatiquement",
+  "m_109f71cb5bbe14": "Passer automatiquement",
+  "m_135e59e2ce3243": "Après 3 épisodes",
+  "m_1399c24fc69a2c": "Passer le récapitulatif",
+  "m_172679b927d8c8": "Après 5 épisodes",
+  "m_187c413742ba23": "Utilisés par Vela, et par Jellyfin et Emby lorsqu’ils les prennent en charge.",
+  "m_1967bbdb72f3ad": "Afficher un bouton",
+  "m_1aa7109521d571": "Masquer les titres des épisodes",
+  "m_1ffff2c38127a4": "Demander s’il regarde encore"
 }

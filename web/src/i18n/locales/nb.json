@@ -15860,5 +15860,17 @@
   "m_1dff69b0a6ae72": {
     "one": "Velg en seer som mal. Strømmegrense, aldersgrense, tillatte biblioteker, foreldrekontroll, lyd- og undertekstvalg samt tilgang til direkte-TV kopieres til den {count} valgte seeren. Innlogging, seerhistorikk og smak forblir uendret.",
     "other": "Velg en seer som mal. Strømmegrense, aldersgrense, tillatte biblioteker, foreldrekontroll, lyd- og undertekstvalg samt tilgang til direkte-TV kopieres til de {count} valgte seerne. Innlogging, seerhistorikk og smak forblir uendret."
-  }
+  },
+  "m_00e2e16a91e0b8": "Skjul episodebilder",
+  "m_0126f4d776a0b1": "Skjul episodesammendrag",
+  "m_0427f88bd8cbf9": "Appinnstillinger",
+  "m_1089974a12bf4c": "Spill av neste episode automatisk",
+  "m_109f71cb5bbe14": "Hopp over automatisk",
+  "m_135e59e2ce3243": "Etter 3 episoder",
+  "m_1399c24fc69a2c": "Hopp over sammendrag",
+  "m_172679b927d8c8": "Etter 5 episoder",
+  "m_187c413742ba23": "Brukes av Vela, og av Jellyfin og Emby der de støtter det.",
+  "m_1967bbdb72f3ad": "Vis en knapp",
+  "m_1aa7109521d571": "Skjul episodenavn",
+  "m_1ffff2c38127a4": "Spør om de fortsatt ser på"
 }

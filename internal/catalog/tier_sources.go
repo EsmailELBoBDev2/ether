@@ -417,6 +417,7 @@ var tierUntouchedTables = []string{
 	"plugins_remote_hashes", "plugins_remote_hash_budget", "plugins_hash_cache", "plugins_kv_usage", "plugins_event_log", "plugins_grants", "plugins_health", "plugins_installed", "plugins_logs",
 	"plugins_proposals", "season_viewer_prefs", "plugins_settings", "plugins_derived_secrets", "agent_approvals", "agent_audit", "agent_secret_requests",
 	"agent_threads", "assistant_upgrades", "schema_migrations", "sqlite_",
+	"appprefs_viewers", // How a viewer's apps play; names no title.
 }
 
 // tierTouched is the set of titles the touch sources name, collapsed to

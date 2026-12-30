@@ -419,7 +419,8 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 		}
 	}
 	cands, _, err := s.rankCandidatesWith(ctx, req, sreq, profile, results, &trace, "", rankEnv{
-		consolePin: pinned, allowReleaseTitleSync: releaseTitleLastResortAllowed(ctx, req),
+		consolePin: pinned, consoleRows: &results,
+		allowReleaseTitleSync: releaseTitleLastResortAllowed(ctx, req),
 		allowReleaseTitleWarm: releaseTitleWarmAllowed(ctx, req),
 	})
 	if err != nil {
@@ -883,7 +884,9 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 			results = withRelease(results, pin.Release)
 		}
 		var trace Trace
-		cands, _, err := s.rankCandidatesLocal(ctx, req, sreqs[i], profile, results, &trace, pinID, true)
+		cands, _, err := s.rankCandidatesWith(ctx, req, sreqs[i], profile, results, &trace, pinID, rankEnv{
+			consoleRows: &results, allowReleaseTitleWarm: releaseTitleWarmAllowed(ctx, req),
+		})
 		if err != nil {
 			return nil, err
 		}

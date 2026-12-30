@@ -2472,7 +2472,8 @@ type rankEnv struct {
 	savedChoice            func() string // the release the viewer saved for the title
 	anySource              bool          // the rows are held already, wherever they came from
 	consolePin             *core.Release
-	animeIDOnly            *bool // records admission without title evidence for this ranking pass
+	consoleRows            *[]core.Release // releases in trace order after routing and filtering
+	animeIDOnly            *bool           // records admission without title evidence for this ranking pass
 	policy                 *releasepolicy.Policy
 	hot                    RankingSession
 	seaDex                 *seaDexEntry
@@ -2543,6 +2544,9 @@ func (s *Service) rankWith(ctx context.Context, env rankEnv, req core.ResolveReq
 	results = s.withOtherNumbers(ctx, sreq, results)
 	if only, _ := ctx.Value(streamingVersionKey{}).(bool); only {
 		results = streamingVersionReleases(results)
+	}
+	if env.consoleRows != nil {
+		*env.consoleRows = results
 	}
 	if !env.descriptorOnly {
 		env.movieNameConflict = s.movieTitleCheck(ctx, req.Title, sreq, env.ownCopies)

@@ -153,7 +153,7 @@ func scanItemRowExtra(sc rowScanner, extra ...any) (core.KindItem, core.LibraryI
 	return it, core.LibraryID(libID), seq, nil
 }
 
-func (s *Service) queryItems(ctx context.Context, query string, args []any, hydrateArt bool) ([]core.KindItem, error) {
+func (s *Service) queryItems(ctx context.Context, query string, args []any, hydrateArt bool, extra ...any) ([]core.KindItem, error) {
 	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -162,7 +162,7 @@ func (s *Service) queryItems(ctx context.Context, query string, args []any, hydr
 
 	var items []core.KindItem
 	for rows.Next() {
-		it, _, _, err := scanItemRow(rows)
+		it, _, _, err := scanItemRowExtra(rows, extra...)
 		if err != nil {
 			return nil, err
 		}
@@ -3200,8 +3200,27 @@ func (s *Service) PluginItemCount(ctx context.Context, pluginID string) (int, er
 }
 
 func (s *Service) LibraryTally(ctx context.Context, libraryID core.LibraryID) (map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT level, n FROM plugin_item_tally WHERE library_id = ?`, int64(libraryID))
+	return s.ListedTally(ctx, libraryID, nil)
+}
+func (s *Service) ListedTally(ctx context.Context, libraryID core.LibraryID, stored map[string]int) (map[string]int, error) {
+	if own, err := s.own(ctx, libraryID); err != nil {
+		return nil, err
+	} else if !own {
+		if stored != nil {
+			return stored, nil
+		}
+		return s.StoredTally(ctx, libraryID)
+	}
+	query, args, err := s.groupKept(ctx, BrowseQuery{LibraryID: libraryID, AnyLevel: true}, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	return readLevels(s.catalogueReader(ctx).QueryContext(ctx, query, args...))
+}
+func (s *Service) StoredTally(ctx context.Context, libraryID core.LibraryID) (map[string]int, error) {
+	return readLevels(s.catalogueReader(ctx).QueryContext(ctx, `SELECT level, n FROM plugin_item_tally WHERE library_id = ?`, int64(libraryID)))
+}
+func readLevels(rows *sql.Rows, err error) (map[string]int, error) {
 	if err != nil {
 		return nil, err
 	}

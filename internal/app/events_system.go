@@ -68,8 +68,7 @@ type systemEventHooks struct {
 
 	clusterObserveMu sync.Mutex
 	clusterMu        sync.Mutex
-	clusterSeeded    bool
-	clusterMembers   map[string]cluster.Node
+	clusterMembers   map[string]cluster.Node // nil until the first successful poll
 	lastLeaderID     string
 	lastLeaderEp     int64
 	clusterKick      atomic.Bool
@@ -86,15 +85,14 @@ func (a *App) ensureSystemEvents() *systemEventHooks {
 		return a.systemEvents
 	}
 	h := &systemEventHooks{
-		bootAt:         time.Now(),
-		health:         newComponentHealthTracker(a.emitSystemHealthChanged),
-		ips:            newViewerIPTracker(),
-		seenDevices:    make(map[string]struct{}),
-		reachStates:    make(map[string]string),
-		diskLow:        make(map[string]bool),
-		diskProtected:  make(map[string]bool),
-		diskFunc:       datafs.Usage,
-		clusterMembers: make(map[string]cluster.Node),
+		bootAt:        time.Now(),
+		health:        newComponentHealthTracker(a.emitSystemHealthChanged),
+		ips:           newViewerIPTracker(),
+		seenDevices:   make(map[string]struct{}),
+		reachStates:   make(map[string]string),
+		diskLow:       make(map[string]bool),
+		diskProtected: make(map[string]bool),
+		diskFunc:      datafs.Usage,
 	}
 	h.batcher = newLibraryBatcher(defaultLibraryBatchWindow, func(p events.LibraryBatchAddedPayload) {
 		a.publishEvent(events.EventLibraryBatchAdded, p, events.WithSource("catalog"))
@@ -160,7 +158,7 @@ func (a *App) runSystemEvents(ctx context.Context) {
 		return
 	}
 	a.ensureSystemEvents()
-	a.seedClusterMembership(ctx)
+	a.observeClusterMembership(ctx)
 	a.observeReachabilityChange()
 	a.checkDiskSpace(ctx)
 
@@ -1191,35 +1189,6 @@ func (a *App) triggerClusterMembershipObserve() {
 	}
 }
 
-func (a *App) seedClusterMembership(ctx context.Context) {
-	if a == nil || a.cluster == nil {
-		return
-	}
-	h := a.ensureSystemEvents()
-	if h == nil {
-		return
-	}
-	h.clusterObserveMu.Lock()
-	defer h.clusterObserveMu.Unlock()
-	nodes, err := a.cluster.Nodes(ctx)
-	if err != nil {
-		return
-	}
-	h.clusterMu.Lock()
-	defer h.clusterMu.Unlock()
-	if h.clusterSeeded {
-		return
-	}
-	for _, n := range nodes {
-		h.clusterMembers[n.ID] = n
-		if n.Leader {
-			h.lastLeaderID = n.ID
-		}
-	}
-	h.lastLeaderEp = a.cluster.Epoch()
-	h.clusterSeeded = true
-}
-
 func (a *App) observeClusterMembership(ctx context.Context) {
 	if a == nil || a.cluster == nil || a.eventBus == nil {
 		return
@@ -1232,6 +1201,7 @@ func (a *App) observeClusterMembership(ctx context.Context) {
 	defer h.clusterObserveMu.Unlock()
 	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	observed := time.Now()
 	live, err := a.cluster.Nodes(qctx)
 	if err != nil {
 		return
@@ -1242,7 +1212,7 @@ func (a *App) observeClusterMembership(ctx context.Context) {
 	}
 
 	h.clusterMu.Lock()
-	if !h.clusterSeeded {
+	if h.clusterMembers == nil {
 		h.clusterMembers = liveMap
 		for _, n := range live {
 			if n.Leader {
@@ -1250,9 +1220,16 @@ func (a *App) observeClusterMembership(ctx context.Context) {
 			}
 		}
 		h.lastLeaderEp = a.cluster.Epoch()
-		h.clusterSeeded = true
 		h.clusterMu.Unlock()
 		a.checkPostgresRoom(qctx, len(live))
+		// The baseline is not a join, but it can clear losses recorded
+		// before every server stopped. Use the sample time so a newer
+		// loss reported by another node stays open.
+		if svc := a.problemsService(); svc != nil {
+			for _, n := range live {
+				svc.RecoverLiveNode(ctx, n.ID, n.Name, observed)
+			}
+		}
 		return
 	}
 	var joined []cluster.Node

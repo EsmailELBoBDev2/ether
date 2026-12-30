@@ -507,6 +507,10 @@ var rules = map[string]rule{
 	}},
 }
 
+func nodeRecovery(id, name string) Recovery {
+	return Recovery{TypeNodeLost, id, cmp.Or(name, "The server") + " is back"}
+}
+
 // recoveries maps recovery events to the problems they resolve.
 var recoveries = map[string]func(p payload) []Recovery{
 	events.EventSourceThrottleRecovered: func(p payload) []Recovery {
@@ -561,7 +565,7 @@ var recoveries = map[string]func(p payload) []Recovery{
 		return []Recovery{{TypeCacheFull, cmp.Or(p.str("cacheKind"), "cache"), "The cache has room again"}}
 	},
 	events.EventClusterNodeJoined: func(p payload) []Recovery {
-		return []Recovery{{TypeNodeLost, p.str("nodeId"), cmp.Or(p.str("nodeName"), "The server") + " is back"}}
+		return []Recovery{nodeRecovery(p.str("nodeId"), p.str("nodeName"))}
 	},
 	events.EventClusterDatabaseRecovered: func(p payload) []Recovery {
 		return []Recovery{{TypeDatabase, "database", "The shared database is reachable again"}}

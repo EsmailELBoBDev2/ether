@@ -543,6 +543,12 @@ func (s *Service) Recover(ctx context.Context, typ, subjectID, text string) {
 	s.recover(ctx, Recovery{Type: typ, SubjectID: subjectID, Text: text}, s.now(), false)
 }
 
+// RecoverLiveNode applies the joined event's recovery to a server already
+// present in the first membership sample.
+func (s *Service) RecoverLiveNode(ctx context.Context, id, name string, observed time.Time) {
+	s.recover(ctx, nodeRecovery(id, name), observed, false)
+}
+
 // RecoverOnPoll lets a repeated recovery signal wait for the next sample if
 // the recorder is busy. Only snapshot kinds make use of this path.
 func (s *Service) RecoverOnPoll(ctx context.Context, typ, subjectID string) {

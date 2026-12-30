@@ -104,6 +104,18 @@ func (c *KindCatalog) RegisterHostKind(ctx context.Context, hk HostKind) (core.L
 	return lib, nil
 }
 
+// ownsHostKind reports whether pluginID owns a kind that Ether registered itself.
+func (c *KindCatalog) ownsHostKind(pluginID string) bool {
+	c.hostKindsMu.RLock()
+	defer c.hostKindsMu.RUnlock()
+	for _, hk := range c.hostKinds {
+		if hk.PluginID == pluginID {
+			return true
+		}
+	}
+	return false
+}
+
 // openHostFile opens a file source of a host kind, confined to its root.
 func openHostFile(hk *HostKind, src core.PlayableSource) (*kindLocalFile, error) {
 	root := hk.Root()

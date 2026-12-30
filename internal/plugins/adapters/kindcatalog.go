@@ -531,8 +531,10 @@ func (c *KindCatalog) recordAllowsCatalogSync(ctx context.Context, r plugins.Rec
 }
 
 // PluginInGlobalSearch reports whether the plugin contributes to global search.
+// Ether's own libraries, such as the recordings, always do: no installed plugin
+// stands behind them that could say otherwise.
 func (c *KindCatalog) PluginInGlobalSearch(ctx context.Context, id string) bool {
-	return c.mgr == nil || c.mgr.PluginInGlobalSearch(ctx, id)
+	return c.mgr == nil || c.ownsHostKind(id) || c.mgr.PluginInGlobalSearch(ctx, id)
 }
 
 // Libraries implements experience.PluginLibraries.

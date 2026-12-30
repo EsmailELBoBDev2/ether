@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"cmp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -217,6 +218,8 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 		{"a web page, one damaged piece", []step{{pieces[0], true}, {bad(4), false}, {pieces[0], true}, {bad(4), false}, {pieces[0], true}}, false, 0, nil, true},
 		{"a web page, three", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {bad(4), false}, {pieces[0], false}}, true, 0, nil, true},
 		{"a web page, the start", []step{{bad(0), false}, {pieces[4], true}}, false, 0, nil, true},
+		// However little they last: the channel is running and nothing of these is listed.
+		{"a web page, three short ones", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {bad(4), false}, {pieces[0], false}}, true, time.Millisecond, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := testService(t, Options{Transcoder: &decoderAt{path: bin}})
@@ -232,7 +235,11 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 				if tc.at != nil {
 					p.created = time.Now().Add(-tc.at[i])
 				}
-				seg := &ownedSegment{ext: "ts", dur: max(tc.dur, time.Second), data: st.data, format: mediaFormat{known: true, video: "h264", width: 640, height: 360}}
+				dur := cmp.Or(tc.dur, time.Second)
+				if i == 1 && tc.web {
+					p.tl.window = []*ownedSegment{{}} // the channel is running
+				}
+				seg := &ownedSegment{ext: "ts", dur: dur, data: st.data, format: mediaFormat{known: true, video: "h264", width: 640, height: 360}}
 				if aired := p.accept(seg); aired != st.aired {
 					t.Fatalf("piece %d is shown: %v", i, aired)
 				}
@@ -273,6 +280,7 @@ func TestALongPieceIsCheckedForAWebPage(t *testing.T) {
 	}{
 		{true, 9 * time.Second, 3 * time.Second},
 		{true, 1500 * time.Millisecond, 700 * time.Millisecond},
+		{true, time.Hour, 4 * time.Second},
 		{false, 9 * time.Second, 700 * time.Millisecond},
 	} {
 		if got := damageCheckWait(tc.web, tc.piece); got != tc.want {

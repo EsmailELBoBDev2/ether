@@ -931,11 +931,12 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// stops at that for good. Only a picture that stays broken goes
 			// to a re-encode, which conceals; that segment stays off the
 			// playlist. Before the start nobody has a picture yet: there three
-			// are enough, however short, or one that leaves too little time.
+			// are enough, however short, or one that leaves too little time. So are three a
+			// web page never got: the watchdog does not see that nothing is listed.
 			p.mu.Lock()
 			rests := time.Now().Before(p.damageRetryAt)
 			p.mu.Unlock()
-			if late || p.badSegments >= brokenAfterSegments && (!p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
+			if late || p.badSegments >= brokenAfterSegments && (web || !p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
 				if rests {
 					p.badSegments, p.badMedia = 0, 0
 				} else {
@@ -1781,7 +1782,7 @@ func (p *relayProducer) judged(seg *ownedSegment) [][]byte {
 // sound. A web page's player stops at what is missed, so a long piece gets its time.
 func damageCheckWait(web bool, piece time.Duration) time.Duration {
 	if web {
-		return max(700*time.Millisecond, piece/3)
+		return min(max(700*time.Millisecond, piece/3), 4*time.Second) // a time stamp can jump
 	}
 	return 700 * time.Millisecond
 }

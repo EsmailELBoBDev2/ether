@@ -21,6 +21,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/encguard"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -454,9 +455,16 @@ func (p *relayProducer) start(ctx context.Context, info core.MediaInfo, dec core
 		return core.ErrNotFound
 	}
 
+	original := dec
+	dec = p.keepPicture(info, dec)
 	launch, err := p.launch(ctx, info, dec, cut, newFormat)
 	// A copy has no encoder to give back.
 	if errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil && !p.copying() && p.retireForReplacement() {
+		launch, err = p.launch(ctx, info, dec, cut, newFormat)
+	}
+	// A compatible copy is still available if the encoder cannot start.
+	if err != nil && ctx.Err() == nil && original.VideoCopy && !dec.VideoCopy {
+		dec = original
 		launch, err = p.launch(ctx, info, dec, cut, newFormat)
 	}
 	if err != nil {
@@ -1661,6 +1669,39 @@ func (p *relayProducer) reopenPlan(f mediaFormat) (core.MediaInfo, core.Decision
 	return info, p.keepAudio(info, dec)
 }
 
+// Plex on tvOS can follow changes in picture size and frame rate, but
+// freezes on H.264 to HEVC even with the same sound. Prefer the codec
+// already on air while the backup is playing. A matching line copies again.
+func (p *relayProducer) keepPicture(info core.MediaInfo, d core.Decision) core.Decision {
+	caps := p.caps
+	if !d.VideoCopy || d.Container != transcode.ContainerMPEGTS || !plexOnAppleTV(caps) ||
+		caps.NoVideoTranscode || !p.s.o.OperatorPolicy.Allows(operatorpolicy.VideoEncode) {
+		return d
+	}
+	p.tl.mu.Lock()
+	want, container := p.tl.format.video, p.tl.hint.container
+	p.tl.mu.Unlock()
+	v := info.Video()
+	if container != "ts" || v == nil || v.Codec == want || (want != "h264" && want != "hevc") ||
+		(len(caps.TranscodeVideoCodecs) != 0 && !slices.Contains(caps.TranscodeVideoCodecs, want)) ||
+		!p.s.convertsInTime(v) {
+		return d
+	}
+	p.mu.Lock()
+	sdr := want == "h264" || transcode.OutputDynamicRange(p.info, p.dec) == "sdr"
+	p.mu.Unlock()
+	if sdr {
+		caps.HDR10, caps.DolbyVision = false, false
+	}
+	caps.VideoCodecs, caps.TranscodeVideoCodecs = []string{want}, []string{want}
+	next := p.s.transcoder().Decide(info, caps, liveAudioOptions(info, caps))
+	if !next.EncodesVideo(info) || next.VideoCodec != want {
+		return d
+	}
+	next.Container = d.Container
+	return p.keepAudio(info, next)
+}
+
 // Plex on tvOS keeps fetching after an AC-3 to AAC switch but stops
 // playing. AC-3 surround to stereo plays, so stereo needs no upmix.
 // Use the last published programme, even while a card is on air.
@@ -1820,10 +1861,14 @@ func (p *relayProducer) convertsInTime() bool {
 	p.mu.Lock()
 	v := p.info.Video()
 	p.mu.Unlock()
+	return p.s.convertsInTime(v)
+}
+
+func (s *Service) convertsInTime(v *core.StreamInfo) bool {
 	if v == nil || v.Width <= 1920 && v.Height <= 1088 {
 		return true
 	}
-	hw := p.s.transcoder().HWAccel()
+	hw := s.transcoder().HWAccel()
 	return hw.Name != "" && hw.Name != transcode.AccelNone
 }
 

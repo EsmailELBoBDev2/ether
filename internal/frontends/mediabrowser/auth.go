@@ -355,16 +355,9 @@ func (i *instance) userDTO(r *http.Request, v *frontend.Viewer) map[string]any {
 	if i.protocol == "emby" {
 		defer i.embyUserDTO(result)
 	}
-<<<<<<< ours
-	audio := frontend.TrackPreferences{AudioLanguages: v.AudioLanguages}
-=======
 	// Runs before embyUserDTO, which keeps the IntroSkipMode set here.
 	defer i.applyAppSettings(r.Context(), v, configuration)
-	if len(v.AudioLanguages) > 0 {
-		configuration["AudioLanguagePreference"] = v.AudioLanguages[0]
-		configuration["PlayDefaultAudioTrack"] = false
-	}
->>>>>>> theirs
+	audio := frontend.TrackPreferences{AudioLanguages: v.AudioLanguages}
 	if len(v.SubtitleLanguages) > 0 {
 		configuration["SubtitleLanguagePreference"] = cultureCode(v.SubtitleLanguages[0])
 	}

@@ -17,14 +17,11 @@ type userConfigurationPatch struct {
 	hidePlayedInLatest                                 *bool
 	subtitleMode                                       *string
 	subtitleLanguages                                  []string
-<<<<<<< ours
 	audio                                              *audioLanguageChoice
-=======
 	// The viewer's app settings (see app_settings.go). skipIntro is a
 	// skip mode from Emby's IntroSkipMode, or "" when none was sent.
 	nextEpisodeAutoPlay *bool
 	skipIntro           string
->>>>>>> theirs
 }
 
 func parseUserConfiguration(object map[string]any) (userConfigurationPatch, error) {
@@ -77,7 +74,6 @@ func parseUserConfiguration(object map[string]any) (userConfigurationPatch, erro
 		}
 		patch.subtitleLanguages = languages
 	}
-<<<<<<< ours
 	if raw, present := object["AudioLanguagePreference"]; present {
 		// Clients send null for a viewer without a preference.
 		text, ok := raw.(string)
@@ -89,7 +85,7 @@ func parseUserConfiguration(object map[string]any) (userConfigurationPatch, erro
 			return patch, err
 		}
 		patch.audio = &choice
-=======
+	}
 	// Lenient: a client that sends something else for these keeps saving
 	// the rest of its configuration.
 	if value, ok := object["EnableNextEpisodeAutoPlay"].(bool); ok {
@@ -97,7 +93,6 @@ func parseUserConfiguration(object map[string]any) (userConfigurationPatch, erro
 	}
 	if value, ok := object["IntroSkipMode"].(string); ok {
 		patch.skipIntro = appSkipMode(value)
->>>>>>> theirs
 	}
 	return patch, nil
 }

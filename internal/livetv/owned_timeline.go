@@ -1644,7 +1644,7 @@ func (t *ownedTimeline) resource(name string) (ownedResource, bool) {
 
 // render writes the media playlist. seg and res build session-scoped URIs.
 func (t *ownedTimeline) render(seg func(seq int64, ext string) string, res func(name string) string) []byte {
-	body, _ := t.renderSnapshot(seg, res, core.ClientCaps{})
+	body, _ := t.renderSnapshot(seg, res, core.ClientCaps{}, 0)
 	return body
 }
 
@@ -1663,8 +1663,25 @@ func (t *ownedTimeline) discSequenceLocked(continuousTS bool) int64 {
 	return t.discSeq
 }
 
-// renderSnapshot binds the anchor and body under the same publication lock.
-func (t *ownedTimeline) renderSnapshot(seg func(int64, string) string, res func(string) string, caps core.ClientCaps) ([]byte, frontend.LiveWindow) {
+// joinFrom is the piece the list of a viewer who comes now begins with, so that it holds
+// what a channel tuned afresh holds: hold, or everything while there is less. -1 while
+// nothing is listed.
+func (t *ownedTimeline) joinFrom(hold time.Duration) int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	hold = max(hold, t.handOver)
+	var held time.Duration
+	for i := len(t.window) - 1; i >= 0; i-- {
+		if held += t.window[i].dur; held >= hold || i == 0 {
+			return t.window[i].seq
+		}
+	}
+	return -1
+}
+
+// renderSnapshot binds the anchor and body under the same publication lock. The list
+// begins with the piece from, or with the oldest where that has gone.
+func (t *ownedTimeline) renderSnapshot(seg func(int64, string) string, res func(string) string, caps core.ClientCaps, from int64) ([]byte, frontend.LiveWindow) {
 	continuousTS := plexOnAppleTV(caps)
 	exact := caps.Protocol == "vela"
 	t.mu.Lock()
@@ -1683,9 +1700,16 @@ func (t *ownedTimeline) renderSnapshot(seg func(int64, string) string, res func(
 		t.looked = now
 	}
 	window, _ := t.liveWindowLocked()
+	listed, discSeq := t.window, t.discSequenceLocked(continuousTS)
+	for len(listed) > 0 && listed[0].seq < from {
+		if listed[0].markDiscontinuity(continuousTS) {
+			discSeq++
+		}
+		listed = listed[1:]
+	}
 	var b bytes.Buffer
 	version := 3
-	for _, s := range t.window {
+	for _, s := range listed {
 		if s.mapRes != "" {
 			version = max(version, 7)
 		}
@@ -1706,7 +1730,7 @@ func (t *ownedTimeline) renderSnapshot(seg func(int64, string) string, res func(
 		// (one 1.6 s segment against a 12 s offset), and Safari/AVPlayer
 		// reject such a playlist, so clamp it to what the window holds.
 		var held time.Duration
-		for _, s := range t.window {
+		for _, s := range listed {
 			held += s.dur
 		}
 		if offset := min(max(t.startBehind, 3*t.target), held); offset > 0 {
@@ -1714,14 +1738,14 @@ func (t *ownedTimeline) renderSnapshot(seg func(int64, string) string, res func(
 		}
 	}
 	first := t.nextSeq
-	if len(t.window) > 0 {
-		first = t.window[0].seq
+	if len(listed) > 0 {
+		first = listed[0].seq
 	}
 	fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n", first)
-	fmt.Fprintf(&b, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", t.discSequenceLocked(continuousTS))
+	fmt.Fprintf(&b, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", discSeq)
 	var key ownedKey
 	mapRes := ""
-	for i, s := range t.window {
+	for i, s := range listed {
 		if s.markDiscontinuity(continuousTS) {
 			b.WriteString("#EXT-X-DISCONTINUITY\n")
 		}

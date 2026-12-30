@@ -167,7 +167,7 @@ func TestPassthroughJoinsKeepSourceIdentity(t *testing.T) {
 	// next card follows encrypted media and cannot carry its clock.
 	check := func(caps core.ClientCaps, want ...int64) {
 		t.Helper()
-		body, _ := tl.renderSnapshot(func(int64, string) string { return "cut.ts" }, func(name string) string { return name }, caps)
+		body, _ := tl.renderSnapshot(func(int64, string) string { return "cut.ts" }, func(name string) string { return name }, caps, 0)
 		_, cuts := parseOwned(t, body)
 		if len(cuts) != len(want) {
 			t.Fatalf("unexpected window: %s", body)

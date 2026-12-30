@@ -349,6 +349,10 @@ func keyframeRelayOpening(info core.MediaInfo) bool {
 // gets no damaged piece. A web page's player is another matter (webPlayer).
 func stopsAtDamage(caps core.ClientCaps) bool { return plexOnAppleTV(caps) }
 
+// startsAtListHead reports a player that begins with the first piece a live list holds,
+// whatever start the list names.
+func startsAtListHead(caps core.ClientCaps) bool { return plexOnAppleTV(caps) }
+
 // opensBeforeItsPlaylist reports an app that opens the channel with a call of its
 // own and gets the playlist's address afterwards. An app that knows only a link
 // waits for the playlist in its player, which gives a silent answer up early. Only

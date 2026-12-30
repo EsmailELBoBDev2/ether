@@ -170,6 +170,10 @@ type session struct {
 	lastControl time.Time
 	closed      bool
 	paused      pausedPlace
+	// listFrom is where this viewer's list begins (startsAtListHead); listJoined says it
+	// is chosen. Guarded by mu.
+	listFrom   int64
+	listJoined bool
 }
 
 func (ss *session) setSniffedManifest(cm *cachedManifest) {
@@ -1928,7 +1932,7 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 			name = resumeInitPrefix(shift) + name
 		}
 		return withAuth(prefix+"resource/"+name, ss.streamGrant)
-	}, ss.caps)
+	}, ss.caps, ss.listStart(lease.tl))
 	first := window.Anchor.MediaSequence + shift
 	if ss.caps.Protocol == "vela" && window.LiveEdgeSeconds > window.Anchor.WindowStartSeconds {
 		window.Anchor.MediaSequence = first
@@ -1953,6 +1957,23 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 		}
 	}
 	s.writeManifest(w, r, ss, manifest)
+}
+
+// listStart is the piece this viewer's list begins with. A player that starts with the
+// first piece listed would, coming to a channel that runs already, go back through all the
+// list keeps: its list begins where a fresh tune's would.
+func (ss *session) listStart(tl *ownedTimeline) int64 {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if !startsAtListHead(ss.caps) {
+		return 0
+	}
+	if !ss.listJoined {
+		if from := tl.joinFrom(plexAppleOpening); from >= 0 {
+			ss.listFrom, ss.listJoined = from, true
+		}
+	}
+	return ss.listFrom
 }
 
 // passthroughToRelay moves a passthrough session whose provider variants

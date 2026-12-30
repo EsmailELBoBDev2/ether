@@ -1872,18 +1872,19 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 		return "", nil, err
 	}
 	if len(items) > 0 {
+		if name == "" {
+			name = items[0].CollectionName
+		}
+		if keys := c.unlinkedCollectionParts(ctx, tmdbCollection, parts); keys != nil {
+			_ = c.hydrate(ctx, fmt.Sprintf("collection-link:%d", tmdbCollection), 0, func(ctx context.Context) error {
+				return c.linkCollectionParts(ctx, tmdbCollection, name, keys)
+			})
+		}
 		if c.TMDBConfigured() && c.now().Sub(time.Unix(fetchedAt, 0)) > collectionRefreshAfter {
 			_ = c.hydrate(ctx, fmt.Sprintf("collection-refresh:%d", tmdbCollection), 0, func(ctx context.Context) error {
 				_, _, err := c.fetchCollection(ctx, tmdbCollection, true)
 				return err
 			})
-		} else if keys := c.unlinkedCollectionParts(ctx, tmdbCollection, parts, len(items)); keys != nil {
-			_ = c.hydrate(ctx, fmt.Sprintf("collection-link:%d", tmdbCollection), 0, func(ctx context.Context) error {
-				return c.linkCollectionParts(ctx, tmdbCollection, name, keys)
-			})
-		}
-		if name == "" {
-			name = items[0].CollectionName
 		}
 		return name, c.seriesTitles(ctx, items), nil
 	}
@@ -1909,9 +1910,9 @@ const collectionRefreshAfter = 24 * time.Hour
 // film of it that the catalogue holds isn't linked to it yet. The link is made
 // from what is stored, so TMDB is never asked for it. A part without a film row
 // can't be linked and is no reason to try.
-func (c *Catalog) unlinkedCollectionParts(ctx context.Context, id int64, parts sql.NullString, visible int) []core.RatingKey {
+func (c *Catalog) unlinkedCollectionParts(ctx context.Context, id int64, parts sql.NullString) []core.RatingKey {
 	var keys []core.RatingKey
-	if !parts.Valid || json.Unmarshal([]byte(parts.String), &keys) != nil || len(keys) <= visible {
+	if !parts.Valid || json.Unmarshal([]byte(parts.String), &keys) != nil || len(keys) == 0 {
 		return nil
 	}
 	where, args := c.keyMembership("key", false, keys)

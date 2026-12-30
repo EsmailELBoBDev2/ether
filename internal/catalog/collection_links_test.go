@@ -171,6 +171,32 @@ func TestCollectionRefreshedWithinDayRepairsMissingLinks(t *testing.T) {
 	}
 }
 
+// A film that left the franchise and still carries its link must not hide that
+// another part is missing its own.
+func TestCollectionRefreshLinksPartBesideAFilmThatLeft(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	c, db := newCollectionLinkCatalog(t, now)
+	if _, err := db.ExecContext(ctx, `INSERT INTO catalog_collections(tmdb_id,name,summary,poster,backdrop,fetched_at) VALUES(10,'Saga Collection','','','',?)`, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{550, 553, 552} {
+		seedCollectionFilm(t, ctx, c, id, "Saga Film", time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC), false)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE catalog_titles SET collection_id=10 WHERE key IN (?,?)`, int64(core.MovieKey(550)), int64(core.MovieKey(553))); err != nil {
+		t.Fatal(err)
+	}
+	publishCollectionParts(t, ctx, db, now, core.MovieKey(550), core.MovieKey(552))
+
+	if _, _, err := c.Collection(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	c.WaitRefreshes()
+	if id, _ := collectionLink(t, ctx, db, core.MovieKey(552)); id != 10 {
+		t.Fatalf("part link = %d, want 10", id)
+	}
+}
+
 // publishCollectionParts stores a franchise's part list as a refresh leaves it.
 func publishCollectionParts(t *testing.T, ctx context.Context, db *sql.DB, at time.Time, keys ...core.RatingKey) {
 	t.Helper()

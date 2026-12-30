@@ -931,12 +931,17 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// stops at that for good. Only a picture that stays broken goes
 			// to a re-encode, which conceals; that segment stays off the
 			// playlist. Before the start nobody has a picture yet: there three
-			// are enough, however short, or one that leaves too little time. So are three a
-			// web page never got: the watchdog does not see that nothing is listed.
+			// are enough, however short, or one that leaves too little time.
+			// A web page stands still for every segment it does not get, and the watchdog
+			// does not see that: on a running channel two in a row end its copy, however short.
+			after := brokenAfterSegments
+			if web && p.tl.started() {
+				after = 2
+			}
 			p.mu.Lock()
 			rests := time.Now().Before(p.damageRetryAt)
 			p.mu.Unlock()
-			if late || p.badSegments >= brokenAfterSegments && (web || !p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
+			if late || p.badSegments >= after && (web || !p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
 				if rests {
 					p.badSegments, p.badMedia = 0, 0
 				} else {

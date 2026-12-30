@@ -214,12 +214,12 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 		{"the second of 4 s", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false, 4 * time.Second, []time.Duration{4 * time.Second, 8 * time.Second, 12 * time.Second}, false},
 		{"all of 4 s", []step{{bad(0), false}}, true, 4 * time.Second, []time.Duration{time.Second}, false},
 		// Its decoder stops for good at a damaged picture, so it never gets one. The copy
-		// still ends at the third only, and then nothing of it follows, sound or not.
+		// ends at the second in a row only, and then nothing of it follows, sound or not.
 		{"a web page, one damaged piece", []step{{pieces[0], true}, {bad(4), false}, {pieces[0], true}, {bad(4), false}, {pieces[0], true}}, false, 0, nil, true},
-		{"a web page, three", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {bad(4), false}, {pieces[0], false}}, true, 0, nil, true},
+		{"a web page, two in a row", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {pieces[0], false}}, true, 0, nil, true},
 		{"a web page, the start", []step{{bad(0), false}, {pieces[4], true}}, false, 0, nil, true},
 		// However little they last: the channel is running and nothing of these is listed.
-		{"a web page, three short ones", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {bad(4), false}, {pieces[0], false}}, true, time.Millisecond, nil, true},
+		{"a web page, two short ones", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {pieces[0], false}}, true, time.Millisecond, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := testService(t, Options{Transcoder: &decoderAt{path: bin}})

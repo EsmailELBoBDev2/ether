@@ -46,7 +46,7 @@ func (b *Broker) saveNeutralBinding(ctx context.Context, id string, force bool) 
 	}
 	b.mu.Lock()
 	s := b.sessions[id]
-	if s == nil || !b.neutralProtocol(s.public.Protocol) || s.live || s.format != frontend.StreamHLS {
+	if s == nil || s.playRecord.Epoch > 0 || !b.neutralProtocol(s.public.Protocol) || s.live || s.format != frontend.StreamHLS {
 		b.mu.Unlock()
 		return nil
 	}
@@ -202,22 +202,6 @@ func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, acces
 	return nil
 }
 func (b *Broker) restoreNeutralScope(ctx context.Context, a frontend.SessionAccess) error {
-	if b.deps.Plays != nil && !a.VisibleOnly && a.Viewer != nil && a.Device.ID != "" && a.Protocol == "jellyfin" {
-		records, err := b.deps.Plays.List(ctx, string(a.Protocol), a.Viewer.ID, a.Device.ID)
-		if err != nil {
-			return err
-		}
-		for _, p := range records {
-			if b.deps.Plays.Owns(p) {
-				continue
-			}
-			if !p.Pending {
-				if err := b.restoreFilm(ctx, p.ID, &a, "", p.Kind); err != nil && err != core.ErrNotFound {
-					return err
-				}
-			}
-		}
-	}
 	storage, ok := b.deps.DistributedHLS.(neutralBindingStore)
 	if !ok || !b.neutralProtocol(a.Protocol) || a.Viewer == nil || a.Device.ID == "" {
 		return nil
@@ -236,7 +220,7 @@ func (b *Broker) restoreNeutralScope(ctx context.Context, a frontend.SessionAcce
 
 func (b *Broker) neutralMediaCurrent(ctx context.Context, s *brokerSession) bool {
 	if s.playRecord.Epoch != 0 {
-		return b.deps.Plays.Current(ctx, s.playRecord)
+		return b.deps.Plays.Readable(ctx, s.playRecord)
 	}
 	if !s.distributed {
 		return true

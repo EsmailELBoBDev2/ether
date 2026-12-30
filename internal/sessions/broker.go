@@ -218,6 +218,7 @@ type clientCapPolicy struct {
 }
 type brokerSession struct {
 	playRecord              playstate.PlayRecord
+	adapterPlan             json.RawMessage
 	piece                   *mediacheck.Play
 	lazyKeys                []string // the links that read it; see Piece
 	piecePlay               string
@@ -2300,6 +2301,14 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	if handled, err := b.previewControl(ctx, a, id, t.State == "stopped"); handled {
 		return err
 	}
+	if t.State == "stopped" {
+		if handled, err := b.stopUnloadedFilm(ctx, a, id, &t); handled {
+			return err
+		}
+		if b.deps.Plays != nil && filmProtocol(string(a.Protocol)) {
+			ctx = context.WithValue(ctx, explicitStop{}, id)
+		}
+	}
 	if _, handled, err := b.forwardNeutralControl(ctx, a, id, "report", t, frontend.StreamRequest{}); handled {
 		return err
 	}
@@ -2879,6 +2888,12 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 	if handled, err := b.previewControl(ctx, a, id, true); handled {
 		return err
 	}
+	if handled, err := b.stopUnloadedFilm(ctx, a, id, nil); handled {
+		return err
+	}
+	if b.deps.Plays != nil && filmProtocol(string(a.Protocol)) {
+		ctx = context.WithValue(ctx, explicitStop{}, id)
+	}
 	if _, handled, err := b.forwardNeutralControl(ctx, a, id, "stop", frontend.Timeline{}, frontend.StreamRequest{}); handled {
 		return err
 	}
@@ -2991,8 +3006,18 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 }
 
 func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retireEncoder bool) error {
+	handoff := false
 	if s.playRecord.Epoch > 0 {
-		if err := b.deps.Plays.Stop(ctx, s.playRecord); err != nil && !errors.Is(err, playstate.ErrDenied) {
+		b.mu.Lock()
+		handoff = b.closed || b.deps.Plays.Lost(s.playRecord)
+		b.mu.Unlock()
+	}
+	if s.playRecord.Epoch > 0 && ctx.Value(explicitStop{}) == s.public.ID {
+		if err := b.deps.Plays.Stop(ctx, s.playRecord); err != nil {
+			return err
+		}
+	} else if s.playRecord.Epoch > 0 && !handoff {
+		if err := b.deps.Plays.Retire(ctx, s.playRecord); err != nil && !errors.Is(err, playstate.ErrDenied) {
 			return err
 		}
 	}
@@ -3046,7 +3071,7 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 			pins.UnpinSourceRevision(s.playID)
 		}
 	}
-	if b.cluster != nil {
+	if b.cluster != nil && !handoff {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		if err := b.cluster.store.remove(cleanupCtx, s.public.ID); err != nil && b.deps.OnEventError != nil {
 			b.deps.OnEventError(err)
@@ -3251,6 +3276,11 @@ func (b *Broker) Close(ctx context.Context) {
 		if s.autoSubtitleCancel != nil {
 			s.autoSubtitleCancel()
 		}
+		if s.live {
+			if live, ok := any(b).(interface{ detachLive(string) bool }); ok && live.detachLive(s.playID) {
+				continue
+			}
+		}
 		if !seen[s.playID] {
 			ids = append(ids, s.playID)
 			seen[s.playID] = true
@@ -3280,6 +3310,11 @@ func (b *Broker) Close(ctx context.Context) {
 	// canceled; bound the cleanup so an unresponsive gate cannot block forever.
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.shutdownTimeout)
 	defer cancel()
+	if b.deps.Plays != nil {
+		if err := b.deps.Plays.Release(cleanupCtx); err != nil && b.deps.OnEventError != nil {
+			b.deps.OnEventError(err)
+		}
+	}
 	if b.endLife != nil {
 		context.AfterFunc(cleanupCtx, b.endLife)
 	}

@@ -29,6 +29,7 @@ type PlayRecord struct {
 	Viewer, Epoch, Version              int64
 	Expires                             time.Time
 	Payload                             json.RawMessage
+	wait                                time.Duration
 	Pending                             bool // another boot still has time on its lease at lookup
 }
 
@@ -36,11 +37,25 @@ type Sealer interface {
 	Seal(string, []byte) (string, error)
 	Unseal(string, string) ([]byte, error)
 }
+type key struct{ kind, id string }
+type ticket struct {
+	epoch   int64
+	checked time.Time
+}
 type PlayStore struct {
+	CommonOutage func() bool
+	held         map[key]ticket
+	lastTick     time.Time
+	frozen       bool
+	lost         func()
+
+	Leader          func() bool
+	Live            func(context.Context, string, string) (bool, error)
 	db              *sql.DB
 	seal            Sealer
 	node, boot      string
 	enabled         atomic.Bool
+	participated    atomic.Bool
 	mu              sync.Mutex
 	running, closed bool
 	wake            uint64
@@ -51,13 +66,35 @@ type PlayStore struct {
 
 func New(db *sql.DB, seal Sealer, node, boot string) *PlayStore {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &PlayStore{db: db, seal: seal, node: node, boot: boot, ctx: ctx, cancel: cancel}
+	return &PlayStore{held: make(map[key]ticket), db: db, seal: seal, node: node, boot: boot, ctx: ctx, cancel: cancel}
 }
-func (s *PlayStore) SetEnabled(v bool) { s.enabled.Store(v) }
-func (s *PlayStore) Enabled() bool     { return s != nil && s.enabled.Load() }
+func (s *PlayStore) SetEnabled(v bool) {
+	if v {
+		s.participated.Store(true)
+	}
+	s.enabled.Store(v)
+}
+func (s *PlayStore) Enabled() bool { return s != nil && s.enabled.Load() }
 func (s *PlayStore) Owns(p PlayRecord) bool {
 	return s != nil && p.Node == s.node && p.Boot == s.boot && p.Epoch > 0
 }
+
+// Release gives up just this boot's plays. The next request need not wait
+// for a heartbeat timeout. A released row cannot be renewed or modified.
+func (s *PlayStore) Release(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	running := s.running
+	s.mu.Unlock()
+	if !running {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE clusterplayback_plays SET deadline=0 WHERE node=? AND boot=? AND stopped=0 AND deadline>0`, s.node, s.boot)
+	return err
+}
+
 func (s *PlayStore) Close() {
 	s.mu.Lock()
 	s.closed = true
@@ -71,7 +108,7 @@ func (p PlayRecord) purpose() string {
 }
 
 var active = " stopped=0 AND expires>" + now
-var eligible = ` EXISTS(SELECT 1 FROM cluster_nodes WHERE id=? AND incarnation=? AND draining=0 AND last_seen>` + now + `-20000 AND CAST(caps AS jsonb)->>'playTakeover'='true')`
+var eligible = ` EXISTS(SELECT 1 FROM cluster_nodes WHERE id=? AND incarnation=? AND draining=0 AND CAST(caps AS jsonb)->>'playTakeover'='true')`
 
 const cols = "kind,session,alias,viewer,device,node,boot,epoch,version,expires,binding"
 
@@ -79,15 +116,16 @@ func (s *PlayStore) read(row interface{ Scan(...any) error }) (PlayRecord, error
 	var p PlayRecord
 	var expires int64
 	var sealed string
-	var leased bool
-	err := row.Scan(&p.Kind, &p.ID, &p.Alias, &p.Viewer, &p.Device, &p.Node, &p.Boot, &p.Epoch, &p.Version, &expires, &sealed, &leased)
+	var remaining int64
+	err := row.Scan(&p.Kind, &p.ID, &p.Alias, &p.Viewer, &p.Device, &p.Node, &p.Boot, &p.Epoch, &p.Version, &expires, &sealed, &remaining)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, core.ErrNotFound
 	}
 	if err != nil {
 		return p, err
 	}
-	p.Pending = leased && !s.Owns(p)
+	p.wait = time.Duration(remaining) * time.Millisecond
+	p.Pending = remaining > 0 && !s.Owns(p)
 	p.Expires = time.UnixMilli(expires)
 	p.Payload, err = s.seal.Unseal(p.purpose(), sealed)
 	return p, err
@@ -97,11 +135,11 @@ func (s *PlayStore) Lookup(ctx context.Context, kind, id string) (PlayRecord, er
 	if id == "" {
 		return PlayRecord{}, core.ErrNotFound
 	}
-	return s.read(s.db.QueryRowContext(ctx, "SELECT "+cols+",deadline>"+now+" FROM clusterplayback_plays WHERE kind=? AND (session=? OR alias=?) AND "+active, kind, id, id))
+	return s.read(s.db.QueryRowContext(ctx, "SELECT "+cols+",deadline-"+now+" FROM clusterplayback_plays WHERE kind=? AND (session=? OR (kind='live' AND alias=?)) AND "+active, kind, id, id))
 }
 
 func (s *PlayStore) List(ctx context.Context, kind string, viewer int64, device string) ([]PlayRecord, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+cols+",deadline>"+now+" FROM clusterplayback_plays WHERE kind=? AND viewer=? AND (device=? OR CAST(? AS TEXT)='') AND "+active, kind, viewer, device, device)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+cols+",deadline-"+now+" FROM clusterplayback_plays WHERE kind=? AND viewer=? AND (device=? OR CAST(? AS TEXT)='') AND "+active, kind, viewer, device, device)
 	if err != nil {
 		return nil, err
 	}
@@ -137,8 +175,22 @@ func (s *PlayStore) Save(ctx context.Context, p PlayRecord) (PlayRecord, error) 
 	}
 	var expires int64
 	if create {
+		// Plex clients choose and reuse their public transcode ID. An
+		// authenticated new opening carries a fresh lifetime nonce in Alias.
+		conflict := " ON CONFLICT DO NOTHING"
+		if p.Kind == "plex" {
+			if p.Alias == "" {
+				return PlayRecord{}, ErrDenied
+			}
+			conflict = ` ON CONFLICT (kind,session) DO UPDATE SET
+      node=excluded.node,boot=excluded.boot,alias=excluded.alias,
+      epoch=clusterplayback_plays.epoch+1,version=1,stopped=0,
+      deadline=excluded.deadline,expires=excluded.expires,binding=excluded.binding
+     WHERE clusterplayback_plays.stopped=1 AND clusterplayback_plays.alias<>excluded.alias
+       AND clusterplayback_plays.viewer=excluded.viewer AND clusterplayback_plays.device=excluded.device`
+		}
 		err = s.db.QueryRowContext(ctx, `INSERT INTO clusterplayback_plays (`+cols+`,deadline)
- SELECT CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT),1,1,`+now+`+?,CAST(? AS TEXT),`+now+`+? WHERE`+eligible+` ON CONFLICT DO NOTHING RETURNING expires`, p.Kind, p.ID, p.Alias, p.Viewer, p.Device, p.Node, p.Boot, idle.Milliseconds(), sealed, lease.Milliseconds(), s.node, s.boot).Scan(&expires)
+ SELECT CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT),1,1,`+now+`+?,CAST(? AS TEXT),`+now+`+? WHERE`+eligible+conflict+` RETURNING expires,epoch`, p.Kind, p.ID, p.Alias, p.Viewer, p.Device, p.Node, p.Boot, idle.Milliseconds(), sealed, lease.Milliseconds(), s.node, s.boot).Scan(&expires, &p.Epoch)
 	} else {
 		err = s.db.QueryRowContext(ctx, `UPDATE clusterplayback_plays SET version=version+1,alias=?,binding=?,expires=`+now+`+? WHERE kind=? AND session=? AND viewer=? AND device=? AND node=? AND boot=? AND epoch=? AND version=? AND deadline>`+now+" AND "+active+" RETURNING expires", p.Alias, sealed, idle.Milliseconds(), p.Kind, p.ID, p.Viewer, p.Device, s.node, s.boot, p.Epoch, p.Version-1).Scan(&expires)
 	}
@@ -150,7 +202,7 @@ func (s *PlayStore) Save(ctx context.Context, p PlayRecord) (PlayRecord, error) 
 	}
 	p.Expires = time.UnixMilli(expires)
 	if create {
-		s.renew()
+		s.renew(p)
 	}
 	return p, nil
 }
@@ -159,14 +211,55 @@ func (s *PlayStore) Save(ctx context.Context, p PlayRecord) (PlayRecord, error) 
 // An unresponsive peer is not evidence that its lease has ended.
 func (s *PlayStore) Claim(ctx context.Context, p PlayRecord) (PlayRecord, error) {
 	if s.Owns(p) && s.Current(ctx, p) {
-		return p, nil
+		latest, err := s.Lookup(ctx, p.Kind, p.ID)
+		if err != nil {
+			return PlayRecord{}, err
+		}
+		if !s.Owns(latest) || latest.Epoch != p.Epoch || latest.Version != p.Version {
+			return PlayRecord{}, ErrDenied
+		}
+		return latest, nil
+	}
+	if !s.Owns(p) {
+		if p.Pending {
+			latest, err := s.Lookup(ctx, p.Kind, p.ID)
+			if err != nil {
+				return PlayRecord{}, err
+			}
+			if latest.Pending {
+				return PlayRecord{}, ErrPending
+			}
+			if latest.Epoch != p.Epoch || latest.Version != p.Version {
+				return PlayRecord{}, ErrDenied
+			}
+		}
+		// On database return the first order of business is renewing our
+		// own still-owned leases. A competing claim wins only by row CAS.
+		if _, err := s.extend(ctx); err != nil {
+			return PlayRecord{}, err
+		}
+		if s.Live != nil && p.wait <= 0 && p.wait > -24*time.Hour {
+			live, err := s.Live(ctx, p.Node, p.Boot)
+			if err != nil {
+				return PlayRecord{}, err
+			}
+			if live {
+				// Give a still-live owner a full renewal interval after a shared
+				// outage. An unanswered request does not bypass the database fence.
+				select {
+				case <-ctx.Done():
+					return PlayRecord{}, ctx.Err()
+				case <-time.After(lease / 3):
+				}
+			}
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return PlayRecord{}, err
 	}
 	defer tx.Rollback()
-	got, err := s.read(tx.QueryRowContext(ctx, `UPDATE clusterplayback_plays SET node=?,boot=?,epoch=epoch+1,deadline=`+now+`+? WHERE kind=? AND session=? AND epoch=? AND version=? AND deadline<=`+now+" AND "+active+" AND "+eligible+" RETURNING "+cols+",false", s.node, s.boot, lease.Milliseconds(), p.Kind, p.ID, p.Epoch, p.Version, s.node, s.boot))
+	got, err := s.read(tx.QueryRowContext(ctx, `UPDATE clusterplayback_plays SET node=?,boot=?,epoch=epoch+1,expires=`+now+`+?,deadline=`+now+`+? WHERE kind=? AND session=? AND epoch=? AND version=? AND deadline<=`+now+" AND "+active+" AND "+eligible+" RETURNING "+cols+",0", s.node, s.boot, idle.Milliseconds(), lease.Milliseconds(), p.Kind, p.ID, p.Epoch, p.Version, s.node, s.boot))
 	if errors.Is(err, core.ErrNotFound) {
 		tx.Rollback()
 		cur, e := s.Lookup(ctx, p.Kind, p.ID)
@@ -197,7 +290,7 @@ func (s *PlayStore) Claim(ctx context.Context, p PlayRecord) (PlayRecord, error)
 	if err = tx.Commit(); err != nil {
 		return PlayRecord{}, err
 	}
-	s.renew()
+	s.renew(got)
 	return got, nil
 }
 
@@ -210,27 +303,175 @@ func (s *PlayStore) Current(ctx context.Context, p PlayRecord) bool {
 	return err == nil && ok
 }
 
+// Stop is explicit, authenticated viewer intent. PostgreSQL rechecks this
+// immutable identity under the update lock, even if claim or save won first.
+// Clearing the payload also removes the capability and the adapter plan.
 func (s *PlayStore) Stop(ctx context.Context, p PlayRecord) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE clusterplayback_plays SET stopped=1,binding='',deadline=0,expires=`+now+`+86400000 WHERE kind=? AND session=? AND epoch=? AND version=? AND stopped=0`, p.Kind, p.ID, p.Epoch, p.Version)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return ErrDenied
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE clusterplayback_plays SET stopped=1,binding='',deadline=0,expires=`+now+`+86400000 WHERE kind=? AND session=? AND viewer=? AND device=? AND (kind<>'plex' OR alias=?) AND stopped=0`, p.Kind, p.ID, p.Viewer, p.Device, p.Alias)
+	if err != nil {
+		return err
 	}
-	return nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		var active bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM clusterplayback_plays WHERE kind=? AND session=? AND stopped=0)`, p.Kind, p.ID).Scan(&active); err != nil {
+			return err
+		}
+		if active {
+			return ErrDenied
+		}
+	} else if p.Kind != "live" {
+		if _, err = tx.ExecContext(ctx, `UPDATE plex_sessions SET active=0 WHERE id=? AND user_id=? AND protocol=? AND (broker_managed=1 OR (protocol='plex' AND surface='plex'))`, p.ID, p.Viewer, p.Kind); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
-// One batched renewal per boot while it owns plays. Never renew an
-// expired lease. A paused process must win a fresh epoch before writing.
-func (s *PlayStore) renew() {
+// Retire is local cleanup, never authority to end a successor's play.
+func (s *PlayStore) Retire(ctx context.Context, p PlayRecord) error {
+	if !s.Owns(p) {
+		return ErrDenied
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE clusterplayback_plays SET stopped=1,binding='',deadline=0,expires=`+now+`+86400000 WHERE kind=? AND session=? AND node=? AND boot=? AND epoch=? AND deadline>0 AND stopped=0`, p.Kind, p.ID, s.node, s.boot, p.Epoch)
+	return err
+}
+
+func (s *PlayStore) Yield(ctx context.Context, p PlayRecord) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE clusterplayback_plays SET deadline=0 WHERE kind=? AND session=? AND node=? AND boot=? AND epoch=? AND stopped=0`, p.Kind, p.ID, s.node, s.boot, p.Epoch)
+	return err
+}
+
+func (s *PlayStore) Sweep(ctx context.Context) error {
+	if s == nil || !s.participated.Load() || s.Leader == nil || !s.Leader() {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM clusterplayback_plays WHERE (kind,session) IN (SELECT kind,session FROM clusterplayback_plays WHERE expires<=`+now+` ORDER BY expires LIMIT 512) AND expires<=`+now)
+	return err
+}
+
+// OnLoss wakes the broker's existing reconciliation loop. Never call
+// broker code while holding the lease map lock.
+func (s *PlayStore) OnLoss(wake func()) {
+	s.mu.Lock()
+	s.lost = wake
+	s.mu.Unlock()
+}
+
+func (s *PlayStore) Lost(p PlayRecord) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.held[key{p.Kind, p.ID}].epoch != p.Epoch
+}
+
+// Readable is for already authorised media only. An ordinary piece takes
+// no trip to PostgreSQL. After a freeze we must see the same epoch again,
+// or have independent evidence that nobody can have taken it over.
+func (s *PlayStore) Readable(ctx context.Context, p PlayRecord) bool {
+	if !s.Owns(p) {
+		return false
+	}
+	k := key{p.Kind, p.ID}
+	s.mu.Lock()
+	t := s.held[k]
+	continuous := !s.frozen && time.Since(s.lastTick) < lease
+	s.mu.Unlock()
+	if t.epoch != p.Epoch {
+		return false
+	}
+	// The database monitor needs three failed seconds before asking
+	// peers. Bridge detection only while the renewal loop is running.
+	if time.Since(t.checked) < lease || continuous && time.Since(t.checked) < 6*time.Second {
+		return true
+	}
+	if s.CommonOutage != nil && s.CommonOutage() {
+		return true
+	}
+	op, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	var ok bool
+	err := s.db.QueryRowContext(op, `SELECT EXISTS(SELECT 1 FROM clusterplayback_plays WHERE kind=? AND session=? AND node=? AND boot=? AND epoch=? AND deadline>0 AND `+active+")", p.Kind, p.ID, s.node, s.boot, p.Epoch).Scan(&ok)
+	if err != nil {
+		return s.CommonOutage != nil && s.CommonOutage()
+	}
+	if !ok {
+		s.mu.Lock()
+		if s.held[k] == t {
+			delete(s.held, k)
+		}
+		wake := s.lost
+		s.mu.Unlock()
+		if wake != nil {
+			wake()
+		}
+	}
+	return ok && !s.Lost(p)
+}
+
+// Renew this boot's rows even after a missed deadline. PostgreSQL rechecks
+// the owner after taking each lock. A deliberate release sets deadline zero.
+// A failed batch is never evidence of lost ownership.
+func (s *PlayStore) extend(ctx context.Context) (int, error) {
+	start := time.Now()
+	rows, err := s.db.QueryContext(ctx, `UPDATE clusterplayback_plays SET deadline=`+now+`+?,expires=`+now+`+? WHERE node=? AND boot=? AND deadline>0 AND `+active+` AND NOT EXISTS(SELECT 1 FROM cluster_nodes WHERE id=? AND incarnation<>?) RETURNING kind,session,epoch`, lease.Milliseconds(), idle.Milliseconds(), s.node, s.boot, s.node, s.boot)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	got := make(map[key]int64)
+	for rows.Next() {
+		var k key
+		var epoch int64
+		if err = rows.Scan(&k.kind, &k.id, &epoch); err != nil {
+			return 0, err
+		}
+		got[k] = epoch
+	}
+	if err = rows.Err(); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	s.frozen = false
+	var lost bool
+	for k, t := range s.held {
+		if !t.checked.Before(start) {
+			continue
+		}
+		if got[k] != t.epoch {
+			delete(s.held, k)
+			lost = true
+			continue
+		}
+		s.held[k] = ticket{t.epoch, start}
+	}
+	wake := s.lost
+	s.mu.Unlock()
+	if lost && wake != nil {
+		wake()
+	}
+	return len(got), nil
+}
+
+// One batched renewal per boot while it owns plays.
+func (s *PlayStore) renew(p PlayRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.participated.Store(true)
+	s.held[key{p.Kind, p.ID}] = ticket{p.Epoch, time.Now()}
 	s.wake++
 	if s.running || s.closed {
 		return
 	}
 	s.running = true
+	s.lastTick = time.Now()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -243,21 +484,25 @@ func (s *PlayStore) renew() {
 			case <-tick.C:
 			}
 			s.mu.Lock()
+			if time.Since(s.lastTick) >= lease {
+				s.frozen = true
+			}
+			s.lastTick = time.Now()
 			w := s.wake
 			s.mu.Unlock()
-			res, err := s.db.ExecContext(s.ctx, `UPDATE clusterplayback_plays SET deadline=`+now+`+? WHERE node=? AND boot=? AND deadline>`+now+" AND "+active+" AND "+eligible, lease.Milliseconds(), s.node, s.boot, s.node, s.boot)
-			if err != nil {
+			op, cancel := context.WithTimeout(s.ctx, lease/2)
+			n, err := s.extend(op)
+			cancel()
+			if err != nil || n > 0 {
 				continue
 			}
-			if n, _ := res.RowsAffected(); n == 0 {
-				s.mu.Lock()
-				if w == s.wake {
-					s.running = false
-					s.mu.Unlock()
-					return
-				}
+			s.mu.Lock()
+			if w == s.wake {
+				s.running = false
 				s.mu.Unlock()
+				return
 			}
+			s.mu.Unlock()
 		}
 	}()
 }
@@ -268,24 +513,19 @@ func (s *PlayStore) Wait(ctx context.Context, p PlayRecord) (PlayRecord, error) 
 	if !p.Pending {
 		return p, nil
 	}
-	tick := time.NewTicker(60 * time.Millisecond)
-	defer tick.Stop()
-	end := time.Now().Add(lease + 100*time.Millisecond)
-	for p.Pending && time.Now().Before(end) {
-		select {
-		case <-ctx.Done():
-			return PlayRecord{}, ctx.Err()
-		case <-tick.C:
-		}
-		var held bool
-		err := s.db.QueryRowContext(ctx, "SELECT deadline>"+now+" FROM clusterplayback_plays WHERE kind=? AND session=? AND epoch=? AND version=? AND "+active, p.Kind, p.ID, p.Epoch, p.Version).Scan(&held)
-		if errors.Is(err, sql.ErrNoRows) {
-			return PlayRecord{}, ErrDenied
-		}
-		if err != nil {
-			return PlayRecord{}, err
-		}
-		p.Pending = held
+	// Use the database clock for the remaining duration and check again
+	// once, without repeatedly decrypting or polling a play.
+	select {
+	case <-ctx.Done():
+		return PlayRecord{}, ctx.Err()
+	case <-time.After(min(lease, p.wait) + 5*time.Millisecond):
 	}
-	return p, nil
+	latest, err := s.Lookup(ctx, p.Kind, p.ID)
+	if err != nil {
+		return PlayRecord{}, err
+	}
+	if latest.Epoch != p.Epoch || latest.Version != p.Version {
+		return PlayRecord{}, ErrDenied
+	}
+	return latest, nil
 }

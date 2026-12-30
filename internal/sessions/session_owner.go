@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
@@ -25,8 +26,12 @@ func (b *Broker) ForwardSession(w http.ResponseWriter, r *http.Request, id strin
 	// A Plex app's start can take over what its decision has opened on another
 	// server, and that one learns of it a little later. Only the database knows.
 	here := s != nil && !b.policy(s.public.Protocol).ExternalAdmission
-	b.mu.Unlock()
+	var record playstate.PlayRecord
 	if here {
+		record = s.playRecord
+	}
+	b.mu.Unlock()
+	if here && (record.Epoch == 0 || b.deps.Plays.Readable(r.Context(), record)) {
 		return false, nil
 	}
 	node, protocol, err := b.cluster.store.owner(r.Context(), id)

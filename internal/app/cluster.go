@@ -90,6 +90,12 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 	if server.NodeRoles.FullServer() {
 		self := pg.Self()
 		a.plays = playstate.New(a.db, a.cfg, self.ID, self.Incarnation)
+		a.plays.CommonOutage = a.databaseAwayForAll
+		a.plays.Leader = a.cluster.IsLeader
+		a.plays.Live = func(ctx context.Context, node, boot string) (bool, error) {
+			nodes, err := a.cluster.Nodes(ctx)
+			return slices.ContainsFunc(nodes, func(n cluster.Node) bool { return n.Live && n.ID == node && n.Incarnation == boot && !n.Draining }), err
+		}
 		a.closers = append(a.closers, a.plays.Close)
 	}
 	// Registered after the database closer, so it runs first: leave the

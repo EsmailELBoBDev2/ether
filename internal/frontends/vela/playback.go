@@ -739,6 +739,11 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		return
 	}
 	i.carryStalls(ps, time.Now())
+	if err := i.keepPlan(r.Context(), ps); err != nil {
+		stop()
+		i.failFor(w, v, err, r)
+		return
+	}
 	i.registerPlaySession(ps)
 	send(w, 200, p)
 	projectedAt := time.Now()
@@ -814,6 +819,9 @@ func (i *instance) session(w http.ResponseWriter, r *http.Request) (*frontend.Vi
 		}
 	}
 	i.mu.Unlock()
+	if s == nil {
+		s = i.resumePlan(r.Context(), id, "", v.ID, dev.ID, scope)
+	}
 	if s == nil || s.viewer != v.ID || s.device != dev.ID || s.scope != scope {
 		problem(w, 404, "not-found", "session_not_found")
 		return nil, nil
@@ -1012,6 +1020,13 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		s.commandMu.Lock()
 	}
 	defer s.commandMu.Unlock()
+	defer func() {
+		if b.Kind != "stop" {
+			if err := i.keepPlan(r.Context(), s); err != nil {
+				slog.WarnContext(r.Context(), "Vela playback plan update failed", "session", s.id, "error", err)
+			}
+		}
+	}()
 	if b.ReusePublishedOutput != nil {
 		if b.Kind != "seek" {
 			problem(w, 400, "request", "invalid_request")

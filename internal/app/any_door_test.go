@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,9 +11,11 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -31,6 +34,11 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	t.Setenv(config.DatabaseURLEnv, "")
 	t.Setenv(config.NodeRolesEnv, "")
 	t.Setenv("ETHER_DEPLOYMENT_FILE", "")
+	drain := os.Getenv("ETHER_TEST_DOOR_DRAIN") != ""
+	protocol := os.Getenv("ETHER_TEST_DOOR_APP")
+	if protocol == "" {
+		protocol = "jellyfin"
+	}
 	dir := os.Getenv("ETHER_TEST_DOOR_DIR")
 	child := dir != ""
 	if !child {
@@ -49,8 +57,12 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		}
 	}
 	if !child {
+		film := "testsrc2=size=640x360:rate=24"
+		if os.Getenv("ETHER_TEST_DOOR_REMOTE") != "" {
+			film = "testsrc2=size=1920x1080:rate=24"
+		}
 		p.database = clusterSchemaURL(t)
-		out, err := exec.CommandContext(ctx, p.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "65", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-movflags", "+faststart", movie).CombinedOutput()
+		out, err := exec.CommandContext(ctx, p.ffmpeg, "-v", "error", "-f", "lavfi", "-i", film, "-f", "lavfi", "-i", "sine=frequency=440", "-t", "65", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-movflags", "+faststart", movie).CombinedOutput()
 		if err != nil {
 			t.Fatalf("fixture: %v %s", err, out)
 		}
@@ -69,12 +81,30 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		check(err)
 		grants, err := identity.NewGrants(a.db, a.users, time.Hour, nil)
 		check(err)
-		token, err := grants.Issue(ctx, owner.ID, nil, "jellyfin", core.Device{ID: "tv"})
+		token, err := grants.Issue(ctx, owner.ID, nil, protocol, core.Device{ID: "tv"})
 		check(err)
+		if protocol == "vela" {
+			_, err = grants.IssueRefresh(ctx, "vela", token, core.Device{ID: "tv"})
+			check(err)
+		}
 		raw, err := json.Marshal(doorReady{p.urls[0], tok.String(), token})
 		check(err)
 		check(os.WriteFile(ready+".new", raw, 0600))
 		check(os.Rename(ready+".new", ready))
+		until(t, "opening server sees peer", func() bool { _, _ = a.cluster.Nodes(ctx); return a.playStore().Enabled() })
+		stop, done := signal.NotifyContext(ctx, syscall.SIGTERM)
+		defer done()
+		check(os.WriteFile(ready+".member", nil, 0600))
+		if drain {
+			<-stop.Done()
+			a.beginDoorDrain()
+			if ok, _ := a.readyCheck(ctx); ok || a.doorDrain.target == "" {
+				t.Fatal("missing drain target")
+			}
+			check(os.WriteFile(ready+".draining", nil, 0600))
+			a.drainPrivate()
+			return
+		}
 		<-ctx.Done()
 		return
 	}
@@ -97,7 +127,14 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	b := p.apps[1]
 	until(t, "second member", func() bool { nodes, err := b.cluster.Nodes(ctx); return err == nil && len(nodes) == 2 })
 	until(t, "capable peer", func() bool { return b.playStore().Enabled() })
-	time.Sleep(2300 * time.Millisecond)
+	until(t, "both servers see peer", func() bool { _, e := os.Stat(ready + ".member"); return e == nil })
+	remote := os.Getenv("ETHER_TEST_DOOR_REMOTE") != ""
+	if remote {
+		p.apps[0] = b
+		p.addConversionServer(t)
+		p.apps[0] = nil
+		time.Sleep(5500 * time.Millisecond)
+	}
 	var door atomic.Pointer[url.URL]
 	set := func(raw string) { u, err := url.Parse(raw); check(err); door.Store(u) }
 	set(info.URL)
@@ -109,27 +146,97 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	guid := ids.RatingKeyGUID(p.title.Key)
 	// Run each mode in its own cluster with one active device.
 	hls := os.Getenv("ETHER_TEST_DOOR_FILE") == ""
-	var plan struct {
-		PlaySessionID string
-		MediaSources  []struct{ ID, TranscodingURL string }
+	var id, playlist, file string
+	var stop func()
+	switch protocol {
+	case "vela":
+		app.header = http.Header{"Authorization": {"Bearer " + info.Token}, "X-Vela-Device-Id": {"tv"}}
+		caps := `"maxWidth":1920,"maxHeight":1080,"containers":["mp4"]`
+		if hls {
+			caps = `"maxWidth":320,"maxHeight":180,"features":{"adaptiveHLS":true}`
+		}
+		var plan struct {
+			SessionID string
+			Paths     []struct{ URL, Transport string }
+		}
+		raw := app.call("POST", "/vela/v0/playback", fmt.Sprintf(`{"idempotencyKey":"start-tv","titleId":%q,"client":{"device":{"id":"tv"},%s,"videoCodecs":["h264"],"audioCodecs":["aac"],"hls":true}}`, guid, caps))
+		check(json.Unmarshal(raw, &plan))
+		if len(plan.Paths) == 0 || plan.Paths[0].Transport == "hls" != hls {
+			t.Fatal("missing Vela plan")
+		}
+		id = plan.SessionID
+		file, playlist = plan.Paths[0].URL, plan.Paths[0].URL
+		stop = func() {
+			app.call("GET", "/vela/v0/sessions/"+id, "")
+			app.call("POST", "/vela/v0/sessions/"+id+"/commands", `{"idempotencyKey":"stop-tv","kind":"stop","sourceGeneration":1,"seekGeneration":1}`)
+		}
+	case "silo":
+		app.header = http.Header{"Authorization": {"Bearer " + info.Token}, "X-Silo-Device-Id": {"tv"}, "X-Silo-Client": {"tv"}}
+		var server struct {
+			Installation string `json:"installation_id"`
+		}
+		var item struct {
+			Versions []struct {
+				FileID string `json:"file_id"`
+			}
+		}
+		check(json.Unmarshal(app.call("GET", "/silo/api/v2/playback/capabilities", ""), &server))
+		check(json.Unmarshal(app.call("GET", "/silo/api/v2/catalog/items/"+guid, ""), &item))
+		owner, err := b.users.Owner(ctx)
+		check(err)
+		caps := `"codecs_video":["h264"],"codecs_audio":["aac"],"containers":["mp4"]`
+		if hls {
+			caps = `"codecs_video":["h264"],"codecs_audio":["aac"],"containers":["mpegts"],"max_resolution":"144p"`
+		}
+		var start struct {
+			Plan      struct{ Stream struct{ URL, Kind string } } `json:"playback_plan"`
+			SessionID string                                      `json:"session_id"`
+		}
+		raw := app.call("POST", "/silo/api/v2/playback/start", fmt.Sprintf(`{"protocol_version":3,"file_id":%q,"profile_id":"%d","installation_id":%q,"playback_attempt_id":"test-tv","client_capabilities":{%s}}`, item.Versions[0].FileID, owner.ID, server.Installation, caps))
+		check(json.Unmarshal(raw, &start))
+		id = start.SessionID
+		file = "/silo" + start.Plan.Stream.URL
+		playlist = file
+		stop = func() {
+			app.call("DELETE", "/silo/api/v2/playback/"+id, fmt.Sprintf(`{"installation_id":%q,"stop_id":"stop"}`, server.Installation))
+		}
+	default:
+		var plan struct {
+			PlaySessionID string
+			MediaSources  []struct{ ID, TranscodingURL string }
+		}
+		body := fmt.Sprintf(`{"IsPlayback":true,"EnableDirectPlay":%t,"EnableDirectStream":%t,"EnableTranscoding":true,"DeviceProfile":{"MaxStreamingBitrate":350000,"TranscodingProfiles":[{"Container":"ts","Type":"Video","VideoCodec":"h264","AudioCodec":"aac","Protocol":"hls","Context":"Streaming"}]}}`, !hls, !hls)
+		if remote {
+			body = strings.Replace(body, "350000", "3000000", 1)
+		}
+		raw := app.call("POST", "/"+protocol+"/Items/"+guid+"/PlaybackInfo", body)
+		check(json.Unmarshal(raw, &plan))
+		if plan.PlaySessionID == "" || len(plan.MediaSources) == 0 {
+			t.Fatal("missing plan")
+		}
+		id = plan.PlaySessionID
+		file = "/" + protocol + "/Videos/" + guid + "/stream?static=true&mediaSourceId=" + plan.MediaSources[0].ID + "&PlaySessionId=" + id
+		playlist = "/" + protocol + plan.MediaSources[0].TranscodingURL
+		stop = func() {
+			app.call("POST", "/"+protocol+"/Sessions/Playing/Stopped", fmt.Sprintf(`{"ItemId":%q,"PlaySessionId":%q,"PositionTicks":80000000}`, guid, id))
+		}
 	}
-	body := fmt.Sprintf(`{"IsPlayback":true,"EnableDirectPlay":%t,"EnableDirectStream":%t,"EnableTranscoding":true,"DeviceProfile":{"MaxStreamingBitrate":350000,"TranscodingProfiles":[{"Container":"ts","Type":"Video","VideoCodec":"h264","AudioCodec":"aac","Protocol":"hls","Context":"Streaming"}]}}`, !hls, !hls)
-	raw := app.call("POST", "/jellyfin/Items/"+guid+"/PlaybackInfo", body)
-	check(json.Unmarshal(raw, &plan))
-	if plan.PlaySessionID == "" || len(plan.MediaSources) == 0 {
-		t.Fatal("missing plan")
-	}
-	id := plan.PlaySessionID
-	file := "/jellyfin/Videos/" + guid + "/stream?static=true&mediaSourceId=" + plan.MediaSources[0].ID + "&PlaySessionId=" + id
 	var segments []string
+	var initPiece []byte
 	if hls {
-		playlist := "/jellyfin" + plan.MediaSources[0].TranscodingURL
+
 		for depth := 0; depth < 3 && len(segments) == 0; depth++ {
 			base, err := url.Parse(playlist)
 			check(err)
 			list := string(app.call("GET", playlist, ""))
 			for line := range strings.SplitSeq(list, "\n") {
 				line = strings.TrimSpace(line)
+				if rest, ok := strings.CutPrefix(line, `#EXT-X-MAP:URI="`); ok {
+					ref, _, _ := strings.Cut(rest, `"`)
+					u, e := base.Parse(ref)
+					check(e)
+					initPiece = app.call("GET", u.RequestURI(), "")
+				}
 				if line == "" || line[0] == '#' {
 					continue
 				}
@@ -150,8 +257,8 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		t.Helper()
 		if hls {
 			data := app.call("GET", segments[n], "")
-			if len(data) < 188 || data[0] != 0x47 {
-				t.Fatalf("invalid TS segment %d", n)
+			if len(data) < 188 || len(initPiece) == 0 && data[0] != 0x47 {
+				t.Fatalf("invalid media segment %d, header %x, init bytes %d", n, data[:min(len(data), 16)], len(initPiece))
 			}
 			return data
 		}
@@ -166,25 +273,59 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	read(1)
 	before := read(2)
 	t.Logf("HLS=%v session=%s opening pid=%d survivor=%d", hls, id, cmd.Process.Pid, os.Getpid())
+	record, err := b.playStore().Lookup(ctx, protocol, id)
+	check(err)
+	var saved struct {
+		Generation                int64
+		Request                   core.HLSRequest
+		PlayID, Revision, Release string
+	}
+	check(json.Unmarshal(record.Payload, &saved))
+	if hls && (saved.Request.SessionID != id || saved.Request.Decision.VideoCopy) {
+		t.Fatal("expected video conversion")
+	}
+	if remote && saved.Generation == 0 {
+		t.Fatal("expected remote worker")
+	}
+	if saved.Revision == "" || saved.Release == "" {
+		t.Fatal("missing release or revision")
+	}
 	start := time.Now()
-	check(cmd.Process.Kill())
-	_ = cmd.Wait()
-	time.Sleep(time.Second)
-	set(survivor)
+	if drain {
+		check(cmd.Process.Signal(syscall.SIGTERM))
+		until(t, "draining", func() bool { _, e := os.Stat(ready + ".draining"); return e == nil })
+	} else {
+		check(cmd.Process.Kill())
+		_ = cmd.Wait()
+		time.Sleep(time.Second)
+		set(survivor)
+	}
 	after := read(3)
+	if drain {
+		set(survivor)
+	}
 	t.Logf("first response after %v", time.Since(start))
 	if hls {
 		decode := exec.CommandContext(ctx, p.ffmpeg, "-v", "error", "-xerror", "-i", "pipe:0", "-f", "null", "-")
-		decode.Stdin = bytes.NewReader(append(before, after...))
+		decode.Stdin = bytes.NewReader(bytes.Join([][]byte{initPiece, before, after}, nil))
 		if out, err := decode.CombinedOutput(); err != nil {
 			t.Fatalf("decode %v %s", err, out)
 		}
 	}
 	read(4)
+	var units int
+	check(b.db.QueryRowContext(ctx, `SELECT count(*) FROM playback_live_sessions WHERE kind='session'`).Scan(&units))
+	if units > 1 {
+		t.Fatalf("double counted %d streams", units)
+	}
 	var owner string
 	check(b.db.QueryRowContext(ctx, "SELECT node_id FROM plex_sessions WHERE id=? AND active=1", id).Scan(&owner))
 	if owner != b.cluster.Self().ID {
 		t.Fatal("registry did not move")
 	}
-	app.call("POST", "/jellyfin/Sessions/Playing/Stopped", fmt.Sprintf(`{"ItemId":%q,"PlaySessionId":%q,"PositionTicks":80000000}`, guid, id))
+	stop()
+	until(t, "Stop tombstone", func() bool { _, e := b.playStore().Lookup(ctx, protocol, id); return errors.Is(e, core.ErrNotFound) })
+	if _, err := b.playStore().Claim(ctx, record); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("stopped claim: %v", err)
+	}
 }

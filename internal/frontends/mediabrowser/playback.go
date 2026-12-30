@@ -2495,6 +2495,19 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 		sessionID = session.ID
 	}
 
+	// A dead or restarted owner is absent from the live session list.
+	// Only this authenticated request for a specific film may reopen it.
+	if sessionID == "" && explicitSession && channel == "" {
+		if resume, ok := i.host.Sessions.(interface {
+			ResumeFile(context.Context, frontend.SessionAccess, string, frontend.RatingKey) (frontend.Session, bool)
+		}); ok && staticFile {
+			if restored, ok := resume.ResumeFile(r.Context(), access, requestedSession, key); ok {
+				sessionID = requestedSession
+				sessions = append(sessions, restored)
+			}
+		}
+	}
+
 	// Infuse opens PlaybackInfo, then ignores PlaySessionId and reads
 	// /Videos/{id}/stream?Static=true. Reuse the session PlaybackInfo
 	// already started so Range hits the same file. Without a session,

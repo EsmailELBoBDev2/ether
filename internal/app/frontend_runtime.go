@@ -562,6 +562,9 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		}, TitleEditor: a, AudioOrder: trackprefs.AudioOrder, PickAudio: experiencepkg.PickAudio, PersonalHomes: a.personalHomeDisk(), CacheDir: a.frontendCacheDir(id), ClientsDir: a.frontendClientsDir(), ClientsDirReadOnly: a.clientsDirReadOnly()}
 	})
 	r.control = newFrontendControl(r.registry, a.cfg)
+	if a.plays != nil {
+		r.control.listeners.drain = a.carryDuringDrain
+	}
 	r.control.listeners.ephemeralPorts = a.opts.fixtureEphemeralFrontendPorts
 	r.control.listeners.listen = a.opts.fixtureListen
 	if a.opts.front != nil {

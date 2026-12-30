@@ -118,6 +118,7 @@ type registryWake struct {
 
 type unitRow struct {
 	id, node, client, grp, kind string
+	replaces                    string // authenticated previous source of this exact play
 	user                        int64
 	data                        string
 	started                     int64
@@ -604,7 +605,7 @@ func remoteUsenetCount(rows []unitRow, id identity) int {
 // claim (row) atomically. localUser/localTotal are this node's counts
 // (excluding the claim itself), already checked against the limits.
 func (r *registry) admit(ctx context.Context, user *core.User, id identity, claim unitRow, localUser, localTotal, userLimit, serverLimit int) error {
-	if userLimit <= 0 && serverLimit <= 0 && claim.appLimit <= 0 {
+	if userLimit <= 0 && serverLimit <= 0 && claim.appLimit <= 0 && claim.replaces == "" {
 		// Nothing to enforce; still record the claim for status pages.
 		if !id.decisionHead {
 			r.pokeContext(ctx)
@@ -612,6 +613,9 @@ func (r *registry) admit(ctx context.Context, user *core.User, id identity, clai
 		return nil
 	}
 	if r.m.deps.Availability.Down() {
+		if claim.replaces != "" {
+			return core.ErrNotAvailable
+		}
 		// Known outage: fail open at once rather than wait on the database.
 		r.warn("cluster-wide stream limit check skipped (database unreachable); admitting", errors.New("database unreachable"))
 		if !core.PlexDecision(ctx) {
@@ -662,6 +666,13 @@ func (r *registry) admit(ctx context.Context, user *core.User, id identity, clai
 		if err := store.LockKey(ctx, r.d, tx, admitLockKey); err != nil {
 			return err
 		}
+		// Replace the previous reservation under the very same admission lock.
+		// If the replacement cannot be admitted the old reservation survives.
+		if claim.replaces != "" {
+			if _, err = tx.ExecContext(ctx, `DELETE FROM playback_live_sessions WHERE id=? AND user_id=? AND client_id=? AND node_id<>? AND kind IN ('session','vela-paused')`, claim.replaces, claim.user, claim.client, r.self); err != nil {
+				return err
+			}
+		}
 		usenetOnly := claim.kind == unitUsenetClaim
 		rows, err := r.remoteRows(ctx, tx, live, usenetOnly)
 		if err != nil {
@@ -675,7 +686,7 @@ func (r *registry) admit(ctx context.Context, user *core.User, id identity, clai
 		}
 		return tx.Commit()
 	}()
-	if errors.Is(err, core.ErrStreamLimit) {
+	if claim.replaces != "" || errors.Is(err, core.ErrStreamLimit) {
 		return err
 	}
 	if err != nil {

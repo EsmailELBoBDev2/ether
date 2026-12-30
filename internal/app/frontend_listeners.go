@@ -37,6 +37,7 @@ import (
 // frontendListeners owns listeners and announcers for independently mounted
 // protocol instances. A failed bind is retained as status, not a process error.
 type frontendListeners struct {
+	drain                func(frontend.Protocol, http.ResponseWriter, *http.Request) bool
 	log                  *slog.Logger
 	perf                 *perfObserver
 	databaseOutage       *startup.DatabaseOutage
@@ -788,6 +789,9 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 	next = m.observeTraffic(id, mountPrefix, withCatalogueRevision(next, m.prepareCatalogue), tracker)
 	observed := m.perf.wrap(string(id), countAsking(string(id), m.pageBuilds, catalogueDeadline(string(id), appSaves(next), m.catalogueAdmission, m.sqliteBulkAdmission, m.sqliteBulkRender, m.sqliteReadGate, m.catalogueBulkReserve)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if m.drain != nil && m.drain(id, w, r) {
+			return
+		}
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			ctx := context.WithValue(r.Context(), frontendQueryContextKey{}, true)
 			r = r.WithContext(catalog.WithDetachedOrderPublication(ctx))

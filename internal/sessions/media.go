@@ -1986,7 +1986,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		http.Error(w, "session coordinator unavailable", 503)
 		return
 	}
-	if b.neutralCurrent(r.Context(), s) {
+	if s.playRecord.Epoch == 0 && b.neutralCurrent(r.Context(), s) {
 		if err := b.saveNeutralBinding(r.Context(), s.public.ID, false); err != nil {
 			http.Error(w, "session state unavailable", 503)
 			return

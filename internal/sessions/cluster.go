@@ -64,7 +64,7 @@ type remoteRetired struct {
 }
 
 func startBrokerCluster(b *Broker, db *sql.DB, node clusterbus.Node) (*brokerCluster, error) {
-	c := &brokerCluster{store: clusterStore{db: db, node: node.NodeID(), policy: b.policy}, node: node, broker: b, stop: make(chan struct{}), done: make(chan struct{}), kick: make(chan struct{}, 1)}
+	c := &brokerCluster{store: clusterStore{transferable: b.deps.Plays != nil, db: db, node: node.NodeID(), policy: b.policy}, node: node, broker: b, stop: make(chan struct{}), done: make(chan struct{}), kick: make(chan struct{}, 1)}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	n, err := c.store.migrateEntries(ctx)
 	if err == nil && n > 0 {
@@ -80,12 +80,16 @@ func startBrokerCluster(b *Broker, db *sql.DB, node clusterbus.Node) (*brokerClu
 	c.unsubscribe = node.Subscribe(brokerStopTopic, c.receiveStop)
 	c.unsubscribeReport = node.Subscribe(brokerReportTopic, c.receiveReport)
 	c.unsubscribeRetire = node.Subscribe(brokerRetireTopic, c.receiveRetired)
-	c.unsubscribeOwnership = node.Subscribe(brokerOwnershipTopic, func([]byte) {
+	wake := func() {
 		select {
 		case c.kick <- struct{}{}:
 		default:
 		}
-	})
+	}
+	c.unsubscribeOwnership = node.Subscribe(brokerOwnershipTopic, func([]byte) { wake() })
+	if b.deps.Plays != nil {
+		b.deps.Plays.OnLoss(wake)
+	}
 	go c.heartbeat()
 	return c, nil
 }
@@ -99,6 +103,13 @@ func (c *brokerCluster) heartbeat() {
 		case <-c.stop:
 			return
 		case <-ticker.C:
+			if s := c.broker.deps.Plays; s != nil {
+				op, cancel := context.WithTimeout(context.Background(), time.Second)
+				if err := s.Sweep(op); err != nil && c.broker.deps.OnEventError != nil {
+					c.broker.deps.OnEventError(err)
+				}
+				cancel()
+			}
 		case <-c.kick:
 		}
 		{
@@ -215,6 +226,7 @@ func (c *brokerCluster) ownershipChanged(ctx context.Context) {
 func (c *brokerCluster) reconcile() {
 	ctx, cancel := context.WithTimeout(perftrace.WithOrigin(context.Background(), brokerHeartbeatOrigin), 5*time.Second)
 	defer cancel()
+	c.broker.detachLostFilms(ctx)
 	rows, err := c.store.db.QueryContext(ctx, `SELECT id FROM plex_sessions WHERE node_id=? AND active IN (0,3) AND broker_managed=1`, c.store.node)
 	if err != nil {
 		if c.broker.deps.OnEventError != nil {

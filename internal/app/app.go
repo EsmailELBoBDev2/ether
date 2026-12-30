@@ -363,6 +363,7 @@ type App struct {
 	drainMu     sync.Mutex
 	draining    atomic.Bool
 	carried     carriedSessions
+	doorDrain   doorDrain
 	drainOwners atomic.Uint32
 	newRoles    atomic.Pointer[config.NodeRoles] // wait for the next restart
 	// serving is set once the public listener serves requests and cleared
@@ -1715,6 +1716,9 @@ func (a *App) Run(ctx context.Context) error {
 	case runErr = <-watchdogErr:
 	case runErr = <-a.privateErrors():
 	case runErr = <-a.clusterFatal: // nil channel (never ready) when standalone
+	}
+	if runErr == nil {
+		a.beginDoorDrain()
 	}
 	a.startWatchShutdown(!errors.Is(runErr, errClusterSetup))
 	a.stopStep("shutdown notifications and companion", startup.StopWork{Kind: "services"}, func() {

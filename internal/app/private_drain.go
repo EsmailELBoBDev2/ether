@@ -420,6 +420,7 @@ func (a *App) drainPrivate() {
 	}
 	a.draining.Store(true)
 	a.emitClusterNodeDraining("shutdown")
+	a.beginDoorDrain()
 	if remote, ok := a.brokerPlayback.(interface{ SetDraining(bool) }); ok {
 		remote.SetDraining(true)
 	}
@@ -427,6 +428,14 @@ func (a *App) drainPrivate() {
 		a.playback.SetDraining(true)
 	}
 	a.stepDownForShutdown()
+	if a.deployment.autoManaged && a.plays != nil && a.doorDrain.target != "" {
+		// Run and the private supervisor can both enter here. Share one
+		// deadline so the second call cannot add another drain interval.
+		if left := time.Until(a.doorDrain.until); left > 0 {
+			time.Sleep(left)
+		}
+		return
+	}
 	drainSeconds := a.deployment.settings.DrainSeconds
 	if a.deployment.autoManaged && drainSeconds <= 0 {
 		drainSeconds = 5
@@ -458,4 +467,17 @@ func (a *App) drainPrivate() {
 		case <-tick.C:
 		}
 	}
+}
+
+func (d *autoDistributedHLS) FilmOutput(ctx context.Context, id, playID string) (core.HLSRequest, int64, error) {
+	if rt, ok := d.active().(*clusterplayback.Runtime); ok {
+		return rt.FilmOutput(ctx, id, playID)
+	}
+	return core.HLSRequest{}, 0, core.ErrNotAvailable
+}
+func (d *autoDistributedHLS) SupersedeFilm(ctx context.Context, id, playID string, generation int64) error {
+	if rt, ok := d.active().(*clusterplayback.Runtime); ok {
+		return rt.SupersedeFilm(ctx, id, playID, generation)
+	}
+	return core.ErrNotAvailable
 }

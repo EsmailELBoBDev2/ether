@@ -1740,6 +1740,10 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 	s := i.sessions[id]
 	i.mu.Unlock()
 	scopes, has := i.host.Identity.(frontend.GrantScopes)
+	if ok && s == nil && has {
+		grant, _, _ := strings.Cut(tail, "/")
+		s = i.resumePlan(r.Context(), id, grant, 0, "", "")
+	}
 	if !ok || s == nil || !has {
 		http.NotFound(w, r)
 		return

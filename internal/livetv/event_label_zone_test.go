@@ -11,6 +11,9 @@ func TestEventLabelZonesAndDates(t *testing.T) {
 	tuesday := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
 	spring := time.Date(2026, 3, 7, 15, 0, 0, 0, time.UTC)
 	autumn := time.Date(2026, 10, 31, 15, 0, 0, 0, time.UTC)
+	friday := time.Date(2027, 1, 1, 15, 0, 0, 0, time.UTC)
+	saturdayNight := time.Date(2027, 1, 3, 5, 5, 0, 0, time.UTC) // Sunday 00:05 in New York
+	sundayLate := time.Date(2027, 1, 3, 23, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		now              time.Time
 		raw, title, want string
@@ -31,7 +34,17 @@ func TestEventLabelZonesAndDates(t *testing.T) {
 		{tuesday, "PPV 01: Saturday: Otters vs Comets 8PM ET", "", ""},
 		{tuesday, "PPV 01: Otters vs Comets Dec30 8PM ET", "", ""},
 		{tuesday, "PPV 01: Otters vs Comets Wednesday 30th 8PM ET", "", ""},
-		{tuesday, "PPV 01: Friday Night Fights 8PM ET", "Friday Night Fights", "2026-12-30T01:00:00Z"},
+		{tuesday, "PPV 01: Friday Night Fights 8PM ET", "", ""},
+		{friday, "PPV 01: Friday Night Fights 8PM ET", "Friday Night Fights", "2027-01-02T01:00:00Z"},
+		{tuesday, "PPV 01: Saturday Otters vs Comets 8PM ET", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets 30-12-2026 20:00 CET", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets 12-30 8PM ET", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets 5.1 20:00 CET", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets 30 Dic ore 20:00 CET", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets 30. Dez 20:00 CET direkt", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets demain 20:00 CET", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets 30th 8PM ET", "", ""},
+		{saturdayNight, "PPV 01: Otters vs Comets Sat 11PM ET", "Otters vs Comets", "2027-01-03T04:00:00Z"},
 		{tuesday, "PPV 01: Otters vs Comets 8PM IST", "", ""},
 		{tuesday, "PPV 01: Otters vs Comets 8PM AST", "", ""},
 		{tuesday, "Otters at Comets Dec 30 8PM ET", "Otters at Comets", "2026-12-31T01:00:00Z"},
@@ -45,9 +58,13 @@ func TestEventLabelZonesAndDates(t *testing.T) {
 		{tuesday, "PPV 01: Otters vs Comets 8PM ET Saturday", "Otters vs Comets", "2027-01-03T01:00:00Z"},
 		{tuesday, "PPV 01: Otters vs Comets Thu, Dec 31 8PM ET", "Otters vs Comets", "2027-01-01T01:00:00Z"},
 		{tuesday, "PPV 01: Otters vs Comets Fri Dec 31 8PM ET", "", ""},
-		{tuesday, "PPV 01: Otters @ Connecticut Sun 19:00 UTC", "", ""},
+		{tuesday, "PPV 01: Otters @ Connecticut Sun 19:00 UTC", "Otters at Connecticut Sun", "2026-12-29T19:00:00Z"},
+		{sundayLate, "PPV 01: Otters @ Connecticut Sun 01:00 UTC", "Otters at Connecticut Sun", "2027-01-04T01:00:00Z"},
 		{tuesday, "PPV 01: Otters @ Connecticut Sun Dec 30 7PM ET", "Otters at Connecticut Sun", "2026-12-31T00:00:00Z"},
-		{tuesday, "PPV 01: Otters v Sheffield Wednesday 3PM UK", "", ""},
+		{tuesday, "PPV 01: Otters v Sheffield Wednesday 3PM UK", "Otters v Sheffield Wednesday", "2026-12-29T15:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets Sun 8PM ET", "Otters vs Comets", "2027-01-04T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets Wed Dec 30 8PM ET", "Otters vs Comets", "2026-12-31T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets Wed Dec 31 8PM ET", "", ""},
 		{spring, "PPV 01: Otters vs Comets Mar 8 2:30 AM ET", "", ""},
 		{spring, "PPV 01: Otters vs Comets Mar 8 8PM ET", "Otters vs Comets", "2026-03-09T00:00:00Z"},
 		{autumn, "PPV 01: Otters vs Comets Nov 1 1:30 AM ET", "", ""},

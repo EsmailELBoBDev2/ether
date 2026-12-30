@@ -46,11 +46,30 @@ var eventPlaces = map[string]string{
 	"CET": "Europe/Paris", "CEST": "Europe/Paris", "EET": "Europe/Athens", "EEST": "Europe/Athens",
 }
 
+// The teams whose names end like a weekday.
+const eventTeamText = `(?:connecticut sun|tampa bay sun|sheffield wed(?:nesday)?)`
+
+var (
+	eventTeam    = regexp.MustCompile(`(?i)\b` + eventTeamText + `\b`)
+	eventTeamDay = regexp.MustCompile(`(?i)\b` + eventTeamText + `\.?$`)
+	eventDayName = regexp.MustCompile(`(?i)\b(mon|tues|wednes|thurs|fri|satur|sun)day\b|^(mon|tue|thu|fri|sat)\b`)
+)
+
+// titleDaysAgree reports that no weekday in the title names another day than
+// the one a time without a date was read as.
+func titleDaysAgree(title string, start time.Time) bool {
+	for _, m := range eventDayName.FindAllStringSubmatch(eventTeam.ReplaceAllString(title, ""), -1) {
+		if !strings.EqualFold((m[1] + m[2])[:3], start.Weekday().String()[:3]) {
+			return false
+		}
+	}
+	return true
+}
+
 // eventTimeText is the time a name ends with.
 type eventTimeText struct {
 	date, clock string
 	weekdays    []string
-	todayOnly   bool // the weekday may be part of a team's name: only today is certain
 }
 
 func splitEventTime(body string) (title string, when eventTimeText) {
@@ -78,13 +97,9 @@ func splitEventTime(body string) (title string, when eventTimeText) {
 		if day == "" {
 			continue
 		}
-		// Connecticut Sun and Sheffield Wed(nesday) end like a weekday.
-		if i == 1 && (day == "sun" || day == "wed" || day == "wednesday") && strings.TrimSpace(body[m[0]:m[2]]) == "" {
-			end = m[3]
-			if when.date != "" {
-				continue
-			}
-			when.todayOnly = true
+		if i == 1 && eventTeamDay.MatchString(body[:m[3]]) {
+			end = m[3] // the team's name stays in the title
+			continue
 		}
 		when.weekdays = append(when.weekdays, day[:3])
 	}
@@ -256,10 +271,13 @@ func parseEventTime(when eventTimeText, now time.Time, zone *time.Location) (sta
 		want := time.Weekday(strings.Index("sunmontuewedthufrisat", name) / 3)
 		if when.date == "" && i == 0 {
 			ahead := (int(want) - int(local.Weekday()) + 7) % 7
-			if when.todayOnly && ahead != 0 {
-				return
-			}
 			day = local.AddDate(0, 0, ahead)
+			// A game that started yesterday evening is still on.
+			if yesterday := local.AddDate(0, 0, -1); ahead == 6 {
+				if at := eventWallTime(yesterday, hour, zone); !at.IsZero() && now.Sub(at) < 12*time.Hour {
+					day = yesterday
+				}
+			}
 		} else if day.Weekday() != want {
 			return
 		}

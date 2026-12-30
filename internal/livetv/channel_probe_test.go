@@ -394,3 +394,12 @@ func TestAnEarlierEventsFailuresAreNotTheNextEvents(t *testing.T) {
 		t.Fatalf("mark %q after the new event failed twice", got)
 	}
 }
+
+// A line may be taken back before borrowLine has returned it.
+func TestLineTakenBackBeforeTheReadBegan(t *testing.T) {
+	read := &lineRead{cancel: func() {}}
+	read.stop() // nothing runs, so there is nothing to wait for
+	if read.begin() {
+		t.Fatal("a read began on a line that was taken back")
+	}
+}

@@ -406,6 +406,10 @@ func (r *dvrRecorder) openChecked(ctx context.Context, preflight func() error) (
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return dvr.Recording{}, nil, err
 	}
+	var earlier dvr.Recording
+	if r.d.separateDisk(rec) {
+		earlier, rec = rec, dvr.Recording{}
+	}
 	fresh := rec.ID == ""
 	if fresh {
 		if preflight != nil {
@@ -420,6 +424,14 @@ func (r *dvrRecorder) openChecked(ctx context.Context, preflight func() error) (
 		// unique name lets recovery distinguish this job's file from others.
 		name = strings.TrimSuffix(name, ext) + " (" + id[:dvrFileIDLength] + ")" + ext
 		rec = dvr.Recording{ID: id, UserID: r.job.UserID, JobID: r.job.ID, RuleID: r.job.RuleID, MatchKey: r.job.MatchKey, Path: filepath.Join(dir, name), Programme: r.job.Programme, Status: dvr.JobRecording}
+		if earlier.ID != "" {
+			rec.Gaps = 1
+			// RecordingForJob sorts by creation time, including across clocks.
+			rec.Created = r.d.s.o.Now().UTC()
+			if rec.Created.UnixMilli() <= earlier.Created.UnixMilli() {
+				rec.Created = earlier.Created.Add(time.Millisecond)
+			}
+		}
 		if r.d.s.clustered() {
 			rec.Writer = r.d.s.o.Node
 		}
@@ -438,6 +450,12 @@ func (r *dvrRecorder) openChecked(ctx context.Context, preflight func() error) (
 	}
 	if fresh {
 		err = r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
+			// Detach the first file and reserve the rest in one generation.
+			if earlier.ID != "" {
+				if err := interruptPart(tx, earlier); err != nil {
+					return err
+				}
+			}
 			if err := tx.SaveRecording(&rec); err != nil {
 				return err
 			}
@@ -457,6 +475,13 @@ func (r *dvrRecorder) openChecked(ctx context.Context, preflight func() error) (
 			return err
 		}
 		if !fresh {
+			// On shared storage the lease moved but the file stayed put.
+			if r.d.settings().PeerFiles && rec.Writer != r.d.s.o.Node {
+				rec.Writer = r.d.s.o.Node
+				if err := tx.SaveRecording(&rec); err != nil {
+					return err
+				}
+			}
 			return updateJob(tx)
 		}
 		return nil
@@ -984,6 +1009,10 @@ func (r *dvrRecorder) wait(ctx context.Context, d time.Duration, end time.Time) 
 
 // finish publishes the file and closes both rows while holding the lease.
 func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrProgress, user *core.User) {
+	if r.d.separateDisk(rec) {
+		r.leavePart(ctx, rec)
+		return
+	}
 	log := r.d.s.logger().With("dvrJob", r.job.ID)
 	dir := r.d.settings().Dir
 	if !dvrInside(dir, rec.Path) {

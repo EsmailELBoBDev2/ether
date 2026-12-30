@@ -92,10 +92,14 @@ func (s *Service) dvrRoutes(r chi.Router) {
 			q.After = &job
 		}
 		jobs, err := d.store.Jobs(r.Context(), q)
+		for i := range jobs {
+			jobs[i].Status = d.displayStatus(r.Context(), jobs[i].ID, jobs[i].Status)
+		}
 		ownerResult(w, jobs, err)
 	}))
 	r.Get("/dvr/jobs/{id}", on(func(w http.ResponseWriter, r *http.Request) {
 		j, err := d.store.Job(r.Context(), chi.URLParam(r, "id"))
+		j.Status = d.displayStatus(r.Context(), j.ID, j.Status)
 		ownerResult(w, j, err)
 	}))
 	r.Post("/dvr/jobs", on(func(w http.ResponseWriter, r *http.Request) {
@@ -175,6 +179,10 @@ func (s *Service) dvrRoutes(r chi.Router) {
 	r.Get("/dvr/recordings", on(func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		page, err := d.store.RecordingsPage(r.Context(), 0, limit, r.URL.Query().Get("cursor"))
+		for i := range page.Items {
+			rec := &page.Items[i]
+			rec.Status = d.displayStatus(r.Context(), rec.JobID, rec.Status)
+		}
 		ownerResult(w, page, err)
 	}))
 	r.Delete("/dvr/recordings/{id}", on(func(w http.ResponseWriter, r *http.Request) {

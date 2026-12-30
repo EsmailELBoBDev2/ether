@@ -623,6 +623,9 @@ func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule
 
 // sweepStorage applies timed retention to a bounded batch per rule.
 func (d *dvrRuntime) sweepStorage(ctx context.Context) error {
+	if err := d.finishParts(ctx); err != nil {
+		d.s.logger().Warn("dvr cannot publish interrupted part", "error", err)
+	}
 	d.storageMu.Lock()
 	defer d.storageMu.Unlock()
 	unlock, check, err := d.tryStorageCleanup(ctx)

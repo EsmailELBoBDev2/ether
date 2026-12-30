@@ -109,6 +109,7 @@ func (a *App) buildLiveTV() error {
 		DVR:                   a.liveTVDVRSettings,
 		RecordingTarget:       a.recordingTarget,
 		WakeRecording:         a.wakeRecording,
+		RecorderGone:          a.recorderGone,
 		RemoveRemoteRecording: a.removeRemoteRecording,
 		StopRecording:         a.stopRemoteRecording,
 		FileLengths:           a.titleFileLengths,

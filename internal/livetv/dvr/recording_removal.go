@@ -90,7 +90,7 @@ func (s *Store) commitRecordingRemoval(ctx context.Context, rec Recording, owner
 	q := `DELETE FROM livetv_dvr_recordings WHERE id=? AND path=? AND rule_id=?`
 	args := []any{rec.ID, rec.Path, rec.RuleID}
 	if owner {
-		q += ` AND status IN ('completed','partial','failed')`
+		q += ` AND status IN ('completed','partial','failed','interrupted')`
 	} else {
 		q += ` AND protect=0 AND status IN ('completed','partial')`
 	}

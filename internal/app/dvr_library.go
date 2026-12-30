@@ -703,7 +703,7 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 		name := dvr.NameRecording(p)
 		hints, _ := json.Marshal(dvrHints{Path: r.Path, DurationSec: float64(r.DurationMS) / 1000, Genres: p.Genres, ClockCheck: r.Gaps > 0})
 		released := p.Start.Unix()
-		playable := r.SizeBytes > 0 && r.DurationMS > 0
+		playable := r.SizeBytes > 0 && (r.DurationMS > 0 || r.Writer != "" && r.Status == dvr.JobPartial)
 		if name.Movie {
 			title := name.Title
 			if title == "" {

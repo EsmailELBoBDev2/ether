@@ -133,3 +133,18 @@ func (a *App) stopRemoteRecording(ctx context.Context, recorder, job, generation
 	}
 	return livetv.ErrDVRRecordingElsewhere
 }
+
+// The lease lasts longer than membership. A missing boot can be shown
+// as interrupted before the next scheduler is permitted to take over.
+func (a *App) recorderGone(tag string) bool {
+	members := a.members.Load()
+	if members == nil || !a.autoLiveRelay() {
+		return false
+	}
+	for _, n := range members.nodes {
+		if n.Caps.LiveTVRecorder == tag || (n.Caps.Roles.FullServer() && n.Caps.LiveTVRecorder == "") {
+			return false
+		}
+	}
+	return true
+}

@@ -530,6 +530,7 @@ type Options struct {
 	RecordingTarget func(ctx context.Context, channel string, preference RecorderPreference) string
 	// A non-nil transaction must send the wake only on commit.
 	WakeRecording         func(ctx context.Context, node string, tx *sql.Tx) error
+	RecorderGone          func(tag string) bool
 	RemoveRemoteRecording func(context.Context, dvr.Recording, bool, *dvr.RetentionPolicy) error
 	StopRecording         func(ctx context.Context, recorder, job, generation string) error
 	// Database is this node's view of whether the database can be reached. While

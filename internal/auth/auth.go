@@ -383,6 +383,7 @@ type Options struct {
 	MaxCacheEntries int
 	// MaxConcurrentValidations bounds distinct unknown tokens being checked
 	// with plex.tv (16). Excess requests fail fast; cached tokens still work.
+	// One internet address gets callerChecks of them at most.
 	MaxConcurrentValidations int
 	Logger                   *slog.Logger
 	Now                      func() time.Time
@@ -410,6 +411,8 @@ type Service struct {
 	pos          map[string]cacheEntry
 	neg          map[string]negEntry
 	inflight     flight.Group[string, validation]
+	checking     atomic.Int32 // unknown tokens being checked now
+	callers      callers
 	ownerPlexID  int64
 	plexDefaults map[int64]PlexViewerDefaults
 	gen          atomic.Uint64
@@ -1237,6 +1240,7 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 	if err != nil {
 		if errors.Is(err, core.ErrUnauthorized) {
 			s.discardPositivePlexValidation(h)
+			s.refusedByPlex(h)
 			return validation{}, core.ErrUnauthorized
 		}
 		u, acc, staleErr := s.stale(h, err)

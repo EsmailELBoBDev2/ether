@@ -357,7 +357,8 @@ function usenetHealth(p: UsenetSample): [Health, string] {
 function debridHealth(p: DebridProviderStatus): [Health, string] {
   if (!p.enabled || p.state === "disabled") return ["off", t("Turned off")];
   if (p.state === "ok") return ["ok", t("Healthy")];
-  if (p.state === "auth_failed") return ["danger", t("Sign-in failed")];
+  if (p.state === "auth_failed")
+    return ["danger", p.authReason === "plan" ? t("Check your plan") : t("Sign-in failed")];
   return ["warning", t("Needs attention")];
 }
 

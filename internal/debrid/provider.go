@@ -44,6 +44,8 @@ var (
 	// (expired premium). A configuration problem: never a release failure.
 	// It is core.ErrDebridAuth so a playback error can name the cause.
 	ErrAuth = core.ErrDebridAuth
+	// A plan refusal pauses the same account but changing its key cannot help.
+	errPlan error = planRefusal{}
 	// ErrRateLimited is HTTP 429 or the provider's equivalent.
 	ErrRateLimited = errors.New("debrid: rate limited")
 	// ErrGone is a torrent, file or link the provider no longer has; the
@@ -108,6 +110,11 @@ var (
 	// errFileMissing is a payload's file absent from its torrent.
 	errFileMissing = fmt.Errorf("debrid: file is no longer in the torrent: %w", ErrGone)
 )
+
+type planRefusal struct{}
+
+func (planRefusal) Error() string { return "debrid: paid plan required" }
+func (planRefusal) Unwrap() error { return ErrAuth }
 
 type releaseNoUsableError struct {
 	msg string

@@ -7,6 +7,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/events"
 )
 
 // Problem types.
@@ -297,7 +300,20 @@ func problemHeadline(r *record) text {
 	return result
 }
 
+var planHeadline = def("provider.auth.plan.headline", "{name} refuses because of your plan")
+var planSummary = def("provider.auth.plan.summary", "{name} no longer accepts requests from this account. The plan may have run out, or it doesn't include this. Renew or upgrade it with {name}; nothing needs changing in Ether.")
+
+func planRefused(r *record) bool {
+	return r.Type == TypeProviderAuth && r.Facts["authReason"] == events.ProviderAuthPlan
+}
+
 func displayedSpec(r *record) spec {
+	if planRefused(r) {
+		sp := specFor(r.Type)
+		sp.headline, sp.summary = fixed(planHeadline), fixed(planSummary)
+		sp.fixes = []fixSpec{link(fixDebridSettings, providerHref)}
+		return sp
+	}
 	if r.Type == TypeIndexerOutage && r.Facts["requestFailure"] != "" && r.Facts["paused"] == "" {
 		return specFor(TypeIndexerFailing)
 	}
@@ -902,14 +918,15 @@ func (s *Service) fixesFor(r *record) []Fix {
 		switch href {
 		case providerHref:
 			href = "/sources/usenet"
-			if strings.Contains(strings.ToLower(r.Facts["kind"]), "debrid") {
-				href = "/sources/debrid?provider=" + url.QueryEscape(r.Subject.ID)
+			kind := strings.ToLower(r.Facts["kind"])
+			if _, ok := debrid.LookupKind(kind); ok || strings.HasPrefix(kind, "plugin:") {
+				href = "/sources/debrid"
 			}
 		case flowHref:
 			href = "/flows/" + url.PathEscape(r.Subject.ID)
 		}
-		if r.Type == TypeDebridFailed && href == "/sources/debrid" {
-			href += "?provider=" + url.QueryEscape(r.Subject.ID)
+		if href == "/sources/debrid" && r.Subject.Kind == "provider" {
+			href += "?providerId=" + url.QueryEscape(r.Subject.ID)
 		}
 		if r.Type == TypePluginHealth && href == "/plugins" {
 			href += "?plugin=" + url.QueryEscape(r.Subject.ID)

@@ -172,11 +172,11 @@ func (p *realDebrid) classify(status int, e rdError) error {
 	}
 	switch e.ErrorCode {
 	// Codes from the Real-Debrid API documentation.
-	case 8, 9, 10, 11, 12, 13, 14, 15, 20:
+	case 20: // premium account only
+		return fmt.Errorf("real-debrid: %s: %w", msg, errPlan)
+	case 8, 9, 10, 11, 12, 13, 14, 15:
 		// Bad token, permission denied, two-factor, invalid login or
-		// password, account locked, not activated or banned, premium
-		// account only: the account, not the release. Code 20 pauses
-		// with the provider's own words in the error above.
+		// password, account locked, not activated or banned.
 		return fmt.Errorf("real-debrid: %s: %w", msg, ErrAuth)
 	case 21: // too many active downloads: no new torrent until one finishes
 		return fmt.Errorf("real-debrid: %s: %w", msg, ErrDownloadLimit)
@@ -918,6 +918,7 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 				p.pace.writeAnswer(ctx, key, learnedAnswer{verdict: answerReconcile}, at)
 				return nil, errProviderCredentialEcho
 			case err == nil && out.ID != "":
+				p.pace.notePlanAccess()
 				id, added = out.ID, true
 				// A Real-Debrid add answered 201 made a new item: the id is
 				// this add's own. Another success status proves nothing.
@@ -1170,6 +1171,7 @@ func (p *realDebrid) link(ctx context.Context, h Handle) (DirectLink, error) {
 	if out.Download == "" {
 		return DirectLink{}, errRDNoLink
 	}
+	p.pace.notePlanLink(p.key, out.Download)
 	return DirectLink{URL: out.Download, Size: out.Filesize, Expires: p.opts.Now().Add(realDebridLinkTTL)}, nil
 }
 

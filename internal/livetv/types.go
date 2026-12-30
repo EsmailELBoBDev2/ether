@@ -543,7 +543,9 @@ type Options struct {
 	Node string
 	// AskPlaces asks another server which of its places (HeldPlaces) it still
 	// shows. One that doesn't answer shows none.
-	AskPlaces       func(ctx context.Context, node string, holders []string) []string
+	AskPlaces func(ctx context.Context, node string, holders []string) []string
+	// AskRenewal asks peers to extend this server's viewer places while its DB is unavailable.
+	AskRenewal      func(ctx context.Context, holders []string) ([]string, bool)
 	AdmitWork       func(context.Context) (context.Context, func(), error)
 	PlacedGuide     func(context.Context, string) (PlacedGuideSnapshot, error)
 	PlacedVODSearch func(context.Context, core.SearchRequest, func([]core.Release)) ([]core.Release, error)

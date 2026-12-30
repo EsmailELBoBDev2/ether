@@ -41,7 +41,8 @@ const (
 type placeQuestion struct {
 	From, To, Once string
 	At             int64 // ms
-	Promise        bool  // or else which of them it still shows
+	Renew          bool
+	Promise        bool // or else which of them it still shows
 	Places         []string
 	Round          *toldRound // the last one of the server that asks
 }
@@ -52,6 +53,7 @@ type toldRound struct{ Asked, Since time.Duration }
 
 type placeAnswer struct {
 	Once    string
+	Checked bool
 	Shown   []string
 	Away    bool          // the database can't be reached from here either, and all are promised
 	AwayFor time.Duration // and since when
@@ -110,7 +112,19 @@ func (a *App) answerPlaces(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	answer := placeAnswer{Once: q.Once}
-	if !q.Promise {
+	if q.Renew {
+		// Extend only existing claims. A successful empty answer tells a
+		// thawed worker its line already belongs to someone else.
+		ctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
+		held, err := a.livetv.RenewViewerPlaces(ctx, q.From, q.Places)
+		cancel()
+		if err == nil {
+			answer.Checked, answer.Shown = true, held
+		} else if r.Context().Err() == nil {
+			a.livetv.PromisePlaces(q.From, q.Places)
+			answer.Away = true
+		}
+	} else if !q.Promise {
 		answer.Shown = a.livetv.ShownPlaces(q.Places)
 	} else if since := a.dbAvail.State().DownSince; !since.IsZero() {
 		a.livetv.PromisePlaces(q.From, q.Places)
@@ -154,7 +168,7 @@ func placeDoors(n cluster.Node) []string {
 
 // askPlaceServer asks one server at all its addresses at once. One that only shows
 // Live TV has none for the outside and is asked over the private line.
-func (a *App) askPlaceServer(ctx context.Context, n cluster.Node, promise bool, places []string) (placeAnswer, bool) {
+func (a *App) askPlaceServer(ctx context.Context, n cluster.Node, question placeQuestion) (placeAnswer, bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	doors, way := placeDoors(n), http.RoundTripper(placeWay)
@@ -168,7 +182,7 @@ func (a *App) askPlaceServer(ctx context.Context, n cluster.Node, promise bool, 
 	}
 	answers := make(chan *placeAnswer, len(doors))
 	for _, door := range doors {
-		go func() { answers <- a.askPlaceDoor(ctx, way, door, n.ID, promise, places) }()
+		go func() { answers <- a.askPlaceDoor(ctx, way, door, n.ID, question) }()
 	}
 	for range doors {
 		if answer := <-answers; answer != nil {
@@ -178,9 +192,9 @@ func (a *App) askPlaceServer(ctx context.Context, n cluster.Node, promise bool, 
 	return placeAnswer{}, false
 }
 
-func (a *App) askPlaceDoor(ctx context.Context, way http.RoundTripper, door, node string, promise bool, places []string) *placeAnswer {
-	q := placeQuestion{From: a.cluster.Self().ID, To: node, Once: rand.Text(), At: time.Now().UnixMilli(), Promise: promise, Places: places}
-	if r := a.placeRound.Load(); promise && a.databaseAwayForAll() {
+func (a *App) askPlaceDoor(ctx context.Context, way http.RoundTripper, door, node string, q placeQuestion) *placeAnswer {
+	q.From, q.To, q.Once, q.At = a.cluster.Self().ID, node, rand.Text(), time.Now().UnixMilli()
+	if r := a.placeRound.Load(); q.Promise && a.databaseAwayForAll() {
 		q.Round = &toldRound{Asked: time.Since(r.asked), Since: time.Since(r.since)}
 	}
 	raw, err := json.Marshal(q)
@@ -225,11 +239,41 @@ func (a *App) askShownPlaces(ctx context.Context, node string, places []string) 
 	}
 	for _, n := range nodes {
 		if n.ID == node {
-			answer, _ := a.askPlaceServer(ctx, n, false, places)
+			answer, _ := a.askPlaceServer(ctx, n, placeQuestion{Places: places})
 			return answer.Shown
 		}
 	}
 	return nil
+}
+
+// A database answer from any peer is authoritative. Without one, every
+// peer from the last membership sample must promise not to take the lines.
+func (a *App) askViewerRenewal(ctx context.Context, holders []string) ([]string, bool) {
+	servers := a.placeServers.Load()
+	if servers == nil || len(*servers) == 0 {
+		return nil, false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	answers := make(chan placeAnswer, len(*servers))
+	for _, n := range *servers {
+		go func() {
+			answer, _ := a.askPlaceServer(ctx, n, placeQuestion{Renew: true, Places: holders})
+			answers <- answer
+		}()
+	}
+	unanimous := true
+	for range *servers {
+		answer := <-answers
+		if answer.Checked {
+			return answer.Shown, true
+		}
+		unanimous = unanimous && answer.Away
+	}
+	if unanimous {
+		return holders, true
+	}
+	return nil, false
 }
 
 // notePlaceServers remembers who has to be asked: the servers that ran when the
@@ -267,7 +311,7 @@ func (a *App) askPlaces(ctx context.Context) {
 	answers := make(chan placeAnswer, len(*servers))
 	for _, n := range *servers {
 		go func() {
-			answer, _ := a.askPlaceServer(ctx, n, true, places)
+			answer, _ := a.askPlaceServer(ctx, n, placeQuestion{Promise: true, Places: places})
 			answers <- answer
 		}()
 	}

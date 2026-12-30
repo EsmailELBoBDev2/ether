@@ -322,7 +322,7 @@ func TestPluginPassthroughRefreshesTheRedirectedPlaylist(t *testing.T) {
 				return &http.Response{Request: req, StatusCode: http.StatusFound, Body: http.NoBody, Header: http.Header{"Location": {edge}}}, nil
 			})
 			p := passthroughProducer{s: s, c: c, log: log, caps: core.ClientCaps{}, tl: newOwnedTimeline("test", log, nil, 0, nil)}
-			if err := p.openAttempt(t.Context(), input, input.URL, http.Header{}, false, false); err != nil {
+			if err := p.openAttempt(t.Context(), input, input.URL, http.Header{}, false, false, nil); err != nil {
 				t.Fatal(err)
 			}
 			for range 3 {

@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -199,5 +200,96 @@ func TestTwoServersNeverShareAPlace(t *testing.T) {
 	}
 	if held, err := one.renewLoginSlot(t.Context(), l, time.Now()); err != nil || held {
 		t.Fatalf("back again, the first server takes the place from the second: %v, %v", held, err)
+	}
+}
+
+func TestTransferableLoginFencesBeforeReuse(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		t.Skip("virtual clock uses the in-memory database")
+	}
+	db := store.OpenTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return true }})
+		defer s.Close()
+		l, cut := placedStream(t, s)
+		close(l.transferable)
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		conn, err := db.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		var until int64
+		if err := conn.QueryRowContext(t.Context(), "SELECT until_ms FROM livetv_login_slots WHERE holder=?", l.holder).Scan(&until); err != nil {
+			t.Fatal(err)
+		}
+		if remaining := time.Until(time.UnixMilli(until)); remaining != 6*time.Second {
+			t.Errorf("remaining hold = %v after 2s, want 6s", remaining)
+		}
+		time.Sleep(3500 * time.Millisecond)
+		if cut.Err() != nil {
+			t.Fatal("fenced while still within the renewal window")
+		}
+		time.Sleep(1200 * time.Millisecond)
+		synctest.Wait()
+		if cut.Err() == nil || !l.lost.Load() {
+			t.Error("provider still connected after four seconds without renewal")
+		}
+	})
+}
+
+func TestViewerLoginPeerCoversDatabasePause(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		t.Skip("virtual clock uses the in-memory database")
+	}
+	db := store.OpenTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		var answered int
+		s := testService(t, Options{DB: db, Node: "worker", AskRenewal: func(ctx context.Context, holders []string) ([]string, bool) {
+			answered++
+			return holders, true
+		}})
+		defer s.Close()
+		l, cut := placedStream(t, s)
+		close(l.transferable)
+		synctest.Wait()
+		conn, err := db.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Second)
+		conn.Close()
+		synctest.Wait()
+		if answered == 0 || !l.mayRead(t.Context()) || cut.Err() != nil {
+			t.Fatal("healthy peer could not protect a viewer through a ten second database pause")
+		}
+	})
+}
+
+func TestThawedViewerChecksHolderBeforeReading(t *testing.T) {
+	s := testService(t, Options{Node: "worker"})
+	l, cut := placedStream(t, s)
+	// Simulate the process waking after ten seconds. The read wins the
+	// scheduling race with the renewal ticker.
+	s.loginPool.mu.Lock()
+	s.loginPool.viewers = map[string]*loginLease{l.holder: l}
+	l.guard.Store(&viewerGuard{s, time.Now().Add(-10*time.Second + viewerFenceAfter)})
+	s.loginPool.mu.Unlock()
+	if _, err := s.o.DB.ExecContext(t.Context(), "UPDATE livetv_login_slots SET holder='other.new' WHERE holder=?", l.holder); err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.NewReader("must not read")
+	body := l.guardBody(t.Context(), io.NopCloser(raw))
+	if n, err := body.Read(make([]byte, 1)); n != 0 || err == nil || raw.Len() != len("must not read") || cut.Err() == nil {
+		t.Fatal("the old worker read after its line was taken")
+	}
+	if err := s.RetireViewerLogin(t.Context(), "worker", l.holder); err != nil {
+		t.Fatal(err)
+	}
+	var holder string
+	if err := s.o.DB.QueryRowContext(t.Context(), "SELECT holder FROM livetv_login_slots").Scan(&holder); err != nil || holder != "other.new" {
+		t.Fatalf("removed replacement holder: %q %v", holder, err)
 	}
 }

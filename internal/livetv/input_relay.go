@@ -1816,11 +1816,15 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		}
 		// Backoff consumes the caller's startup deadline, not the per-I/O
 		// response-header timeout for the request that follows it.
+		if !g.login.mayRead(ctx) {
+			return nil, ErrProviderBusy
+		}
 		var timedOut atomic.Bool
 		t := time.AfterFunc(budget(), func() { timedOut.Store(true); cancel() })
 		g.turn.Load().asks()
 		res, err := client.Do(req)
 		if err == nil {
+			res.Body = g.login.guardBody(ctx, res.Body)
 			err = policy.checkMedia(res)
 		}
 		err = policy.requestError(err)

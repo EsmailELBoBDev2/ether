@@ -290,6 +290,9 @@ func (s *Service) writeLoginStreams(ctx context.Context, write guideImportWriter
 }
 
 type loginPool struct {
+	viewers  map[string]*loginLease
+	batch    sync.Mutex
+	running  bool
 	mu       sync.Mutex
 	live     map[string]*loginLease
 	failed   map[string]time.Time
@@ -405,6 +408,7 @@ func (s *Service) recheckLogin(ctx context.Context, src *Source, source string, 
 }
 
 type loginLease struct {
+	guard                                      atomic.Pointer[viewerGuard]
 	source, login, accountID, key, holder, raw string
 	slot, limit, refs, number                  int
 	until                                      time.Time // when its place runs out if nothing renews it
@@ -415,6 +419,8 @@ type loginLease struct {
 	label                                      string
 	grants                                     map[*inputGrant]struct{}
 	onLost                                     context.CancelFunc
+	transferable                               chan struct{}
+	enableTransfer                             sync.Once
 }
 
 // LoginPlaceFor is how long a stream's place at its provider is kept without
@@ -426,6 +432,11 @@ const (
 	loginRenewEvery = 10 * time.Second
 	loginRenewRetry = time.Second // after a renewal that failed
 	loginRenewLeast = 5 * time.Second
+	// A transferable viewer renews every second. Stop the input two seconds
+	// before another server can use the slot, including on a partition.
+	viewerRenewEvery = time.Second
+	viewerFenceAfter = 4 * time.Second
+	viewerSlotFor    = 6 * time.Second
 )
 
 // One local shared input holds one database slot, however many viewers join.
@@ -628,6 +639,9 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 				}
 			}
 			l := &loginLease{number: number, source: source, login: slotLogin, accountID: candidate.ID, key: key, holder: holder, slot: slot, until: claimed.Add(loginSlotFor), limit: limit, label: label, refs: 1, raw: target, headers: h, cancel: cancel, grants: map[*inputGrant]struct{}{}}
+			if s.o.Node != "" {
+				l.transferable = make(chan struct{})
+			}
 			p.mu.Lock()
 			p.live[key] = l
 			p.mu.Unlock()
@@ -658,6 +672,13 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 		return -1, false, err
 	}
 	now := time.Now()
+	if s.o.Node != "" && store.DialectOf(s.o.DB) == store.Postgres {
+		ms, err := store.ClockMillis(ctx, store.Postgres, tx)
+		if err != nil {
+			return -1, false, err
+		}
+		now = time.UnixMilli(ms)
+	}
 	renewed, err := s.renewRunOut(ctx, tx, source, login, now)
 	if err != nil {
 		return -1, false, err
@@ -720,6 +741,9 @@ func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
 			}
 			s.loginPool.mu.Unlock()
 			return
+		case <-l.transferable:
+			s.watchViewerLogin(ctx, l)
+			return
 		case <-timer.C:
 		}
 		now := time.Now()
@@ -756,23 +780,27 @@ func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
 			continue
 		}
 		s.logger().Warn("live stream ended: its provider connection was lost", "source", l.source, "taken", err == nil, "error", err)
-		s.loginPool.mu.Lock()
-		l.lost.Store(true)
-		if l.onLost != nil {
-			l.onLost()
-		}
-		for g := range l.grants {
-			g.cancel()
-		}
-		grants := make([]*inputGrant, 0, len(l.grants))
-		for g := range l.grants {
-			grants = append(grants, g)
-		}
-		s.loginPool.mu.Unlock()
-		for _, g := range grants {
-			s.inputRelay.taps.release(g)
-		}
+		s.fenceLogin(l)
 		return
+	}
+}
+
+func (s *Service) fenceLogin(l *loginLease) {
+	s.loginPool.mu.Lock()
+	l.lost.Store(true)
+	if l.onLost != nil {
+		l.onLost()
+	}
+	for g := range l.grants {
+		g.cancel()
+	}
+	grants := make([]*inputGrant, 0, len(l.grants))
+	for g := range l.grants {
+		grants = append(grants, g)
+	}
+	s.loginPool.mu.Unlock()
+	for _, g := range grants {
+		s.inputRelay.taps.release(g)
 	}
 }
 

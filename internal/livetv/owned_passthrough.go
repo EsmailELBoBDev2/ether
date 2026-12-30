@@ -199,6 +199,7 @@ func (s *Service) acquirePassthrough(ctx context.Context, ss *session) *ownedLea
 // providerOrigin reads a provider's media playlist and resources with the
 // channel's headers (origin-scoped) and media identity (every hop).
 type providerOrigin struct {
+	login    *loginLease
 	policy   streamURLPolicy
 	s        *Service
 	mediaURL string
@@ -224,6 +225,9 @@ func (o *providerOrigin) get(ctx context.Context, uri string, n, off int64) ([]b
 }
 
 func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, limit int64) ([]byte, *url.URL, error) {
+	if !o.login.mayRead(ctx) {
+		return nil, nil, ErrProviderBusy
+	}
 	if (n != 0 || off != 0) && !validHLSByteRange(n, off) {
 		return nil, nil, errors.New("livetv: invalid upstream byte range")
 	}
@@ -239,7 +243,7 @@ func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, li
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
 		return nil, nil, providerResponseError(res.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	body, err := io.ReadAll(io.LimitReader(o.login.guardBody(ctx, res.Body), limit+1))
 	if err != nil {
 		return nil, nil, o.policy.requestError(err)
 	}
@@ -398,7 +402,7 @@ func (p *passthroughProducer) open(ctx context.Context, src StreamSource, raw st
 	if last := p.provider.current.Load(); last != nil && last.active.loginKey != provider.loginKey {
 		keep = false
 	}
-	if err = p.openAttempt(ctx, src, target, upstreamHeaders, keep, false); err != nil {
+	if err = p.openAttempt(ctx, src, target, upstreamHeaders, keep, false, lease); err != nil {
 		status := p.noteLoginFailure(lease, source, err)
 		if status == 0 || lease == nil || len(refusedLogins(ctx)) >= loginTries-1 {
 			return err
@@ -436,7 +440,7 @@ func (p *passthroughProducer) open(ctx context.Context, src StreamSource, raw st
 	return nil
 }
 
-func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource, raw string, headers http.Header, keep, refreshed bool) error {
+func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource, raw string, headers http.Header, keep, refreshed bool, lease *loginLease) error {
 	policy, err := p.s.streamPolicy(ctx, p.c, src)
 	if err != nil {
 		return err
@@ -444,7 +448,7 @@ func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource,
 	if err := policy.bindStart(ctx, raw); err != nil {
 		return err
 	}
-	o := &providerOrigin{policy: policy, s: p.s, mediaURL: raw, source: raw, headers: headers, public: redirectMediaHeaders(src.Headers), name: "provider:" + src.ID}
+	o := &providerOrigin{login: lease, policy: policy, s: p.s, mediaURL: raw, source: raw, headers: headers, public: redirectMediaHeaders(src.Headers), name: "provider:" + src.ID}
 	var (
 		body []byte
 		base *url.URL
@@ -466,7 +470,7 @@ func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource,
 					if rerr != nil {
 						return rerr
 					}
-					return p.openAttempt(ctx, nextSrc, nextRaw, nextHdrs, keep, true)
+					return p.openAttempt(ctx, nextSrc, nextRaw, nextHdrs, keep, true, lease)
 				}
 			}
 			return err

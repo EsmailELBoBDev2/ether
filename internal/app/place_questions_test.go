@@ -91,6 +91,22 @@ func TestServersAskEachOtherForPlaces(t *testing.T) {
 	asking.placeServers.Store(&servers)
 	asking.liveTVWorker.Store(true)
 	asking.liveTVAlone.Store(false)
+	t.Run("a healthy peer renews only this workers current claims", func(t *testing.T) {
+		ctx := t.Context()
+		holder := self + ".live"
+		_, err := asked.db.ExecContext(ctx, "INSERT INTO livetv_login_slots(source_id,login_id,slot,holder,until_ms) VALUES('live','account',0,?,1),('live','account',1,?,1)", holder, other+".new")
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, ok := asking.askViewerRenewal(ctx, []string{holder, self + ".old", other + ".new"})
+		if !ok || len(held) != 1 || held[0] != holder {
+			t.Fatalf("confirmed %v, got %v", ok, held)
+		}
+		var until int64
+		if err := asked.db.QueryRowContext(ctx, "SELECT until_ms FROM livetv_login_slots WHERE holder=?", holder).Scan(&until); err != nil || until <= time.Now().UnixMilli() {
+			t.Fatalf("peer did not extend the claim: %d %v", until, err)
+		}
+	})
 	gone := errors.New("gone")
 	down := func() time.Time { return asking.dbAvail.State().DownSince }
 	round := func() (promised, forAll bool) {

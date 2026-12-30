@@ -38,13 +38,14 @@ export function DeliveryChoice({ kind, service }: { kind: string; service: strin
   if (!server) return null;
 
   async function choose(value: string) {
-    if (!server) return;
-    const modes = { ...server.mediaDeliveryProviders };
-    if (value === SERVER) delete modes[kind];
-    else modes[kind] = value as MediaDelivery;
     setSaving(true);
     setError(null);
     try {
+      // The section is saved whole, so start from what is saved now.
+      const { server } = await api.getConfig();
+      const modes = { ...server.mediaDeliveryProviders };
+      if (value === SERVER) delete modes[kind];
+      else modes[kind] = value as MediaDelivery;
       await api.putSection("server", { ...server, mediaDeliveryProviders: modes });
       toast.success(t("Settings saved"));
       await config.reload();

@@ -138,6 +138,20 @@ func loadOperatorPolicy(dataDir string) (operatorpolicy.Policy, []settingLock, e
 		}
 		locks = append(locks, lock)
 	}
+	// A lock on the server's delivery holds for every debrid service too,
+	// unless the services were locked themselves: a saved choice for one of
+	// them would otherwise count over it.
+	locked := func(path string) int {
+		return slices.IndexFunc(locks, func(lock settingLock) bool { return lock.path == path })
+	}
+	if i := locked("server.mediaDelivery"); i >= 0 && locked("server.mediaDeliveryProviders") < 0 {
+		lock, err := compileSettingLock("server.mediaDeliveryProviders", json.RawMessage("{}"))
+		if err != nil {
+			return policy, nil, err
+		}
+		lock.environment = locks[i].environment
+		locks = append(locks, lock)
+	}
 	return policy, locks, nil
 }
 

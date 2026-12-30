@@ -428,6 +428,10 @@ after the service refused a player. Debridge must still mark a link
 redirectable. Real-Debrid can block an account used from several addresses at
 once.
 
+A locked `ETHER_MEDIA_DELIVERY`, or an operator policy lock on
+`server.mediaDelivery`, also holds for every service unless the services are
+set or locked themselves.
+
 The variable locks the choice for every service in the console. Without it, the
 choice is on each debrid account under **Media delivery**.
 

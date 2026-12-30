@@ -14,12 +14,14 @@ describe("delivery for one debrid service", () => {
     const drawer = await screen.findByRole("dialog", { name: "Real-Debrid" }, WAIT);
     const choice = await within(drawer).findByRole("button", { name: "Media delivery" }, WAIT);
     expect(choice).toHaveTextContent("Like the server");
+    // Saved elsewhere after the drawer opened: the choice must not undo it.
+    fake.state.config.server.mediaDeliveryProviders = { premiumize: "relay" };
     fireEvent.click(choice);
     fireEvent.click(await screen.findByRole("option", { name: "Redirect to the source" }));
     await waitFor(() =>
       expect(
         fake.state.calls.find((c) => c.method === "PUT" && c.path === "/config/server")?.body,
-      ).toMatchObject({ mediaDeliveryProviders: { realdebrid: "redirect" } }),
+      ).toMatchObject({ mediaDeliveryProviders: { premiumize: "relay", realdebrid: "redirect" } }),
     );
   });
 

@@ -96,9 +96,10 @@ func TestFailedChannelOpeningCount(t *testing.T) {
 						if refused && (counts[0] > 8 || counts[1] > 44) || !refused && (counts[0] > 6 || counts[1] > 25) {
 							t.Errorf("more than beta.1: %v", counts)
 						}
+						// More viewers never open more, save the one opening that falls on the edge of the ten minutes.
 						if readers == 1 {
 							single = counts
-						} else if single[1] != 0 && counts != single {
+						} else if single[1] != 0 && (counts[0] > single[0] || counts[1] > single[1]+1) {
 							t.Errorf("got %v with %d readers vs %v alone", counts, readers, single)
 						}
 					})

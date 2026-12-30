@@ -10,9 +10,24 @@ type HlsLike = {
   attachMedia: (v: HTMLMediaElement) => void;
   destroy: () => void;
   on: (e: string, fn: (...args: unknown[]) => void) => void;
+  recoverMediaError: () => void;
+  startLoad: (position: number) => void;
+  latestLevelDetails?: { targetduration?: number } | null;
   levels?: { height?: number; bitrate?: number }[];
   currentLevel?: number;
 };
+
+// What hls.js reports, for good, when the browser's decoder refused the media. Other media
+// errors, a codec it cannot play among them, stay as they are after another try.
+const decoderErrors = ["bufferAppendError", "mediaSourceRequiresReset"];
+// How often the decoder is started again without a picture in between.
+const mediaRecoveries = 3;
+
+function playedSeconds(el: HTMLMediaElement) {
+  let total = 0;
+  for (let i = 0; i < (el.played?.length ?? 0); i++) total += el.played.end(i) - el.played.start(i);
+  return total;
+}
 
 // Stop even when the tune finishes after unmount. Share the pending stop across
 // channel changes, but let the next Live TV attempt retry a failed DELETE.
@@ -147,6 +162,8 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
           xhrSetup: sessionXhrSetup,
         }) as unknown as HlsLike;
         hls = h;
+        let recoveries = 0;
+        let broke = 0; // where the first of them happened; the element reads 0 while it starts anew
         h.on(Hls.Events.MANIFEST_PARSED, () => {
           manifestLoaded = true;
         });
@@ -156,14 +173,27 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
             details?: string;
             response?: { code?: number };
           };
-          if (data?.fatal)
-            fail(
-              (data.response?.code ?? 0) >= 400
-                ? t("The stream returned HTTP {code}.", { code: data.response!.code! })
-                : data.details
-                  ? t("Playback stopped ({details}).", { details: data.details })
-                  : t("Playback stopped (stream error)."),
-            );
+          if (!data?.fatal) return;
+          if (decoderErrors.includes(data.details ?? "")) {
+            // Recovering starts a new media element source, so "played" counts from there.
+            if (playedSeconds(el) > 10) recoveries = 0;
+            if (recoveries < mediaRecoveries) {
+              if (recoveries === 0) broke = el.currentTime;
+              recoveries++;
+              h.recoverMediaError();
+              // What broke the decoder is at this place: go on a piece further each try.
+              h.startLoad(broke + recoveries * (h.latestLevelDetails?.targetduration || 4));
+              el.play()?.catch(() => undefined);
+              return;
+            }
+          }
+          fail(
+            (data.response?.code ?? 0) >= 400
+              ? t("The stream returned HTTP {code}.", { code: data.response!.code! })
+              : data.details
+                ? t("Playback stopped ({details}).", { details: data.details })
+                : t("Playback stopped (stream error)."),
+          );
         });
         h.on(Hls.Events.LEVEL_SWITCHED, () => {
           const l = h.levels?.[h.currentLevel ?? 0];

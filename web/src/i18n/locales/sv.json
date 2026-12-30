@@ -10774,6 +10774,7 @@
   "m_15334f416c151e": "Glödfärg",
   "m_1533da94ee9abd": "Ge din pre-roll ett namn.",
   "m_1535d26cb89fe1": "Ether ombads att stanna, men avslutades innan det hade stängt klart.",
+  "m_15360ce44f30c0": "Ska det här tillägget få kopiera filer som andra källtillägg erbjuder till sin bibliotekscache?",
   "m_15364765e67f5a": "Egen bild-URL",
   "m_1536aa150ff9dd": "Elastisk",
   "m_1536d437b5ab91": "Installerad version: {version}",
@@ -12320,6 +12321,7 @@
   "m_18285ff4b3728e": "Föregående period",
   "m_1828a771b815f6": "Efter senaste klusterversionen",
   "m_1829d857b7212d": "Massiv",
+  "m_1829ece8b42e00": "Behåll nuvarande åtkomst",
   "m_182a1d84f2c98b": "Från serverkonfigurationen",
   "m_182a2e5df45998": "Uppdaterar databasstatistik…",
   "m_182a76f2ae36ff": "Tittarens åtkomsttoken på källservern. Den används för förhandsgranskningen och sparas inte.",
@@ -14331,6 +14333,7 @@
     "other": "Frågar om {count} titlar"
   },
   "m_1c3b1d4a7a6c19": "Halv hastighet",
+  "m_1c3b7adf01c69a": "Kan kopiera en fil som ett annat källtillägg erbjuder till det här tilläggets bibliotekscache.",
   "m_1c3c09ee1844a3": "Dokumentärer",
   "m_1c3d2aecae911c": "Välj hur många videor Ether kan konvertera samtidigt. Det automatiska läget använder maskinvarutestet.",
   "m_1c3d82be2abdf6": "Namnge det här steget",

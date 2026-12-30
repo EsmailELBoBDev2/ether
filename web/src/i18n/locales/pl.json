@@ -11250,6 +11250,7 @@
   "m_15334f416c151e": "Kolor poświaty",
   "m_1533da94ee9abd": "Nadaj pre-rollowi nazwę.",
   "m_1535d26cb89fe1": "Ether otrzymał polecenie zatrzymania, ale został zakończony przed ukończeniem zamykania.",
+  "m_15360ce44f30c0": "Zezwolić tej wtyczce na kopiowanie do pamięci podręcznej jej biblioteki plików udostępnianych przez inne wtyczki źródeł?",
   "m_15364765e67f5a": "Adres URL własnego obrazu",
   "m_1536aa150ff9dd": "Elastyczność",
   "m_1536d437b5ab91": "Zainstalowana wersja: {version}",
@@ -12862,6 +12863,7 @@
   "m_18285ff4b3728e": "Poprzedni okres",
   "m_1828a771b815f6": "Starsza niż najnowsza wersja klastra",
   "m_1829d857b7212d": "Pełne",
+  "m_1829ece8b42e00": "Zachowaj obecny dostęp",
   "m_182a1d84f2c98b": "Z konfiguracji serwera",
   "m_182a2e5df45998": "Aktualizowanie statystyk bazy danych…",
   "m_182a76f2ae36ff": "Token dostępu widza na serwerze źródłowym. Jest używany do podglądu i nie jest zapisywany.",
@@ -14948,6 +14950,7 @@
     "other": "Pyta o {count} tytułu"
   },
   "m_1c3b1d4a7a6c19": "Połowa prędkości",
+  "m_1c3b7adf01c69a": "Może skopiować plik udostępniany przez inną wtyczkę źródeł do pamięci podręcznej biblioteki tej wtyczki.",
   "m_1c3c09ee1844a3": "Dokumenty",
   "m_1c3d2aecae911c": "Wybierz, ile materiałów wideo Ether może konwertować jednocześnie. Tryb automatyczny korzysta z testu sprzętu.",
   "m_1c3d82be2abdf6": "Nazwij ten krok",

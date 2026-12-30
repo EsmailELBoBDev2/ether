@@ -11011,6 +11011,7 @@
   "m_15334f416c151e": "Cor do brilho",
   "m_1533da94ee9abd": "Dê um nome ao pre-roll.",
   "m_1535d26cb89fe1": "O Ether recebeu um pedido para parar, mas foi encerrado antes de terminar de fechar.",
+  "m_15360ce44f30c0": "Permitir que este plugin copie para o cache da biblioteca dele arquivos oferecidos por outros plugins de fontes?",
   "m_15364765e67f5a": "URL da imagem personalizada",
   "m_1536aa150ff9dd": "Elástico",
   "m_1536d437b5ab91": "Versão instalada: {version}",
@@ -12590,6 +12591,7 @@
   "m_18285ff4b3728e": "Período anterior",
   "m_1828a771b815f6": "Atrás da versão mais recente do cluster",
   "m_1829d857b7212d": "Sólido",
+  "m_1829ece8b42e00": "Manter o acesso atual",
   "m_182a1d84f2c98b": "Da configuração do servidor",
   "m_182a2e5df45998": "Atualizando estatísticas do banco de dados…",
   "m_182a76f2ae36ff": "Token de acesso deste espectador no servidor de origem. É usado na prévia e não fica armazenado.",
@@ -14638,6 +14640,7 @@
     "other": "Pergunta sobre {count} títulos"
   },
   "m_1c3b1d4a7a6c19": "Metade da velocidade",
+  "m_1c3b7adf01c69a": "Pode copiar para o cache da biblioteca deste plugin um arquivo oferecido por outro plugin de fontes.",
   "m_1c3c09ee1844a3": "Documentários",
   "m_1c3d2aecae911c": "Escolha quantos vídeos o Ether pode converter de uma vez. O modo automático usa o teste de hardware.",
   "m_1c3d82be2abdf6": "Nomear esta etapa",

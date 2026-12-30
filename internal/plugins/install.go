@@ -840,8 +840,10 @@ type InstallOptions struct {
 	AcceptAddedPermissions bool
 	// ReplaceLibraries confirms a non-additive media-kind upgrade that
 	// replaces the plugin's library contents (spec §2.5).
-	ReplaceLibraries           bool
-	rebuildConfirmation        string
+	ReplaceLibraries    bool
+	rebuildConfirmation string
+	// unreviewed marks a package installed without the permission review.
+	unreviewed                 bool
 	requireRebuildConfirmation bool
 	fileUpdateDigest           string
 	permissionConfirmation     string
@@ -1051,6 +1053,12 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	g := opts.Grants
 	if !existing && g.LocalHosts == nil {
 		g.LocalHosts = DeclaredLocalHosts(man)
+	}
+	// The line was on the review the owner accepted: a new install, or an
+	// update that asks to search sources for the first time.
+	g.CopyReleases = ""
+	if !opts.unreviewed && searchesSources(man) && (!existing || !searchesSources(cur.Manifest)) {
+		g.CopyReleases = CopyReleasesAllowed
 	}
 	if g.LocalHosts != nil {
 		normalized, err := normalizeLocalHosts(g.LocalHosts)

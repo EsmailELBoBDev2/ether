@@ -10774,6 +10774,7 @@
   "m_15334f416c151e": "Glødfarve",
   "m_1533da94ee9abd": "Giv din pre-roll et navn.",
   "m_1535d26cb89fe1": "Ether fik besked på at stoppe, men blev afsluttet, inden det var færdigt med at lukke.",
+  "m_15360ce44f30c0": "Må dette plugin kopiere filer, som andre kildeplugins tilbyder, til sin bibliotekscache?",
   "m_15364765e67f5a": "Brugerdefineret billed-URL",
   "m_1536aa150ff9dd": "Elastisk",
   "m_1536d437b5ab91": "Installeret version: {version}",
@@ -12320,6 +12321,7 @@
   "m_18285ff4b3728e": "Forrige periode",
   "m_1828a771b815f6": "Bagud i forhold til seneste klyngeudgivelse",
   "m_1829d857b7212d": "Massiv",
+  "m_1829ece8b42e00": "Behold nuværende adgang",
   "m_182a1d84f2c98b": "Fra serverkonfigurationen",
   "m_182a2e5df45998": "Opdaterer databasestatistik…",
   "m_182a76f2ae36ff": "Seerens adgangstoken på kildeserveren. Det bruges til forhåndsvisningen og gemmes ikke.",
@@ -14331,6 +14333,7 @@
     "other": "Spørger om {count} titler"
   },
   "m_1c3b1d4a7a6c19": "Halv hastighed",
+  "m_1c3b7adf01c69a": "Kan kopiere en fil, som et andet kildeplugin tilbyder, til dette plugins bibliotekscache.",
   "m_1c3c09ee1844a3": "Dokumentarer",
   "m_1c3d2aecae911c": "Vælg, hvor mange videoer Ether kan konvertere på én gang. Automatisk bruger hardwaretesten.",
   "m_1c3d82be2abdf6": "Navngiv dette trin",

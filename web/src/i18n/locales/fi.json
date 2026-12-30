@@ -10774,6 +10774,7 @@
   "m_15334f416c151e": "Hohdon väri",
   "m_1533da94ee9abd": "Anna pre-rollille nimi.",
   "m_1535d26cb89fe1": "Etheriä pyydettiin pysähtymään, mutta se päättyi ennen kuin sulkeminen valmistui.",
+  "m_15360ce44f30c0": "Sallitaanko tämän lisäosan kopioida muiden lähdelisäosien tarjoamia tiedostoja kirjastonsa välimuistiin?",
   "m_15364765e67f5a": "Oman kuvan URL-osoite",
   "m_1536aa150ff9dd": "Elastinen",
   "m_1536d437b5ab91": "Asennettu versio: {version}",
@@ -12320,6 +12321,7 @@
   "m_18285ff4b3728e": "Edellinen ajanjakso",
   "m_1828a771b815f6": "Jäljessä uusimmasta klusteriversiosta",
   "m_1829d857b7212d": "Umpinainen",
+  "m_1829ece8b42e00": "Säilytä nykyiset oikeudet",
   "m_182a1d84f2c98b": "Palvelimen asetuksista",
   "m_182a2e5df45998": "Päivitetään tietokannan tilastoja…",
   "m_182a76f2ae36ff": "Katselijan käyttöoikeustunniste lähdepalvelimella. Sitä käytetään esikatseluun eikä tallenneta.",
@@ -14331,6 +14333,7 @@
     "other": "Kysyy {count} nimikkeestä"
   },
   "m_1c3b1d4a7a6c19": "Puolinopeus",
+  "m_1c3b7adf01c69a": "Voi kopioida toisen lähdelisäosan tarjoaman tiedoston tämän lisäosan kirjaston välimuistiin.",
   "m_1c3c09ee1844a3": "Dokumentit",
   "m_1c3d2aecae911c": "Valitse, montako videota Ether voi muuntaa kerralla. Automaattinen tila käyttää laitteistotestin tulosta.",
   "m_1c3d82be2abdf6": "Nimeä tämä vaihe",

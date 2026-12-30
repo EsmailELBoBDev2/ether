@@ -80,6 +80,37 @@ func (h *host) noteDenied(ctx context.Context, key string) {
 	}
 }
 
+// copyReleasesQuestion is the health reason while the owner has not answered.
+const copyReleasesQuestion = "Waiting for your answer about copying files from other source plugins"
+
+// askToCopyReleases puts the question to the owner: once per plugin, on its
+// first try.
+func (h *host) askToCopyReleases(ctx context.Context) error {
+	// Held across both writes, so an answer given meanwhile clears what this sets.
+	h.m.healthMu.Lock()
+	defer h.m.healthMu.Unlock()
+	asked, err := h.m.store.askToCopyReleases(ctx, h.plugin)
+	if err != nil || !asked {
+		return err
+	}
+	if hh, err := h.m.store.health(ctx, h.plugin); err == nil && hh.Status == "ok" {
+		hh.Status, hh.Reason = "attention", copyReleasesQuestion
+		_ = h.m.store.putHealth(ctx, h.plugin, hh)
+	}
+	h.m.broadcast(ctx, h.plugin)
+	return nil
+}
+
+// copyReleasesAnswered takes the open question off the plugin's health.
+func (m *Manager) copyReleasesAnswered(ctx context.Context, id string) {
+	m.healthMu.Lock()
+	defer m.healthMu.Unlock()
+	if hh, err := m.store.health(ctx, id); err == nil && hh.Reason == copyReleasesQuestion {
+		hh.Status, hh.Reason = "ok", ""
+		_ = m.store.putHealth(ctx, id, hh)
+	}
+}
+
 func viewerOK(g Grants, level string, viewerID int64) bool {
 	switch level {
 	case "all":

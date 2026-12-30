@@ -11250,6 +11250,7 @@
   "m_15334f416c151e": "Barva záře",
   "m_1533da94ee9abd": "Pojmenujte pre-roll.",
   "m_1535d26cb89fe1": "Ether dostal pokyn k zastavení, ale skončil dřív, než se stihl zavřít.",
+  "m_15360ce44f30c0": "Povolit tomuto pluginu kopírovat do mezipaměti jeho knihovny soubory nabízené jinými zdrojovými pluginy?",
   "m_15364765e67f5a": "URL vlastního obrázku",
   "m_1536aa150ff9dd": "Elastické",
   "m_1536d437b5ab91": "Nainstalovaná verze: {version}",
@@ -12862,6 +12863,7 @@
   "m_18285ff4b3728e": "Předchozí období",
   "m_1828a771b815f6": "Zastaralá verze vůči clusteru",
   "m_1829d857b7212d": "Plný",
+  "m_1829ece8b42e00": "Ponechat stávající přístup",
   "m_182a1d84f2c98b": "Z konfigurace serveru",
   "m_182a2e5df45998": "Aktualizace statistik databáze…",
   "m_182a76f2ae36ff": "Přístupový token diváka na zdrojovém serveru. Slouží k náhledu a neukládá se.",
@@ -14948,6 +14950,7 @@
     "other": "Ptá se na {count} titulů"
   },
   "m_1c3b1d4a7a6c19": "Poloviční rychlost",
+  "m_1c3b7adf01c69a": "Může do mezipaměti knihovny tohoto pluginu zkopírovat soubor nabízený jiným zdrojovým pluginem.",
   "m_1c3c09ee1844a3": "Dokumenty",
   "m_1c3d2aecae911c": "Zvolte, kolik videí může Ether převádět najednou. Automatický režim používá výsledek testu hardwaru.",
   "m_1c3d82be2abdf6": "Pojmenujte tento krok",

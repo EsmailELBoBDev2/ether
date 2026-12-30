@@ -10774,6 +10774,7 @@
   "m_15334f416c151e": "Gloedkleur",
   "m_1533da94ee9abd": "Geef de pre-roll een naam.",
   "m_1535d26cb89fe1": "Ether kreeg het verzoek om te stoppen, maar werd beëindigd voordat het klaar was met afsluiten.",
+  "m_15360ce44f30c0": "Mag deze plugin bestanden die andere bronplugins aanbieden naar zijn bibliotheekcache kopiëren?",
   "m_15364765e67f5a": "Eigen afbeeldings-URL",
   "m_1536aa150ff9dd": "Elastisch",
   "m_1536d437b5ab91": "Geïnstalleerde versie: {version}",
@@ -12320,6 +12321,7 @@
   "m_18285ff4b3728e": "Vorige periode",
   "m_1828a771b815f6": "Loopt achter op de nieuwste clusterversie",
   "m_1829d857b7212d": "Effen",
+  "m_1829ece8b42e00": "Huidige toegang behouden",
   "m_182a1d84f2c98b": "Uit de serverconfiguratie",
   "m_182a2e5df45998": "Databasestatistieken bijwerken…",
   "m_182a76f2ae36ff": "Het toegangstoken van die kijker op de bronserver. Wordt voor het voorbeeld gebruikt en niet opgeslagen.",
@@ -14331,6 +14333,7 @@
     "other": "Vraagt naar {count} titels"
   },
   "m_1c3b1d4a7a6c19": "Halve snelheid",
+  "m_1c3b7adf01c69a": "Kan een bestand dat een andere bronplugin aanbiedt naar de bibliotheekcache van deze plugin kopiëren.",
   "m_1c3c09ee1844a3": "Documentaires",
   "m_1c3d2aecae911c": "Kies hoeveel video’s Ether tegelijk kan omzetten. De automatische modus gebruikt de hardwaretest.",
   "m_1c3d82be2abdf6": "Geef deze stap een naam",

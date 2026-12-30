@@ -42,6 +42,7 @@ import { ReportProblem } from "./ReportProblem";
 import { ProfileEditor } from "../viewers/ProfileEditor";
 import { MyKids } from "./MyKids";
 import { MySettings } from "./MySettings";
+import { MyLiveTVSource } from "./MyLiveTVSource";
 import { PortalTrakt } from "./PortalTrakt";
 import { SeasonalThemes } from "./SeasonalThemes";
 import { WatchTogether } from "./WatchTogether";
@@ -673,6 +674,7 @@ export default function Me() {
                 {!viewer.isOwner ? <YourContactInfo key={token} token={token} /> : null}
                 {!viewer.isOwner && viewer.selfService ? <MySettings token={token} /> : null}
                 <MyKids token={token} />
+                {!viewer.isOwner ? <MyLiveTVSource key={token} token={token} /> : null}
                 <PortalTrakt token={token} />
                 {viewer.hasSeasons ? <SeasonalThemes token={token} /> : null}
               </>

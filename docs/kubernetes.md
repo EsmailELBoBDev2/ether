@@ -14,8 +14,7 @@ and a separate persistent config volume for each pod ordinal. The default pool
 is one full node. For availability, use at least two public full/server nodes,
 replicated PostgreSQL managed independently, and enough source/transcode/delivery
 capacity for the intended failure. With two or more of them, also
-[keep each viewer on one pod](#keep-each-viewer-on-one-pod); without that, Vela
-can't start playback. Kubernetes and a singleton PostgreSQL pod do
+[keep each viewer on one pod](#keep-each-viewer-on-one-pod). Kubernetes and a singleton PostgreSQL pod do
 not make the database highly available. Redis and a shared media filesystem are
 not required. Media bytes never pass through PostgreSQL.
 
@@ -487,9 +486,17 @@ not publish a console service.
 
 ### Keep each viewer on one pod
 
-With two or more full or server pods, requests from one viewer must keep reaching
-the same pod. A Vela session lives on the pod that opened it, and another pod
-answers that it doesn't know it. Without affinity, Vela says **Playback couldn't be
+With two or more full or server pods, let requests from one viewer keep reaching
+the same pod where you can. A playback runs on the pod that opened it. Another pod
+that is asked for it passes the request on over the private connection between the
+pods, which the chart always sets up. That costs an extra step for every request,
+and disc menus, trailers and previews are not passed on: they need the pod that
+opened them.
+
+Full nodes set up without the chart and without `ETHER_DEPLOYMENT_FILE` have that
+connection only while **Accept transcodes from other nodes** is on for at least one
+node, a node with a single role is running, or Live TV is set to one node. Without
+it, a request that reaches another node fails, and Vela says **Playback couldn't be
 started**.
 
 With Traefik, set a sticky cookie on the API Service that the Ingress points to,

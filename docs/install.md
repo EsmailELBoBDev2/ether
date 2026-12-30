@@ -1134,7 +1134,10 @@ does not encrypt existing snapshots or older downloads.
 
 A playback runs on the node that opened it. When a load balancer sends an app to
 another node in between, that node passes the request on to the right one over
-the private connection between the nodes. If you set `ETHER_TRUSTED_PROXIES`, use
+the private connection between the nodes. Full servers have that connection only
+while **Accept transcodes from other nodes** is on for at least one node, a node
+with a single role is running, or Live TV is set to one node. If none of these is
+true, keep each app on one node at the balancer. If you set `ETHER_TRUSTED_PROXIES`, use
 the same value on every node: the node that plays decides with its own list which
 address the app comes from.
 

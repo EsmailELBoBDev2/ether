@@ -357,5 +357,9 @@ func (s *Service) audienceAllowed(ctx context.Context, u *core.User, c Channel) 
 	if c.Personal != nil && (s.o.Picker == nil || (pol.Personal != nil && pol.Personal.Enabled != nil && !*pol.Personal.Enabled)) {
 		return false
 	}
-	return u.IsOwner || pol.Permits(c.ID, c.Private)
+	if !u.IsOwner && !pol.Permits(c.ID, c.Private) {
+		return false
+	}
+	first, under := s.shownUnder(ctx, c)
+	return !under || !s.eventListed(ctx, first) || !s.audienceAllowed(ctx, u, first)
 }

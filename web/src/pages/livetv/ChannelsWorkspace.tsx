@@ -2336,9 +2336,11 @@ const ChannelListRow = memo(function ChannelListRow({
       !when ||
       (event.end && Date.parse(event.end) + (eventStay || 60) * 60000 <= Date.now())
       ? t("Hidden now")
-      : when > Date.now()
-        ? clock(new Date(when))
-        : ""
+      : event.backupFor
+        ? t("Backup for {number}", { number: event.backupFor })
+        : when > Date.now()
+          ? clock(new Date(when))
+          : ""
     : "";
   const providerLabel = c.group || (c.kind === "virtual" ? t("Virtual") : "");
   const ownerGroupNames = memberGroups?.map((g) => g.name).join(", ") ?? "";

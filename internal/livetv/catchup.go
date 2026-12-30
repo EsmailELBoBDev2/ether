@@ -320,6 +320,14 @@ func (s *Service) openCatchUpInput(ctx context.Context, ss *session, info CatchU
 	viewer := backupViewer{ss.user, ss.channelPIN}
 	ss.mu.Unlock()
 	closed := inputsFrom(c, s.closedBackups([]backupViewer{viewer}, c, start, start.Add(duration), true))
+	if _, game := gameOf(c, s.o.Now()); game {
+		// Another channel of this game carried something else at other times.
+		for _, src := range c.StreamSources {
+			if src.AutoFrom != "" {
+				closed = append(closed, src.ID)
+			}
+		}
+	}
 	candidates := s.rankInputs(c, s.orders.Load().preference(c), false, closed...)
 	if own, ok := c.archiveOnly(); ok {
 		candidates = append(candidates, own)

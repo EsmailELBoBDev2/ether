@@ -70,6 +70,9 @@ func readEventSlot(l *channelLabel, name, body string, now time.Time, zone *time
 	l.EventTitle = eventAway.ReplaceAllString(title, " at ")
 	if clock != "" {
 		l.TimeOnly = date == ""
+		l.dated = strings.ContainsAny(foldEventDigits(date), "0123456789")
+		parts := eventClockParts.FindStringSubmatch(foldEventDigits(clock))
+		l.zoned = parts != nil && parts[3] != ""
 		l.Start, l.End = parseEventTime(date, clock, now, zone)
 	}
 	return true

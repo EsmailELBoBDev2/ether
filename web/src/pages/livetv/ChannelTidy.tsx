@@ -263,7 +263,11 @@ export function TidyPreview({
               <span className="grid min-w-0 flex-1 gap-1 text-start [overflow-wrap:anywhere] lg:grid-cols-2">
                 <span className="text-fg-muted">{row.name}</span>
                 <span>
-                  {row.hidden ? t("Hidden") : row.nextName}
+                  {row.hidden
+                    ? t("Hidden")
+                    : row.backupFor
+                      ? t("Backup for {number}", { number: row.backupFor })
+                      : row.nextName}
                   {row.startsAt && (
                     <span className="block text-xs text-fg-muted">
                       {formatDateTime(new Date(row.startsAt).toISOString())}

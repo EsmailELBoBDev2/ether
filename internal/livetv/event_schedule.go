@@ -27,6 +27,9 @@ type ChannelEvent struct {
 	Empty         bool      `json:"empty,omitempty"`
 	Estimated     bool      `json:"estimated,omitempty"`
 	InferredStart bool      `json:"inferredStart,omitempty"`
+	// BackupFor is the number of the channel of the same game this one is a
+	// backup of.
+	BackupFor string `json:"backupFor,omitempty"`
 }
 
 // How long a game channel is listed before its start and after its end unless
@@ -89,6 +92,10 @@ func (s *Service) scheduleLabels(ctx context.Context, list []ChannelSummary, p t
 	if err != nil {
 		return err
 	}
+	numbers := make(map[string]string, len(list))
+	for _, row := range list {
+		numbers[row.ID] = row.Number
+	}
 	var mapped [][2]string
 	for _, row := range list {
 		c := channelFromSummary(rawSummary(row))
@@ -99,6 +106,7 @@ func (s *Service) scheduleLabels(ctx context.Context, list []ChannelSummary, p t
 		if e == nil {
 			continue
 		}
+		e.BackupFor = numbers[row.EventPrimary]
 		t := &ChannelTidy{Event: e}
 		if !e.Empty {
 			if !row.ownerLabel {

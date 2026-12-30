@@ -1,7 +1,7 @@
 import { apiFetch } from "../../lib/api";
 
 export type ChannelTidy = {
-  event?: { empty?: boolean; start?: string; end?: string };
+  event?: { empty?: boolean; start?: string; end?: string; backupFor?: string };
   heading?: boolean;
   cleanName?: boolean;
   keepOriginal?: boolean;
@@ -29,6 +29,7 @@ type Row = {
   name: string;
   nextName: string;
   hidden?: boolean;
+  backupFor?: string;
 };
 export type Page = { total: number; changed: number; rows: Row[] | null };
 export const limit = 100;

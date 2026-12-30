@@ -1603,6 +1603,11 @@ The preview has two times for all event channels. **Show before the start** is
 12). Both apply to the guide and to M3U and Xtream lists. Anyone already
 watching stays on.
 
+When two providers list the same game with the same start, the guide shows the
+first channel once and the other one backs it up. The list says **Backup for**
+with the first channel's number. A viewer only gets a backup they are allowed
+to watch as a channel of its own.
+
 Select the groups and choose **Turn off schedule** to preview and apply the
 change. Other selected groups and **Clean up** keep working.
 

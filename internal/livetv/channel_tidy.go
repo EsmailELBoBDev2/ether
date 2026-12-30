@@ -82,7 +82,7 @@ func patchImportedChannel(current Channel, changes map[string]json.RawMessage) (
 	}
 	for k, v := range changes {
 		switch k {
-		case "eventSeen", "editRevision", "tidy", "id", "sourceId", "kind", "providerName":
+		case "eventSeen", "eventPrimary", "editRevision", "tidy", "id", "sourceId", "kind", "providerName":
 			continue
 		}
 		fields[k] = v

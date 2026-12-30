@@ -144,7 +144,10 @@ type ChannelArchive struct {
 }
 
 type Channel struct {
-	EventSeen            int64 `json:"eventSeen,omitempty"`
+	EventSeen int64 `json:"eventSeen,omitempty"`
+	// EventPrimary is the channel of the same game this one is a backup of; see
+	// shownUnder.
+	EventPrimary         string `json:"eventPrimary,omitempty"`
 	labelChecked         bool
 	explicitName         bool
 	EditRevision         string       `json:"editRevision,omitempty"`

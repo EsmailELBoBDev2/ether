@@ -23,6 +23,8 @@ type tidyRow struct {
 	Name     string `json:"name"`
 	NextName string `json:"nextName"`
 	Hidden   bool   `json:"hidden,omitempty"`
+	// BackupFor is the channel number the game is listed under.
+	BackupFor string `json:"backupFor,omitempty"`
 }
 type tidyResult struct {
 	Rows    []tidyRow `json:"rows"`
@@ -231,7 +233,11 @@ func reviewLabels(list []ChannelSummary, next *tidyLookup, d tidyDraft, save boo
 			continue
 		}
 		if result.Total >= d.Offset && len(result.Rows) < d.Limit {
-			result.Rows = append(result.Rows, tidyRow{startsAt, c.ID, c.Number, c.Name, name, hidden})
+			row := tidyRow{StartsAt: startsAt, ID: c.ID, Number: c.Number, Name: c.Name, NextName: name, Hidden: hidden}
+			if flags != nil && flags.Event != nil {
+				row.BackupFor = flags.Event.BackupFor
+			}
+			result.Rows = append(result.Rows, row)
 		}
 		result.Total++
 	}

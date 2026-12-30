@@ -29,6 +29,7 @@ const (
 // and guide rows need, without stream URLs, items or programming.
 type ChannelSummary struct {
 	EventSeen       int64  `json:"eventSeen,omitempty"`
+	EventPrimary    string `json:"eventPrimary,omitempty"`
 	Timezone        string `json:"timezone,omitempty"`
 	labelChecked    bool
 	Tidy            *ChannelTidy `json:"tidy,omitempty"`

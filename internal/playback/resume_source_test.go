@@ -71,3 +71,32 @@ func TestRememberedRebootCannotBypassSeriesIdentity(t *testing.T) {
 		t.Fatalf("stored reboot bypassed identity: %+v", ps.Resolution.Release)
 	}
 }
+
+type accountResolver struct {
+	*fakeResolver
+	enabled bool
+}
+
+func (r *accountResolver) PlaybackAccountAvailable(rel core.Release) bool {
+	return r.enabled || rel.Protocol != core.ProtocolTorrent
+}
+
+func TestResumeRechecksPlaybackAccount(t *testing.T) {
+	r := &accountResolver{enabled: true}
+	h := newHarness(t, []*fakeRelease{mkv("old", 10000, time.Minute)}, nil, func(h *harness, _ *Options) {
+		r.fakeResolver = h.resolver
+		h.testResolver = r
+	})
+	caps := defaultCaps("client")
+	old := core.Release{ID: "old", Protocol: core.ProtocolTorrent}
+	if err := h.m.Remember(t.Context(), owner, movieKey, caps, &core.Resolution{Release: old, NZB: []byte("nzb-old")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{false, true} {
+		r.enabled = enabled
+		rp, err := h.m.ResumeFor(t.Context(), owner, movieKey, caps)
+		if err != nil || (rp != nil) != enabled || h.m.sourceAllowedByAlwaysUsenet(old) != enabled {
+			t.Errorf("account enabled %t: resume %v, %v", enabled, rp, err)
+		}
+	}
+}

@@ -1,9 +1,5 @@
-import { toast } from "@braedonsaunders/appkit-ui";
-import { useState } from "react";
-import { MutationError } from "../../components/feedback";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
-import { useAsync } from "../../lib/hooks";
 import type { EtherConfig, MediaDelivery } from "../../lib/types";
 import { SchemaField } from "../settings/SchemaForm";
 
@@ -19,36 +15,35 @@ function deliveryHelp(kind: string, service: string): string {
   return help.filter(Boolean).join(" ");
 }
 
-/** How one debrid service's files reach the player, saved as soon as it is picked. */
-export function DeliveryChoice({ kind, service }: { kind: string; service: string }) {
-  const config = useAsync(() => api.getConfig(), []);
-  const [error, setError] = useState<unknown>(null);
-  const [saving, setSaving] = useState(false);
-  const server: EtherConfig["server"] | undefined = config.data?.server;
-  if (!server) return null;
-  // The server's own setting covers add-ons and Debridge. Every other service
-  // relays until it is chosen here, so for those nothing saved is Relay.
-  const unset = kind === "debridge" ? SERVER : "relay";
+export type DeliveryMode = MediaDelivery | typeof SERVER;
 
-  async function choose(value: string) {
-    setSaving(true);
-    setError(null);
-    try {
-      // The section is saved whole, so start from what is saved now.
-      const { server } = await api.getConfig();
-      const modes = { ...server.mediaDeliveryProviders };
-      if (value === unset) delete modes[kind];
-      else modes[kind] = value as MediaDelivery;
-      await api.putSection("server", { ...server, mediaDeliveryProviders: modes });
-      toast.success(t("Settings saved"));
-      await config.reload();
-    } catch (e) {
-      setError(e);
-    } finally {
-      setSaving(false);
-    }
-  }
+// Only Debridge inherits the server setting. Other services relay by default.
+export function defaultDelivery(kind: string): DeliveryMode {
+  return kind === "debridge" ? SERVER : "relay";
+}
 
+export async function saveDelivery(kind: string, mode: DeliveryMode) {
+  // The section endpoint replaces the whole map. Preserve other services' latest choices.
+  const { value } = await api.getSection<EtherConfig["server"]>("server");
+  const modes = { ...value.mediaDeliveryProviders };
+  if (mode === SERVER || mode === defaultDelivery(kind)) delete modes[kind];
+  else modes[kind] = mode;
+  await api.putSection("server", { mediaDeliveryProviders: modes });
+}
+
+export function DeliveryChoice({
+  kind,
+  service,
+  value,
+  disabled,
+  onChange,
+}: {
+  kind: string;
+  service: string;
+  value: DeliveryMode;
+  disabled: boolean;
+  onChange: (value: DeliveryMode) => void;
+}) {
   return (
     <div className="rounded-md border border-border">
       <SchemaField
@@ -58,18 +53,19 @@ export function DeliveryChoice({ kind, service }: { kind: string; service: strin
           kind: "select",
           help: deliveryHelp(kind, service),
           options: [
-            ...(unset === SERVER ? [{ value: SERVER, label: t("Like the server") }] : []),
+            ...(defaultDelivery(kind) === SERVER
+              ? [{ value: SERVER, label: t("Like the server") }]
+              : []),
             { value: "relay", label: t("Relay through Ether") },
             { value: "auto", label: t("Auto") },
             { value: "redirect", label: t("Redirect to the source") },
           ],
         }}
-        value={server.mediaDeliveryProviders?.[kind] ?? unset}
+        value={value}
         path="server.mediaDeliveryProviders"
-        disabled={saving}
-        onChange={(value) => void choose(String(value))}
+        disabled={disabled}
+        onChange={(value) => onChange(value as DeliveryMode)}
       />
-      {error ? <MutationError error={error} /> : null}
     </div>
   );
 }

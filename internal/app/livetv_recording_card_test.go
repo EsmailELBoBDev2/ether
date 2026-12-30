@@ -15,6 +15,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/nodewire"
 )
 
+// Exercise real tune admission while the test controls the scheduler's claims.
+func manualRecorder(o livetv.Options) livetv.Options {
+	o.WorkAllowed = func() bool { return false }
+	o.AdmitWork = func(ctx context.Context) (context.Context, func(), error) { return ctx, func() {}, nil }
+	return o
+}
+
 func TestLiveCardRecordingFirst(t *testing.T) {
 	ctx := t.Context()
 	base := setupTestAppConfigured(t, true, Options{}, func(c *config.Config) { c.Server.InternalAddress = "https://127.0.0.1" })
@@ -30,7 +37,7 @@ func TestLiveCardRecordingFirst(t *testing.T) {
 		}
 		return time.NewTimer(d)
 	}
-	s, err := livetv.New(livetv.Options{NewTimer: newTimer, DB: base.db, Sealer: base.cfg, Now: clock, Node: "one", Clustered: func() bool { return true }, DVR: func() livetv.DVRSettings { return livetv.DVRSettings{Dir: dir} }})
+	s, err := livetv.New(manualRecorder(livetv.Options{NewTimer: newTimer, DB: base.db, Sealer: base.cfg, Now: clock, Node: "one", Clustered: func() bool { return true }, DVR: func() livetv.DVRSettings { return livetv.DVRSettings{Dir: dir} }}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,19 +52,20 @@ func TestLiveCardRecordingFirst(t *testing.T) {
 	nodes := []cluster.Node{cardMember(t, "one", true), cardMember(t, "two", false)}
 	nodes[0].Caps.LiveTVRecorder = s.RecorderTag()
 	nodes[1].Caps.LiveTVRecorder = "peer"
-	if placeRecordings(nodes[:1]) {
-		t.Error("lone server changed")
-	}
-	nodes[0].Caps.HardwareEncoderWorking = false
-	if placeRecordings(nodes) {
-		t.Error("servers without a card changed")
-	}
-	nodes[0].Caps.HardwareEncoderWorking = true
 	a := cardServer(t, base, "one", func() []cluster.Node { return nodes })
 	a.livetv = s
 	a.deployment.guard = &nodewire.Guard{}
 	a.deployment.protocol.Store(1)
 	a.transcoder = newTestTranscodeManagerForNodeControl(t, true)
+	a.deployment.workerPorts.Probed(nodes[1].ID, nodes[1].Incarnation, nodes[1].InternalAddress, time.Now(), true)
+	if a.placeRecordings(nodes[:1]) {
+		t.Error("lone server changed")
+	}
+	nodes[0].Caps.HardwareEncoderWorking = false
+	if a.placeRecordings(nodes) {
+		t.Error("servers without a card changed")
+	}
+	nodes[0].Caps.HardwareEncoderWorking = true
 	st := dvr.NewStore(base.db, clock)
 	job := dvr.Job{UserID: 1, Programme: dvr.Programme{ChannelID: channels[0].ID, Start: now, End: now.Add(time.Hour)}}
 	if err := st.InsertJob(ctx, &job); err != nil {
@@ -100,6 +108,7 @@ func TestLiveCardRecordingFirst(t *testing.T) {
 		t.Errorf("draining peer selected %q", got)
 	}
 	nodes[1].Draining = false
+	nodes[1].Caps.LiveTVInputs = nil
 	nodes[1].Caps.LiveTVRecorder = ""
 	if got := a.preferredRecorder(ctx, channel, livetv.PreferRecorderCard); got != "" {
 		t.Errorf("placement during rollout %q", got)

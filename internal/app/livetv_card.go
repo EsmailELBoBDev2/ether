@@ -85,11 +85,11 @@ func (a *App) viewerTransport(ctx context.Context, id string, target *cluster.No
 	return a.privateTransport(ctx, guard, *worker, piece)
 }
 
-// Only viewer calls can be made against a full server. Administrative,
-// refresh, recording and guide calls remain exclusive to dedicated nodes.
+// Full servers accept viewer calls and generation-checked recording stops.
+// General administration and guide calls remain on dedicated nodes.
 func viewerOperation(path string) bool {
 	switch path {
-	case "control/release-line", "control/owner-stop", "control/replaced", "control/tune", "control/tune-direct", "control/allowed-session", "control/encoded", "control/window",
+	case "control/stop-recording", "control/release-line", "control/owner-stop", "control/replaced", "control/tune", "control/tune-direct", "control/allowed-session", "control/encoded", "control/window",
 		"control/running", "control/stop", "control/session", "control/sessions", "control/touch",
 		"media/grant", "media/playlist", "media/segment", "media/resource", "media/dash", "media/dash-part", "media/http", "media/broker":
 		return true
@@ -179,25 +179,17 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 	if err != nil {
 		return ctx, empty, nil, false
 	}
+	if a.deployment.getGuard() == nil || a.privateProtocol() == 0 {
+		return ctx, empty, nil, false
+	}
 	var recorder string
 	var reserved bool
-	if id != "" && placeRecordings(nodes) {
+	if id != "" && a.placeRecordings(nodes) {
 		recorder, reserved = a.livetv.RecordingRoute(ctx, id)
 	}
 	busy := &core.RecordingHoldsError{Holds: core.RecordingLine, Cause: livetv.ErrProviderBusy}
 	if reserved && recorder == "" {
 		return ctx, empty, busy, true
-	}
-	if a.deployment.getGuard() == nil || a.privateProtocol() == 0 {
-		if reserved {
-			if recorder != a.livetv.RecorderTag() {
-				return ctx, empty, busy, true
-			}
-			if err := a.livetv.WaitForRecording(ctx, id); err != nil {
-				return ctx, empty, err, true
-			}
-		}
-		return ctx, empty, nil, false
 	}
 	var cards, sharing, draining []cluster.Node
 	channel := livetv.ViewerRoute("channel", id)

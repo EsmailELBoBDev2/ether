@@ -19,6 +19,13 @@ type Lease struct {
 	SentAt     time.Time
 }
 
+// ActiveLease addresses a stop to exactly the attempt holding this job.
+func (s *Store) ActiveLease(ctx context.Context, id string) (Lease, error) {
+	lease := Lease{JobID: id}
+	err := s.db.QueryRowContext(ctx, `SELECT holder,generation FROM livetv_dvr_leases WHERE job_id=? AND until_ms>`+store.ClockMillisSQL(store.DialectOf(s.db)), id).Scan(&lease.Holder, &lease.Generation)
+	return lease, err
+}
+
 // ClaimLease starts a new attempt. Only an expired lease may be replaced.
 func (s *Store) ClaimLease(ctx context.Context, jobID, holder string, duration time.Duration) (Lease, error) {
 	sent := s.now()

@@ -44,6 +44,7 @@ type liveTVWorkRequest struct {
 	target          *cluster.Node
 	Continue        livetv.Continuation
 	WaitForInput    bool             `json:",omitempty"`
+	Generation      string           `json:",omitempty"`
 	RecordingOnly   bool             `json:",omitempty"`
 	ShareOnly       bool             `json:",omitempty"`
 	Choices         *liveTuneOptions `json:",omitempty"`
@@ -557,6 +558,8 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 		return l.LiveVideoEncoded(in.ID)
 	case "running":
 		return l.Running(in.ID), nil
+	case "stop-recording":
+		return a.livetv.StopHeldRecording(in.ID, in.Generation), nil
 	case "owner-stop":
 		if in.ViewerID > 0 && livetv.SessionRoute(in.ID) == "" {
 			return nil, a.stopLocalRegistered(ctx, in.ID, in.ViewerID)

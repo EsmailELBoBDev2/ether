@@ -14,19 +14,26 @@ import (
 
 // Older full servers race for the lease. Giving them a head start would
 // make placement worse, so wait until all live recorders participate.
-func placeRecordings(nodes []cluster.Node) bool {
+func (a *App) placeRecordings(nodes []cluster.Node) bool {
+	if a.privateProtocol() == 0 || a.deployment.getGuard() == nil {
+		return false
+	}
+	self := a.cluster.Self().ID
+	here := false
 	card := false
 	servers := 0
 	for _, n := range nodes {
 		if n.Live && n.Caps.Roles.FullServer() {
 			servers++
-			if n.Caps.LiveTVRecorder == "" {
+			// A recorder the viewer cannot reach must not reserve a line.
+			if n.Caps.LiveTVRecorder == "" || !liveRelayMember(n) || n.ID != self && !a.livePortReady(n) {
 				return false
 			}
+			here = here || n.ID == self
 			card = card || liveCard(n)
 		}
 	}
-	return card && servers > 1
+	return here && card && servers > 1
 }
 
 // Prefer the actual channel, then its only line, then the same card the
@@ -36,7 +43,7 @@ func (a *App) preferredRecorder(ctx context.Context, id string, preference livet
 		return ""
 	}
 	nodes, err := a.cluster.Nodes(ctx)
-	if err != nil || !placeRecordings(nodes) {
+	if err != nil || !a.placeRecordings(nodes) {
 		return ""
 	}
 	channel, account := livetv.ViewerRoute("channel", id), a.livetv.SingleLineHint(ctx, id)
@@ -78,7 +85,7 @@ func (a *App) preferredRecorder(ctx context.Context, id string, preference livet
 }
 
 func (a *App) recordingTarget(ctx context.Context, channel string, preference livetv.RecorderPreference) string {
-	if kept := a.members.Load(); kept == nil || !placeRecordings(kept.nodes) {
+	if kept := a.members.Load(); kept == nil || !a.placeRecordings(kept.nodes) {
 		return ""
 	}
 	if preference == livetv.RequireRecorderInput && a.livetv.KeepsLiveInput(ctx, channel) {
@@ -101,4 +108,28 @@ func (a *App) wakeRecording(ctx context.Context, target string, tx *sql.Tx) erro
 		return errors.New("recording handoff requires transactional notifications")
 	}
 	return publisher.PublishTx(ctx, tx, liveTVNoticeTopic, raw)
+}
+
+// A running recording has one holder. Even a draining server or one
+// whose port has not been probed since startup can stop that attempt.
+func (a *App) stopRemoteRecording(ctx context.Context, recorder, job, generation string) error {
+	if !a.autoLiveRelay() {
+		return livetv.ErrDVRRecordingElsewhere
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	nodes, err := a.cluster.Nodes(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		if liveRelayMember(n) && n.Caps.LiveTVRecorder == recorder {
+			stopped, err := sendLiveTVWorker[bool](ctx, a, "stop-recording", liveTVWorkRequest{target: &n, ID: job, Generation: generation})
+			if err == nil && stopped {
+				return nil
+			}
+			break
+		}
+	}
+	return livetv.ErrDVRRecordingElsewhere
 }

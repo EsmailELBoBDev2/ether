@@ -525,10 +525,11 @@ type Options struct {
 	// available on the serving node when media processing is placed elsewhere.
 	WorkAllowed func() bool
 	// RecordingTarget returns a different server to wake. After a failed
-	// tune or once the programme starts, only an existing input matters.
+	// tune only an existing input matters.
 	RecordingTarget func(ctx context.Context, channel string, preference RecorderPreference) string
 	// A non-nil transaction must send the wake only on commit.
 	WakeRecording func(ctx context.Context, node string, tx *sql.Tx) error
+	StopRecording func(ctx context.Context, recorder, job, generation string) error
 	// Database is this node's view of whether the database can be reached. While
 	// it can't, every request is refused, and no viewer's silence counts.
 	Database *store.Availability

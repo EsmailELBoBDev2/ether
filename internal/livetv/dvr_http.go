@@ -116,7 +116,7 @@ func (s *Service) dvrRoutes(r chi.Router) {
 		ownerResult(w, j, err)
 	}))
 	r.Delete("/dvr/jobs/{id}", on(func(w http.ResponseWriter, r *http.Request) {
-		j, err := d.cancel(r, chi.URLParam(r, "id"))
+		j, err := d.cancel(r.Context(), chi.URLParam(r, "id"))
 		ownerResult(w, j, err)
 	}))
 	r.Get("/dvr/rules", on(func(w http.ResponseWriter, r *http.Request) {
@@ -315,15 +315,37 @@ func (s *Service) guideAiring(ctx context.Context, u *core.User, id string) (Pro
 	return Programme{}, Channel{}, core.ErrNotFound
 }
 
-// cancel stops a job. A job recording on this node stops and keeps what it
-// recorded; one recording elsewhere cannot be stopped from here.
-func (d *dvrRuntime) cancel(r *http.Request, id string) (dvr.Job, error) {
-	j, err := d.store.CancelJob(r.Context(), id)
-	if errors.Is(err, dvr.ErrRunning) {
-		if d.stop(id) {
-			return j, nil
-		}
-		return j, fmt.Errorf("this recording is running on another server")
+// The owner route and viewer API have each checked their own permissions.
+func (d *dvrRuntime) cancel(ctx context.Context, id string) (dvr.Job, error) {
+	j, err := d.store.CancelJob(ctx, id)
+	if !errors.Is(err, dvr.ErrRunning) {
+		return j, err
 	}
-	return j, err
+	if d.stop(id) {
+		return j, nil
+	}
+	if stop := d.s.o.StopRecording; stop != nil {
+		lease, err := d.store.ActiveLease(ctx, id)
+		if err == nil && lease.Holder != d.holder {
+			return j, stop(ctx, ViewerRoute("recorder", lease.Holder), id, lease.Generation)
+		}
+	}
+	return j, ErrDVRRecordingElsewhere
+}
+
+// StopHeldRecording only stops the attempt the sending server observed.
+// A delayed message must not stop a later attempt after a handoff.
+func (s *Service) StopHeldRecording(id, generation string) bool {
+	d := s.recorder
+	if d == nil || generation == "" {
+		return false
+	}
+	d.mu.Lock()
+	rec := d.active[id]
+	matches := rec != nil && rec.lease.Generation == generation
+	d.mu.Unlock()
+	if matches {
+		rec.requestStop()
+	}
+	return matches
 }

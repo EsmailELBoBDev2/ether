@@ -1077,6 +1077,13 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 			if err := tx.DeleteRecording(rec.ID); err != nil {
 				return err
 			}
+			if r.stopRequested() {
+				r.job.Status, r.job.Reason, r.job.RecordingID = dvr.JobCancelled, dvr.ReasonCancelled, ""
+				if r.job.RuleID != "" {
+					r.job.Status = dvr.JobSkipped
+				}
+				return tx.UpdateJob(&r.job)
+			}
 			reason := prog.lastErr
 			if reason == "" {
 				reason = "no video was received"
@@ -1150,6 +1157,10 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 		return
 	}
 	r.retryRelease = false
+	if r.job.Status == dvr.JobCancelled || r.job.Status == dvr.JobSkipped {
+		r.d.recordingsChanged()
+		return
+	}
 	if r.job.Status == dvr.JobFailed {
 		log.Warn("dvr recording failed", "reason", r.job.Reason)
 		return

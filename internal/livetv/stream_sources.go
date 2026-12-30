@@ -540,10 +540,15 @@ func (s *Service) sourceStopped(channelID string, src StreamSource) bool {
 // while it played (noteStop), steps back from its place. With recent playback evidence, compare health and measured
 // quality. Otherwise keep the existing fallback order. Exclude skips source IDs.
 func (s *Service) orderedSourceCandidates(c Channel, exclude ...string) []StreamSource {
-	return s.rankInputs(c, s.orders.Load().preference(c), exclude...)
+	return s.rankInputs(c, s.orders.Load().preference(c), false, exclude...)
 }
 
-func (s *Service) rankInputs(c Channel, pref string, exclude ...string) []StreamSource {
+// pressCandidates is the order for a new press.
+func (s *Service) pressCandidates(c Channel) []StreamSource {
+	return s.rankInputs(c, s.orders.Load().preference(c), true)
+}
+
+func (s *Service) rankInputs(c Channel, pref string, press bool, exclude ...string) []StreamSource {
 	manual := c.OwnerStreamSources || len(c.OwnerInputOrder) > 0
 	now := s.clockNow()
 	motion := pref == "motion" || (!manual && len(c.StreamSources) > 1 && pref != "resolution" && readChannelLabel(c.sourceName(), now, time.UTC).EventTitle != "")
@@ -579,8 +584,9 @@ func (s *Service) rankInputs(c Channel, pref string, exclude ...string) []Stream
 				band = 2
 			}
 		case "retry_ready":
-			// After its rest, an unmeasured primary gets the first turn again.
-			if !measured && !manual && src.ID == c.StreamSources[0].ID && src.AutoFrom == "" && !s.sourceStopped(c.ID, src) {
+			// At a new press, an unmeasured primary gets the first turn again after its
+			// rest. A rescue asks a healthy backup first.
+			if press && !measured && !manual && src.ID == c.StreamSources[0].ID && src.AutoFrom == "" && !s.sourceStopped(c.ID, src) {
 				band = 1
 				break
 			}
@@ -668,7 +674,7 @@ func (s *Service) StreamSourceStatuses(ctx context.Context, channelID string) ([
 	if err := normalizeStreamSources(&c); err != nil {
 		return nil, err
 	}
-	order := s.orderedSourceCandidates(c)
+	order := s.pressCandidates(c)
 	out := make([]StreamSourceStatus, 0, len(c.StreamSources))
 	for _, src := range c.StreamSources {
 		st := s.sourceStatus(c.ID, src)
@@ -1274,7 +1280,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 	c := ss.info.Channel
 	inputs := c.StreamSources
 	if !ss.ephemeral {
-		inputs = s.orderedSourceCandidates(c)
+		inputs = s.pressCandidates(c)
 	}
 	// An input that failed a moment ago is asked after all others, but it is
 	// asked: the provider may be well again.

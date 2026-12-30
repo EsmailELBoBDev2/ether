@@ -239,7 +239,7 @@ func (s *Service) orderExamples(ctx context.Context, g tidyGroup) (map[string]or
 			delete(preview.choices, g)
 		}
 		effective := preview.preference(c)
-		if inputs := s.rankInputs(c, effective); len(inputs) > 0 {
+		if inputs := s.rankInputs(c, effective, true); len(inputs) > 0 {
 			src := inputs[0]
 			m := measuredInput(s.autoBackupHistory(c.ID, src), s.clockNow())
 			examples[pref] = orderExample{c.displayName(), src.Name, m.scan, m.height, m.rate, c.OwnerStreamSources || len(c.OwnerInputOrder) > 0}

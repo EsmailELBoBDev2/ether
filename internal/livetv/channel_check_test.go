@@ -123,7 +123,7 @@ func TestSampleNeverChangesOrder(t *testing.T) {
 		}
 		s.history.entries.Store(sourceHealthKey(c.ID, src), h)
 	}
-	if got := s.rankInputs(c, "motion"); len(got) != 2 || got[0].ID != "a" {
+	if got := s.rankInputs(c, "motion", true); len(got) != 2 || got[0].ID != "a" {
 		t.Fatal("unknown audio penalized", got)
 	}
 }

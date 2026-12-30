@@ -155,3 +155,33 @@ func TestStoredPlaybackAccounts(t *testing.T) {
 	s.SourcesChanged(ctx)
 	play("")
 }
+
+type accountLostIndexer struct{ *fakeIndexer }
+
+func (f accountLostIndexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
+	if r.Protocol == core.ProtocolTorrent {
+		return nil, fmt.Errorf("opening: %w", debrid.ErrNoProvider)
+	}
+	return f.fakeIndexer.FetchNZB(ctx, r)
+}
+
+func TestAccountLostAfterSearch(t *testing.T) {
+	req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps()}
+	name := fmt.Sprintf("%s.%d.", req.Title.Title, req.Title.Year)
+	top := torrent(rel("top", name+"1080p.WEB-DL.H264", 6000))
+	lower := rel("lower", name+"480p.WEB-DL.H264", 1500)
+	lower.Protocol = core.ProtocolUsenet
+	for _, rows := range [][]core.Release{{top, lower}, {top}} {
+		idx := accountLostIndexer{&fakeIndexer{releases: rows}}
+		s := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+		res, err := s.resolve(t.Context(), req, core.QualityProfile{MaxHeight: 1080, Language: "any"}, config.Quality{}, profileDecision{})
+		s.Close()
+		if len(rows) == 1 {
+			if !errors.Is(err, core.ErrNotAvailable) || errors.Is(err, debrid.ErrNoProvider) {
+				t.Errorf("no other release: %v", err)
+			}
+		} else if err != nil || res == nil || res.Release.ID != lower.ID {
+			t.Errorf("lower copy skipped: %v, %v", res, err)
+		}
+	}
+}

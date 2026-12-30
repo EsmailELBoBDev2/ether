@@ -145,7 +145,7 @@ func (pass *resolvePass) tryOptimisticStart() passAnswer {
 			pass.lead = append(pass.lead, m)
 			if permanentGrabFailure(err) {
 				s.recordFailedValidation(pass.ctx, m.rel, validation{err: err})
-			} else if !permanentFailure(err) && !errors.Is(err, core.ErrReleaseIdentity) {
+			} else if !permanentFailure(err) && !skipCandidate(err) {
 				if errors.Is(err, core.ErrBudgetExhausted) {
 					pass.optimisticErr = errors.Join(pass.optimisticErr, err)
 				} else if !errors.Is(pass.optimisticErr, core.ErrBudgetExhausted) {

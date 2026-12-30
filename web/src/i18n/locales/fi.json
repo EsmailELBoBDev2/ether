@@ -15893,5 +15893,20 @@
   "m_0666dec7e7801e": "Lähetä hänelle tämä linkki, jotta hän voi valita uuden salasanan. Se toimii kerran 24 tunnin ajan ja korvaa aiemman nollauslinkin. Nykyinen salasana toimii siihen asti.",
   "m_07a6d895f82b0e": "Lähetä salasanan nollauslinkki",
   "m_1049769a0b9a5e": "Tämä katsoja ei ole vielä asettanut salasanaa. Lähetä sen sijaan kutsulinkki.",
-  "m_11184073ff7d20": "Tämä nollauslinkki on jo käytetty tai vanhentunut. Pyydä lähettäjältä uusi."
+  "m_11184073ff7d20": "Tämä nollauslinkki on jo käytetty tai vanhentunut. Pyydä lähettäjältä uusi.",
+  "m_02d76b225460d9": "Suoratoiston laatu Wi-Fi-yhteydellä",
+  "m_041ce5b7a9aa39": "Jaettu näyttö",
+  "m_060c31931f6217": "Leikkeen laatu",
+  "m_060da4dd1b44a8": "Kriitikoiden ylistämä",
+  "m_0669378a9e39b6": "Ei tarjolla Kids-tileille.",
+  "m_06dad9de561730": "YouTube-linkki",
+  "m_081b47f91e3a8d": "Kuinka kauan katsoja katsoo ennen kuin klippi tulee näkyviin.",
+  "m_092182fa7279e3": "Brain rot -tila",
+  "m_0af8ae16701765": "Jellyfin ja Emby rajoittavat myös tämän katsojan suoratoistot siihen.",
+  "m_0ce8790e6577c8": "YouTube-linkki. Tyhjänä käytetään Velan oletusleikettä.",
+  "m_0ec7e06a6776b9": "Kulmassa",
+  "m_0ef02928c5d13f": "Suoratoiston laatu mobiilidatalla",
+  "m_12e0ab28c7df75": "Keskittymiskyky",
+  "m_146e1fc3d6bfe7": "Leikkeen puoli",
+  "m_1b963143929e98": "Vela lähettää tämän katsojan omat valinnat, kun hän avaa sen ensimmäisen kerran, ellet muuta jotakin tässä ensin."
 }

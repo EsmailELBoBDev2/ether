@@ -15,9 +15,13 @@ import (
 //     on. A client that saves it back changes the viewer's setting.
 //   - IntroSkipMode (Emby Configuration): Emby's skip intro control. A
 //     client that saves it back changes the viewer's skip intro setting.
+//   - RemoteClientBitrateLimit (Policy): the Wi-Fi streaming quality as a
+//     bitrate, never above the owner's own cap. PlaybackInfo holds every
+//     stream to it, so it applies whichever client the viewer uses.
 //
-// Skip credits and recap, "Are you still watching?" and spoilers have no
-// field these clients read, so they stay Vela's.
+// Skip credits and recap, "Are you still watching?", spoilers, the mobile
+// data quality and brain rot mode have no field these clients read, so they
+// stay Vela's.
 
 // appSettings is the viewer's app settings, or false when the host has none.
 func (i *instance) appSettings(ctx context.Context, v *frontend.Viewer) (frontend.AppSettingsDocument, bool) {
@@ -31,8 +35,9 @@ func (i *instance) appSettings(ctx context.Context, v *frontend.Viewer) (fronten
 	return reply.Settings, true
 }
 
-// applyAppSettings writes the viewer's app settings into a user's configuration.
-func (i *instance) applyAppSettings(ctx context.Context, v *frontend.Viewer, configuration map[string]any) {
+// applyAppSettings writes the viewer's app settings into a user's policy and
+// configuration.
+func (i *instance) applyAppSettings(ctx context.Context, v *frontend.Viewer, policy, configuration map[string]any) {
 	settings, ok := i.appSettings(ctx, v)
 	if !ok {
 		return
@@ -41,6 +46,21 @@ func (i *instance) applyAppSettings(ctx context.Context, v *frontend.Viewer, con
 	if i.protocol == "emby" {
 		configuration["IntroSkipMode"] = embyIntroSkipMode(settings.SkipIntro)
 	}
+	if limit := frontend.StreamingQualityBitrate(settings.StreamingQualityWifi); limit > 0 {
+		if current, _ := policy["RemoteClientBitrateLimit"].(int); current <= 0 || limit < current {
+			policy["RemoteClientBitrateLimit"] = limit
+		}
+	}
+}
+
+// appStreamingCap is the most a stream for the viewer may use, in bits per
+// second, from their Wi-Fi streaming quality; 0 is no cap.
+func (i *instance) appStreamingCap(ctx context.Context, v *frontend.Viewer) int {
+	settings, ok := i.appSettings(ctx, v)
+	if !ok {
+		return 0
+	}
+	return frontend.StreamingQualityBitrate(settings.StreamingQualityWifi)
 }
 
 // embyIntroSkipMode is Emby's IntroSkipMode for a skip mode.

@@ -15881,5 +15881,20 @@
   "m_0666dec7e7801e": "Yeni bir şifre seçebilmesi için bu bağlantıyı gönderin. 24 saat içinde bir kez kullanılabilir ve önceki sıfırlama bağlantılarının yerini alır. O zamana kadar mevcut şifresi geçerlidir.",
   "m_07a6d895f82b0e": "Şifre sıfırlama bağlantısı gönder",
   "m_1049769a0b9a5e": "Bu izleyici henüz bir şifre belirlemedi. Bunun yerine davet bağlantısı gönderin.",
-  "m_11184073ff7d20": "Bu sıfırlama bağlantısı zaten kullanılmış veya süresi dolmuş. Gönderen kişiden yenisini isteyin."
+  "m_11184073ff7d20": "Bu sıfırlama bağlantısı zaten kullanılmış veya süresi dolmuş. Gönderen kişiden yenisini isteyin.",
+  "m_02d76b225460d9": "Wi-Fi'da yayın kalitesi",
+  "m_041ce5b7a9aa39": "Bölünmüş ekran",
+  "m_060c31931f6217": "Klip kalitesi",
+  "m_060da4dd1b44a8": "Eleştirmenlerden Beğeni Alan",
+  "m_0669378a9e39b6": "Kids hesaplarına sunulmaz.",
+  "m_06dad9de561730": "YouTube bağlantısı",
+  "m_081b47f91e3a8d": "Klip görünmeden önce izleyicinin ne kadar süre izlediği.",
+  "m_092182fa7279e3": "Brain rot modu",
+  "m_0af8ae16701765": "Jellyfin ve Emby de bu izleyicinin yayınlarını bununla sınırlar.",
+  "m_0ce8790e6577c8": "Bir YouTube bağlantısı. Boş bırakılırsa Vela'nın varsayılan klibi kullanılır.",
+  "m_0ec7e06a6776b9": "Bir köşede",
+  "m_0ef02928c5d13f": "Mobil veride yayın kalitesi",
+  "m_12e0ab28c7df75": "Dikkat süresi",
+  "m_146e1fc3d6bfe7": "Klip tarafı",
+  "m_1b963143929e98": "Bu izleyici Vela'yı ilk açtığında kendi seçimlerini gönderir; önce burada birini değiştirirseniz gönderilmez."
 }

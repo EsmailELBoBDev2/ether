@@ -16217,5 +16217,20 @@
   "m_0666dec7e7801e": "Envie este link para que a pessoa escolha uma nova senha. Ele funciona uma vez, por 24 horas, e substitui qualquer link anterior. A senha atual continua valendo até lá.",
   "m_07a6d895f82b0e": "Enviar link para redefinir a senha",
   "m_1049769a0b9a5e": "Este espectador ainda não definiu uma senha. Envie um link de convite.",
-  "m_11184073ff7d20": "Este link de redefinição já foi usado ou expirou. Peça um novo a quem o enviou."
+  "m_11184073ff7d20": "Este link de redefinição já foi usado ou expirou. Peça um novo a quem o enviou.",
+  "m_02d76b225460d9": "Qualidade de streaming no Wi-Fi",
+  "m_041ce5b7a9aa39": "Tela dividida",
+  "m_060c31931f6217": "Qualidade do clipe",
+  "m_060da4dd1b44a8": "Aclamado pela crítica",
+  "m_0669378a9e39b6": "Não disponível para contas Kids.",
+  "m_06dad9de561730": "Link do YouTube",
+  "m_081b47f91e3a8d": "Quanto tempo o espectador assiste antes de o clipe aparecer.",
+  "m_092182fa7279e3": "Modo brain rot",
+  "m_0af8ae16701765": "O Jellyfin e o Emby também limitam a ela as transmissões deste espectador.",
+  "m_0ce8790e6577c8": "Um link do YouTube. Vazio usa o clipe padrão do Vela.",
+  "m_0ec7e06a6776b9": "Em um canto",
+  "m_0ef02928c5d13f": "Qualidade de streaming nos dados móveis",
+  "m_12e0ab28c7df75": "Tempo de atenção",
+  "m_146e1fc3d6bfe7": "Lado do clipe",
+  "m_1b963143929e98": "O Vela envia as escolhas deste espectador na primeira vez que ele o abrir, a menos que você altere alguma aqui antes."
 }

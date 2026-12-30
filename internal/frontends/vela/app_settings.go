@@ -10,7 +10,7 @@ import (
 
 // appSettings is GET and PUT /vela/v0/app-settings: the signed-in viewer's
 // app settings (package appprefs), the same on every device they use. GET
-// answers {settings, stored}; stored is false until the viewer or the
+// answers {settings, stored, kid}; stored is false until the viewer or the
 // owner first saves them, so Vela can upload what a device already had. PUT
 // takes {settings: {...any subset...}, idempotencyKey} and answers like GET.
 // Servers without app settings answer 404, and Vela keeps them per device.

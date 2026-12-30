@@ -16213,5 +16213,20 @@
   "m_0666dec7e7801e": "Envoyez-lui ce lien pour choisir un nouveau mot de passe. Il fonctionne une seule fois, pendant 24 heures, et remplace tout lien précédent. Son mot de passe actuel reste valable d'ici là.",
   "m_07a6d895f82b0e": "Envoyer un lien de réinitialisation du mot de passe",
   "m_1049769a0b9a5e": "Ce spectateur n'a pas encore défini de mot de passe. Envoyez plutôt un lien d'invitation.",
-  "m_11184073ff7d20": "Ce lien de réinitialisation a déjà été utilisé ou a expiré. Demandez-en un nouveau à la personne qui vous l'a envoyé."
+  "m_11184073ff7d20": "Ce lien de réinitialisation a déjà été utilisé ou a expiré. Demandez-en un nouveau à la personne qui vous l'a envoyé.",
+  "m_02d76b225460d9": "Qualité de streaming en Wi-Fi",
+  "m_041ce5b7a9aa39": "Écran partagé",
+  "m_060c31931f6217": "Qualité de l’extrait",
+  "m_060da4dd1b44a8": "Acclamé par la critique",
+  "m_0669378a9e39b6": "Non proposé aux comptes Kids.",
+  "m_06dad9de561730": "Lien YouTube",
+  "m_081b47f91e3a8d": "Combien de temps le spectateur regarde avant que le clip apparaisse.",
+  "m_092182fa7279e3": "Mode brain rot",
+  "m_0af8ae16701765": "Jellyfin et Emby y limitent aussi les flux de ce spectateur.",
+  "m_0ce8790e6577c8": "Un lien YouTube. Vide, Vela utilise son extrait par défaut.",
+  "m_0ec7e06a6776b9": "Dans un coin",
+  "m_0ef02928c5d13f": "Qualité de streaming en données mobiles",
+  "m_12e0ab28c7df75": "Capacité d'attention",
+  "m_146e1fc3d6bfe7": "Côté de l’extrait",
+  "m_1b963143929e98": "Vela envoie les choix de ce spectateur à sa première ouverture, sauf si vous en modifiez un ici avant."
 }

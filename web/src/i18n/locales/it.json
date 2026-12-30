@@ -16217,5 +16217,20 @@
   "m_0666dec7e7801e": "Inviagli questo link per fargli scegliere una nuova password. Funziona una sola volta, per 24 ore, e sostituisce eventuali link precedenti. La password attuale resta valida fino ad allora.",
   "m_07a6d895f82b0e": "Invia link per reimpostare la password",
   "m_1049769a0b9a5e": "Questo spettatore non ha ancora impostato una password. Invia invece un link di invito.",
-  "m_11184073ff7d20": "Questo link di reimpostazione è già stato usato o è scaduto. Chiedine uno nuovo a chi te l'ha inviato."
+  "m_11184073ff7d20": "Questo link di reimpostazione è già stato usato o è scaduto. Chiedine uno nuovo a chi te l'ha inviato.",
+  "m_02d76b225460d9": "Qualità di streaming con Wi-Fi",
+  "m_041ce5b7a9aa39": "Schermo diviso",
+  "m_060c31931f6217": "Qualità della clip",
+  "m_060da4dd1b44a8": "Acclamato dalla critica",
+  "m_0669378a9e39b6": "Non disponibile per gli account Kids.",
+  "m_06dad9de561730": "Link di YouTube",
+  "m_081b47f91e3a8d": "Quanto tempo guarda lo spettatore prima che compaia il clip.",
+  "m_092182fa7279e3": "Modalità brain rot",
+  "m_0af8ae16701765": "Anche Jellyfin ed Emby limitano a questa qualità i flussi di questo spettatore.",
+  "m_0ce8790e6577c8": "Un link di YouTube. Se vuoto, Vela usa la clip predefinita.",
+  "m_0ec7e06a6776b9": "In un angolo",
+  "m_0ef02928c5d13f": "Qualità di streaming con dati mobili",
+  "m_12e0ab28c7df75": "Soglia di attenzione",
+  "m_146e1fc3d6bfe7": "Lato della clip",
+  "m_1b963143929e98": "Vela invia le scelte di questo spettatore la prima volta che lo apre, a meno che tu non ne cambi una qui prima."
 }

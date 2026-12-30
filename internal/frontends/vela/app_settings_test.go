@@ -15,6 +15,7 @@ import (
 // fakeAppSettings keeps one document per viewer, as package app does.
 type fakeAppSettings struct {
 	docs map[int64]appprefs.Document
+	kid  bool
 }
 
 func (f *fakeAppSettings) AppSettings(_ context.Context, viewerID int64) (appprefs.Reply, error) {
@@ -22,17 +23,17 @@ func (f *fakeAppSettings) AppSettings(_ context.Context, viewerID int64) (apppre
 	if !ok {
 		doc = appprefs.Default()
 	}
-	return appprefs.Reply{Settings: doc, Stored: ok}, nil
+	return appprefs.Reply{Settings: doc, Stored: ok, Kid: f.kid}, nil
 }
 
 func (f *fakeAppSettings) SaveAppSettings(_ context.Context, viewerID int64, change json.RawMessage) (appprefs.Reply, error) {
 	current, _ := f.AppSettings(context.Background(), viewerID)
-	next, err := appprefs.Patch(current.Settings, change)
+	next, err := appprefs.Patch(current.Settings, change, f.kid)
 	if err != nil {
 		return appprefs.Reply{}, err
 	}
 	f.docs[viewerID] = next
-	return appprefs.Reply{Settings: next, Stored: true}, nil
+	return appprefs.Reply{Settings: next, Stored: true, Kid: f.kid}, nil
 }
 
 func appSettingsRequest(t *testing.T, i *instance, method, body string) (*httptest.ResponseRecorder, appprefs.Reply) {
@@ -61,8 +62,8 @@ func TestAppSettingsReadAndSave(t *testing.T) {
 	if w.Code != http.StatusOK || reply.Stored || reply.Settings != appprefs.Default() {
 		t.Fatalf("first read = %d %+v", w.Code, reply)
 	}
-	w, reply = appSettingsRequest(t, i, http.MethodPut, `{"idempotencyKey":"k1","settings":{"skipIntro":"automatic","stillWatching":5}}`)
-	if w.Code != http.StatusOK || !reply.Stored || reply.Settings.SkipIntro != "automatic" || reply.Settings.StillWatching != 5 {
+	w, reply = appSettingsRequest(t, i, http.MethodPut, `{"idempotencyKey":"k1","settings":{"skipIntro":"automatic","streamingQualityMobile":"480p"}}`)
+	if w.Code != http.StatusOK || !reply.Stored || reply.Settings.SkipIntro != "automatic" || reply.Settings.StreamingQualityMobile != "480p" {
 		t.Fatalf("save = %d %s", w.Code, w.Body.String())
 	}
 	if saved := settings.docs[1]; saved.SkipIntro != "automatic" || saved.SkipCredits != "button" {
@@ -81,7 +82,7 @@ func TestAppSettingsRefusesBadChanges(t *testing.T) {
 		`{"idempotencyKey":"k1"}`,
 		`{"idempotencyKey":"k2","settings":[]}`,
 		`{"idempotencyKey":"k3","settings":{"skipIntro":"sometimes"}}`,
-		`{"idempotencyKey":"k4","settings":{"streamingQualityWifi":"720p"}}`,
+		`{"idempotencyKey":"k4","settings":{"brainRot":{"url":"https://example.com/clip"}}}`,
 	} {
 		if w, _ := appSettingsRequest(t, i, http.MethodPut, body); w.Code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want 400", body, w.Code)
@@ -90,9 +91,18 @@ func TestAppSettingsRefusesBadChanges(t *testing.T) {
 	if len(settings.docs) != 0 {
 		t.Fatalf("a refused change was stored: %+v", settings.docs)
 	}
-	w, _ := appSettingsRequest(t, i, http.MethodPut, `{"idempotencyKey":"k5","settings":{"skipIntro":"sometimes"}}`)
-	if !strings.Contains(w.Body.String(), "Skip intro") {
+	w, _ := appSettingsRequest(t, i, http.MethodPut, `{"idempotencyKey":"k5","settings":{"brainRot":{"url":"https://example.com/clip"}}}`)
+	if !strings.Contains(w.Body.String(), "YouTube") {
 		t.Fatalf("the refusal must say why: %s", w.Body.String())
+	}
+}
+
+func TestAppSettingsKidsGetNoBrainRot(t *testing.T) {
+	settings := &fakeAppSettings{docs: map[int64]appprefs.Document{}, kid: true}
+	i := &instance{host: frontend.Host{Identity: identityFake{}, AppSettings: settings}}
+	w, reply := appSettingsRequest(t, i, http.MethodPut, `{"idempotencyKey":"k1","settings":{"brainRot":{"show":"corner"}}}`)
+	if w.Code != http.StatusOK || !reply.Kid || reply.Settings.BrainRot.Show != "off" {
+		t.Fatalf("kid save = %d %s", w.Code, w.Body.String())
 	}
 }
 

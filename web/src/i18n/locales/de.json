@@ -15893,5 +15893,20 @@
   "m_0666dec7e7801e": "Senden Sie diesen Link, damit ein neues Passwort gewählt werden kann. Er funktioniert einmal, 24 Stunden lang, und ersetzt frühere Links zum Zurücksetzen. Das aktuelle Passwort gilt bis dahin weiter.",
   "m_07a6d895f82b0e": "Link zum Zurücksetzen des Passworts senden",
   "m_1049769a0b9a5e": "Dieser Zuschauer hat noch kein Passwort eingerichtet. Senden Sie stattdessen einen Einladungslink.",
-  "m_11184073ff7d20": "Dieser Link zum Zurücksetzen wurde bereits verwendet oder ist abgelaufen. Bitte die Person, die ihn geschickt hat, um einen neuen."
+  "m_11184073ff7d20": "Dieser Link zum Zurücksetzen wurde bereits verwendet oder ist abgelaufen. Bitte die Person, die ihn geschickt hat, um einen neuen.",
+  "m_02d76b225460d9": "Streamingqualität im WLAN",
+  "m_041ce5b7a9aa39": "Geteilter Bildschirm",
+  "m_060c31931f6217": "Clipqualität",
+  "m_060da4dd1b44a8": "Von der Kritik gefeiert",
+  "m_0669378a9e39b6": "Für Kids-Konten nicht verfügbar.",
+  "m_06dad9de561730": "YouTube-Link",
+  "m_081b47f91e3a8d": "Wie lange die Person schaut, bevor der Clip erscheint.",
+  "m_092182fa7279e3": "Brain-Rot-Modus",
+  "m_0af8ae16701765": "Jellyfin und Emby begrenzen die Streams dieses Zuschauers ebenfalls darauf.",
+  "m_0ce8790e6577c8": "Ein YouTube-Link. Leer nutzt Velas Standardclip.",
+  "m_0ec7e06a6776b9": "In einer Ecke",
+  "m_0ef02928c5d13f": "Streamingqualität bei mobilen Daten",
+  "m_12e0ab28c7df75": "Aufmerksamkeitsspanne",
+  "m_146e1fc3d6bfe7": "Clipseite",
+  "m_1b963143929e98": "Vela sendet beim ersten Öffnen die eigenen Einstellungen dieses Zuschauers, außer du änderst hier vorher eine."
 }

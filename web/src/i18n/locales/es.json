@@ -16213,5 +16213,20 @@
   "m_0666dec7e7801e": "Envíale este enlace para que elija una contraseña nueva. Funciona una sola vez, durante 24 horas, y sustituye a cualquier enlace anterior. Su contraseña actual sigue funcionando hasta entonces.",
   "m_07a6d895f82b0e": "Enviar enlace para restablecer la contraseña",
   "m_1049769a0b9a5e": "Este espectador aún no ha configurado una contraseña. Envíale un enlace de invitación.",
-  "m_11184073ff7d20": "Este enlace para restablecer la contraseña ya se usó o caducó. Pide uno nuevo a quien te lo envió."
+  "m_11184073ff7d20": "Este enlace para restablecer la contraseña ya se usó o caducó. Pide uno nuevo a quien te lo envió.",
+  "m_02d76b225460d9": "Calidad de streaming con Wi-Fi",
+  "m_041ce5b7a9aa39": "Pantalla dividida",
+  "m_060c31931f6217": "Calidad del clip",
+  "m_060da4dd1b44a8": "Aclamado por la crítica",
+  "m_0669378a9e39b6": "No se ofrece a las cuentas Kids.",
+  "m_06dad9de561730": "Enlace de YouTube",
+  "m_081b47f91e3a8d": "Cuánto tiempo mira el espectador antes de que aparezca el clip.",
+  "m_092182fa7279e3": "Modo brain rot",
+  "m_0af8ae16701765": "Jellyfin y Emby también limitan a ella las reproducciones de este espectador.",
+  "m_0ce8790e6577c8": "Un enlace de YouTube. Vacío usa el clip predeterminado de Vela.",
+  "m_0ec7e06a6776b9": "En una esquina",
+  "m_0ef02928c5d13f": "Calidad de streaming con datos móviles",
+  "m_12e0ab28c7df75": "Capacidad de atención",
+  "m_146e1fc3d6bfe7": "Lado del clip",
+  "m_1b963143929e98": "Vela envía las opciones de este espectador la primera vez que lo abre, salvo que antes cambies alguna aquí."
 }

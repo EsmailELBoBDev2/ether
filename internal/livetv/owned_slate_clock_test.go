@@ -196,3 +196,28 @@ func TestTSJoinCountsAudioFramesInLastPacket(t *testing.T) {
 		t.Fatal("DVR undid the audio join")
 	}
 }
+
+// Include the priming frame when checking the audio end. A repeated
+// screen starts again exactly one video cut later.
+func TestLoopedSlateAACFitsCut(t *testing.T) {
+	m, _ := steadyBridgeTestManager(t)
+	s := testService(t, Options{Transcoder: m})
+	for _, rate := range []int{44100, 48000} {
+		clip, err := s.encodeSlate(t.Context(), Channel{ID: "test"}, slateProfile{
+			container: "ts", video: "h264", width: 320, height: 180, fps: 24,
+			audio: "aac", sampleRate: rate, channels: 2, segment: 2 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		audio, ok := dvrPESTiming(clip.data, "audio", clip.dur)
+		_, clock := dvrTransportPiece(clip.data, clip.dur, nil, false)
+		if !ok || clock == nil || clock.AudioEndPTS == nil {
+			t.Fatal("missing audio clock")
+		}
+		gap := audio.firstPTS + 180000 - *clock.AudioEndPTS
+		if gap < 0 || gap > 1024*90000/int64(rate) {
+			t.Errorf("%d Hz leaves %d ticks between repeats", rate, gap)
+		}
+	}
+}

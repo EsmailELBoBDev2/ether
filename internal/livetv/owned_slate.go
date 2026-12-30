@@ -271,6 +271,15 @@ func (s *Service) encodeSlate(ctx context.Context, c Channel, p slateProfile) (*
 		args = append(args, "-c:a", p.audio, "-b:a", "192k")
 	default:
 		args = append(args, "-c:a", "aac", "-b:a", "128k")
+		if p.container == "ts" {
+			// TS carries the AAC encoder's priming frame. Fit it and
+			// complete frames of silence inside the cut so looping the
+			// screen never replays audio over the preceding cut.
+			frames := int64(p.segment) * int64(p.sampleRate) / (1024 * int64(time.Second))
+			if frames > 1 {
+				args = append(args, "-af", fmt.Sprintf("atrim=end_sample=%d", (frames-1)*1024))
+			}
+		}
 	}
 	args = append(args, "-ac", strconv.Itoa(p.channels), "-ar", strconv.Itoa(p.sampleRate))
 	segType, name := "mpegts", "s%d.ts"

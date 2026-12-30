@@ -360,7 +360,7 @@ func (c *Catalog) flushMarksLocked(ctx context.Context) error {
 // these titles, it writes the marks that are new and settles every marked one:
 // hidden, or shown because somebody keeps it now. The function it answers runs
 // after the commit: it drops cached lists once, and only if a stored row
-// changed what it shows.
+// changed what it shows, and tells the title search index about those titles.
 func (c *Catalog) storeMarks(ctx context.Context, tx *sql.Tx, keys []core.RatingKey) (func(), error) {
 	keys = slices.Clone(keys)
 	slices.Sort(keys)
@@ -369,6 +369,7 @@ func (c *Catalog) storeMarks(ctx context.Context, tx *sql.Tx, keys []core.Rating
 		seq uint64 // of the waiting entry it wrote, 0 for none
 	}
 	written := map[core.RatingKey]wrote{}
+	var rewritten []core.Title // rows that now show or hide otherwise
 	changed, notify := false, false
 	for _, key := range slices.Compact(keys) {
 		c.unwrittenMu.Lock() // the mark and its entry as of one moment
@@ -423,6 +424,13 @@ func (c *Catalog) storeMarks(ctx context.Context, tx *sql.Tx, keys []core.Rating
 			return nil, err
 		}
 		written[key] = wrote{m, pending.seq}
+		if rows > 0 {
+			typ := core.TypeMovie
+			if key.Kind() == core.KindShow {
+				typ = core.TypeShow
+			}
+			rewritten = append(rewritten, core.Title{Key: key, Type: typ})
+		}
 		changed = changed || rows > 0 || pending.stale
 		notify = notify || pending.told || !unwritten && rows > 0
 	}
@@ -452,6 +460,9 @@ func (c *Catalog) storeMarks(ctx context.Context, tx *sql.Tx, keys []core.Rating
 		if changed {
 			c.invalidateMarks()
 		}
+		// Search keeps its own copy of the titles: without this one that is
+		// shown again stays missing until the index is next rebuilt.
+		c.noteSearchWrites(ctx, rewritten)
 		if notify {
 			c.ownerIncludes.RLock()
 			iv := c.ownerIncludes.bus

@@ -319,6 +319,36 @@ func TestEroticExportThenDetailPreservesProgress(t *testing.T) {
 	}
 }
 
+// Search holds its own index of titles. A film shown again is in it at once,
+// also when its row is restored by the flush of a mark that was still waiting.
+func TestEroticFilmShownAgainIsFoundAtOnce(t *testing.T) {
+	for _, how := range []string{"TMDB takes the mark back", "switched on"} {
+		t.Run(how, func(t *testing.T) {
+			ctx := t.Context()
+			c := newChunkTestCatalog(t)
+			defer c.Close()
+			film := softFilm(t, c, 81)
+			yes, no := true, false
+			c.TMDBHidden(ctx, film.Key, false, &yes)
+			written(t, c)
+			checkMarkedShelf(t, c, 0)
+			settled(c) // the search index is built without the film
+			if how == "switched on" {
+				c.unwrittenMu.Lock()
+				c.wait(film.Key, true, false)
+				c.unwrittenMu.Unlock()
+				cfg := c.config()
+				cfg.IncludeAdult = true
+				c.UpdateConfig(cfg)
+			} else {
+				c.TMDBHidden(ctx, film.Key, false, &no)
+				written(t, c)
+			}
+			checkMarkedShelf(t, c, 1)
+		})
+	}
+}
+
 // A file somebody keeps stays visible with the switch off, to every viewer, and
 // the title is hidden again once the file is gone.
 func TestEroticKeptFile(t *testing.T) {

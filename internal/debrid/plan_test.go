@@ -1,6 +1,7 @@
 package debrid
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -231,5 +232,78 @@ func TestPlanProofNeedsFreshDownloadURL(t *testing.T) {
 		if (err == nil && link.URL != "") != tc.ok || (tc.pace.planAccess.Load() != 0) != tc.ok {
 			t.Errorf("%s: valid link %t, access=%d err=%v", tc.p.Kind(), link.URL != "", tc.pace.planAccess.Load(), err)
 		}
+	}
+}
+
+func TestPaidTestOnDisabledAccount(t *testing.T) {
+	cfg := config.DebridProvider{ID: "account", Kind: config.DebridPremiumize, APIKey: testKey}
+	s := NewService(config.Debrid{Providers: []config.DebridProvider{cfg}}, Options{
+		NewProvider: func(config.DebridProvider, ProviderOptions) (Provider, error) {
+			return &quotaFakeProvider{acc: Account{Premium: true}}, nil
+		},
+	})
+	defer s.Close()
+	s.RestorePlanRefusal(cfg.ID, cfg.Kind, s.now())
+	if err := s.Test(t.Context(), cfg); err != nil || s.Enabled() {
+		t.Fatalf("disabled Test: %v, enabled=%v", err, s.Enabled())
+	}
+	cfg.Enabled = true
+	s.UpdateConfig(config.Debrid{Providers: []config.DebridProvider{cfg}})
+	if st := s.Stats()[0]; st.State != "ok" {
+		t.Fatalf("paid Test left disabled account in %s", st.State)
+	}
+}
+
+type planTestProvider struct {
+	Provider
+	beforeReply func()
+}
+
+func (p *planTestProvider) Account(context.Context) (Account, error) {
+	p.beforeReply()
+	return Account{Premium: true}, nil
+}
+
+func TestPaidTestCannotClearReplacementKey(t *testing.T) {
+	bus := events.NewBus(events.BusOptions{})
+	defer bus.Close()
+	sub := bus.Subscribe(events.SubscriptionOptions{Patterns: []string{events.EventProviderServiceRecovered}})
+	cfg := config.DebridProvider{ID: "account", Kind: config.DebridPremiumize, Enabled: true, APIKey: testKey}
+	p := &planTestProvider{}
+	s := NewService(config.Debrid{Providers: []config.DebridProvider{cfg}}, Options{
+		Events:      bus,
+		NewProvider: func(config.DebridProvider, ProviderOptions) (Provider, error) { return p, nil },
+	})
+	defer s.Close()
+	s.RestorePlanRefusal(cfg.ID, cfg.Kind, s.now())
+	p.beforeReply = func() {
+		cfg.APIKey = "replacement"
+		s.UpdateConfig(config.Debrid{Providers: []config.DebridProvider{cfg}})
+	}
+	if err := s.Test(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	sub.Unsubscribe()
+	for range sub.C() {
+		t.Error("the old key announced recovery for the replacement")
+	}
+	if st := s.Stats()[0]; st.AuthReason != events.ProviderAuthPlan {
+		t.Errorf("the old key cleared the open problem")
+	}
+}
+
+func TestBareRefusalsReplacePlanAdvice(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	e := newEntry(config.DebridProvider{ID: "account"}, 1)
+	e.observe(now, errPlan)
+	now = now.Add(authBackoff)
+	for range bareForbiddenLimit - 1 {
+		if e.observe(now, errBareForbidden) != nil || e.authReason != events.ProviderAuthPlan {
+			t.Fatal("a single file refusal changed the advice")
+		}
+	}
+	ev, prev, _ := e.observeTransition(now, errBareForbidden, false)
+	if ev == nil || ev.State != "auth_failed" || ev.Reason != "" || prev == ev.State || e.authReason != "" {
+		t.Fatalf("no key refusal after repeated 403 answers: %+v, previous %q", ev, prev)
 	}
 }

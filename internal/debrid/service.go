@@ -599,6 +599,18 @@ func (s *Service) entryByID(id string) *entry {
 	return nil
 }
 
+// Account settings and problems include saved accounts that are off.
+func (s *Service) configuredEntry(id string) *entry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, e := range s.entries {
+		if e.config().ID == id {
+			return e
+		}
+	}
+	return nil
+}
+
 // Enabled reports whether any provider can serve torrents.
 func (s *Service) Enabled() bool { return len(s.active()) > 0 }
 
@@ -608,15 +620,10 @@ func (s *Service) Enabled() bool { return len(s.active()) > 0 }
 // RestorePlanRefusal remembers an open problem without restarting the
 // pause or publishing a second refusal. Requests may retry immediately.
 func (s *Service) RestorePlanRefusal(id, kind string, at time.Time) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, e := range s.entries {
-		if cfg := e.config(); cfg.ID == id && cfg.Kind == kind {
-			e.mu.Lock()
-			e.restorePlanRefusal(at, s.now())
-			e.mu.Unlock()
-			return
-		}
+	if e := s.configuredEntry(id); e != nil && e.config().Kind == kind {
+		e.mu.Lock()
+		e.restorePlanRefusal(at, s.now())
+		e.mu.Unlock()
 	}
 }
 
@@ -723,30 +730,26 @@ func (e *entry) observeTransition(now time.Time, err error, paidTest bool) (ev *
 		// One unexplained 403 may be one refused file: no pause, no
 		// verdict. A streak with no good answer between them is a wrong
 		// key on a provider that answers everything this way.
-		e.stats.Failures++
-		e.lastError = cleanDiagnostic(err.Error(), e.config().APIKey)
 		e.bareStreak++
 		if e.bareStreak < bareForbiddenLimit {
+			e.stats.Failures++
+			e.lastError = cleanDiagnostic(err.Error(), e.config().APIKey)
 			return nil, prevState, 0
 		}
 		e.bareStreak = 0
-		e.state, e.until = "auth_failed", now.Add(authBackoff)
-		if e.outageAt.IsZero() {
-			e.outageAt = now
-		}
-		return &backoffEvent{Provider: e.config().ID, State: e.state, Reason: e.authReason, Until: e.until.UnixMilli(), Error: shortError(e.lastError)}, prevState, 0
+		err = fmt.Errorf("%v: %w", err, ErrAuth)
 	}
 	if err == nil || errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrWrongContent) || errors.Is(err, ErrGone) || errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrSourceUnavailable) {
 		// The provider answered; release-level outcomes and explicitly
 		// transient ones (a link still being generated, a torrent's
 		// server under maintenance) are not outages.
+		e.bareStreak = 0
 		// A cache answer, a local hit or a missing file can all occur on
 		// a free account. Wait for a fresh paid operation after the pause.
 		if !paidTest && e.authReason == events.ProviderAuthPlan && (e.api == nil || e.api.planAccess.Load() < e.until.UnixNano()) {
 			return nil, prevState, 0
 		}
 		e.failures = 0
-		e.bareStreak = 0 // a good answer: the key works
 		if err == nil {
 			t := now
 			e.stats.LastSuccess = &t
@@ -3856,7 +3859,7 @@ func (s *Service) Test(ctx context.Context, cfg config.DebridProvider) error {
 		return fmt.Errorf("debrid: provider kind %q is not allowed by operator policy", cfg.Kind)
 	}
 	var p Provider
-	saved := s.entryByID(cfg.ID)
+	saved := s.configuredEntry(cfg.ID)
 	if saved != nil {
 		if !saved.sameAccount(cfg) {
 			saved = nil
@@ -3877,14 +3880,8 @@ func (s *Service) Test(ctx context.Context, cfg config.DebridProvider) error {
 		// be about the credential, so it means the key at once.
 		err = fmt.Errorf("%v: %w", err, ErrAuth)
 	}
-	if saved != nil && cfg.Kind == config.DebridDebridge {
-		s.observe(saved, err)
-		saved.mu.Lock()
-		saved.accountWarning = a.Warning
-		saved.mu.Unlock()
-		s.notifyChange()
-	} else if saved != nil && errors.Is(err, ErrAuth) {
-		s.observe(saved, err)
+	if saved != nil {
+		s.observeTest(saved, a, err)
 	}
 	if err != nil {
 		if errors.Is(err, errPlan) {
@@ -3898,16 +3895,41 @@ func (s *Service) Test(ctx context.Context, cfg config.DebridProvider) error {
 	if a.Warning != "" {
 		s.log.Warn("debrid upstreams in cooldown", "provider", cleanDiagnostic(displayName(cfg), cfg.APIKey), "detail", cleanDiagnostic(a.Warning, cfg.APIKey))
 	}
-	s.emitAccountQuotaEvents(cfg, a)
 	if !a.Premium {
 		return fmt.Errorf("%s account has no active premium subscription", cleanDiagnostic(displayName(cfg), cfg.APIKey))
 	}
-	if saved != nil && cfg.Kind != config.DebridDebridge {
-		// Test just confirmed the saved account has a paid plan. No
-		// need to wait for playback to retry after the pause.
-		s.observeResult(saved, nil, true)
-	}
 	return nil
+}
+
+// The answer belongs to the entry we tested. Keep its identity check and
+// the change to its pause together, then publish outside the config lock.
+func (s *Service) observeTest(e *entry, account Account, err error) {
+	s.mu.RLock()
+	if !slices.Contains(s.entries, e) {
+		s.mu.RUnlock()
+		return
+	}
+	cfg := e.config()
+	paid := err == nil && account.Premium
+	var ev *backoffEvent
+	var prev string
+	var dur time.Duration
+	if cfg.Kind != config.DebridDebridge && (paid || errors.Is(err, ErrAuth)) {
+		ev, prev, dur = e.observeTransition(s.now(), err, paid)
+	}
+	s.mu.RUnlock()
+	if cfg.Kind == config.DebridDebridge {
+		s.observe(e, err)
+		e.mu.Lock()
+		e.accountWarning = account.Warning
+		e.mu.Unlock()
+		s.notifyChange()
+	} else {
+		s.publishTransition(e, ev, prev, dur)
+	}
+	if err == nil {
+		s.emitAccountQuotaEvents(cfg, account)
+	}
 }
 
 // SetVault is called during service construction.

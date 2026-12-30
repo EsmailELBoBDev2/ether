@@ -261,10 +261,6 @@ func shortError(msg string) string {
 // observe updates e's breaker after a call and broadcasts a pause or its
 // end to the other nodes.
 func (s *Service) observe(e *entry, err error) {
-	s.observeResult(e, err, false)
-}
-
-func (s *Service) observeResult(e *entry, err error, paidTest bool) {
 	if e.api != nil && errors.Is(err, ErrRateLimited) && core.SourceRetryAt(err).IsZero() && e.api.cooldown() == nil {
 		var limited *rateLimitError
 		delay := time.Duration(0)
@@ -273,7 +269,11 @@ func (s *Service) observeResult(e *entry, err error, paidTest bool) {
 		}
 		e.api.pauseRefusal(delay)
 	}
-	ev, prevState, outageDur := e.observeTransition(s.now(), err, paidTest)
+	ev, prevState, outageDur := e.observeTransition(s.now(), err, false)
+	s.publishTransition(e, ev, prevState, outageDur)
+}
+
+func (s *Service) publishTransition(e *entry, ev *backoffEvent, prevState string, outageDur time.Duration) {
 	if ev == nil {
 		return
 	}
@@ -335,14 +335,7 @@ func (s *Service) onBackoff(msg []byte) {
 	if json.Unmarshal(raw, &ev) != nil || ev.Provider == "" {
 		return
 	}
-	s.mu.RLock()
-	var e *entry
-	for _, x := range s.entries {
-		if x.config().ID == ev.Provider {
-			e = x
-		}
-	}
-	s.mu.RUnlock()
+	e := s.configuredEntry(ev.Provider)
 	if e == nil {
 		return
 	}

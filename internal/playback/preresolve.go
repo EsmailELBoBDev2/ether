@@ -2260,6 +2260,12 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			prefetchBytes = openingPrefetchBytes(prefetchBytes, generation.src.Size(), generation.infoSnapshot().Duration)
 		}
 
+		if e.reweighed && facts != nil && !detailOnly {
+			// Auto kept the played copy until the page's search named this
+			// one. The page must not find the earlier answer once it asks.
+			m.recordAuto(ctx, core.ResolveRequest{Title: title, Client: caps, User: &u}, res)
+		}
+
 		// Publish the probe before optional window I/O. If the opening
 		// prefetch is still pending, Play can verify the first bytes itself.
 		m.mu.Lock()

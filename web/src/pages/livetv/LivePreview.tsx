@@ -67,7 +67,7 @@ export function LivePreview({
     },
     [viewer],
   );
-  const { video, phase, setPhase, error, session, muted, quality, setAttempt, toggleMute } =
+  const { video, phase, error, session, muted, quality, setAttempt, toggleMute } =
     useLivePreview(play, tv.stopPreview, 3, `${API_BASE}/livetv/`, handleError, previewStop);
   if (pinDialog) {
     const create = pinDialog === "create";
@@ -136,7 +136,6 @@ export function LivePreview({
           className="size-full bg-black object-contain"
           playsInline
           muted={muted}
-          onPlaying={() => setPhase("playing")}
           aria-label={t("{channel} live", { channel: channel.name })}
         />
         {phase !== "playing" ? (

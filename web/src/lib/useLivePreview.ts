@@ -1,7 +1,7 @@
 import type { LoadPolicy, RetryConfig } from "hls.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
-import { errorMessage, sessionXhrSetup } from "./api";
+import { ApiError, errorMessage, sessionXhrSetup } from "./api";
 import { formatBitrate } from "./format";
 
 type Phase = "tuning" | "playing" | "error";
@@ -22,6 +22,11 @@ type HlsLike = {
 const decoderErrors = ["bufferAppendError", "mediaSourceRequiresReset"];
 // How often the decoder is started again without a picture in between.
 const mediaRecoveries = 3;
+const retuneWindow = 120_000;
+
+function serverUnavailable(status: number) {
+  return status === 0 || status === 502 || status === 503;
+}
 
 function playedSeconds(el: HTMLMediaElement) {
   let total = 0;
@@ -74,9 +79,12 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
 
   useEffect(() => {
     let hls: HlsLike | null = null;
-    const previousStop = stopped.current?.();
     let tune: Promise<S> | undefined;
     let live = true;
+    let played = false;
+    let delay = 1000;
+    let nextTry: ReturnType<typeof setTimeout> | undefined;
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
     setPhase("tuning");
     setError("");
     setQuality("");
@@ -88,18 +96,62 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
       el.removeAttribute("src");
       el.load();
     };
-    resetMedia();
+    const release = () => {
+      const old = hls;
+      hls = null;
+      old?.destroy();
+      resetMedia();
+      if (!tune) return; // Still waiting for an earlier stop. Leave it in place.
+      stopped.current = releasePreview(tune, stopSession, !!previewStop || played);
+      tune = undefined;
+    };
+    const cancelRetune = () => {
+      clearTimeout(nextTry);
+      clearTimeout(giveUp);
+      giveUp = undefined;
+      delay = 1000;
+    };
+    const close = () => {
+      live = false;
+      cancelRetune();
+      release();
+    };
+    const onPlaying = () => {
+      if (!hls) return;
+      played = true;
+      cancelRetune();
+      setPhase("playing");
+    };
     const fail = (message: string) => {
       if (!live) return;
+      close();
       setError(message);
       setPhase("error");
     };
-    (async () => {
+    // A restart invalidates the playlist URL. Keep one deadline across stops,
+    // tunes and replacement playlists until the video actually plays again.
+    const retune = (message: string) => {
+      giveUp ??= setTimeout(() => {
+        fail(message); // Also closes a tune that returns its ID after the deadline.
+        setSession(null);
+      }, retuneWindow);
+      release();
+      setPhase("tuning");
+      setSession(null);
+      setQuality("");
+      nextTry = setTimeout(start, delay);
+      delay = Math.min(15_000, delay * 2);
+    };
+    const retryRequest = (error: unknown) =>
+      played && error instanceof ApiError && serverUnavailable(error.status);
+
+    async function start() {
+      const previousStop = stopped.current?.();
       // An earlier POST may still be waiting for a session ID. Keep its cleanup
       // running after the visible wait expires, without opening a second line.
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
-        if (previewStop && previousStop) {
+        if (previewStop && previousStop && !played) {
           await Promise.race([
             previousStop,
             new Promise<never>((_, reject) => {
@@ -107,7 +159,9 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
             }),
           ]);
         } else await previousStop;
-      } catch {
+      } catch (e) {
+        if (!live) return;
+        if (retryRequest(e)) return retune(errorMessage(e));
         fail(t("The request could not be completed. Try again."));
         return;
       } finally {
@@ -164,16 +218,34 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
         hls = h;
         let recoveries = 0;
         let broke = 0; // where the first of them happened; the element reads 0 while it starts anew
+        let sawOutage = false;
         h.on(Hls.Events.MANIFEST_PARSED, () => {
           manifestLoaded = true;
+          sawOutage = false;
+        });
+        h.on(Hls.Events.LEVEL_LOADED, () => {
+          sawOutage = false;
         });
         h.on(Hls.Events.ERROR, (...args: unknown[]) => {
+          if (hls !== h) return;
           const data = args[1] as {
             fatal?: boolean;
+            type?: string;
             details?: string;
             response?: { code?: number };
           };
-          if (!data?.fatal) return;
+          const status = data.response?.code;
+          const unavailable =
+            status !== undefined
+              ? serverUnavailable(status)
+              : data.type === "networkError" &&
+                (!data.details || /Load(Error|TimeOut)$/i.test(data.details));
+          // A restart may first cause a retryable outage, then a 404 when
+          // the server comes back. Stop and line handoffs give a bare 404.
+          if (!data.fatal) {
+            if (unavailable) sawOutage = true;
+            return;
+          }
           if (decoderErrors.includes(data.details ?? "")) {
             // Recovering starts a new media element source, so "played" counts from there.
             if (playedSeconds(el) > 10) recoveries = 0;
@@ -187,15 +259,18 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
               return;
             }
           }
-          fail(
-            (data.response?.code ?? 0) >= 400
-              ? t("The stream returned HTTP {code}.", { code: data.response!.code! })
+          const code = status ?? 0;
+          const message =
+            code >= 400
+              ? t("The stream returned HTTP {code}.", { code })
               : data.details
                 ? t("Playback stopped ({details}).", { details: data.details })
-                : t("Playback stopped (stream error)."),
-          );
+                : t("Playback stopped (stream error).");
+          if (played && (unavailable || (code === 404 && sawOutage))) retune(message);
+          else fail(message);
         });
         h.on(Hls.Events.LEVEL_SWITCHED, () => {
+          if (hls !== h) return;
           const l = h.levels?.[h.currentLevel ?? 0];
           if (l)
             setQuality(
@@ -207,6 +282,7 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
         h.attachMedia(el);
         h.loadSource(`${playlistPrefix}${s.playlist}`);
         el.play()?.catch(() => {
+          if (hls !== h) return;
           // Autoplay with sound was refused; start muted instead.
           el.muted = true;
           setMuted(true);
@@ -214,16 +290,33 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
         });
       } catch (e) {
         if (!live) return;
+        if (retryRequest(e)) return retune(errorMessage(e));
+        cancelRetune();
         if (handleError) handleError(e, fail);
         else fail(errorMessage(e));
+        live = false; // A PIN prompt also requires the viewer to continue.
       }
-    })();
+    }
+
+    let resume = false;
+    const hide = () => {
+      resume = live;
+      close();
+    };
+    const show = (event: PageTransitionEvent) => {
+      // Restoring from the back/forward cache does not remount the component.
+      if (event.persisted && resume) setAttempt((n) => n + 1);
+    };
+    resetMedia();
+    el?.addEventListener("playing", onPlaying);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", show);
+    void start();
     return () => {
-      live = false;
-      hls?.destroy();
-      resetMedia();
-      if (!tune) return; // Still waiting for an earlier stop. Leave it in place.
-      stopped.current = releasePreview(tune, stopSession, !!previewStop);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", show);
+      el?.removeEventListener("playing", onPlaying);
+      close();
     };
   }, [
     play,
@@ -236,15 +329,6 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
     previewStop,
   ]);
 
-  // Stop the stream when the tab is closed, not only when React unmounts.
-  useEffect(() => {
-    const stop = () => {
-      if (session) void stopSession(session.id).catch(() => undefined);
-    };
-    window.addEventListener("pagehide", stop);
-    return () => window.removeEventListener("pagehide", stop);
-  }, [session, stopSession]);
-
   const toggleMute = useCallback(() => {
     const el = video.current;
     if (!el) return;
@@ -252,5 +336,5 @@ export function useLivePreview<S extends { id: string; playlist: string }>(
     setMuted(el.muted);
   }, []);
 
-  return { video, phase, setPhase, error, session, muted, quality, setAttempt, toggleMute };
+  return { video, phase, error, session, muted, quality, setAttempt, toggleMute };
 }

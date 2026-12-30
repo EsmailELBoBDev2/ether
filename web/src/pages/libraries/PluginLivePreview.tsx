@@ -27,7 +27,7 @@ export function PluginLivePreview({
     [libraryId, item.id, tabKey],
   );
   const stop = useCallback((id: string) => librariesApi.stopLive(libraryId, id), [libraryId]);
-  const { video, phase, setPhase, error, session, muted, quality, setAttempt, toggleMute } =
+  const { video, phase, error, session, muted, quality, setAttempt, toggleMute } =
     useLivePreview(play, stop, 2);
   const title = session?.title || item.title;
 
@@ -43,7 +43,6 @@ export function PluginLivePreview({
           className="size-full bg-black object-contain"
           playsInline
           muted={muted}
-          onPlaying={() => setPhase("playing")}
           aria-label={t("{stream} live", { stream: title })}
         />
         {phase !== "playing" ? (

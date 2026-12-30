@@ -233,3 +233,35 @@ func TestCachedAddonKeepsDirectLink(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleRankAfterAccountLoss(t *testing.T) {
+	ctx := t.Context()
+	accounts := debrid.NewService(config.Debrid{}, debrid.Options{Logger: slog.New(slog.DiscardHandler)})
+	defer accounts.Close()
+	s := New(debrid.NewIndexer(&fakeIndexer{}, accounts), fakeHealth{}, nil, testCfg(), Options{})
+	defer s.Close()
+	ep := episodeTitle()
+	prefix := fmt.Sprintf("%s.S%02dE%02d.", ep.ShowTitle, ep.Season, ep.Episode)
+	rows := []core.Release{
+		torrent(rel("removed", prefix+"1080p.WEB-DL.H264", 2500)),
+		rel("available", prefix+"720p.WEB-DL.H264", 1200),
+	}
+	search := s.cachedSearchRequest(ep)
+	s.storeSearchCache(search, s.normalizeSearchResults(search, rows))
+	check := func(view, winner string, releases []ConsoleRelease) {
+		t.Helper()
+		if winner != "available" || len(releases) != 1 || releases[0].Release.ID != winner || !releases[0].Winner || releases[0].Rank != 1 {
+			t.Errorf("%s winner %q, listed %v", view, winner, releases)
+		}
+	}
+	single, err := s.SearchReleases(ctx, ep, SearchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("episode", single.Winner, single.Releases)
+	season, err := s.SeasonReleases(ctx, nil, []core.Title{*ep}, SearchOptions{})
+	if err != nil || len(season.Episodes) != 1 {
+		t.Fatalf("season search: %v", err)
+	}
+	check("season", season.Episodes[0].Winner, season.Episodes[0].Releases)
+}

@@ -3130,6 +3130,13 @@ func (m *Manager) startTrailerFill(parent context.Context, g *generation) {
 			g.info.Chapters = slices.Clone(info.Chapters)
 			g.info.ChaptersProbed = true
 		}
+		// A Matroska track DURATION tag can show the header overstates the
+		// playable end. The tail fill may finish after playback started, so
+		// update the generation facts and persist them for the next plan.
+		durationRead := info.Duration > 0 && g.info.Duration > 0 && info.Duration < g.info.Duration
+		if durationRead {
+			g.info.Duration = info.Duration
+		}
 		bitrateRead := false
 		streams := slices.Clone(g.info.Streams)
 		for i := range streams {
@@ -3141,7 +3148,7 @@ func (m *Manager) startTrailerFill(parent context.Context, g *generation) {
 		g.info.Streams = streams
 		updated := core.CloneMediaInfo(g.info)
 		g.mu.Unlock()
-		if (chapterRead || bitrateRead || len(updated.Chapters) > 0) && g.res != nil {
+		if (chapterRead || bitrateRead || durationRead || len(updated.Chapters) > 0) && g.res != nil {
 			m.persistReleaseProbe(ctx, g.res.Release, g.res.NZB, updated)
 			if g.res.Title.IsPluginKey() {
 				m.persistItemProbe(ctx, g.res.Title, updated)

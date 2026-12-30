@@ -1465,7 +1465,8 @@ func (c Chapter) OnTimeline(duration time.Duration) (Chapter, bool) {
 // scan and rotation facts, duration provenance, and format start_time.
 // Persisted probes from an older generation are cache misses. Version 14
 // excludes best-effort probes whose stream list may be incomplete.
-const ProbeFactsVersion = 14
+// Version 15 refreshes the Matroska track DURATION playable end.
+const ProbeFactsVersion = 15
 
 // MediaByteSpan identifies the portion of the original containing startup media.
 type MediaByteSpan struct {

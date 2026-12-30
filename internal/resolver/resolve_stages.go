@@ -311,7 +311,7 @@ func (s *Service) resolvePreferred(ctx context.Context, req core.ResolveRequest,
 		if ctx.Err() != nil || attempt.reason == attemptValidationLimit {
 			return out, fetchErr
 		}
-		if !attempt.permanentGrab() {
+		if !attempt.permanentGrab() && !skipCandidate(fetchErr) {
 			if req.PreferredOnly || len(candidates) == 1 {
 				trace.Err = fetchErr.Error()
 				return out, fetchErr

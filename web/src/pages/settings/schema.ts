@@ -400,7 +400,7 @@ export const CATALOG: FieldGroup[] = localized(() => [
     title: t("What's browsable"),
     description: t("Hide obscure titles from libraries. They stay searchable."),
     fields: [
-      { key: "includeAdult", label: t("Include adult titles"), kind: "bool" },
+      { key: "includeAdult", label: t("Include erotic films and shows"), kind: "bool" },
       {
         key: "hideFranchiseCollections",
         label: t("Hide automatic franchise collections"),

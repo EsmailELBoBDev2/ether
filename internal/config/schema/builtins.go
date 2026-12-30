@@ -87,7 +87,7 @@ func Builtins() []Builtin {
 			{Title: extend.T("What's browsable"), Description: extend.T("Hide obscure titles from libraries. They stay searchable."), Fields: []Field{
 				{Key: "minPopularity", Label: extend.T("Minimum popularity"), Kind: KindNumber, Min: F(0), Step: F(1)},
 				{Key: "minVotes", Label: extend.T("Minimum votes"), Kind: KindNumber, Min: F(0), Step: F(10)},
-				{Key: "includeAdult", Label: extend.T("Include adult titles"), Kind: KindBool},
+				{Key: "includeAdult", Label: extend.T("Include erotic films and shows"), Kind: KindBool, Help: extend.T("Off: what TMDB marks as erotic is hidden from everyone, except titles you keep. Porn is never shown either way.")},
 				{Key: "hideFranchiseCollections", Label: extend.T("Hide automatic franchise collections"), Kind: KindBool, Help: extend.T("Hide automatic franchise groups, such as Zootopia.")},
 			}},
 		}}},

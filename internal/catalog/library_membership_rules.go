@@ -42,6 +42,7 @@ func (c *Catalog) arrLibrarySQL() (source, condition string) {
 func (c *Catalog) RefreshLibraryMembership(ctx context.Context, source string) error {
 	err := c.reloadLibraryMembership(ctx, source)
 	c.libraryMembership.bus.Load().Notify(source)
+	c.KeptChanged()
 	return err
 }
 

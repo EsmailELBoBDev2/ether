@@ -549,6 +549,21 @@ changing a Home row does not delete a library or remove a title from the
 catalogue. Plex's own Watchlist and other Plex-provided navigation remain
 client features.
 
+Under **Integrations › TMDB**, **Include erotic films and shows** is off by
+default. Off, Ether hides titles TMDB marks as erotic from everyone, including
+a show’s seasons and episodes. Titles you keep stay visible: your own files,
+Radarr and Sonarr downloads, and titles you added by hand. Turn it on to
+include the rest under your usual age limits, PIN and sharing rules. Ether
+always excludes titles TMDB marks as pornographic from its catalogue.
+
+The switch keeps your previous **Include adult titles** setting. Hiding a
+title preserves watch history and playback progress. After an update, titles
+already in the catalogue get TMDB's mark when Ether next reads them. With
+**Hide obscure titles** at **Some** or **Most**, the titles above its vote bar
+(100 or 500 votes) are read within a week. The others are read only when TMDB
+changes them or someone opens them. TMDB can also miss a title. To hide one yourself, open **Libraries**, choose the library and
+go to **Rules**.
+
 In a library's **Browse** tab, use **Add to Watchlist** on a title card or in its
 details drawer. The watchlist viewer picker starts with your owner profile;
 select up to ten household viewers to update them together. A card shows the

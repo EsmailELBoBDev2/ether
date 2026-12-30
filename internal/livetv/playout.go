@@ -1709,7 +1709,11 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 		_, stopStart := armStartBudget(nil)
 		stopStart()
 		ss.owned = s.acquirePassthrough(ctx, ss)
-		s.sessionLog(ss).Info("live playback path selected", "path", "hls_passthrough", "analyzed", ss.info.MediaInfo != nil)
+		dec := core.Decision{VideoCopy: true, AudioCopy: true}
+		if probe := ss.info.MediaInfo; probe != nil {
+			dec.Container, dec.AudioStream = probe.Container, probe.DefaultEmbeddedAudioIndex()
+		}
+		s.logPlaybackPath(ss, ss.info.MediaInfo, dec, "path", "hls_passthrough", "analyzed", ss.info.MediaInfo != nil)
 		return nil
 	}
 	if s.transcoder() == nil {
@@ -2003,7 +2007,7 @@ func (s *Service) passthroughToRelay(ctx context.Context, ss *session) (*ownedLe
 	ss.publishOwnedLocked(next)
 	ss.mu.Unlock()
 	old.close()
-	s.sessionLog(ss).Info("live playback path selected", "path", "relay", "reason", "provider variants need remux")
+	s.logPlaybackPath(ss, info, dec, "path", "relay", "reason", "provider variants need remux")
 	return next, nil
 }
 

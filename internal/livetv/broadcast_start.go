@@ -875,7 +875,13 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 	}
 	id := renditionID(outputHeight, bitrate, decision.AppliedAudioEffects())
 	if c.Kind == "iptv" {
-		s.sessionLog(ss).Info("live playback path selected", append([]any{"path", "steady", "width", format.Width, "height", format.Height, "fps", rate, "rendition_height", outputHeight, "bitrate_kbps", bitrate}, l.logAttrs...)...)
+		var input *core.MediaInfo
+		output := decision
+		if admitted != nil && admitted.info != nil {
+			input = admitted.info
+			output.AudioStream = input.DefaultEmbeddedAudioIndex()
+		}
+		s.logPlaybackPath(ss, input, output, append([]any{"path", "steady", "width", format.Width, "height", format.Height, "fps", rate, "rendition_height", outputHeight, "bitrate_kbps", bitrate}, l.logAttrs...)...)
 	}
 	lease, err := s.broadcasts.acquire(ctx, key, id, decision, create, caps)
 	if err != nil && outputHeight > 1080 && ctx.Err() == nil && !errors.Is(err, transcode.ErrTooManyTranscodes) && !errors.Is(err, core.ErrNotFound) && !errors.Is(err, context.Canceled) {

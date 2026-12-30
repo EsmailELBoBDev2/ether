@@ -194,3 +194,36 @@ func TestLiveMediaDiagnosticsRequireDeliveredBytesAndBoundFailures(t *testing.T)
 		t.Fatal("media evidence missing or repeated warnings unbounded")
 	}
 }
+
+func TestLivePathUsesInputFacts(t *testing.T) {
+	var log bytes.Buffer
+	s := &Service{o: Options{Logger: slog.New(slog.NewJSONHandler(&log, nil))}}
+	source := &core.MediaInfo{Streams: []core.StreamInfo{
+		{Type: "video", Codec: "hevc", Height: 1080, BitDepth: 10},
+		{Type: "audio", Index: 1, Codec: "mp2"},
+		{Type: "audio", Index: 2, Codec: "ac3"},
+	}}
+	d := core.Decision{Container: "mpegts", VideoCodec: "h264", AudioCodec: "aac", AudioStream: 2}
+	check := func(want map[string]any) {
+		t.Helper()
+		log.Reset()
+		s.logPlaybackPath(&session{}, source, d)
+		var row map[string]any
+		if err := json.Unmarshal(log.Bytes(), &row); err != nil {
+			t.Fatal(err)
+		}
+		for key, value := range want {
+			if row[key] != value {
+				t.Errorf("want %s=%v in %s", key, value, log.String())
+			}
+		}
+	}
+	check(map[string]any{"source_video_codec": "hevc", "source_height": float64(1080), "source_bit_depth": float64(10), "source_audio_codec": "ac3", "source_interlaced": nil, "video_codec": "h264", "video_copy": false})
+	d.VideoCopy = true
+	source.Streams[0].FieldOrder = "progressive"
+	check(map[string]any{"source_interlaced": false, "video_codec": "hevc", "video_copy": true, "audio_copy": false})
+	source, d = nil, core.Decision{VideoCopy: true, AudioCopy: true}
+	check(map[string]any{"video_codec": nil, "audio_codec": nil, "video_copy": true, "audio_copy": true})
+	d = core.Decision{}
+	check(map[string]any{"video_codec": nil, "source_height": nil, "video_copy": nil, "audio_copy": nil})
+}

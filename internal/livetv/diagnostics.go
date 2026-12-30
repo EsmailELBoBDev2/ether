@@ -282,6 +282,60 @@ func (s *Service) sessionLog(ss *session) *slog.Logger {
 		"source", ss.info.Channel.SourceID, "client", ss.caps.ClientID, "product", ss.caps.Product)
 }
 
+// logPlaybackPath keeps measured input separate from the delivery decision.
+// A steady broadcast decides against an intermediate format, so its input
+// comes from admission, never from the fields of that intermediate picture.
+func (s *Service) logPlaybackPath(ss *session, source *core.MediaInfo, dec core.Decision, attrs ...any) {
+	if source != nil && !source.Estimated {
+		if v := source.Video(); v != nil {
+			attrs = append(attrs, "source_video_codec", v.Codec)
+			if dec.VideoCopy {
+				dec.VideoCodec = v.Codec
+			}
+			if v.Width > 0 {
+				attrs = append(attrs, "source_width", v.Width)
+			}
+			if v.Height > 0 {
+				attrs = append(attrs, "source_height", v.Height)
+			}
+			if v.FrameRate > 0 {
+				attrs = append(attrs, "source_fps", v.FrameRate)
+			}
+			if v.BitDepth > 0 {
+				attrs = append(attrs, "source_bit_depth", v.BitDepth)
+			}
+			if scan := inputScan(v); scan != "" {
+				attrs = append(attrs, "source_interlaced", scan == "i")
+			}
+		}
+		for _, a := range source.Streams {
+			if a.Type == "audio" && a.Index == dec.AudioStream {
+				attrs = append(attrs, "source_audio_codec", a.Codec)
+				if dec.AudioCopy {
+					dec.AudioCodec = a.Codec
+				}
+				break
+			}
+		}
+	}
+	if dec.Container != "" {
+		attrs = append(attrs, "container", dec.Container)
+	}
+	if dec.VideoCodec != "" {
+		attrs = append(attrs, "video_codec", dec.VideoCodec)
+	}
+	if dec.VideoCopy || dec.VideoCodec != "" {
+		attrs = append(attrs, "video_copy", dec.VideoCopy)
+	}
+	if dec.AudioCodec != "" {
+		attrs = append(attrs, "audio_codec", dec.AudioCodec)
+	}
+	if dec.AudioCopy || dec.AudioCodec != "" {
+		attrs = append(attrs, "audio_copy", dec.AudioCopy)
+	}
+	s.sessionLog(ss).Info("live playback path selected", attrs...)
+}
+
 // manifestDelivery observes delegated playlist output without recording playback.
 type manifestDelivery struct {
 	http.ResponseWriter

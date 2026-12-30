@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -254,6 +255,16 @@ type inputQuality struct {
 	rate             float64
 }
 
+func inputScan(v *core.StreamInfo) string {
+	if v.Interlaced || v.ProbedInterlaced != nil && *v.ProbedInterlaced {
+		return "i"
+	}
+	if v.ProbedInterlaced != nil || v.FieldOrder == "progressive" {
+		return "p"
+	}
+	return ""
+}
+
 func measuredInput(h SourceHistory, now time.Time) inputQuality {
 	f := h.TuneFacts
 	if f == nil || h.LastPlayed.IsZero() || now.Sub(h.LastPlayed) >= tuneFactsLifetime || now.Sub(f.At) >= tuneFactsLifetime {
@@ -263,12 +274,7 @@ func measuredInput(h SourceHistory, now time.Time) inputQuality {
 	if v == nil {
 		return inputQuality{}
 	}
-	m := inputQuality{height: v.Height, rate: v.FrameRate}
-	if v.Interlaced || v.ProbedInterlaced != nil && *v.ProbedInterlaced {
-		m.scan = "i"
-	} else if v.ProbedInterlaced != nil || v.FieldOrder == "progressive" {
-		m.scan = "p"
-	}
+	m := inputQuality{height: v.Height, rate: v.FrameRate, scan: inputScan(v)}
 	for _, a := range f.Info.Streams {
 		if a.Type == "audio" && a.Codec != "" {
 			m.channels = max(m.channels, a.Channels, 1)

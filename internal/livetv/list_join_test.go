@@ -53,4 +53,14 @@ func TestAViewerWhoStartsAtTheHeadOfTheListGetsNoOldPieces(t *testing.T) {
 	if grown, head := list(apple); grown != fresh+1 || !strings.Contains(head, "#EXT-X-MEDIA-SEQUENCE:26\n") {
 		t.Fatalf("the list holds %d pieces and begins:\n%s", grown, head)
 	}
+	// The relay starts again for the same viewer and numbers its pieces from the start.
+	tl = newOwnedTimeline("again", slog.New(slog.NewTextHandler(io.Discard, nil)), time.Now, 0, nil)
+	tl.target, tl.windowSpan = 6*time.Second, 40*time.Second
+	for range 3 {
+		add(false)
+	}
+	apple.owned = &ownedLease{tl: tl}
+	if again, head := list(apple); again != 3 || !strings.Contains(head, "#EXT-X-MEDIA-SEQUENCE:0\n") {
+		t.Fatalf("the new timeline's list holds %d pieces and begins:\n%s", again, head)
+	}
 }

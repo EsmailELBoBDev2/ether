@@ -170,10 +170,10 @@ type session struct {
 	lastControl time.Time
 	closed      bool
 	paused      pausedPlace
-	// listFrom is where this viewer's list begins (startsAtListHead); listJoined says it
-	// is chosen. Guarded by mu.
-	listFrom   int64
-	listJoined bool
+	// listFrom is where this viewer's list begins (startsAtListHead), a number of the
+	// timeline listOf: another one counts its pieces anew. Guarded by mu.
+	listFrom int64
+	listOf   *ownedTimeline
 }
 
 func (ss *session) setSniffedManifest(cm *cachedManifest) {
@@ -1968,10 +1968,12 @@ func (ss *session) listStart(tl *ownedTimeline) int64 {
 	if !startsAtListHead(ss.caps) {
 		return 0
 	}
-	if !ss.listJoined {
-		if from := tl.joinFrom(plexAppleOpening); from >= 0 {
-			ss.listFrom, ss.listJoined = from, true
+	if ss.listOf != tl {
+		from := tl.joinFrom(plexAppleOpening)
+		if from < 0 {
+			return 0
 		}
+		ss.listFrom, ss.listOf = from, tl
 	}
 	return ss.listFrom
 }

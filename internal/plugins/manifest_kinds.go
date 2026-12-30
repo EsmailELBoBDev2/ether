@@ -1202,6 +1202,16 @@ func (k MediaKindMeta) DeclHash() string {
 	return hex.EncodeToString(sum[:])
 }
 
+// lostLaunchable reports whether a saved declaration is missing its launchable
+// flags. A kind must have a playable or launchable level unless it is
+// metadata-only, so a saved kind with neither was written by an Ether version
+// that did not know the flag.
+func (k MediaKindMeta) lostLaunchable() bool {
+	return !k.MetadataOnly && len(k.Levels) > 0 && !slices.ContainsFunc(k.Levels, func(lv KindLevel) bool {
+		return lv.Playable || lv.Launchable
+	})
+}
+
 // ValidateMediaKindsUpgrade applies the additive-only upgrade rule
 // (spec §2.5): a new manifest may add kinds, fields, trailing levels
 // and art roles, and may change labels, presentations, browse, cache
@@ -1224,6 +1234,7 @@ func ValidateMediaKindsUpgrade(prev, next []MediaKindMeta) error {
 			add(base, "kind was removed; removing a kind needs the owner to replace its library")
 			continue
 		}
+		lostLaunch := old.lostLaunchable()
 		for i, lv := range old.Levels {
 			lbase := fmt.Sprintf("%s.levels[%d]", base, i)
 			if i >= len(nk.Levels) {
@@ -1235,7 +1246,9 @@ func ValidateMediaKindsUpgrade(prev, next []MediaKindMeta) error {
 				add(lbase+".key", "levels cannot be removed or reordered; add new levels at the end")
 			}
 			retiringPlayback := !old.MetadataOnly && nk.MetadataOnly && !nl.Playable && !nl.Launchable
-			if nl.Container != lv.Container || (!retiringPlayback && (nl.Playable != lv.Playable || nl.Launchable != lv.Launchable)) {
+			// Ether before 0.3.30 saved a kind without its launchable flags.
+			restoringLaunch := lostLaunch && nl.Launchable && !nl.Playable
+			if nl.Container != lv.Container || (!retiringPlayback && !restoringLaunch && (nl.Playable != lv.Playable || nl.Launchable != lv.Launchable)) {
 				add(lbase, "level "+lv.Key+" changed its playable, launchable or container flag")
 			}
 			if old.LevelParent(lv.Key) != nk.LevelParent(nl.Key) {

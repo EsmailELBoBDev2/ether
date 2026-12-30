@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -22,8 +23,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontends/mediabrowser"
 	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/sessions"
 )
 
 func TestLiveRetirementExpires(t *testing.T) {
@@ -114,7 +120,7 @@ func TestLiveCardTakeover(t *testing.T) {
 	worker := servers[1]
 	worker.transcoder = newTestTranscodeManagerForNodeControl(t, true)
 	for index, name := range []string{
-		"copy", "convert", "two", "block-switch", "block-stop", "block-overlap", "format", "expire", "hang", "owner",
+		"copy", "convert", "two", "block-switch", "block-stop", "block-overlap", "format", "expire", "hang", "owner", "jellyfin", "jellyfin-line",
 		"partition", "partition-stop-first", "partition-card", "notice", "slow-reset", "different-entry", "switch-notice", "reboot", "activity",
 	} {
 		encode := name == "convert"
@@ -152,7 +158,7 @@ func TestLiveCardTakeover(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if name == "two" {
+			if name == "two" || name == "jellyfin-line" {
 				if _, err := worker.livetv.ImportSource(ctx, livetv.Source{ID: "limited", Name: "Limited", Playlist: "#EXTM3U\n#EXTINF:-1 tvg-id=\"x\",X\n" + up.URL + "/limited.m3u8\n", LoginPool: true, MaxConnections: 1, TuneGapSeconds: -1}); err != nil {
 					t.Fatal(err)
 				}
@@ -255,6 +261,10 @@ func TestLiveCardTakeover(t *testing.T) {
 			l := sessionLive{app: a, service: a.livetv, cached: a.catalog.CachedGet}
 			u := &core.User{ID: 2, Username: "viewer"}
 			caps := core.ClientCaps{ClientID: "screen", LiveRecoveryEncode: encode, TranscodeVideoCodecs: []string{"h264"}, TranscodeAudioCodecs: []string{"aac"}}
+			if strings.HasPrefix(name, "jellyfin") {
+				checkJellyfinTakeover(t, l, worker, ch, u, caps, &hung)
+				return
+			}
 			id, err := l.Tune(ctx, u, ch.ID, caps, "client")
 			if err != nil || !worker.livetv.Running(id) {
 				t.Fatalf("tune %q: %v", id, err)
@@ -424,7 +434,7 @@ func TestLiveCardTakeover(t *testing.T) {
 				p.mu.Unlock()
 				switch name {
 				case "block-overlap":
-					if c := <-out; c != 503 {
+					if c := <-out; c != 200 {
 						t.Fatalf("pending returned %d", c)
 					}
 					go ask()
@@ -490,6 +500,16 @@ func TestLiveCardTakeover(t *testing.T) {
 				}
 			}
 			next, _, body := playlist()
+			if name == "hang" && body == original {
+				p, _ := a.routedPlay(id)
+				p.mu.Lock()
+				opening := p.opening
+				p.mu.Unlock()
+				if opening != nil {
+					<-opening
+				}
+				next, _, body = playlist()
+			}
 			if next < n+count || !strings.Contains(body, "#EXT-X-DISCONTINUITY\n") {
 				t.Errorf("restarted list after %d + %d: %s", n, count, body)
 			}
@@ -617,4 +637,155 @@ func TestLiveTakeoverRequiresMatchingFormat(t *testing.T) {
 			t.Errorf("allowed change to %+v", other)
 		}
 	}
+}
+
+// Exercise the public master alias, including the broker's access check
+// before it dispatches live/index.m3u8 to the relay.
+func checkJellyfinTakeover(t *testing.T, l sessionLive, worker *App, ch livetv.Channel, u *core.User, caps core.ClientCaps, hung *atomic.Bool) {
+	ctx := t.Context()
+	active := func(context.Context, int64) (*core.Viewer, error) { return u, nil }
+	events := sessions.NewEventBus(nil, active)
+	defer events.Close()
+	b, err := sessions.NewBroker(sessions.BrokerDeps{SurfacePolicy: sessionPolicy, Live: l, Playback: &liveTestPlayback{},
+		Lookup: func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error) {
+			return nil, core.ErrNotFound
+		},
+		Transcoder: activityTranscoder{}, Progress: activityProgress{}, ActiveViewer: active, CanPlay: func(*core.Viewer, bool, time.Time) bool { return true },
+		BitrateLimit: func(*core.Viewer) int { return 0 }, OnTimeline: func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {}, Events: events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close(ctx)
+	defer hung.Store(false)
+	front, err := (mediabrowser.Jellyfin{MachineID: "test"}).Mount(ctx, frontend.Host{Identity: frontendtest.Identity{}, Sessions: sessions.BindSurface(b, "jellyfin")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer front.Close(ctx)
+	dev := core.Device{ID: caps.ClientID}
+	plan, err := b.Plan(ctx, frontend.PlanRequest{Viewer: u, Device: dev, Protocol: "jellyfin", Channel: ch.ID, Caps: caps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := b.Open(ctx, frontend.OpenRequest{Viewer: u, Device: dev, Protocol: "jellyfin", PlanID: plan.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := b.StartStream(ctx, frontend.SessionAccess{Viewer: u, Device: dev, Protocol: "jellyfin"}, session.ID, frontend.StreamRequest{Format: frontend.StreamHLS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, resource, _ := strings.Cut(strings.TrimPrefix(path, "/sessions/media/"+session.ID+"/"), "/")
+	if resource != "live/index.m3u8" || len(worker.livetv.ViewingSessions()) != 1 {
+		t.Fatal(path)
+	}
+	item, err := ids.StringGUID(ids.Channel, ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/jellyfin/Videos/" + item + "/"
+	master := base + "master.m3u8?" + url.Values{"MediaGrant": {grant}, "PlaySessionId": {session.ID}, "MediaResource": {resource}}.Encode()
+	keeper := mediacheck.Keeper{Down: func() bool { return false }, Alone: func() bool { return false }, Now: time.Now, Window: livetv.LoginPlaceFor, Patience: 100 * time.Millisecond}
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(ctx, "GET", path, nil)
+		play, key := b.Piece(r)
+		if play == nil || !keeper.Serve(front.Handler(), w, r, play, key, false) {
+			t.Fatal("unrecognized media request", path)
+		}
+		return w
+	}
+	playlist := func() string {
+		t.Helper()
+		w := get(master)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "#EXTINF:") {
+			t.Fatalf("master returned %d %q", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	piece := func(list string) string {
+		for line := range strings.SplitSeq(list, "\n") {
+			if strings.HasPrefix(line, "hls1/") {
+				return base + line
+			}
+		}
+		t.Fatal("no fragment", list)
+		return ""
+	}
+	before := playlist()
+	if w := get(piece(before)); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if ch.SourceID == "limited" {
+		res, err := l.app.db.ExecContext(ctx, "UPDATE livetv_login_slots SET holder='crashed',until_ms=? WHERE source_id=?", time.Now().Add(livetv.LoginPlaceFor).UnixMilli(), ch.SourceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatal("expected one claim", n)
+		}
+	}
+	hung.Store(true)
+	if got := playlist(); got != before {
+		t.Fatal("lost last playable list", got)
+	}
+	if ch.SourceID == "limited" {
+		if w := get(piece(before)); w.Code != 503 || w.Header().Get("Retry-After") != "1" {
+			t.Fatalf("pending piece %d %v", w.Code, w.Header())
+		}
+	}
+	for {
+		list := playlist()
+		if list == before {
+			continue
+		}
+		if !strings.Contains(list, "#EXT-X-DISCONTINUITY\n") || len(l.service.ViewingSessions()) != 1 {
+			t.Fatal("missing continuation", list)
+		}
+		if w := get(piece(list)); w.Code != 200 {
+			t.Fatal("new fragment", w.Code)
+		}
+		break
+	}
+}
+
+func TestLiveTakeoverPendingReply(t *testing.T) {
+	p := &routedPlay{id: "public", current: "worker", tune: liveTVWorkRequest{ViewerID: 2}, opening: make(chan struct{}), expire: time.NewTimer(time.Hour)}
+	defer p.expire.Stop()
+	r := httptest.NewRequest(http.MethodGet, "/live/index.m3u8", nil)
+	in := liveTVMediaRequest{ID: p.current, Surface: "vela", ViewerID: 2}
+	pw := &livePlaylistWriter{ResponseWriter: httptest.NewRecorder(), from: []byte("/worker/"), to: []byte("/public/")}
+	pw.Header().Set("X-Ether-Live-Media-Sequence", "9")
+	pw.Header().Set("X-Ether-Live-Window-Start", "3.500")
+	pw.buf.WriteString("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:9\n#EXTINF:4,\n/worker/9.ts\n")
+	p.playlist(p.current, "playlist", in, pw)
+	// An older request finishing late cannot roll back the cached list.
+	pw.buf.Reset()
+	pw.buf.WriteString("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:8\n#EXTINF:4,\n/worker/8.ts\n")
+	p.playlist(p.current, "playlist", in, pw)
+	w := httptest.NewRecorder()
+	if !p.pendingReply(w, r, "playlist", in) || w.Code != 200 || !strings.Contains(w.Body.String(), "/public/9.ts") || w.Header().Get("X-Ether-Live-Media-Sequence") != "9" || w.Header().Get("X-Ether-Live-Window-Start") != "3.500" {
+		t.Fatal(w.Code, w.Header(), w.Body.String())
+	}
+	reject := func(in liveTVMediaRequest) {
+		t.Helper()
+		if p.pendingReply(httptest.NewRecorder(), r, "playlist", in) {
+			t.Fatal("replayed scoped list", in)
+		}
+	}
+	other := in
+	other.ViewerID++
+	reject(other)
+	other = in
+	other.Delegated = true
+	reject(other)
+	other = in
+	other.Surface = "plex"
+	reject(other)
+	other = in
+	other.Base = "/another-grant/"
+	reject(other)
+	p.opening = nil
+	reject(in)
 }

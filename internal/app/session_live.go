@@ -49,6 +49,19 @@ func (l sessionLive) allowed(ctx context.Context, viewer *core.Viewer, id string
 }
 func (l sessionLive) AllowedSession(ctx context.Context, viewer *core.Viewer, id, sessionID string) error {
 	if l.app.liveSessionRemote(sessionID) {
+		// A broker checks access before each media request. Once a play
+		// is established, the entry can recheck the current channel and
+		// programme locally even when the worker has stopped answering.
+		// Leave session-only grants (such as a PIN) with the worker.
+		p, current := l.app.routedPlay(sessionID)
+		if p != nil && viewer != nil && p.matchesViewer(viewer.ID, viewer.Delegated) && p.tune.ID == id && l.app.liveSessionRemote(current) {
+			p.mu.Lock()
+			established := p.last != nil && !p.stopped
+			p.mu.Unlock()
+			if established && l.Allowed(ctx, viewer, id) == nil {
+				return nil
+			}
+		}
 		in := liveTVWorkFor(ctx, viewer)
 		in.ID, in.Session = id, sessionID
 		_, err := callLiveTVWorker[any](ctx, l.app, "allowed-session", in)

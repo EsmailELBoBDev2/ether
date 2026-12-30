@@ -1098,6 +1098,21 @@ func (p *relayProducer) run(ctx context.Context) {
 	var flowing time.Time // since when provider data has arrived without a pause
 	var stalls int64      // the input's stops when its last segment came
 	var backups backupRest
+	// A refresh or an owner edit can add a backup after this tune. Check the
+	// same inputs as recover, without reading the store every 100 ms while
+	// the only input is silent.
+	var noBackupUntil time.Time
+	hasBackup := func(now time.Time) bool {
+		if now.Before(noBackupUntil) {
+			return false
+		}
+		c, cur, _ := p.storedInput(ctx, p.sess.Load())
+		if len(p.s.orderedSourceCandidates(c, cur.ID)) != 0 {
+			return true
+		}
+		noBackupUntil = now.Add(3 * time.Second)
+		return false
+	}
 	var renewAfter time.Time
 	for sleepCtx(ctx, 100*time.Millisecond) {
 		inputSession := p.sess.Load()
@@ -1230,6 +1245,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		}
 		if progress && !h.Stalled {
 			stalls = h.Stalls
+			noBackupUntil = time.Time{}
 		}
 		p.expireOverlap()
 		if healthy && !h.Stalled && !h.Failed && h.DataAge < 2*time.Second {
@@ -1332,7 +1348,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		switch {
 		case g.copyInputFailingOver():
 			p.recover(ctx, "shared input switching to a backup")
-		case p.copyFirst && healthy && h.Failed && p.hasBackup():
+		case p.copyFirst && healthy && h.Failed && hasBackup(now):
 			g.notifyCopyInputFailover()
 			p.recover(ctx, "input failed")
 		case reformat != nil && now.Sub(reopened) > 10*time.Second:
@@ -1340,7 +1356,7 @@ func (p *relayProducer) run(ctx context.Context) {
 			if p.churn(now) {
 				p.wantSteady(ctx, "format")
 			}
-		case noEncoder && started && since > producerHangs && p.hasBackup():
+		case noEncoder && started && since > producerHangs && hasBackup(now):
 			// The page has had nothing for that long, however the input arrives: another
 			// input may do better.
 			p.recover(ctx, "input damaged")
@@ -1381,7 +1397,7 @@ func (p *relayProducer) run(ctx context.Context) {
 			// The tap gave up on this source: fail over now, not after
 			// the deadline (a healthy backup should show within ~3 s).
 			p.recover(ctx, "input failed")
-		case healthy && (h.Stalled || h.Stalls > stalls) && !cold && since > p.tl.lastSegmentDuration() && p.tl.depth() < td && backups.ready(now) && p.hasBackup():
+		case healthy && (h.Stalled || h.Stalls > stalls) && !cold && since > p.tl.lastSegmentDuration() && p.tl.depth() < td && backups.ready(now) && hasBackup(now):
 			// The tap's same-source reconnects already run; with a backup
 			// at hand the next rung starts now, while the client still
 			// plays its buffer, not after the deadline. A reconnect that has
@@ -2024,14 +2040,6 @@ func (p *relayProducer) inputID() string {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	return ss.inputSource.ID
-}
-
-func (p *relayProducer) hasBackup() bool {
-	ss := p.sess.Load()
-	ss.mu.Lock()
-	c, cur := ss.info.Channel, ss.inputSource.ID
-	ss.mu.Unlock()
-	return len(p.s.orderedSourceCandidates(c, cur)) > 0
 }
 
 // escalate replaces a copy producer with a re-encode of the same input.

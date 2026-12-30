@@ -202,3 +202,76 @@ func TestRelayBackupWait(t *testing.T) {
 		})
 	}
 }
+
+// A running copy has three cuts in its opening playlist, then no more bytes.
+type stalledRelayCuts struct{ fakeHLS }
+
+func (*stalledRelayCuts) ServePlaylist(w http.ResponseWriter, _ *http.Request) {
+	fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.5,\n00000.ts\n#EXTINF:1.5,\n00001.ts\n#EXTINF:1.5,\n00002.ts\n")
+}
+
+func TestRelaySeesBackupAddedAfterTune(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		client := &http.Client{Transport: lifecycleTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/second.m3u8" {
+				return nil, fmt.Errorf("unexpected input %s", r.URL.Path)
+			}
+			res := &http.Response{Request: r, StatusCode: 200, Header: make(http.Header)}
+			res.Header.Set("Content-Type", "application/vnd.apple.mpegurl")
+			res.Body = io.NopCloser(strings.NewReader(emptyBackupList + "#EXTINF:2,\npiece.ts\n"))
+			return res, nil
+		})}
+		db := standbyAccounts(t)
+		if _, err := db.Exec(`CREATE TABLE livetv_channels (id TEXT PRIMARY KEY, data TEXT);
+			CREATE TABLE schema_migrations (component TEXT, version INTEGER);
+			INSERT INTO schema_migrations VALUES (?, 1)`, streamArchiveBackfill); err != nil {
+			t.Fatal(err)
+		}
+		s := &Service{ctx: ctx, o: Options{DB: db, Transcoder: &relayWaitProbe{fakeTranscoder: &fakeTranscoder{}}, HTTPClient: client, Now: time.Now, Logger: slog.New(slog.DiscardHandler)},
+			inputRelay: inputRelay{host: "unused.test", grants: make(map[[32]byte]*inputGrant), bySess: make(map[*session]*inputGrant)}}
+		s.history.s = s
+		first := StreamSource{ID: "first", URL: "http://provider.test/first.ts", Enabled: true}
+		second := StreamSource{ID: "second", URL: "http://provider.test/second.m3u8", Enabled: true}
+		c := Channel{ID: "channel", Kind: "iptv", Enabled: true, OwnerStreamSources: true, StreamSources: []StreamSource{first}}
+		save := func() {
+			raw, err := marshalStoredChannel(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec("INSERT OR REPLACE INTO livetv_channels VALUES (?, ?)", c.ID, raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		save()
+		ss := &session{ctx: ctx, info: SessionInfo{ID: "viewer", Channel: c}, inputSource: first, inputURL: first.URL}
+		if err := s.grantSteadyInput(ss, first, nil); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.revokeInput(ss) })
+		g := s.sessionGrant(ss)
+		g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts"}})
+		dec := core.Decision{Container: "mpegts", VideoCopy: true, AudioCopy: true}
+		const cut = 1500 * time.Millisecond
+		p := s.newRelayProducer(ss, core.MediaInfo{}, ss.caps, dec, cut)
+		p.tl.slates = nil
+		if err := p.adopt("primary", &stalledRelayCuts{}, func() {}, core.MediaInfo{}, dec, cut, true); err != nil {
+			t.Fatal(err)
+		}
+		ss.owned = s.runRelay(ss, p)
+		t.Cleanup(ss.owned.close)
+		if err := ss.owned.tl.waitStarted(ctx); err != nil {
+			t.Fatal(err)
+		}
+		c.StreamSources = append(c.StreamSources, second)
+		save()
+		silence := tapStallAfter + tapWatchInterval
+		time.Sleep(silence)
+		g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts", Stalled: true, Stalls: 1, DataAge: silence}})
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if got := ss.owned.relay.inputID(); got != second.ID {
+			t.Fatalf("still on %q at the first stall, before any hard failure", got)
+		}
+	})
+}

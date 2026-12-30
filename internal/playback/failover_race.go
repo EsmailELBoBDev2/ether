@@ -85,7 +85,7 @@ func (m *Manager) alternateUnreachable(alt core.Release) bool {
 // mayTakeOver reports whether alt is a copy to go on with, as far as is known before
 // it is opened.
 func (m *Manager) mayTakeOver(ctx context.Context, s *session, alt core.Release, gate preferenceGate, tried []string) bool {
-	return alt.ID != "" && !m.alternateUnreachable(alt) && m.sourceAllowedByAlwaysUsenet(alt) && m.ownerPinAllows(s, alt.ID) &&
+	return alt.ID != "" && !m.alternateUnreachable(alt) && m.cachedSourceAllowed(alt) && m.ownerPinAllows(s, alt.ID) &&
 		!gate.blocks(alt.ID) && !slices.Contains(tried, alt.ID) &&
 		!m.releaseRejected(ctx, s, alt) && m.releaseMatchesTitle(ctx, alt, s.title)
 }

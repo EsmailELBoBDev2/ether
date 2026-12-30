@@ -188,7 +188,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				}
 				// A pinned, remembered or played source can be ranked even if
 				// the search cache is empty. Keep plugin ranking off this path.
-				_, pinned := s.PinFor(req.Title.Key)
+				_, pinned := s.playbackPin(ctx, req.Title.Key)
 				if searchWarm || len(results) > 0 || req.PlayedRelease != "" ||
 					(pinned && !req.Client.Download) || s.viewerTitleChoiceForResolve(ctx, req, nil) != nil {
 					dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
@@ -384,7 +384,7 @@ func (s *Service) retainDiscVariants(ctx context.Context, req core.ResolveReques
 
 	// Re-evaluate only the copies omitted by the current search.
 	for _, rel := range remembered {
-		if slices.ContainsFunc(versions, func(v core.ReleaseVariant) bool { return v.Release.ID == rel.ID && v.DiscFormat != "" }) {
+		if !s.PlaybackAccountAvailable(rel) || slices.ContainsFunc(versions, func(v core.ReleaseVariant) bool { return v.Release.ID == rel.ID && v.DiscFormat != "" }) {
 			continue
 		}
 		offers, err := s.versionSlotsWithResults(ctx, req, limit, true, []core.Release{rel}, true)
@@ -433,6 +433,7 @@ func (s *Service) retainDiscVariants(ctx context.Context, req core.ResolveReques
 func (s *Service) CachedDiscVariants(ctx context.Context, observed map[core.RatingKey]core.ReleaseVariant) map[core.RatingKey][]core.ReleaseVariant {
 	out := make(map[core.RatingKey][]core.ReleaseVariant, len(observed))
 	var ids []string
+	accounts := s.playbackAccounts()
 	s.con.mu.Lock()
 	for key, copy := range observed {
 		var offers []core.Release
@@ -444,12 +445,12 @@ func (s *Service) CachedDiscVariants(ctx context.Context, observed map[core.Rati
 			if release.ID == copy.Release.ID {
 				format = copy.DiscFormat
 			}
-			if format != "" {
+			if format != "" && accounts.Allows(release.Protocol) {
 				ids = append(ids, release.ID)
 				out[key] = append(out[key], core.ReleaseVariant{Release: release, DiscFormat: format})
 			}
 		}
-		if !slices.ContainsFunc(out[key], func(v core.ReleaseVariant) bool { return v.Release.ID == copy.Release.ID }) {
+		if accounts.Allows(copy.Release.Protocol) && !slices.ContainsFunc(out[key], func(v core.ReleaseVariant) bool { return v.Release.ID == copy.Release.ID }) {
 			ids = append(ids, copy.Release.ID)
 			out[key] = append(out[key], copy)
 		}
@@ -510,7 +511,7 @@ func (s *Service) playedReleaseForSlots(req core.ResolveRequest) (core.Release, 
 	} else {
 		rel, ok = s.LookupRelease(req.PlayedRelease)
 	}
-	if !ok || rel.ID == "" || s.isBadRelease(rel) || (req.Title != nil && s.rejectedFor(req.Title.Key, rel)) {
+	if !ok || rel.ID == "" || !s.PlaybackAccountAvailable(rel) || s.isBadRelease(rel) || (req.Title != nil && s.rejectedFor(req.Title.Key, rel)) {
 		return core.Release{}, false
 	}
 	return rel, true
@@ -733,7 +734,7 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 	var autoRemembered bool
 	var autoReason core.AutoSelectionReason
 	var titleVC *ViewerChoice
-	ownerPin, hasOwnerPin := s.PinFor(req.Title.Key)
+	ownerPin, hasOwnerPin := s.playbackPin(ctx, req.Title.Key)
 	if req.Client.Download {
 		hasOwnerPin = false
 	}
@@ -1379,7 +1380,7 @@ func (s *Service) PrepareDeliveredAutoNote(ctx context.Context, req core.Resolve
 	req.Client = dec.caps
 	key := s.slotAutoSelectionKey(ctx, req, dec.profile)
 	pinned := resolved.PreferenceUsed == resolved.Release.ID && resolved.PreferenceUsed != ""
-	if pin, _ := s.pinForResolve(req); pin != nil && !pin.Fallback && pin.Release.ID == resolved.Release.ID {
+	if pin, _ := s.pinForResolve(ctx, req); pin != nil && !pin.Fallback && pin.Release.ID == resolved.Release.ID {
 		pinned = true
 	}
 	previous, ok := s.recentSlotAuto(key)
@@ -1477,7 +1478,7 @@ func (s *Service) presentResolvedAuto(ctx context.Context, req core.ResolveReque
 func (s *Service) slotAutoWithSource(ctx context.Context, req core.ResolveRequest, strict []candidate, titleVC, showVC *ViewerChoice) (core.Release, bool) {
 	autoReq := req
 	autoReq.Prefer = ""
-	pin, _ := s.pinForResolve(autoReq)
+	pin, _ := s.pinForResolve(ctx, autoReq)
 	if pin != nil {
 		return pin.Release, false
 	}
@@ -2722,7 +2723,7 @@ func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exa
 			rel, item, ok = s.LookupReleaseMeta(exact)
 			ok = ok && item == req.Title.Key
 		}
-		if format := releaseparse.DiscBackupFormat(rel.Name); ok && format != "" {
+		if format := releaseparse.DiscBackupFormat(rel.Name); ok && format != "" && s.PlaybackAccountAvailable(rel) {
 			return []core.ReleaseVariant{{ID: rel.ID, Release: rel, DiscFormat: format}}, nil
 		}
 		if core.DiscPrewarm(ctx) {

@@ -187,7 +187,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	}
 	// An eligible preferred release the session has not tried is resolved
 	// before a warm or remembered source.
-	if res != nil && (!m.sourceAllowedByAlwaysUsenet(res.Release) || !m.ownerPinAllows(s, res.Release.ID) || !m.preferenceAllows(s, res.Release.ID, nil) || slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(ctx, s, res.Release) || m.releaseRejected(ctx, s, res.Release)) {
+	if res != nil && (!m.cachedSourceAllowed(res.Release) || !m.ownerPinAllows(s, res.Release.ID) || !m.preferenceAllows(s, res.Release.ID, nil) || slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(ctx, s, res.Release) || m.releaseRejected(ctx, s, res.Release)) {
 		return nil, nil, false, nil
 	}
 	offer := core.PlaybackVersionOffer(ctx, prefer)
@@ -1347,7 +1347,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			res, cached, fromResume = nil, nil, false
 			continue
 		}
-		if pinned && !errors.Is(err, core.ErrLocalRootOffline) {
+		// The account may have gone away since we resolved the pin.
+		if pinned && !errors.Is(err, core.ErrLocalRootOffline) && m.playbackAccountAvailable(res.Release) {
 			if !leadInterrupted && !m.notePinnedFailure(ctx, s, res.Release, err) {
 				m.notePreferredOpenFailure(ctx, s, res.PreferenceUsed, res.Release.ID, err)
 			}
@@ -2026,6 +2027,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	}
 	if s != nil && (s.user.ID != 0 || s.user.IsOwner || len(s.user.AllowedLibraries) > 0) {
 		ctx = core.WithCatalogViewer(ctx, &s.user)
+	}
+	if !m.playbackAccountAvailable(res.Release) {
+		return nil, core.ErrNotAvailable
 	}
 	if !m.sourceAllowedByAlwaysUsenet(res.Release) {
 		return nil, fmt.Errorf("%w: Always Usenet only uses Usenet", core.ErrNotAvailable)

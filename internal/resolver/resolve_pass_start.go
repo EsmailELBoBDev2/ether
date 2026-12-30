@@ -149,7 +149,7 @@ func (pass *resolvePass) choosePin() passAnswer {
 	// A preferred pin leads Auto unless it already failed. A strict pin
 	// retains its existing precedence relative to saved viewer choices.
 	var pinNote string
-	pass.pin, pinNote = s.pinForResolve(pass.req)
+	pass.pin, pinNote = s.pinForResolve(pass.ctx, pass.req)
 	if pass.pin != nil && !pass.route.allowsExplicit(pass.pin.Release) {
 		pass.pin, pinNote = nil, ""
 	}
@@ -158,9 +158,6 @@ func (pass *resolvePass) choosePin() passAnswer {
 	}
 	if pass.route != nil && pass.route.fallback && pass.route.pinStatus != "" && pinNote == "" {
 		pinNote = pass.route.pinStatus
-	}
-	if pass.pin != nil {
-		core.NotePrivate(pass.ctx, []core.Release{pass.pin.Release}) // a stored pin's privacy counts after a restart
 	}
 	pass.allowScreenEncodeLimit = pass.allowScreenEncodeLimit && (pass.pin == nil || pass.pin.Fallback)
 	pass.trace.PinStatus = pinNote
@@ -178,11 +175,8 @@ func (pass *resolvePass) choosePin() passAnswer {
 func (pass *resolvePass) tryPin() passAnswer {
 	// The owner's pin leads Auto, including preferred pins before local files.
 	// Saved viewer choices remain fallbacks.
-	if pass.pin != nil && !pass.pin.Fallback {
-		return answered(pass.resolveOwnerPin())
-	}
 	if pass.pin != nil {
-		if res, err, done := pass.preferOwnerPin(); done {
+		if res, err, done := pass.playOwnerPin(); done {
 			return answered(res, err)
 		}
 	}
@@ -350,6 +344,9 @@ func (pass *resolvePass) loadPrepared() passAnswer {
 	if playbackSearch(pass.ctx) {
 		if key, ok := playPickKey(pass.req); ok {
 			pass.playPick = s.peekWarmPick(key)
+			if len(pass.playPick.nzb) > 0 && !s.PlaybackAccountAvailable(pass.playPick.release) {
+				pass.playPick = recentWarmPick{}
+			}
 		}
 	}
 	// Preserve a verified play's exact payload as ranking input even when
@@ -361,14 +358,14 @@ func (pass *resolvePass) loadPrepared() passAnswer {
 			HealthVerified: true, ProfileIdentity: pass.playPick.profile, ResolvedAt: pass.playPick.resolvedAt}
 		pass.ctx = context.WithValue(pass.ctx, preparedAutoKey{}, pass.prepared)
 	}
-	if pass.prepared != nil && !pass.route.allows(pass.prepared.Release) {
-		pass.preparedAlternates = routedReleases(pass.ctx, pass.prepared.Alternates)
-		pass.ctx = context.WithValue(pass.ctx, preparedAutoKey{}, (*core.Resolution)(nil))
-		pass.prepared = nil
-	}
 	if pass.prepared != nil {
 		core.NotePrivate(pass.ctx, []core.Release{pass.prepared.Release})
 		core.NotePrivate(pass.ctx, pass.prepared.Alternates)
+		if !s.PlaybackAccountAvailable(pass.prepared.Release) || !pass.route.allows(pass.prepared.Release) {
+			pass.preparedAlternates = s.routedReleases(pass.ctx, pass.prepared.Alternates)
+			pass.ctx = context.WithValue(pass.ctx, preparedAutoKey{}, (*core.Resolution)(nil))
+			pass.prepared = nil
+		}
 	}
 	return nextStage
 }
@@ -434,7 +431,7 @@ func (pass *resolvePass) resolveOwnerPin() (*core.Resolution, error) {
 	}
 	out, err := s.resolvePreferred(pinCtx, pass.req, pass.pin, cands, &pass.trace, 1)
 	if err != nil || out.resolution == nil {
-		if pass.ctx.Err() != nil || errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, core.ErrPreparing) {
+		if pass.ctx.Err() != nil || accountUnavailable(err) || errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, core.ErrPreparing) {
 			return nil, err
 		}
 		reason := candidateReason(&pass.trace, pass.pinID)
@@ -454,15 +451,12 @@ func (pass *resolvePass) resolveOwnerPin() (*core.Resolution, error) {
 	return out.resolution, nil
 }
 
-// preferOwnerPin tries a preferred release exactly as resolveOwnerPin
-// tries a strict one. done reports an answer: the preference played,
-// the request was cancelled, or a warm-up stopped at a source only a
-// Play may open. Otherwise the outcome is on the pin and the request
-// continues, unchanged, as ordinary Auto that skips the preference.
-func (pass *resolvePass) preferOwnerPin() (res *core.Resolution, err error, done bool) {
+// A strict pin only yields when its account disappeared during the open.
+// An ordinary failure remains final for a strict pin.
+func (pass *resolvePass) playOwnerPin() (res *core.Resolution, err error, done bool) {
 	origReq, origSelector, origSlot := pass.req, pass.selector, pass.slotRelease
 	res, err = pass.resolveOwnerPin()
-	if err == nil || pass.ctx.Err() != nil || errors.Is(err, core.ErrForegroundOnly) {
+	if err == nil || pass.ctx.Err() != nil || errors.Is(err, core.ErrForegroundOnly) || (!pass.pin.Fallback && !accountUnavailable(err)) {
 		return res, err, true
 	}
 	errors.As(err, &pass.pinFailure)

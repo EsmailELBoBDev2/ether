@@ -704,7 +704,7 @@ func (s *Service) validateRankedFrom(ctx context.Context, cands []candidate, fro
 		},
 		IgnoreFailure: isBudgetSkip,
 		ConfirmedFailure: func(v validation) bool {
-			return v.err == nil || permanentFailure(v.err) || errors.Is(v.err, core.ErrReleaseIdentity) || errors.Is(v.err, core.ErrBudgetExhausted)
+			return v.err == nil || permanentFailure(v.err) || skipCandidate(v.err) || errors.Is(v.err, core.ErrBudgetExhausted)
 		},
 		Equivalent: func(lead, other int) bool {
 			return graceHedge(ctx, cands[lead], cands[other], margin)
@@ -880,7 +880,7 @@ func (s *Service) validateRankedFrom(ctx context.Context, cands []candidate, fro
 			} else {
 				ct.Reason = "health: unhealthy"
 			}
-			if errors.Is(v.err, core.ErrReleaseIdentity) {
+			if skipCandidate(v.err) {
 				return
 			}
 			if v.err != nil && !permanentFailure(v.err) {

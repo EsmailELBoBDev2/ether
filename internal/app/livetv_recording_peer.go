@@ -18,27 +18,53 @@ func (a *App) recordingPeersEnabled() bool {
 // The writer ID survives restarts. A parallel check by ID also finds older
 // recordings and volumes that moved to another server. Never send a path.
 func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove, owner bool) (cluster.Node, error) {
-	read, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	nodes, err := a.cluster.AllNodes(read)
+	lookup, done := context.WithTimeout(ctx, time.Second)
+	nodes, err := a.cluster.AllNodes(lookup)
+	done()
 	if err != nil {
 		return cluster.Node{}, err
 	}
+	writer := rec.Writer
+	var holder cluster.Node
+	for _, n := range nodes {
+		if n.ID == rec.Writer {
+			holder = n
+			if name := strings.TrimSpace(n.Name); name != "" {
+				writer = name
+			}
+			break
+		}
+	}
+	// A sleeping disk can take several seconds to answer the first read.
+	// Search elsewhere only for legacy or moved files.
+	direct := !remove && holder.ID != "" && holder.ID != a.clusterNodeID()
+	if direct {
+		if !liveRelayMember(holder) {
+			return cluster.Node{}, &core.RecordingNodeOfflineError{Node: writer}
+		}
+		spin, cancel := context.WithTimeout(ctx, 10*time.Second)
+		status := a.checkRecording(spin, holder, rec.ID, false)
+		cancel()
+		switch status {
+		case http.StatusOK:
+			return holder, nil
+		case http.StatusNotFound: // look for a moved volume below
+		default:
+			return cluster.Node{}, &core.RecordingNodeOfflineError{Node: writer}
+		}
+	}
+	read, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
 	type result struct {
 		node   cluster.Node
 		status int
 	}
 	answers := make(chan result, len(nodes))
-	writer := rec.Writer
-	known := false
-	missing := false
 	waiting := 0
+	missing := false
 	for _, n := range nodes {
-		if n.ID == rec.Writer {
-			known = true
-			if name := strings.TrimSpace(n.Name); name != "" {
-				writer = name
-			}
+		if direct && n.ID == holder.ID {
+			continue
 		}
 		if n.ID == a.clusterNodeID() || !n.Caps.Roles.FullServer() {
 			continue
@@ -72,15 +98,11 @@ func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove, owne
 	// Only the actual writer can confirm an unlink that outlived a
 	// failed commit. An owner can also forget a decommissioned writer.
 	if remove && owner && rec.Writer != "" {
-		if !known {
+		if holder.ID == "" {
 			return cluster.Node{}, nil
 		}
 		if missing {
-			for _, n := range nodes {
-				if n.ID == rec.Writer {
-					return n, nil
-				}
-			}
+			return holder, nil
 		}
 	}
 	if writer != "" {

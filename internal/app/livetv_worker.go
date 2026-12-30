@@ -207,6 +207,7 @@ var liveTVWorkErrors = map[string]error{
 	"pin-required":          core.ErrLivePINRequired,
 	"pin-incorrect":         core.ErrLivePINIncorrect,
 	"catch-up-range":        frontend.ErrInvalidCatchUpRange,
+	"dvr-file-unavailable":  livetv.ErrDVRFileUnavailableHere,
 	"dvr-off":               frontend.ErrLiveRecordingOff,
 	"dvr-denied":            frontend.ErrLiveRecordingNotAllowed,
 	"dvr-busy":              frontend.ErrLiveRecordingBusy,

@@ -30,7 +30,7 @@ var dvrDiskUsage = datafs.Usage
 
 var (
 	errDVRStorageBusy         = errors.New("recording storage is in use")
-	errDVRFileUnavailableHere = errors.New("the recording file is unavailable on this node")
+	ErrDVRFileUnavailableHere = errors.New("the recording file is unavailable on this node")
 )
 
 // In a standalone runtime, outstanding file appends share the free-space
@@ -221,7 +221,7 @@ func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64, check dvr
 					// next pass with a fresh folder count.
 					return sp, errDVRStorageBusy
 				}
-				if errors.Is(err, core.ErrNotFound) || errors.Is(err, errDVRFileUnavailableHere) {
+				if errors.Is(err, core.ErrNotFound) || errors.Is(err, ErrDVRFileUnavailableHere) {
 					_, err := d.store.Recording(ctx, rec.ID)
 					if errors.Is(err, core.ErrNotFound) {
 						// Another cleanup has already acted on this count.
@@ -264,26 +264,23 @@ func (s *Service) RemoveHeldRecording(ctx context.Context, id string, owner bool
 		return err
 	}
 	if !s.HasRecordingFile(rec) && !(owner && rec.Writer != "" && rec.Writer == s.o.Node) {
-		return errDVRFileUnavailableHere
+		return ErrDVRFileUnavailableHere
 	}
 	return d.unlinkHeld(ctx, d.settings().Dir, rec, owner, policy)
 }
 
 func (d *dvrRuntime) unlinkHeld(ctx context.Context, dir string, rec dvr.Recording, owner bool, policy *dvr.RetentionPolicy) error {
 	root, rel, err := openRecordingRemoval(dir, rec.Path)
-	if err != nil && !os.IsNotExist(err) {
+	// A missing file inside a mounted volume can mean a previous
+	// unlink succeeded. An absent volume cannot confirm that.
+	if os.IsNotExist(err) {
+		return ErrDVRFileUnavailableHere
+	}
+	if err != nil {
 		return err
 	}
-	if root != nil {
-		defer root.Close()
-	}
+	defer root.Close()
 	err = d.store.RemoveHeldRecording(ctx, rec, owner, policy, func() error {
-		if root == nil {
-			if owner && rec.Writer != "" && rec.Writer == d.s.o.Node {
-				return nil
-			}
-			return errDVRFileUnavailableHere
-		}
 		return removeRecordingFiles(root, rel)
 	})
 	if err == nil {
@@ -305,7 +302,7 @@ func (d *dvrRuntime) removeRecordingChecked(ctx context.Context, dir string, r d
 			return d.unlinkHeld(ctx, dir, r, owner, policy)
 		}
 		if d.s.o.RemoveRemoteRecording == nil {
-			return errDVRFileUnavailableHere
+			return ErrDVRFileUnavailableHere
 		}
 		return d.s.o.RemoveRemoteRecording(ctx, r, owner, policy)
 	}
@@ -318,7 +315,7 @@ func (d *dvrRuntime) removeRecordingChecked(ctx context.Context, dir string, r d
 		_, finalErr := root.Lstat(rel)
 		_, partialErr := root.Lstat(rel + dvrPartialSuffix)
 		if os.IsNotExist(finalErr) && os.IsNotExist(partialErr) {
-			return errDVRFileUnavailableHere
+			return ErrDVRFileUnavailableHere
 		}
 	}
 	if err := check.beforeDelete(ctx); err != nil {

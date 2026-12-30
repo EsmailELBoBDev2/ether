@@ -6,9 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -277,5 +279,51 @@ func TestPeerRecordingRetention(t *testing.T) {
 	}
 	if _, err := os.Stat(rec.Path); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestPeerRecordingMissingVolume(t *testing.T) {
+	ctx := t.Context()
+	entry, worker := recordingPeers(t, nil)
+	rec, _ := savePeerRecording(t, worker)
+	rec.Writer = worker.clusterNodeID()
+	st := worker.liveDVRLibrary.store
+	if err := st.SaveRecording(ctx, &rec); err != nil {
+		t.Fatal(err)
+	}
+	root := worker.liveTVDVRSettings().Dir
+	if err := os.Rename(root, root+".away"); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []*App{entry, worker} {
+		w := httptest.NewRecorder()
+		a.livetv.Handler().ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodDelete, "/dvr/recordings/"+rec.ID, nil))
+		if w.Code == 200 || !bytes.Contains(w.Body.Bytes(), []byte("recording file is unavailable")) {
+			t.Error(w.Code, w.Body.String())
+		}
+		if _, err := st.Recording(ctx, rec.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(root+".away", root); err != nil {
+		t.Fatal(err)
+	}
+	if code := deletePeerRecording(t, entry, rec.ID); code != 200 {
+		t.Fatal(code)
+	}
+}
+
+func TestPeerRecordingKnownWriter(t *testing.T) {
+	entry, worker := recordingPeers(t, nil)
+	rec, _ := savePeerRecording(t, worker)
+	rec.Writer = worker.clusterNodeID()
+	m := entry.cluster.(*stubMembership)
+	nodes := append(m.nodes(), cardMember(t, "unrelated", false))
+	m.nodes = func() []cluster.Node { return nodes }
+	var attempts atomic.Int32
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{ConnectStart: func(string, string) { attempts.Add(1) }})
+	peer, err := entry.recordingPeer(ctx, rec, false, false)
+	if err != nil || peer.ID != rec.Writer || attempts.Load() != 1 {
+		t.Fatal(peer.ID, attempts.Load(), err)
 	}
 }

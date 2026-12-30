@@ -160,6 +160,10 @@ func liveRelayInfo(source core.MediaInfo, dec core.Decision) core.MediaInfo {
 		video := *v
 		video.Index = 0
 		if !dec.VideoCopy {
+			if video.HEVCFieldSequence {
+				video.HEVCFieldSequence, video.Interlaced = false, false
+				video.FieldOrder, video.ProbedInterlaced = "progressive", nil
+			}
 			video.Codec = dec.VideoCodec
 			video.CodecString, video.Profile, video.Level = "", "", 0
 			video.DolbyVision = false

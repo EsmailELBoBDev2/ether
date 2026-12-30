@@ -1437,9 +1437,22 @@ func (t mkvTrack) video(si *core.StreamInfo) error {
 	return nil
 }
 
+// Preserve coded dimensions. Some containers already name the full frame.
+func applyFieldGeometry(si *core.StreamInfo, f spsFacts) {
+	if f.fieldHeight == 0 {
+		return
+	}
+	si.HEVCFieldSequence = true
+	if uint64(si.Height) == f.fieldHeight {
+		si.Height *= 2
+		si.DisplayAspectRatio = ""
+	}
+}
+
 // spsPicture records the sample aspect ratio and colour the SPS VUI
 // signals. A container's own values (mkvColour, colr, pasp) replace them.
 func spsPicture(si *core.StreamInfo, f spsFacts) {
+	applyFieldGeometry(si, f)
 	if f.interlaced != nil {
 		setScanFact(si, *f.interlaced)
 	}

@@ -835,8 +835,10 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 		// codec change its PMT lies about the payload. Drop it and reopen.
 		p.description = nil
 		p.mu.Lock()
-		f := seg.format
-		p.reformat = &f
+		if p.reformat == nil || !p.reformat.fromInput {
+			f := seg.format
+			p.reformat = &f
+		}
 		p.mu.Unlock()
 		if p.log != nil {
 			p.log.Warn("owned relay output no longer matches its declared codecs", "payload", seg.format.String())
@@ -1541,6 +1543,17 @@ func (p *relayProducer) reopenPlan(f mediaFormat) (core.MediaInfo, core.Decision
 	}
 	p.mu.Unlock()
 	info.Streams = append([]core.StreamInfo(nil), info.Streams...)
+	// A converted segment describes the encoder, not the provider.
+	if v := info.Video(); v != nil && (f.fromInput || prev.VideoCopy) && f.width > 0 &&
+		(f.scanKnown || f.video == "h264") && v.HEVCFieldSequence != f.fields {
+		v.Codec, v.CodecString, v.Profile, v.Level = f.video, "", "", 0
+		v.Width, v.Height, v.CodedWidth, v.CodedHeight = f.width, f.height, f.width, f.height
+		v.HEVCFieldSequence, v.Interlaced = f.fields, f.interlaced
+		v.FieldOrder, v.ProbedInterlaced, v.DisplayAspectRatio = "", nil, ""
+		if f.fields {
+			v.Height *= 2
+		}
+	}
 	if len(f.audio) > 0 {
 		for i := range info.Streams {
 			if info.Streams[i].Type == "audio" {
@@ -1588,12 +1601,20 @@ func (p *relayProducer) startOverlap(ctx context.Context) {
 	var f mediaFormat
 	if input, err := p.s.relayInputFormat(p.sess.Load()); err == nil {
 		f = sniffInputFormat(ctx, input)
+		f.fromInput = true
 	}
 	info, dec := p.reopenPlan(f)
 	p.launchMu.Lock()
 	defer p.launchMu.Unlock()
 	p.mu.Lock()
 	stale := p.closed || p.hls == nil || p.overlap != nil || p.gen != gen || p.reopened.After(began)
+	// A change of field layout needs a new graph even when the audio PMT
+	// still matches. Let the run loop reopen from this same format read.
+	if !stale && info.Video() != nil && p.info.Video() != nil && info.Video().HEVCFieldSequence != p.info.Video().HEVCFieldSequence {
+		p.reformat = &f
+		p.mu.Unlock()
+		return
+	}
 	p.mu.Unlock()
 	if stale {
 		return
@@ -1638,7 +1659,7 @@ func sniffInputFormat(ctx context.Context, input string) mediaFormat {
 	for len(buf) < cap(buf) {
 		n, err := res.Body.Read(chunk)
 		buf = append(buf, chunk[:n]...)
-		if f := inspectTS(buf[:len(buf)/tsPacket*tsPacket]); f.known && len(f.audio) > 0 && f.audio[0].channels > 0 {
+		if f := inspectTS(buf[:len(buf)/tsPacket*tsPacket]); f.known && len(f.audio) > 0 && f.audio[0].channels > 0 && (f.video != "hevc" || f.scanKnown) {
 			return f
 		}
 		if err != nil {

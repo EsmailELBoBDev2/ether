@@ -161,6 +161,11 @@ func (f features) decodeAllowed(hw core.HWAccel, v *core.StreamInfo, budget time
 	return allowed
 }
 
+// Field reconstruction needs the software decoder's per-picture parity.
+func needsSoftwareFields(v *core.StreamInfo) bool {
+	return v != nil && v.HEVCFieldSequence
+}
+
 // decodeAdmission also reports when software is selected by source format
 // before attempting hardware, so live playback can report a normal CPU tune.
 //
@@ -171,6 +176,9 @@ func (f features) decodeAllowed(hw core.HWAccel, v *core.StreamInfo, budget time
 func (f features) decodeAdmission(hw core.HWAccel, v *core.StreamInfo, budget time.Duration, live bool) (allowed, softwareFormat bool) {
 	if v == nil {
 		return live, false
+	}
+	if needsSoftwareFields(v) {
+		return false, live
 	}
 	if f.decode == nil {
 		softwareFormat := live && !cardFormat(sourceDecodeKey(hw, v).codec)

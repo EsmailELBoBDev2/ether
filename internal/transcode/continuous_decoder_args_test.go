@@ -36,7 +36,7 @@ func TestSlowUHDReadStaysOnCard(t *testing.T) {
 		}
 		feat := features{hwaccels: map[string]bool{"vaapi": true}, filters: map[string]bool{"scale_vaapi": true, "deinterlace_vaapi": true, "hwdownload": true}}
 		graph := liveHardwareGraph(d.accel, feat, req, AccelVAAPI)
-		filter := liveDecoderVideoFilter(req.Format, graph)
+		filter := liveDecoderVideoFilter(req.Format, graph, req.InputVideo)
 		if argValue(graph.input, "-hwaccel") != "vaapi" || !strings.Contains(filter, "fps=50/2,scale_vaapi=") || !strings.HasSuffix(filter, "fps=50/1") || strings.Contains(filter, "rate=field") {
 			t.Fatalf("heavy path still in use: %v %s", graph.input, filter)
 		}
@@ -201,11 +201,25 @@ func TestLiveHardwareDecoderArgs(t *testing.T) {
 						}
 					}
 					fallback := liveHardwareGraph(hw, features{}, r, tc.route)
-					if len(fallback.input) != 0 || !strings.Contains(liveDecoderVideoFilter(f, fallback), liveCPUDeinterlace+",scale=") {
+					if len(fallback.input) != 0 || !strings.Contains(liveDecoderVideoFilter(f, fallback, nil), liveCPUDeinterlace+",scale=") {
 						t.Fatalf("missing capabilities must select the original CPU decoder graph: %+v", fallback)
 					}
 				})
 			}
 		})
 	}
+}
+
+func TestScheduledHEVCFieldsOnMac(t *testing.T) {
+	m := (&Manager{}).setTestState(hardwareState{hw: core.HWAccel{Name: AccelVideoToolbox}, feat: testFeatures()})
+	r := DecoderRequest{InputURL: "/media/film.mp4", Format: RawFormat{Width: 1920, Height: 1080, FPSNum: 50, FPSDen: 1}, InputVideo: &core.StreamInfo{Codec: "hevc", Width: 1920, Height: 1080, Interlaced: true}}
+	u, _ := url.Parse(r.InputURL)
+	args := func() []string {
+		return m.continuousDecoderArgs(r, u, liveDecodeGraph{}, "tcp://127.0.0.1:19001", "tcp://127.0.0.1:19002")
+	}
+	mustContain(t, args(), "-hwaccel videotoolbox")
+	mustNotContain(t, args(), hevcFieldFilter)
+	r.InputVideo.HEVCFieldSequence = true
+	mustNotContain(t, args(), "-hwaccel")
+	mustContain(t, args(), hevcFieldFilter+",scale=")
 }

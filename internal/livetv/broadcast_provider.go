@@ -81,6 +81,7 @@ type steadyLink struct {
 	uses            int
 	directGen       uint64
 	admissionWait   time.Duration
+	admittedVideo   *core.StreamInfo
 	primedDecoder   transcode.Decoder // admission already obtained its first picture
 	handoffPosition sourcePosition
 	refs            atomic.Int32
@@ -835,7 +836,7 @@ func (s *Service) steadyDecodeVideo(link *steadyLink) *core.StreamInfo {
 	if info != nil {
 		return info.Video()
 	}
-	return nil
+	return link.admittedVideo
 }
 
 func (p *providerBroadcastPlanner) wrap(ctx context.Context, src StreamSource, link *steadyLink, d transcode.Decoder, firstFrame time.Duration) *providerBroadcastDecoder {

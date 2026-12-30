@@ -1380,6 +1380,9 @@ type StreamInfo struct {
 	Rotation      *float64 `json:"rotation,omitempty"`
 	BitDepth      int      `json:"bitDepth,omitempty"`
 	ColorTransfer string   `json:"colorTransfer,omitempty"` // smpte2084 = HDR10, arib-std-b67 = HLG
+	// HEVCFieldSequence means each decoded picture is one field. Height
+	// describes the reconstructed frame, not the individual field.
+	HEVCFieldSequence bool `json:"hevcFieldSequence,omitempty"`
 	// HEVCParameterSets reports a complete VPS/SPS/PPS hvcC record, safe for mp4toannexb.
 	HEVCParameterSets bool `json:"hevcParameterSets,omitempty"`
 	// InBandParameterSets reports an ISO decoder configuration record (avcC

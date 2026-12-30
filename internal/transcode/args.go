@@ -2066,6 +2066,18 @@ func planPicture(s runSpec, v *core.StreamInfo, codec string) picturePlan {
 	return pic
 }
 
+// One picture per field, including an unpaired field after a seek. Duplicate
+// the rows so bwdif keeps the decoded parity and interpolates the other rows.
+// Undo scale's automatic SAR change. No pairing delay or frame rate doubling.
+const hevcFieldFilter = "scale=iw:ih*2:flags=neighbor,setsar=sar/2,bwdif=mode=send_frame:parity=auto:deint=all"
+
+func frameFilter(v *core.StreamInfo) string {
+	if v.HEVCFieldSequence {
+		return hevcFieldFilter
+	}
+	return "yadif=mode=send_frame:parity=auto:deint=all"
+}
+
 // planFilterChain chooses the GPU or software filter chain: hardware
 // decode/scale/tone-map when a pipeline applies, else the software
 // convert/tone-map plus finish. size/format size, pad and format software frames.
@@ -2088,7 +2100,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 
 	hardwareDeinterlace := (accel == AccelAMF && s.Accel.AMFDeinterlace != "" && s.gpuDecodeRoute(v) == "d3d11va") ||
 		(accel == AccelQSV && s.Accel.QSVDeinterlace)
-	gpuOff := (v.Interlaced && !hardwareDeinterlace) || s.PictureCrop != nil || pic.pad || pic.convert != "" || (pic.tonemap && pic.tenBit && !p010CUDA)
+	gpuOff := v.HEVCFieldSequence || (v.Interlaced && !hardwareDeinterlace) || s.PictureCrop != nil || pic.pad || pic.convert != "" || (pic.tonemap && pic.tenBit && !p010CUDA)
 	dv5 := pic.tonemap && v.DolbyVision && v.DolbyVisionProfile == 5
 	preScaled := false
 	gpuInput, gpuFilters, gpuOK := gpuPipeline(s, accel, pic.w, pic.h, pic.tonemap, pic.tenBit, burn)
@@ -2108,7 +2120,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 					if decodeOK {
 						input = append(input, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName)
 					}
-					filters = append([]string{"yadif=mode=send_frame:parity=auto:deint=all"}, filters...)
+					filters = append([]string{frameFilter(v)}, filters...)
 				}
 				if burn {
 					return input, filters, false
@@ -2216,7 +2228,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 		// in the software graph until device deinterlacers are probed too;
 		// selecting a GPU scaler alone would preserve combed fields.
 		if v.Interlaced {
-			chain = append(chain, "yadif=mode=send_frame:parity=auto:deint=all")
+			chain = append(chain, frameFilter(v))
 		}
 		switch {
 		case pic.convert != "":

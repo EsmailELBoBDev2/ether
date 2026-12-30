@@ -10767,6 +10767,7 @@
   "m_15334f416c151e": "Glødfarge",
   "m_1533da94ee9abd": "Gi pre-rollen et navn.",
   "m_1535d26cb89fe1": "Ether ble bedt om å stoppe, men ble avsluttet før det var ferdig med å lukke.",
+  "m_15360ce44f30c0": "Vil du la denne utvidelsen kopiere filer fra andre kildeutvidelser til sin bibliotekbuffer?",
   "m_15364765e67f5a": "Egendefinert bilde-URL",
   "m_1536aa150ff9dd": "Elastisk",
   "m_1536d437b5ab91": "Installert versjon: {version}",
@@ -12313,6 +12314,7 @@
   "m_18285ff4b3728e": "Forrige periode",
   "m_1828a771b815f6": "Bak siste klyngeutgivelse",
   "m_1829d857b7212d": "Heldekkende",
+  "m_1829ece8b42e00": "Behold nåværende tilgang",
   "m_182a1d84f2c98b": "Fra serverkonfigurasjonen",
   "m_182a2e5df45998": "Oppdaterer databasestatistikk…",
   "m_182a76f2ae36ff": "Seerens tilgangstoken på kildeserveren. Det brukes til forhåndsvisningen og lagres ikke.",
@@ -14315,6 +14317,7 @@
     "other": "Spør om {count} titler"
   },
   "m_1c3b1d4a7a6c19": "Halv hastighet",
+  "m_1c3b7adf01c69a": "Kan kopiere en fil fra en annen kildeutvidelse til denne utvidelsens bibliotekbuffer.",
   "m_1c3c09ee1844a3": "Dokumentarer",
   "m_1c3d2aecae911c": "Velg hvor mange videoer Ether kan konvertere samtidig. Automatisk bruker maskinvaretesten.",
   "m_1c3d82be2abdf6": "Gi dette steget et navn",

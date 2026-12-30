@@ -561,9 +561,23 @@ func (m *Manager) SetGrants(ctx context.Context, id string, g Grants) error {
 	if g.LiveTVSources != nil {
 		g.LiveTVSources = normalizeGrantIDs(g.LiveTVSources)
 	}
+	old, err := m.store.grants(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch g.CopyReleases {
+	case "":
+		g.CopyReleases = old.CopyReleases // a client that leaves it out changes nothing
+	case CopyReleasesAllowed, CopyReleasesDeclined, CopyReleasesWanted:
+	default:
+		return &ValidationError{Fields: []FieldError{{Field: "copyReleases", Message: "The request was not understood."}}}
+	}
 	dropped, err := m.store.saveGrants(ctx, r, &g, r.Manifest, false, nil)
 	if err != nil {
 		return err
+	}
+	if g.CopyReleases != CopyReleasesWanted {
+		m.copyReleasesAnswered(ctx, id)
 	}
 	m.noteOutboxDrops(ctx, r, dropped)
 	m.pruneBlockedLocalHosts(id, g.LocalHosts)

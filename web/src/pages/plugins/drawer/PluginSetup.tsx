@@ -344,7 +344,9 @@ export function PluginSetup({
                 />
               ) : null}
               {grantItems.map((g) => {
-                const allowed = !revoked.has(g.key);
+                // Copying releases is its own answer: off until the owner allowed it.
+                const copy = g.key === "sources.copy";
+                const allowed = copy ? grants.copyReleases === "allowed" : !revoked.has(g.key);
                 return (
                   <SettingsRow
                     key={g.key}
@@ -356,6 +358,11 @@ export function PluginSetup({
                         checked={allowed}
                         aria-label={t("Allow: {permission}", { permission: g.label })}
                         onChange={(e) => {
+                          if (copy) {
+                            const copyReleases = e.currentTarget.checked ? "allowed" : "declined";
+                            void updateGrants({ ...grants, copyReleases });
+                            return;
+                          }
                           const next = new Set(revoked);
                           if (e.currentTarget.checked) next.delete(g.key);
                           else next.add(g.key);

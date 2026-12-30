@@ -11004,6 +11004,7 @@
   "m_15334f416c151e": "Colore bagliore",
   "m_1533da94ee9abd": "Dai un nome al pre-roll.",
   "m_1535d26cb89fe1": "È stato chiesto a Ether di arrestarsi, ma è stato terminato prima che si chiudesse del tutto.",
+  "m_15360ce44f30c0": "Consentire a questo plugin di copiare nella cache della sua libreria file offerti da altri plugin di fonti?",
   "m_15364765e67f5a": "URL dell'immagine personalizzata",
   "m_1536aa150ff9dd": "Elastico",
   "m_1536d437b5ab91": "Versione installata: {version}",
@@ -12583,6 +12584,7 @@
   "m_18285ff4b3728e": "Periodo precedente",
   "m_1828a771b815f6": "Indietro rispetto all'ultima versione del cluster",
   "m_1829d857b7212d": "Pieno",
+  "m_1829ece8b42e00": "Mantieni l’accesso attuale",
   "m_182a1d84f2c98b": "Dalla configurazione del server",
   "m_182a2e5df45998": "Aggiornamento delle statistiche del database…",
   "m_182a76f2ae36ff": "Token di accesso dello spettatore sul server di origine. Viene usato per l’anteprima e non conservato.",
@@ -14621,6 +14623,7 @@
     "other": "Chiede di {count} titoli"
   },
   "m_1c3b1d4a7a6c19": "Metà velocità",
+  "m_1c3b7adf01c69a": "Può copiare nella cache della libreria di questo plugin un file offerto da un altro plugin di fonti.",
   "m_1c3c09ee1844a3": "Documentari",
   "m_1c3d2aecae911c": "Scegli quanti video Ether può convertire contemporaneamente. La modalità automatica usa il test dell’hardware.",
   "m_1c3d82be2abdf6": "Dai un nome a questo passo",

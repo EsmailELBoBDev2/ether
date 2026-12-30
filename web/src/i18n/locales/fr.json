@@ -11004,6 +11004,7 @@
   "m_15334f416c151e": "Couleur de la lueur",
   "m_1533da94ee9abd": "Donnez un nom au pré-roll.",
   "m_1535d26cb89fe1": "Ether a reçu une demande d’arrêt, puis a été arrêté avant d’avoir fini de se fermer.",
+  "m_15360ce44f30c0": "Autoriser ce plugin à copier dans le cache de sa bibliothèque des fichiers proposés par d’autres plugins de sources ?",
   "m_15364765e67f5a": "URL de l’image personnalisée",
   "m_1536aa150ff9dd": "Élastique",
   "m_1536d437b5ab91": "Version installée : {version}",
@@ -12583,6 +12584,7 @@
   "m_18285ff4b3728e": "Période précédente",
   "m_1828a771b815f6": "En retard sur la dernière version du cluster",
   "m_1829d857b7212d": "Plein",
+  "m_1829ece8b42e00": "Conserver l’accès actuel",
   "m_182a1d84f2c98b": "Depuis la configuration du serveur",
   "m_182a2e5df45998": "Mise à jour des statistiques de la base…",
   "m_182a76f2ae36ff": "Jeton d’accès du spectateur sur le serveur source. Il sert à l’aperçu et n’est pas conservé.",
@@ -14617,6 +14619,7 @@
     "other": "Demande pour {count} titres"
   },
   "m_1c3b1d4a7a6c19": "Demi-vitesse",
+  "m_1c3b7adf01c69a": "Peut copier dans le cache de la bibliothèque de ce plugin un fichier proposé par un autre plugin de sources.",
   "m_1c3c09ee1844a3": "Documentaires",
   "m_1c3d2aecae911c": "Choisissez combien de vidéos Ether peut convertir à la fois. Le mode automatique s’appuie sur le test du matériel.",
   "m_1c3d82be2abdf6": "Nommer cette étape",

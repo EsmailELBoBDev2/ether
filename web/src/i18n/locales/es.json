@@ -11004,6 +11004,7 @@
   "m_15334f416c151e": "Color del resplandor",
   "m_1533da94ee9abd": "Ponle un nombre al pre-roll.",
   "m_1535d26cb89fe1": "Se pidió a Ether que se detuviera, pero terminó antes de completar el cierre.",
+  "m_15360ce44f30c0": "¿Permitir que este plugin copie en la caché de su biblioteca archivos que ofrecen otros plugins de fuentes?",
   "m_15364765e67f5a": "URL de imagen personalizada",
   "m_1536aa150ff9dd": "Elástico",
   "m_1536d437b5ab91": "Versión instalada: {version}",
@@ -12583,6 +12584,7 @@
   "m_18285ff4b3728e": "Periodo anterior",
   "m_1828a771b815f6": "Atrasado respecto a la última versión del clúster",
   "m_1829d857b7212d": "Sólido",
+  "m_1829ece8b42e00": "Mantener el acceso actual",
   "m_182a1d84f2c98b": "De la configuración del servidor",
   "m_182a2e5df45998": "Actualizando estadísticas de la base de datos…",
   "m_182a76f2ae36ff": "Token de acceso del espectador en el servidor de origen. Se usa para la vista previa y no se guarda.",
@@ -14617,6 +14619,7 @@
     "other": "Pregunta por {count} títulos"
   },
   "m_1c3b1d4a7a6c19": "Media velocidad",
+  "m_1c3b7adf01c69a": "Puede copiar en la caché de la biblioteca de este plugin un archivo que ofrece otro plugin de fuentes.",
   "m_1c3c09ee1844a3": "Documentales",
   "m_1c3d2aecae911c": "Elige cuántos vídeos puede convertir Ether a la vez. El modo automático usa la prueba de hardware.",
   "m_1c3d82be2abdf6": "Pon nombre a este paso",

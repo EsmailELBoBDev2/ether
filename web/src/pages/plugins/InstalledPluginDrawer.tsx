@@ -12,6 +12,7 @@ import {
 import {
   ArrowUpCircle,
   Code2,
+  Copy,
   ExternalLink,
   FlaskConical,
   Globe,
@@ -262,6 +263,16 @@ export function InstalledPluginDrawer({
       await apiFetch(`/plugins/${encodeURIComponent(detail!.id)}/grants`, {
         method: "PUT",
         body: JSON.stringify({ ...cur, operatorHosts }),
+      });
+      await reload();
+      toast.success(t("Access updated"));
+    });
+
+  const answerCopyReleases = (copyReleases: "allowed" | "declined") =>
+    run("copy-releases", async () => {
+      await apiFetch(`/plugins/${encodeURIComponent(detail!.id)}/grants`, {
+        method: "PUT",
+        body: JSON.stringify({ ...detail!.permissions.grants, copyReleases }),
       });
       await reload();
       toast.success(t("Access updated"));
@@ -663,6 +674,33 @@ export function InstalledPluginDrawer({
                 />
               ))
             : null}
+          {detail.permissions.grants?.copyReleases === "wanted" ? (
+            <Banner
+              icon={<Copy size={16} className="text-warning" />}
+              text={t(
+                "Allow this plugin to copy files offered by other source plugins into its library cache?",
+              )}
+              action={
+                <span className="flex gap-2">
+                  <Button
+                    size="sm"
+                    disabled={busy === "copy-releases"}
+                    onClick={() => void answerCopyReleases("allowed")}
+                  >
+                    {t("Allow")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy === "copy-releases"}
+                    onClick={() => void answerCopyReleases("declined")}
+                  >
+                    {t("Keep current access")}
+                  </Button>
+                </span>
+              }
+            />
+          ) : null}
           {detail.updateVersion ? (
             <Banner
               icon={<ArrowUpCircle size={16} className="text-primary" />}
@@ -935,7 +973,7 @@ function Banner({ icon, text, action }: { icon: ReactNode; text: string; action:
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-bg-subtle px-4 py-3">
       {icon}
-      <p className="min-w-0 flex-1 text-sm text-fg">{text}</p>
+      <p className="min-w-0 flex-1 basis-60 text-sm text-fg">{text}</p>
       {action}
     </div>
   );

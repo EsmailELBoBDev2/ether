@@ -305,6 +305,14 @@ func (m *Manager) pluginTool(r Record, tl ToolMeta) tools.Tool {
 	}
 }
 
+func searchesSources(man Manifest) bool {
+	e := man.EffectiveEther()
+	return e != nil && SourcesPermissionAllowsSearch(e.Permissions.Sources)
+}
+
+// ReleaseCopyPermissionLine is what searching sources also allows.
+const ReleaseCopyPermissionLine = "Can copy a file offered by another source plugin into this plugin’s library cache."
+
 // PermissionSheet returns the plain-language lines the owner sees at
 // install (SPEC §5.4). needsViewers and needsFolders say the sheet needs
 // viewer or folder picks.
@@ -367,6 +375,9 @@ func PermissionSheet(man Manifest) (lines []string, needsViewers, needsFolders b
 		lines = append(lines, "Searches your indexers and opens sources through your debrid accounts")
 	} else if SourcesPermissionAllowsSearch(p.Sources) {
 		lines = append(lines, "Searches your indexers for sources")
+	}
+	if SourcesPermissionAllowsSearch(p.Sources) {
+		lines = append(lines, ReleaseCopyPermissionLine)
 	}
 	if SourcesPermissionAllowsBackgroundCheck(p.Sources) {
 		lines = append(lines, "Checks Usenet releases in the background within a daily allowance")
@@ -541,6 +552,9 @@ func (m *Manager) permissionDiff(cur, next Manifest) []string {
 			added = append(added, "Searches your indexers and opens sources through your debrid accounts")
 		} else {
 			added = append(added, "Searches your indexers for sources")
+		}
+		if sourcesBase(a.Sources) == 0 {
+			added = append(added, ReleaseCopyPermissionLine)
 		}
 	}
 	if !SourcesPermissionAllowsBackgroundCheck(a.Sources) && SourcesPermissionAllowsBackgroundCheck(b.Sources) {

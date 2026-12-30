@@ -1052,6 +1052,12 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	if !existing && g.LocalHosts == nil {
 		g.LocalHosts = DeclaredLocalHosts(man)
 	}
+	// The line was on the review the owner accepted: a new install, or an
+	// update that asks to search sources for the first time.
+	g.CopyReleases = ""
+	if searchesSources(man) && (!existing || !searchesSources(cur.Manifest)) {
+		g.CopyReleases = CopyReleasesAllowed
+	}
 	if g.LocalHosts != nil {
 		normalized, err := normalizeLocalHosts(g.LocalHosts)
 		if err != nil {

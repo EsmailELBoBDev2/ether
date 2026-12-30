@@ -10758,6 +10758,7 @@
   "m_15334f416c151e": "Parıltı rengi",
   "m_1533da94ee9abd": "Pre-roll'a bir ad verin.",
   "m_1535d26cb89fe1": "Ether'den durması istendi, ancak kapanmayı tamamlamadan sonlandırıldı.",
+  "m_15360ce44f30c0": "Bu eklentinin, diğer kaynak eklentilerinin sunduğu dosyaları kendi kitaplık önbelleğine kopyalamasına izin verilsin mi?",
   "m_15364765e67f5a": "Özel görsel URL'si",
   "m_1536aa150ff9dd": "Elastik",
   "m_1536d437b5ab91": "Yüklü sürüm: {version}",
@@ -12301,6 +12302,7 @@
   "m_18285ff4b3728e": "Önceki dönem",
   "m_1828a771b815f6": "En son küme sürümünün gerisinde",
   "m_1829d857b7212d": "Dolu",
+  "m_1829ece8b42e00": "Mevcut erişimi koru",
   "m_182a1d84f2c98b": "Sunucu yapılandırmasından",
   "m_182a2e5df45998": "Veritabanı istatistikleri güncelleniyor…",
   "m_182a76f2ae36ff": "İzleyicinin kaynak sunucudaki erişim belirteci. Önizlemede kullanılır ve saklanmaz.",
@@ -14303,6 +14305,7 @@
     "other": "{count} başlık için soruyor"
   },
   "m_1c3b1d4a7a6c19": "Yarım hız",
+  "m_1c3b7adf01c69a": "Başka bir kaynak eklentisinin sunduğu bir dosyayı bu eklentinin kitaplık önbelleğine kopyalayabilir.",
   "m_1c3c09ee1844a3": "Belgeseller",
   "m_1c3d2aecae911c": "Ether’in aynı anda kaç videoyu dönüştürebileceğini seçin. Otomatik mod donanım testini kullanır.",
   "m_1c3d82be2abdf6": "Bu adımı adlandır",

@@ -65,6 +65,7 @@ export interface PluginGrants {
   lan?: boolean;
   localHosts?: string[];
   operatorHosts?: string[];
+  copyReleases?: "wanted" | "allowed" | "declined";
 }
 
 export const TCP_OWNER_PERMISSION = "This plugin can connect to servers you list";
@@ -737,6 +738,13 @@ export function buildGrantItems(detail: PluginDetail): GrantItem[] {
     items.push({
       key: "sources",
       label: t("Searches your indexers for sources"),
+      revocable: true,
+    });
+  }
+  if (d.sources && d.sources !== "none") {
+    items.push({
+      key: "sources.copy",
+      label: t("Can copy a file offered by another source plugin into this plugin’s library cache."),
       revocable: true,
     });
   }

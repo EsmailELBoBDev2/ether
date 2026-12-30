@@ -10767,6 +10767,7 @@
   "m_15334f416c151e": "Leuchtfarbe",
   "m_1533da94ee9abd": "Gib dem Pre-Roll einen Namen.",
   "m_1535d26cb89fe1": "Ether sollte beendet werden und wurde gestoppt, bevor es fertig war.",
+  "m_15360ce44f30c0": "Darf dieses Plugin von anderen Quellen-Plugins angebotene Dateien in seinen Bibliotheks-Cache kopieren?",
   "m_15364765e67f5a": "URL des eigenen Bildes",
   "m_1536aa150ff9dd": "Elastisch",
   "m_1536d437b5ab91": "Installierte Version: {version}",
@@ -12313,6 +12314,7 @@
   "m_18285ff4b3728e": "Vorheriger Zeitraum",
   "m_1828a771b815f6": "Hinter der neuesten Cluster-Version",
   "m_1829d857b7212d": "Deckend",
+  "m_1829ece8b42e00": "Bisherigen Zugriff beibehalten",
   "m_182a1d84f2c98b": "Aus der Serverkonfiguration",
   "m_182a2e5df45998": "Datenbankstatistiken werden aktualisiert…",
   "m_182a76f2ae36ff": "Zugriffstoken des Zuschauers auf dem Quellserver. Dient der Vorschau und wird nicht gespeichert.",
@@ -14315,6 +14317,7 @@
     "other": "Fragt nach {count} Titeln"
   },
   "m_1c3b1d4a7a6c19": "Halbe Geschwindigkeit",
+  "m_1c3b7adf01c69a": "Kann eine von einem anderen Quellen-Plugin angebotene Datei in den Bibliotheks-Cache dieses Plugins kopieren.",
   "m_1c3c09ee1844a3": "Dokumentationen",
   "m_1c3d2aecae911c": "Lege fest, wie viele Videos Ether gleichzeitig umwandeln kann. Der automatische Modus verwendet den Hardwaretest.",
   "m_1c3d82be2abdf6": "Diesen Schritt benennen",

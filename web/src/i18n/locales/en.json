@@ -10785,6 +10785,7 @@
   "m_15334f416c151e": "Glow colour",
   "m_1533da94ee9abd": "Give the pre-roll a name.",
   "m_1535d26cb89fe1": "Ether was asked to stop, then ended before it finished closing.",
+  "m_15360ce44f30c0": "Allow this plugin to copy files offered by other source plugins into its library cache?",
   "m_15364765e67f5a": "Custom image URL",
   "m_1536aa150ff9dd": "Elastic",
   "m_1536d437b5ab91": "Installed version: {version}",
@@ -12354,6 +12355,7 @@
   "m_18285ff4b3728e": "Previous period",
   "m_1828a771b815f6": "Behind latest cluster release",
   "m_1829d857b7212d": "Solid",
+  "m_1829ece8b42e00": "Keep current access",
   "m_182a1d84f2c98b": "From the server configuration",
   "m_182a2e5df45998": "Updating database statistics…",
   "m_182a76f2ae36ff": "That viewer's access token on the source server, used for the preview and not stored.",
@@ -14367,6 +14369,7 @@
     "other": "Asks about {count} titles"
   },
   "m_1c3b1d4a7a6c19": "Half speed",
+  "m_1c3b7adf01c69a": "Can copy a file offered by another source plugin into this plugin’s library cache.",
   "m_1c3c09ee1844a3": "Documentaries",
   "m_1c3d2aecae911c": "Choose how many videos Ether can convert at once. Automatic uses the hardware test.",
   "m_1c3d82be2abdf6": "Name this step",

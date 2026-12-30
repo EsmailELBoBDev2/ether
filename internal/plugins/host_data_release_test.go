@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/blobcache"
@@ -66,6 +67,38 @@ func TestFetchToCacheStoresAPluginRelease(t *testing.T) {
 		return got, json.Unmarshal(out, &got)
 	}
 
+	// An owner who granted sources before releases could be copied is asked
+	// first. Until Allow, nothing is opened.
+	refused := func(answer string) {
+		t.Helper()
+		if _, err := fetch(""); !errors.Is(err, ErrPermissionDenied) || len(asked) != 0 {
+			t.Fatalf("answer %q: err = %v, opened %q", answer, err, asked)
+		}
+		if g, err := env.m.GrantsOf(ctx, rec.ID); err != nil || g.CopyReleases != answer {
+			t.Fatalf("answer = %q (%v), want %q", g.CopyReleases, err, answer)
+		}
+	}
+	answer := func(value string) {
+		t.Helper()
+		g, err := env.m.GrantsOf(ctx, rec.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.CopyReleases = value
+		if err := env.m.SetGrants(ctx, rec.ID, g); err != nil {
+			t.Fatal(err)
+		}
+		h = env.m.HostFor(rec.ID)
+	}
+	// Grants as they were saved before releases could be copied.
+	if _, err := env.m.store.saveGrants(ctx, rec, &Grants{}, rec.Manifest, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	refused(CopyReleasesWanted)
+	answer(CopyReleasesDeclined)
+	refused(CopyReleasesDeclined)
+	answer(CopyReleasesAllowed)
+
 	got, err := fetch("")
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +149,9 @@ func TestFetchToCacheKeepsNoPartOfAPluginRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = env.m.store.upsert(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err = env.m.SetGrants(ctx, rec.ID, Grants{CopyReleases: CopyReleasesAllowed}); err != nil {
 		t.Fatal(err)
 	}
 	cache, err := blobcache.Open(t.TempDir(), blobcache.Options{})
@@ -177,5 +213,33 @@ func TestFetchToCacheKeepsNoPartOfAPluginRelease(t *testing.T) {
 	}
 	if held, blobs := files.Stats(); held != int64(len(body)) || blobs != 1 {
 		t.Fatalf("saved %d bytes in %d blobs", held, blobs)
+	}
+}
+
+// A new install shows the line about copying releases, so accepting it is the
+// answer: the owner isn't asked a second time.
+func TestAReviewedInstallAllowsCopyingReleases(t *testing.T) {
+	ctx := t.Context()
+	env := newTestEnv(t)
+	man := contentManifest()
+	man.Ether.Contributes.MediaKinds[0].Sync = KindSyncDecl{Mode: KindSyncPush}
+	man.Ether.Permissions.Sources = "search"
+	raw, err := json.Marshal(man)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := env.m.PreviewInstall(ctx, Source{Kind: "studio", Manifest: raw, Files: map[string][]byte{"dist/plugin.js": []byte("// library")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.PermissionLines, ReleaseCopyPermissionLine) {
+		t.Fatalf("review lines = %q", p.PermissionLines)
+	}
+	rec, err := env.m.Install(ctx, p, InstallOptions{AcceptAddedPermissions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err := env.m.GrantsOf(ctx, rec.ID); err != nil || g.CopyReleases != CopyReleasesAllowed {
+		t.Fatalf("answer after install = %q (%v)", g.CopyReleases, err)
 	}
 }

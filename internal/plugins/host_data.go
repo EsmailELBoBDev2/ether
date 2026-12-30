@@ -402,6 +402,14 @@ func (h *host) fetchReleaseToCache(ctx context.Context, req FetchCacheRequest, f
 	if err := h.deny(ctx, r, g, "sources", man.Ether.Permissions.Sources, SourcesPermissionAllowsSearch); err != nil {
 		return FetchCacheResult{}, err
 	}
+	if g.CopyReleases != CopyReleasesAllowed {
+		if g.CopyReleases == "" {
+			if err := h.askToCopyReleases(ctx); err != nil {
+				return FetchCacheResult{}, err
+			}
+		}
+		return FetchCacheResult{}, fmt.Errorf("%w: sources: the server owner has not allowed copying another source plugin's files", ErrPermissionDenied)
+	}
 	open := h.m.kindBackends().OpenRelease
 	if open == nil {
 		return FetchCacheResult{}, ErrUnavailable

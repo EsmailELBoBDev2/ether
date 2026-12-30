@@ -2242,8 +2242,12 @@ const cached = await ctx.ether.http.fetchToCache!({
 
 Only `libraryKey`, `name` and `timeoutMs` go with it. The source plugin opens
 the file with its own network permission, so the calling plugin needs `sources`
-permission and not the source's hosts. The size limits and the digests in the
-result are the same as for a URL. While the source plugin prepares the file the
+permission and not the source's hosts. The server owner must also have allowed
+copying: a new install shows that line in its permission review. An owner who
+granted `sources` before is asked on the plugin's first try, and until they
+select Allow the call fails with `permission_denied` without opening the source
+or starting a job. The size limits and the digests in the result are the same
+as for a URL. While the source plugin prepares the file the
 call fails; ask `release_files` first and wait while it answers `started`.
 
 A single explicit HTTP byte range also supports parallel downloads and resume

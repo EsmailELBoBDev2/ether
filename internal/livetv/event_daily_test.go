@@ -48,7 +48,7 @@ func TestEventDailyExports(t *testing.T) {
 		if err != nil || len(channels) != 2 || len(ps) != 3 || ps[0].ChannelID != list[1].ID || ps[0].Start != now.Add(10*time.Hour) {
 			t.Fatal(app, len(channels), len(ps), err)
 		}
-		clock.Set(now.Add(13 * time.Hour))
+		clock.Set(now.Add(14*time.Hour + time.Minute)) // a finished game stays an hour
 		list, err = s.AllowedChannels(request, ownerUser())
 		if err != nil || len(list) != 1 || list[0].Name != "Night Card" {
 			t.Fatal("expired", app, len(list), err)

@@ -68,7 +68,7 @@ func TestGuideWakesSlot(t *testing.T) {
 	}
 	clock.Set(now.Add(2 * time.Hour))
 	check(ownerUser(), "Spring final")
-	clock.Set(now.Add(195 * time.Minute))
+	clock.Set(now.Add(4*time.Hour + time.Minute)) // a finished game stays an hour
 	check(ownerUser(), "")
 }
 

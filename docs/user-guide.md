@@ -1600,8 +1600,8 @@ space. These labels cannot be recorded. Real programmes keep their listings.
 
 The preview has two times for all event channels. **Show before the start** is
 1 hour unless you change it (up to 24). **Keep after the end** is 1 hour (up to
-12). Both apply to the guide and to M3U and Xtream lists. Anyone already
-watching stays on.
+12) and applies to the guide and to M3U and Xtream lists. Those lists for other
+apps always show the next 24 hours. Anyone already watching stays on.
 
 When two providers list the same game with the same start, the guide shows the
 first channel once and the other one backs it up. The list says **Backup for**

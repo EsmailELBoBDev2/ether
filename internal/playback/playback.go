@@ -53,6 +53,9 @@ type Deps struct {
 	OpenResolution         func(context.Context, *core.Resolution) (core.MediaSource, error)
 	CheckResolution        func(context.Context, *core.Resolution) error
 	AugmentMedia           func(context.Context, *core.Title, *core.User, *core.Resolution, core.MediaSource, *core.MediaInfo) // synchronous enrichment before publishing a generation
+	// ClosedFiles names the local files a viewer may not open. A remembered
+	// copy of one is passed over.
+	ClosedFiles core.ClosedLocalFiles
 	// OnUpNext reports the file of what begins after this, while this still plays.
 	OnUpNext       func(core.RatingKey, core.MediaInfo)
 	OnDetailTracks func(*core.Title, *core.User, core.ClientCaps, core.Release, core.MediaInfo)

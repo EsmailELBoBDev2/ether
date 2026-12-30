@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -54,7 +55,7 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 	}
 	// A list often has no resume at all for most of its cards. Only
 	// resolve the current library profile after finding a remembered release.
-	point, err := m.resumePointForTitle(ctx, user.ID, key, known, false)
+	point, err := m.resumePointForTitle(ctx, user, key, known, false)
 	if err != nil || point == nil {
 		return core.MediaInfo{}, core.Release{}, "", false
 	}
@@ -217,6 +218,7 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 		key       core.RatingKey
 		releaseID string
 		hash      string
+		file      string // the GUID of a file of the owner's Local folders
 	}
 	var (
 		candidates  []resumeCandidate
@@ -236,6 +238,7 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 				key:       k,
 				releaseID: live.Release.ID,
 				hash:      live.payloadHash(),
+				file:      ownFileGUID(live.Release),
 			})
 			matchedKeys = append(matchedKeys, k)
 			addReleaseID(live.Release.ID)
@@ -246,9 +249,27 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 				key:       k,
 				releaseID: rec.releaseID,
 				hash:      rec.nzbHash,
+				file:      ownFileGUID(rec.release),
 			})
 			matchedKeys = append(matchedKeys, k)
 			addReleaseID(rec.releaseID)
+		}
+	}
+	if m.deps.ClosedFiles.Limits(ctx, user) {
+		var files []string
+		for _, c := range candidates {
+			if c.file != "" {
+				files = append(files, c.file)
+			}
+		}
+		if len(files) > 0 {
+			// Judged here for the whole page; each title's read finds the answer.
+			closed := m.deps.ClosedFiles(ctx, user, files)
+			candidates = slices.DeleteFunc(candidates, func(c resumeCandidate) bool { return closed[c.file] })
+			matchedKeys = matchedKeys[:0]
+			for _, c := range candidates {
+				matchedKeys = append(matchedKeys, c.key)
+			}
 		}
 	}
 	if len(candidates) == 0 {
@@ -344,15 +365,34 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 type ObservedMedia struct {
 	Info core.MediaInfo
 	At   time.Time
+
+	releaseJSON string // the stored release, for facts read from the database
+}
+
+// release is the copy the facts were read from; it is read only where a viewer
+// may not have every library.
+func (o *ObservedMedia) release() core.Release {
+	var r core.Release
+	_ = json.Unmarshal([]byte(o.releaseJSON), &r)
+	return r
+}
+
+// ownFileGUID names the file of a copy from the owner's Local folders.
+func ownFileGUID(r core.Release) string {
+	if !r.OwnLocalFile() {
+		return ""
+	}
+	return r.GUID
 }
 
 // ObservedMediaInfo returns this viewer's most recent exact probe only while it
 // still matches their current resume release, payload hash and media size. Facts
 // expire after 30 days and never cross viewer boundaries.
-func (m *Manager) ObservedMediaInfo(ctx context.Context, userID int64, key core.RatingKey) (*ObservedMedia, error) {
-	if userID <= 0 {
+func (m *Manager) ObservedMediaInfo(ctx context.Context, user *core.User, key core.RatingKey) (*ObservedMedia, error) {
+	if user == nil || user.ID <= 0 {
 		return nil, nil
 	}
+	userID := user.ID
 	// Avoid allocating/sorting full public session snapshots for every poster.
 	m.mu.Lock()
 	var matching []*session
@@ -371,7 +411,7 @@ func (m *Manager) ObservedMediaInfo(ctx context.Context, userID int64, key core.
 			continue
 		}
 		info, ok := persistedProbeFacts(g.infoSnapshot())
-		if ok && (latest == nil || started.After(latest.At)) {
+		if ok && (latest == nil || started.After(latest.At)) && (g.res == nil || m.deps.ClosedFiles.Usable(ctx, user, g.res.Release)) {
 			info.Chapters = nil
 			latest = &ObservedMedia{Info: info, At: started}
 		}
@@ -382,17 +422,25 @@ func (m *Manager) ObservedMediaInfo(ctx context.Context, userID int64, key core.
 	if m.resume == nil {
 		return nil, nil
 	}
-	return m.resume.observedMedia(ctx, userID, key, m.now())
+	observed, err := m.resume.observedMedia(ctx, userID, key, m.now())
+	if err != nil || observed == nil || !m.deps.ClosedFiles.Limits(ctx, user) {
+		return observed, err
+	}
+	if !m.deps.ClosedFiles.Usable(ctx, user, observed.release()) {
+		return nil, nil
+	}
+	return observed, nil
 }
 
 // ObservedMediaInfoMany batches ObservedMediaInfo across a page of titles so
 // quality overlay badges scan active sessions once and query playback_probe +
 // playback_resume once per page.
-func (m *Manager) ObservedMediaInfoMany(ctx context.Context, userID int64, keys []core.RatingKey) (map[core.RatingKey]*ObservedMedia, error) {
+func (m *Manager) ObservedMediaInfoMany(ctx context.Context, user *core.User, keys []core.RatingKey) (map[core.RatingKey]*ObservedMedia, error) {
 	out := make(map[core.RatingKey]*ObservedMedia, len(keys))
-	if userID <= 0 || len(keys) == 0 {
+	if user == nil || user.ID <= 0 || len(keys) == 0 {
 		return out, nil
 	}
+	userID := user.ID
 	wanted := make(map[core.RatingKey]bool, len(keys))
 	unique := make([]core.RatingKey, 0, len(keys))
 	for _, k := range keys {
@@ -427,7 +475,7 @@ func (m *Manager) ObservedMediaInfoMany(ctx context.Context, userID int64, keys 
 				continue
 			}
 			info, ok := persistedProbeFacts(g.infoSnapshot())
-			if ok && (latest == nil || started.After(latest.At)) {
+			if ok && (latest == nil || started.After(latest.At)) && (g.res == nil || m.deps.ClosedFiles.Usable(ctx, user, g.res.Release)) {
 				info.Chapters = nil
 				latest = &ObservedMedia{Info: info, At: started}
 			}
@@ -453,8 +501,24 @@ func (m *Manager) ObservedMediaInfoMany(ctx context.Context, userID int64, keys 
 	if err != nil {
 		return nil, err
 	}
+	var closed map[string]bool
+	files := map[core.RatingKey]string{}
+	if m.deps.ClosedFiles.Limits(ctx, user) {
+		var guids []string
+		for k, obs := range persisted {
+			if guid := ownFileGUID(obs.release()); guid != "" {
+				files[k] = guid
+				guids = append(guids, guid)
+			}
+		}
+		if len(guids) > 0 {
+			closed = m.deps.ClosedFiles(ctx, user, guids)
+		}
+	}
 	for k, obs := range persisted {
-		out[k] = obs
+		if !closed[files[k]] {
+			out[k] = obs
+		}
 	}
 	return out, nil
 }
@@ -477,20 +541,24 @@ func decodeObservedMediaRow(raw string, size, updated int64) *ObservedMedia {
 }
 
 func (s *resumeStore) observedMedia(ctx context.Context, userID int64, key core.RatingKey, now time.Time) (*ObservedMedia, error) {
-	var raw string
+	var raw, release string
 	var size, updated int64
-	err := s.db.QueryRowContext(ctx, `SELECT p.info_json,p.size,p.updated_at FROM playback_probe p
+	err := s.db.QueryRowContext(ctx, `SELECT p.info_json,p.size,p.updated_at,r.release_json FROM playback_probe p
  JOIN playback_resume r ON r.user_id=p.user_id AND r.rating_key=p.rating_key
  AND r.release_id=p.release_id AND r.nzb_hash=p.nzb_hash AND r.size=p.size
  WHERE p.user_id=? AND p.rating_key=? AND p.nzb_hash<>'' AND p.updated_at BETWEEN ? AND ?`,
-		userID, key, now.Add(-30*24*time.Hour).UnixMilli(), now.UnixMilli()).Scan(&raw, &size, &updated)
+		userID, key, now.Add(-30*24*time.Hour).UnixMilli(), now.UnixMilli()).Scan(&raw, &size, &updated, &release)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return decodeObservedMediaRow(raw, size, updated), nil
+	observed := decodeObservedMediaRow(raw, size, updated)
+	if observed != nil {
+		observed.releaseJSON = release
+	}
+	return observed, nil
 }
 
 func (s *resumeStore) observedMediaMany(ctx context.Context, userID int64, keys []core.RatingKey, now time.Time) (map[core.RatingKey]*ObservedMedia, error) {
@@ -501,7 +569,7 @@ func (s *resumeStore) observedMediaMany(ctx context.Context, userID int64, keys 
 	lo := now.Add(-30 * 24 * time.Hour).UnixMilli()
 	hi := now.UnixMilli()
 	source, arg := store.IntegerKeyRows(store.DialectOf(s.db), keys)
-	rows, err := s.db.QueryContext(ctx, `SELECT p.rating_key,p.info_json,p.size,p.updated_at FROM playback_probe p
+	rows, err := s.db.QueryContext(ctx, `SELECT p.rating_key,p.info_json,p.size,p.updated_at,r.release_json FROM playback_probe p
  JOIN playback_resume r ON r.user_id=p.user_id AND r.rating_key=p.rating_key
  AND r.release_id=p.release_id AND r.nzb_hash=p.nzb_hash AND r.size=p.size
  WHERE p.user_id=? AND p.nzb_hash<>'' AND p.updated_at BETWEEN ? AND ? AND p.rating_key IN (`+source+`)`, userID, lo, hi, arg)
@@ -511,11 +579,12 @@ func (s *resumeStore) observedMediaMany(ctx context.Context, userID int64, keys 
 	defer rows.Close()
 	for rows.Next() {
 		var rk, size, updated int64
-		var raw string
-		if err := rows.Scan(&rk, &raw, &size, &updated); err != nil {
+		var raw, release string
+		if err := rows.Scan(&rk, &raw, &size, &updated, &release); err != nil {
 			return nil, err
 		}
 		if obs := decodeObservedMediaRow(raw, size, updated); obs != nil {
+			obs.releaseJSON = release
 			k := core.RatingKey(rk)
 			if prev := out[k]; prev == nil || obs.At.After(prev.At) {
 				out[k] = obs

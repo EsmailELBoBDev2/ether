@@ -375,7 +375,7 @@ func (a *App) prepareOverlayPage(ctx context.Context, u *core.User, titles []cor
 		}
 		if len(qKeys) > 0 {
 			if a.playback != nil {
-				if obs, err := a.playback.ObservedMediaInfoMany(ctx, u.ID, qKeys); err == nil {
+				if obs, err := a.playback.ObservedMediaInfoMany(ctx, u, qKeys); err == nil {
 					for _, k := range qKeys {
 						next.qualityChecked[k] = true
 						if o := obs[k]; o != nil {
@@ -466,7 +466,7 @@ func (a *App) overlayFacts(ctx context.Context, u *core.User, t *core.Title, sta
 				applyOverlayQuality(&f, info)
 			}
 		} else if a.playback != nil {
-			if observed, err := a.playback.ObservedMediaInfo(ctx, u.ID, t.Key); err == nil && observed != nil {
+			if observed, err := a.playback.ObservedMediaInfo(ctx, u, t.Key); err == nil && observed != nil {
 				applyOverlayQuality(&f, observed.Info)
 			}
 		} else if a.brokerPlayback != nil {

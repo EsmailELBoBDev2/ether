@@ -128,7 +128,7 @@ func (m *Manager) weighPlayed(ctx context.Context, id identity, user *core.User,
 	defer s.sources.seal()
 	leader := m.deps.Resolver.(preparedLeader)
 	weigh := func() (res *core.Resolution, leads bool) {
-		res = m.resumeResolution(ctx, user.ID, id.key, profile, caps, strings.TrimSpace(title.Language))
+		res = m.resumeResolution(ctx, user, id.key, profile, caps, strings.TrimSpace(title.Language))
 		if res == nil || m.ownerChoiceCovers(s, res.Release.ID) {
 			return nil, true
 		}

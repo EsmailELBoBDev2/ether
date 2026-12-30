@@ -102,7 +102,7 @@ func TestLastPlayedResolutionGuards(t *testing.T) {
 			}
 			title := *h.catalog.titles[movieKey]
 			title.Language = "en"
-			got := h.m.lastPlayedResolution(context.Background(), owner.ID, &title, profile, caps)
+			got := h.m.lastPlayedResolution(context.Background(), owner, &title, profile, caps)
 			if (got != nil) != tc.want {
 				t.Fatalf("lastPlayedResolution = %+v, want accepted=%v", got, tc.want)
 			}

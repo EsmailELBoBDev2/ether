@@ -291,6 +291,16 @@ func uncoveredLocalSidecars(streams, existing []core.StreamInfo) []core.StreamIn
 	return out
 }
 
+// closedLocalFiles is what playback and the resolver ask before they use a copy
+// kept from an earlier request.
+func (a *App) closedLocalFiles(ctx context.Context, user *core.User, guids []string) map[string]bool {
+	svc := a.localMediaService()
+	if svc == nil {
+		return nil // no Local files here, so none can be opened either
+	}
+	return svc.ClosedToViewer(ctx, user, guids)
+}
+
 func (a *App) hasOfflineLocalFile(ctx context.Context, req core.SearchRequest, reprobe bool) (offline, recovered bool) {
 	svc := a.localMediaService()
 	if svc == nil || !svc.HasOfflineFileForSearch(ctx, req) || svc.HasLocalFileForSearch(ctx, req) {

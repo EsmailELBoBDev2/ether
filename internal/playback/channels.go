@@ -353,7 +353,7 @@ func (m *Manager) ChannelReadyRelease(ctx context.Context, u *core.User, key cor
 		return "", false
 	}
 	rec, err := m.resume.get(ctx, u.ID, key)
-	if err != nil || rec == nil || rec.size <= 0 || rec.duration <= 0 || m.now().Before(rec.updatedAt) || m.now().Sub(rec.updatedAt) > 5*time.Minute || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.ChannelSourceBitrateLimit()) {
+	if err != nil || rec == nil || !m.deps.ClosedFiles.Usable(ctx, u, rec.release) || rec.size <= 0 || rec.duration <= 0 || m.now().Before(rec.updatedAt) || m.now().Sub(rec.updatedAt) > 5*time.Minute || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.ChannelSourceBitrateLimit()) {
 		return "", false
 	}
 	remembered, ok := m.deps.Resolver.(interface {

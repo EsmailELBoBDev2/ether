@@ -1663,7 +1663,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		profile := e.profileObj
 		var res *core.Resolution
 		if !id.exact {
-			res = m.resumeResolution(ctx, u.ID, key, profile, caps, strings.TrimSpace(title.Language))
+			res = m.resumeResolution(ctx, &u, key, profile, caps, strings.TrimSpace(title.Language))
 		}
 		if releasepolicy.UsesOriginalAudio(profile.ReleaseRules) {
 			e.originalAudio = true
@@ -1821,7 +1821,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					endTurn := func() {}
 					var known *core.Resolution // the page's best copy without asking an indexer
 					if pagesAskIndexers && e.detailPreparation && !cachedMetadata && !id.exact && !m.playWouldTake(session, res) &&
-						!m.playedBefore(ctx, u.ID, title, profile, caps) {
+						!m.playedBefore(ctx, &u, title, profile, caps) {
 						if release, ok := m.pageHeld(ctx, id, e, wallStarted); ok {
 							// What Ether knows isn't what Play would take, and the
 							// viewer stays on the page: the title may spend its
@@ -1856,7 +1856,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 						// A detail page for a title the viewer played keeps that
 						// file's stored tracks while no search can answer. The
 						// entry serves the page only; Play selects its own source.
-						if last := m.lastPlayedResolution(ctx, u.ID, title, profile, caps); last != nil {
+						if last := m.lastPlayedResolution(ctx, &u, title, profile, caps); last != nil {
 							res, err, detailOnly = last, nil, true
 						}
 					}
@@ -2593,8 +2593,8 @@ func (m *Manager) nextWarmResolution(ctx context.Context, s *session, tried *[]s
 // resumePoint already drops a blocked release and an episode payload for
 // another episode. The warm entry built from it is detailOnly: Play
 // discards it and selects under its own profile.
-func (m *Manager) lastPlayedResolution(ctx context.Context, userID int64, title *core.Title, profile core.QualityProfile, caps core.ClientCaps) *core.Resolution {
-	rp, err := m.resumePointForTitle(ctx, userID, title.Key, title, true)
+func (m *Manager) lastPlayedResolution(ctx context.Context, user *core.User, title *core.Title, profile core.QualityProfile, caps core.ClientCaps) *core.Resolution {
+	rp, err := m.resumePointForTitle(ctx, user, title.Key, title, true)
 	if err != nil || rp == nil || len(rp.NZB) == 0 || !m.resumeSourceAllowed(rp.Release) ||
 		!m.rememberedReleaseMatchesTitle(ctx, rp.Release, title) || m.titleReleaseRejected(ctx, title.Key, rp.Release) {
 		return nil
@@ -2740,7 +2740,7 @@ func contains(title, episode core.RatingKey) bool {
 
 // playedBefore reports whether the page can show the tracks of the file the
 // viewer played last, so that no indexer need be asked for them.
-func (m *Manager) playedBefore(ctx context.Context, viewer int64, title *core.Title, profile core.QualityProfile, caps core.ClientCaps) bool {
+func (m *Manager) playedBefore(ctx context.Context, viewer *core.User, title *core.Title, profile core.QualityProfile, caps core.ClientCaps) bool {
 	return caps.BroadcastBitrateKbps == 0 && m.lastPlayedResolution(ctx, viewer, title, profile, caps) != nil
 }
 
@@ -2988,7 +2988,7 @@ func (m *Manager) PlayPick(ctx context.Context, user *core.User, caps core.Clien
 	if picked.IsZero() {
 		return core.MediaInfo{}, pending, false
 	}
-	if saved, err := m.resumePointForTitle(ctx, user.ID, key, nil, false); err == nil && saved != nil && !saved.UpdatedAt.Before(picked) {
+	if saved, err := m.resumePointForTitle(ctx, user, key, nil, false); err == nil && saved != nil && !saved.UpdatedAt.Before(picked) {
 		return core.MediaInfo{}, false, false
 	}
 	return info, false, true

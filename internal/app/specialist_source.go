@@ -99,6 +99,7 @@ func (a *App) buildSourceRole(ctx context.Context, cfg config.Config) error {
 	tc := sourceProbeOnly{app: a}
 	a.resolver.SetVideoUnavailable(tc.VideoTranscodingOff)
 	a.playback, err = playback.New(playback.Deps{
+		ClosedFiles:            a.closedLocalFiles,
 		OpenResolution:         a.openVaultResolution,
 		CheckResolution:        a.checkReleaseResolution,
 		AddonSecrets:           a.deliveryProtectedAddonData,

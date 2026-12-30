@@ -121,7 +121,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 		allowOldProfile := !continuing && rechecksAuto && !s.isKind() && !s.exact && isAutoVersionSelector(s.prefer) && isAutoVersionSelector(prefer) &&
 			s.offlineOriginal == nil && !core.DiscNavigation(ctx) && s.caps.BroadcastBitrateKbps == 0 &&
 			(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user}))
-		res = m.loadResumeResolution(ctx, s.ident.userID, s.ident.key, profile, s.caps, original, allowOldProfile)
+		res = m.loadResumeResolution(ctx, &s.user, s.ident.key, profile, s.caps, original, allowOldProfile)
 		if res != nil {
 			if prefer != "" && !isAutoVersionSelector(prefer) {
 				if !res.MatchesVersion(prefer) {
@@ -1851,7 +1851,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			ReadyChannelRelease(context.Context, core.ResolveRequest) (core.Release, bool)
 		}); ok && m.resume != nil {
 			if r, live := evidence.ReadyChannelRelease(ctx, req); live && r.ID == req.Prefer {
-				if rec, err := m.resume.get(ctx, u.ID, s.ident.key); err == nil && rec != nil && rec.releaseID == r.ID {
+				if rec, err := m.resume.get(ctx, u.ID, s.ident.key); err == nil && rec != nil && rec.releaseID == r.ID && m.deps.ClosedFiles.Usable(ctx, &u, rec.release) {
 					if payload, err := m.resume.readResumeNZB(ctx, rec); err == nil {
 						budget.charge()
 						return &core.Resolution{Title: s.ident.key, Release: r, NZB: payload, ResolvedAt: m.now()}, nil
@@ -5216,12 +5216,22 @@ func containerFromName(name string) string {
 // never match, and are replaced by the fresh resolution's record. A
 // language mismatch drops the memory for this new selection; it does not
 // change a stream that is already open.
-func (m *Manager) resumeResolution(ctx context.Context, userID int64, key core.RatingKey, profile core.QualityProfile, caps core.ClientCaps, originalLanguage string) *core.Resolution {
-	return m.loadResumeResolution(ctx, userID, key, profile, caps, originalLanguage, false)
+func (m *Manager) resumeResolution(ctx context.Context, user *core.User, key core.RatingKey, profile core.QualityProfile, caps core.ClientCaps, originalLanguage string) *core.Resolution {
+	return m.loadResumeResolution(ctx, user, key, profile, caps, originalLanguage, false)
 }
 
 // A previous profile's payload can be ranked again by Auto before playback.
-func (m *Manager) loadResumeResolution(ctx context.Context, userID int64, key core.RatingKey, profile core.QualityProfile, caps core.ClientCaps, originalLanguage string, allowOldProfile bool) *core.Resolution {
+func (m *Manager) loadResumeResolution(ctx context.Context, user *core.User, key core.RatingKey, profile core.QualityProfile, caps core.ClientCaps, originalLanguage string, allowOldProfile bool) *core.Resolution {
+	res := m.keptResumeResolution(ctx, user.ID, key, profile, caps, originalLanguage, allowOldProfile)
+	if res == nil || !m.deps.ClosedFiles.Usable(ctx, user, res.Release) {
+		return nil
+	}
+	return res
+}
+
+// keptResumeResolution is what was remembered, whether or not the viewer may
+// still open it.
+func (m *Manager) keptResumeResolution(ctx context.Context, userID int64, key core.RatingKey, profile core.QualityProfile, caps core.ClientCaps, originalLanguage string, allowOldProfile bool) *core.Resolution {
 	if m.resume == nil || m.deps.Availability.Down() {
 		return nil
 	}
@@ -5507,7 +5517,9 @@ func (m *Manager) ResumePoint(ctx context.Context, userID int64, key core.Rating
 // ownership transaction, and list and Home views showing in-progress titles'
 // tracks did that for every title on every request.
 func (m *Manager) resumePoint(ctx context.Context, userID int64, key core.RatingKey, payload bool) (*ResumePoint, error) {
-	return m.resumePointForTitle(ctx, userID, key, nil, payload)
+	// Only warming asks by number alone; the play that follows asks again
+	// under the viewer.
+	return m.resumePointForTitle(ctx, &core.User{ID: userID}, key, nil, payload)
 }
 
 func (m *Manager) resumeEpisodeTitle(ctx context.Context, key core.RatingKey, known *core.Title, rel core.Release) *core.Title {
@@ -5547,7 +5559,15 @@ func (m *Manager) resumeEpisodeTitle(ctx context.Context, key core.RatingKey, kn
 	return &core.Title{Key: key, Type: core.TypeEpisode, Season: key.Season(), Episode: key.Episode()}
 }
 
-func (m *Manager) resumePointForTitle(ctx context.Context, userID int64, key core.RatingKey, known *core.Title, payload bool) (*ResumePoint, error) {
+func (m *Manager) resumePointForTitle(ctx context.Context, user *core.User, key core.RatingKey, known *core.Title, payload bool) (*ResumePoint, error) {
+	point, err := m.keptResumePoint(ctx, user.ID, key, known, payload)
+	if err != nil || point == nil || !m.deps.ClosedFiles.Usable(ctx, user, point.Release) {
+		return nil, err
+	}
+	return point, nil
+}
+
+func (m *Manager) keptResumePoint(ctx context.Context, userID int64, key core.RatingKey, known *core.Title, payload bool) (*ResumePoint, error) {
 	if m.resume == nil {
 		return nil, nil
 	}
@@ -5665,7 +5685,7 @@ func (m *Manager) resumeForTitle(ctx context.Context, user *core.User, key core.
 	if user == nil {
 		return nil, nil
 	}
-	rp, err := m.resumePointForTitle(ctx, user.ID, key, known, payload)
+	rp, err := m.resumePointForTitle(ctx, user, key, known, payload)
 	if err != nil || rp == nil {
 		return nil, err
 	}

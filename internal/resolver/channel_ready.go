@@ -26,7 +26,7 @@ func (s *Service) ReadyChannelRelease(ctx context.Context, req core.ResolveReque
 		} else if p, ok := s.PinFor(req.Title.Key); ok && p.Release.ID == req.Prefer {
 			results = withRelease(results, p.Release)
 		} else if req.User != nil && req.User.ID > 0 {
-			if vc, ok := s.ViewerChoiceFor(req.User.ID, req.Title.Key); ok && vc.Scope == "title" && vc.Release.ID == req.Prefer {
+			if vc, ok := s.ViewerChoiceFor(req.User.ID, req.Title.Key); ok && vc.Scope == "title" && vc.Release.ID == req.Prefer && s.closedFiles.Usable(ctx, req.User, vc.Release) {
 				results = withRelease(results, vc.Release)
 			}
 		}

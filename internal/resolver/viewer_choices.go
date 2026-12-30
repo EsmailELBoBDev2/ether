@@ -364,7 +364,7 @@ func (s *Service) ViewerChoiceSummary(ctx context.Context, viewer *core.Viewer, 
 	if s == nil || viewer == nil || viewer.ID <= 0 || title == nil {
 		return nil, nil
 	}
-	if vc, ok := s.ViewerChoiceFor(viewer.ID, title.Key); ok && vc.Scope == "title" && vc.Release.ID != "" {
+	if vc, ok := s.ViewerChoiceFor(viewer.ID, title.Key); ok && vc.Scope == "title" && vc.Release.ID != "" && s.closedFiles.Usable(ctx, viewer, vc.Release) {
 		active := s.PlaybackAccountAvailable(vc.Release) && !s.isBadRelease(vc.Release) && !s.recentlyFailedRelease(vc.Release) && !s.rejectedFor(title.Key, vc.Release)
 		label := VersionProfileLabel(vc.Profile)
 		if label == "" || releaseparse.DiscSourceLabel(vc.Release, "") != "" {
@@ -442,7 +442,7 @@ func (s *Service) viewerTitleChoiceForResolve(ctx context.Context, req core.Reso
 		return nil
 	}
 	core.NotePrivate(ctx, []core.Release{vc.Release})
-	if !s.PlaybackAccountAvailable(vc.Release) || !rememberedVersionEligible(req.Client.Protocol, vc.Release) {
+	if !s.PlaybackAccountAvailable(vc.Release) || !rememberedVersionEligible(req.Client.Protocol, vc.Release) || !s.closedFiles.Usable(ctx, req.User, vc.Release) {
 		return nil
 	}
 	if exclude[vc.Release.ID] || excludedByRelease(req.ExcludeReleases, vc.Release) || s.isBadRelease(vc.Release) || s.recentlyFailedRelease(vc.Release) || s.recentlyFailedForTitle(req.Title.Key, vc.Release) || s.rejectedFor(req.Title.Key, vc.Release) {

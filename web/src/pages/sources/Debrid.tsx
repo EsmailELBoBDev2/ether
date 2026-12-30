@@ -610,7 +610,8 @@ export function DebridSources({
           draft &&
           !isNew && (
             <>
-              {savedProvider && kindInfo(kinds, savedProvider.kind)?.capabilities?.deliveryChoice ? (
+              {savedProvider &&
+              kindInfo(kinds, savedProvider.kind)?.capabilities?.deliveryChoice ? (
                 <DeliveryChoice
                   key={savedProvider.kind}
                   kind={savedProvider.kind}

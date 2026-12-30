@@ -49,7 +49,9 @@ export const entries: Record<string, Explain> = {
   includeAdult: {
     label: msg("Include erotic films and shows"),
     config: "catalog.includeAdult",
-    summary: msg("Off: what TMDB marks as erotic is hidden from everyone, except titles you keep. Porn is never shown either way."),
+    summary: msg(
+      "Off: what TMDB marks as erotic is hidden from everyone, except titles you keep. Porn is never shown either way.",
+    ),
     tier: "more",
     aliases: ["adult", "adult titles", "erotic", "softcore", "nsfw", "porn", "18+", "explicit"],
     what: msg(

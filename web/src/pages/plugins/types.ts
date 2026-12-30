@@ -747,7 +747,9 @@ export function buildGrantItems(detail: PluginDetail): GrantItem[] {
   if (d.sources && d.sources !== "none") {
     items.push({
       key: "sources.copy",
-      label: t("Can copy a file offered by another source plugin into this plugin’s library cache."),
+      label: t(
+        "Can copy a file offered by another source plugin into this plugin’s library cache.",
+      ),
       revocable: true,
     });
   }

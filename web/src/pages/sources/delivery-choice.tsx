@@ -14,9 +14,7 @@ function deliveryHelp(kind: string, service: string): string {
   const help = [
     t("Applies to every {service} account.", { service }),
     t("With Auto or Redirect, {service} sees the viewer's address.", { service }),
-    kind === "realdebrid"
-      ? t("It can block an account used from several addresses at once.")
-      : "",
+    kind === "realdebrid" ? t("It can block an account used from several addresses at once.") : "",
   ];
   return help.filter(Boolean).join(" ");
 }

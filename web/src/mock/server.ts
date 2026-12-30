@@ -2472,7 +2472,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
           kind: "debridge",
           label: "Debridge",
           blurb: "Stream torrents Debridge already has.",
-          capabilities: { deliveryChoice: true, bulkCacheCheck: true, torrentList: false, cacheVerdicts: true },
+          capabilities: {
+            deliveryChoice: true,
+            bulkCacheCheck: true,
+            torrentList: false,
+            cacheVerdicts: true,
+          },
           needsBaseUrl: true,
           allowed: true,
         },

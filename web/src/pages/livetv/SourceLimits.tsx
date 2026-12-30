@@ -97,8 +97,12 @@ export function SourceLimits({
                 "Automatic waits only when your provider limits connections and all of them are in use: the next stream starts a second after one has ended.",
               )
             : gapChoice === "off"
-              ? t("New streams start straight away, even on a connection that has only just become free.")
-              : t("When all connections are in use, the next stream starts this long after one has ended.")
+              ? t(
+                  "New streams start straight away, even on a connection that has only just become free.",
+                )
+              : t(
+                  "When all connections are in use, the next stream starts this long after one has ended.",
+                )
         }
       >
         <Segmented

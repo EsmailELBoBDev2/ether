@@ -834,7 +834,8 @@ func (a *App) activateAutoPrivateRuntime(ctx context.Context, p *deploymentRunti
 			case <-runCtx.Done():
 				return
 			case <-ticker.C:
-				op, c := context.WithTimeout(runCtx, 3*time.Second)
+				// Allow a full status RPC and leave time to act on a timeout.
+				op, c := context.WithTimeout(runCtx, time.Duration(p.settings.EncoderRPCDeadlineMillis)*time.Millisecond+time.Second)
 				_ = runtime.Tick(op)
 				c()
 			}

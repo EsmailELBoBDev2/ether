@@ -28,6 +28,7 @@ type routedPlay struct {
 
 	mu       sync.Mutex
 	current  string
+	started  time.Time
 	grant    string // session-scoped media grant on the original playlist
 	position livetv.Continuation
 	opening  chan struct{}
@@ -86,7 +87,7 @@ func (a *App) publicPlay(id string) *routedPlay {
 
 func (a *App) rememberTune(in liveTVWorkRequest, info frontend.LiveTVSessionInfo) {
 	in.target, in.viewer = nil, nil
-	p := &routedPlay{tune: in, id: info.ID, current: info.ID, subscription: info.SubscriptionID, format: outputFormat(info.MediaInfo)}
+	p := &routedPlay{tune: in, id: info.ID, current: info.ID, started: info.StartedAt, subscription: info.SubscriptionID, format: outputFormat(info.MediaInfo)}
 	p.expire = time.AfterFunc(core.PausedSessionRetention, func() { a.forgetTune(p) })
 	a.livePlays.Store(p.id, p)
 }
@@ -152,17 +153,24 @@ func (p *routedPlay) playlist(id string, body []byte) {
 // A failed request is only suspicion. Ask about this exact session on a
 // fresh connection. Never turn a successful "stopped" answer into a new tune.
 func (a *App) lostLiveWorker(ctx context.Context, id string) bool {
-	start := time.Now()
+	ctx, done := context.WithTimeout(ctx, 3*time.Second)
+	defer done()
+	var previousRefusal bool
 	for ctx.Err() == nil {
 		check, cancel := context.WithTimeout(ctx, time.Second)
-		_, err := sendLiveTVWorker[bool](check, a, "running", liveTVWorkRequest{ID: id})
+		running, err := sendLiveTVWorker[bool](check, a, "running", liveTVWorkRequest{ID: id})
 		cancel()
 		if err == nil {
+			if !running {
+				a.cleanupLiveTVSession(id)
+			}
 			return false
 		}
-		if errors.Is(err, outbound.ErrEndpointUnavailable) || sockerr.IsConnReset(err) || time.Since(start) >= 3*time.Second {
+		refused := errors.Is(err, outbound.ErrEndpointUnavailable) || sockerr.IsConnReset(err)
+		if refused && previousRefusal {
 			return true
 		}
+		previousRefusal = refused
 		if nodes, e := a.cluster.Nodes(ctx); e == nil {
 			found := false
 			for _, n := range nodes {
@@ -177,11 +185,10 @@ func (a *App) lostLiveWorker(ctx context.Context, id string) bool {
 		}
 		select {
 		case <-ctx.Done():
-			return false
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return false
+	return errors.Is(ctx.Err(), context.DeadlineExceeded)
 }
 
 // One attempt per play, shared by overlapping media and access requests.
@@ -243,10 +250,24 @@ func (a *App) reopenLive(ctx context.Context, p *routedPlay, id string) {
 	ctx = in.tuneContext(ctx)
 	p.mu.Lock()
 	retry := liveRetry{livetv.SessionRoute(id), p.position}
+	started := p.started
 	p.mu.Unlock()
+	if started.IsZero() {
+		started = in.Choices.Pressed
+	}
 	ctx = context.WithValue(ctx, liveRetryKey{}, retry)
 	ctx = livetv.WithContinuation(ctx, retry.position)
 	for ctx.Err() == nil {
+		// A switch through another entry may have outlived the worker
+		// and its expiry notice. Only a newer tune can displace this one.
+		if a.playback != nil && in.Caps.ClientID != "" {
+			for _, next := range a.playback.NewerChannels(ctx, in.ViewerID, in.Caps.ClientID, started) {
+				if next.ID != id && next.ID != p.id && livetv.ReplacesViewer(in.ViewerID, in.Caps, started, next.UserID, next.Client, next.StartedAt) {
+					a.cleanupLiveTVSession(id)
+					return
+				}
+			}
+		}
 		u, err := a.liveTVViewer(ctx, in.ViewerID, in.Delegated)
 		if err != nil || !a.cfg.Get().LiveTV.AppsOffered() {
 			return
@@ -264,8 +285,9 @@ func (a *App) reopenLive(ctx context.Context, p *routedPlay, id string) {
 			p.mu.Lock()
 			stopped := p.stopped || outputFormat(info.MediaInfo) != p.format
 			if !stopped {
-				p.current = info.ID
+				p.current, p.started = info.ID, info.StartedAt
 			}
+			a.retireLiveWorker(id, in.ViewerID)
 			p.mu.Unlock()
 			if stopped {
 				a.forgetTune(p)
@@ -285,6 +307,48 @@ func (a *App) reopenLive(ctx context.Context, p *routedPlay, id string) {
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// A private network failure can leave the old worker serving this viewer.
+// The cluster notice can still reach it. Retry the exact ID independently
+// of the player and its public mapping until this boot confirms the stop.
+func (a *App) retireLiveWorker(id string, viewer int64) {
+	a.retiringLive.Store(id, struct{}{})
+	if !a.background.Start(func(ctx context.Context) {
+		defer a.retiringLive.Delete(id)
+		a.sendLiveTVNotice(ctx, liveTVNotice{Kind: "superseded", Session: id, ViewerID: viewer})
+		for delay := time.Second; a.retiringWorker(id) && !a.stopOldWorker(ctx, id); delay = min(delay*2, 5*time.Second) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+	}) {
+		a.retiringLive.Delete(id)
+	}
+}
+
+func (a *App) retiringWorker(id string) bool {
+	_, ok := a.retiringLive.Load(id)
+	return ok
+}
+
+func (a *App) stopOldWorker(ctx context.Context, id string) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	nodes, err := a.cluster.Nodes(ctx)
+	if err != nil {
+		return false
+	}
+	for _, n := range nodes {
+		if n.Live && liveRoute(n) == livetv.SessionRoute(id) {
+			// Bypass the public mapping, which now addresses the replacement.
+			_, err = sendLiveTVWorker[any](ctx, a, "owner-stop", liveTVWorkRequest{ID: id, target: &n})
+			return err == nil || errors.Is(err, core.ErrNotFound)
+		}
+	}
+	return true // The original boot has left membership.
 }
 
 // A connected socket can go silent. Check the worker separately while
@@ -365,6 +429,9 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, in live
 	}
 	if stop && (err == nil || errors.Is(err, core.ErrNotFound)) {
 		a.forgetTune(p)
+		if a.retiringWorker(id) && a.stopOldWorker(ctx, id) {
+			a.retiringLive.Delete(id)
+		}
 	}
 	if method == "allowed-session" && in.ViewerID == p.tune.ViewerID && (errors.Is(err, core.ErrNotAvailable) || errors.Is(err, context.DeadlineExceeded)) {
 		if a.recoverLive(ctx, p, current) {

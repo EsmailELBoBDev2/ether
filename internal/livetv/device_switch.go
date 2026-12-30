@@ -255,9 +255,16 @@ func (tx *deviceSwitch) commit(ctx context.Context, ss *session, archive *catchU
 func (tx *deviceSwitch) closePrevious(replaced []*session) {
 	for _, old := range replaced {
 		tx.s.sessionLog(old).Info("live session superseded", "replacement_session", tx.id)
-		old.closeWithReason(tx.s, false, true)
+		tx.s.closeReplaced(old)
 	}
 	if len(replaced) != 0 {
 		tx.s.notifySessionsChanged()
+	}
+}
+
+func (s *Service) closeReplaced(old *session) {
+	old.closeWithReason(s, false, true)
+	if SessionRoute(old.info.ID) != "" && s.o.SessionExpired != nil {
+		s.o.SessionExpired(old.info.ID)
 	}
 }

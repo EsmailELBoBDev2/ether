@@ -730,6 +730,30 @@ func (r *registry) remoteSessions(ctx context.Context) []*core.PlaySession {
 	return out
 }
 
+// NewerChannels includes the last snapshot of a lost worker. A later
+// channel on that device still supersedes an earlier one after a crash.
+func (m *Manager) NewerChannels(ctx context.Context, viewer int64, client string, after time.Time) []*core.PlaySession {
+	if m.reg == nil {
+		return nil
+	}
+	rows, err := m.reg.db.QueryContext(ctx, `SELECT data FROM playback_live_sessions
+		WHERE kind=? AND user_id=? AND client_id=? AND started_at>=? AND updated_at>=?`,
+		unitGroup, viewer, client, after.UnixMilli(), m.now().Add(-staleRowAge).UnixMilli())
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var list []*core.PlaySession
+	for rows.Next() {
+		var raw string
+		var ps core.PlaySession
+		if rows.Scan(&raw) == nil && json.Unmarshal([]byte(raw), &ps) == nil && ps.StartedAt.After(after) && !strings.HasPrefix(ps.ID, "ether-recording-") {
+			list = append(list, &ps)
+		}
+	}
+	return list
+}
+
 // RemoteSessions returns the sessions other cluster nodes are serving, as
 // the owner's status page presents them: a live TV viewing unit stands for
 // its programme sources. Each has Node set. Nil on a standalone server.

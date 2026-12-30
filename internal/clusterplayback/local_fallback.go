@@ -326,6 +326,7 @@ func (r *Runtime) recoverSessionNow(ctx context.Context, sessionID string, force
 		}
 		detector, probeErr := r.probeEncoder(ctx, &view)
 		if probeErr == nil {
+			r.recordBufferedProbe(&view, detector, nil)
 			return nil
 		}
 		if detector != "worker-boot-replaced" && detector != "encoder-retired" && detector != "status-denied" && detector != "status-unreachable" {

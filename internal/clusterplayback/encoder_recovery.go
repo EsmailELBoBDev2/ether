@@ -21,19 +21,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-// Leave time in the controller tick for a recovery decision. A slow
-// response still needs repeated failures across the full grace period.
-func (r *Runtime) probeDeadline() time.Duration {
-	if r.o.FullServerOffload {
-		return min(time.Second, r.o.EncoderRPCDeadline)
-	}
-	return r.o.EncoderRPCDeadline
-}
-
 // probeEncoder distinguishes a successful status reporting an active process
 // from transport loss. EncoderErr==pending is normal for an active process.
 func (r *Runtime) probeEncoder(ctx context.Context, x *execution) (string, error) {
-	c, cancel := context.WithTimeout(ctx, r.probeDeadline())
+	c, cancel := context.WithTimeout(ctx, r.o.EncoderRPCDeadline)
 	defer cancel()
 	// A StatefulSet can publish membership with a new TLS incarnation before
 	// the replacement advertises placement capacity. Authenticate that boot

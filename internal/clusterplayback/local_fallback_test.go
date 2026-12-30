@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -225,6 +226,8 @@ type singleWorkerHarness struct {
 	workerToggle  *goneToggleEncoder
 	workerServer  *httptest.Server
 	dropProbe     atomic.Bool
+	slowStatus    atomic.Bool
+	delayed       atomic.Int32
 	manager       *playback.Manager
 	localRecovery *fakeLocalRecovery
 	selfID        nodewire.Identity
@@ -339,6 +342,22 @@ func newSingleWorkerHarness(t *testing.T, withLocalRecovery bool) *singleWorkerH
 		if h.dropProbe.Swap(false) {
 			panic(http.ErrAbortHandler)
 		}
+		if h.slowStatus.Load() {
+			b, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			if bytes.Contains(b, []byte(`"status"`)) {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, r)
+				h.delayed.Add(1)
+				<-time.After(1500 * time.Millisecond)
+				for k, v := range rec.Header() {
+					w.Header()[k] = v
+				}
+				w.WriteHeader(rec.Code)
+				_, _ = w.Write(rec.Body.Bytes())
+				return
+			}
+		}
 		handler.ServeHTTP(w, r)
 	}))
 	workerSrv.TLS = guards[1].ServerTLS()
@@ -413,6 +432,44 @@ func (h *singleWorkerHarness) snapshotNodeChanges() []nodeChangeRecord {
 	h.nodeChangedMu.Lock()
 	defer h.nodeChangedMu.Unlock()
 	return append([]nodeChangeRecord(nil), h.nodeChanges...)
+}
+
+func TestFilmSlowStatus(t *testing.T) {
+	h := newSingleWorkerHarness(t, true)
+	ctx := t.Context()
+	q := core.HLSRequest{
+		SessionID:       "slow-status",
+		Info:            core.MediaInfo{Duration: time.Minute, Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Height: 720}}},
+		SegmentDuration: 4 * time.Second,
+		Decision:        core.Decision{Kind: core.DecisionTranscode, AudioCopy: true, Container: "mpegts", SubtitleStream: -1},
+	}
+	if _, err := h.front.StartPreparedHLS(ctx, 9, h.prepareLocalSource(t, ctx), q); err != nil {
+		t.Fatal(err)
+	}
+	h.front.o.EncoderRPCDeadline = 2 * time.Second
+	h.front.o.EncoderFailureGrace = 3 * time.Second
+	h.front.o.FullServerOffload = true
+	h.dropProbe.Store(true)
+	_ = h.front.Tick(ctx)
+	h.slowStatus.Store(true)
+	for range 5 {
+		_ = h.front.MaintainCoordination(ctx)
+		op, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_ = h.front.Tick(op)
+		cancel()
+		if len(h.localRecovery.snapshotCalls()) != 0 {
+			t.Fatal("slow status displaced an active encoder")
+		}
+		h.front.mu.Lock()
+		failed := h.front.executions[q.SessionID].failedProbes
+		h.front.mu.Unlock()
+		if failed != 0 {
+			t.Errorf("successful status left %d failed probes", failed)
+		}
+	}
+	if h.delayed.Load() != 5 {
+		t.Fatalf("got %d slow status checks", h.delayed.Load())
+	}
 }
 
 func TestFilmConfirmsWorkerLoss(t *testing.T) {

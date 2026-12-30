@@ -500,6 +500,7 @@ type App struct {
 	placesAnswered     usedOnce
 	relayedPlays       relayedPlays
 	livePlays          sync.Map // public ID -> *routedPlay
+	retiringLive       sync.Map // superseded worker IDs awaiting Stop
 	liveTVActivityAt   atomic.Int64
 	liveTVRequests     atomic.Pointer[lifecycle.Group]
 	liveTVOwnerHandler http.Handler

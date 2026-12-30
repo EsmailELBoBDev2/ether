@@ -335,7 +335,7 @@ func (a *App) workerLiveSessions(ctx context.Context, u *core.User, local []fron
 		in.target = &node
 		sessions, _ := callLiveTVWorker[[]frontend.LiveTVSessionInfo](ctx, a, "sessions", in)
 		for _, ss := range sessions {
-			if livetv.SessionRoute(ss.ID) == liveRoute(node) {
+			if livetv.SessionRoute(ss.ID) == liveRoute(node) && !a.retiringWorker(ss.ID) {
 				local = append(local, ss)
 			}
 		}

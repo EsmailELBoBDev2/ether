@@ -852,6 +852,10 @@ func (a *App) relayLiveTVMedia(w http.ResponseWriter, r *http.Request, action st
 	if p, id := a.routedPlay(input.ID); p != nil {
 		return a.serveRoutedPlay(w, r, action, input, p, id)
 	}
+	if a.retiringWorker(input.ID) {
+		http.NotFound(w, r)
+		return nil
+	}
 	return a.relayLiveTV(w, r, liveTVWorkerPath+"media/"+action, "", &input)
 }
 
@@ -921,6 +925,7 @@ const liveTVNoticeTopic = "livetv:placement-notice"
 
 type liveTVNotice struct {
 	NodeID, Kind, Session string
+	ViewerID              int64
 }
 
 func (a *App) publishLiveTVNotice(kind, session string) {
@@ -932,12 +937,16 @@ func (a *App) publishLiveTVNotice(kind, session string) {
 	if !routed && a.cfg.Get().LiveTV.NodeID != node {
 		return
 	}
-	raw, _ := json.Marshal(liveTVNotice{NodeID: node, Kind: kind, Session: session})
 	a.background.Start(func(parent context.Context) {
-		ctx, cancel := context.WithTimeout(parent, time.Second)
-		defer cancel()
-		_ = a.cluster.Publish(ctx, liveTVNoticeTopic, raw)
+		a.sendLiveTVNotice(parent, liveTVNotice{NodeID: node, Kind: kind, Session: session})
 	})
+}
+
+func (a *App) sendLiveTVNotice(parent context.Context, notice liveTVNotice) {
+	ctx, cancel := context.WithTimeout(parent, time.Second)
+	defer cancel()
+	raw, _ := json.Marshal(notice)
+	_ = a.cluster.Publish(ctx, liveTVNoticeTopic, raw)
 }
 
 // Serving nodes report browse demand without putting a private RPC on the
@@ -966,6 +975,12 @@ func (a *App) subscribeLiveTVWorker() {
 			a.livetv.WakeRecorder()
 			return
 		}
+		if notice.Kind == "superseded" && a.autoLiveRelay() && notice.ViewerID > 0 && livetv.SessionRoute(notice.Session) == liveRoute(a.cluster.Self()) {
+			a.background.Start(func(ctx context.Context) {
+				_ = a.livetv.Stop(ctx, notice.Session, &core.User{ID: notice.ViewerID})
+			})
+			return
+		}
 		if a.liveTVRemote() {
 			if a.cfg.Get().LiveTV.NodeID != notice.NodeID {
 				return
@@ -978,6 +993,7 @@ func (a *App) subscribeLiveTVWorker() {
 			a.livetv.InvalidatePlacedGuide()
 			a.frontends.notifyLiveLineup(0)
 		case "expired":
+			a.retiringLive.Delete(notice.Session)
 			a.cleanupLiveTVSession(notice.Session)
 		}
 	}))

@@ -187,7 +187,7 @@ func (s *Service) EndPrevious(id string, user int64, caps core.ClientCaps, press
 	}
 	delete(s.sessions, id)
 	s.mu.Unlock()
-	ss.closeWithReason(s, false, true)
+	s.closeReplaced(ss)
 	s.notifySessionsChanged()
 }
 

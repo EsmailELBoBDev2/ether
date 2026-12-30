@@ -205,27 +205,32 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 		at    []time.Duration // when each comes, counted from the start
 		web   bool            // a web page watches
 		rests bool            // no encoder could take over a moment ago
+		apple bool            // an Apple TV watches
 	}{
-		{"the first", []step{{bad(0), false}, {pieces[4], true}, {pieces[5], true}}, false, 0, nil, false, false},
-		{"the first, the next relies on it", []step{{bad(0), false}, {pieces[1], false}, {pieces[4], true}}, false, 0, nil, false, false},
-		{"the second", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false, 0, nil, false, false},
-		{"three at the start", []step{{bad(0), false}, {bad(4), false}, {bad(0), false}}, true, 0, nil, false, false},
-		{"three later on", []step{{pieces[0], true}, {bad(4), true}, {bad(0), true}, {bad(4), false}}, true, 0, nil, false, false},
+		{"the first", []step{{bad(0), false}, {pieces[4], true}, {pieces[5], true}}, false, 0, nil, false, false, false},
+		{"the first, the next relies on it", []step{{bad(0), false}, {pieces[1], false}, {pieces[4], true}}, false, 0, nil, false, false, false},
+		{"the second", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false, 0, nil, false, false, false},
+		{"three at the start", []step{{bad(0), false}, {bad(4), false}, {bad(0), false}}, true, 0, nil, false, false, false},
+		{"three later on", []step{{pieces[0], true}, {bad(4), true}, {bad(0), true}, {bad(4), false}}, true, 0, nil, false, false, false},
 		// Broken from the first piece on. The encoder keeps at least half of the start.
-		{"all of 2 s", []step{{bad(0), false}, {bad(4), false}}, true, 2 * time.Second, []time.Duration{1500 * time.Millisecond, 3500 * time.Millisecond}, false, false},
-		{"the second of 4 s", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false, 4 * time.Second, []time.Duration{4 * time.Second, 8 * time.Second, 12 * time.Second}, false, false},
-		{"all of 4 s", []step{{bad(0), false}}, true, 4 * time.Second, []time.Duration{time.Second}, false, false},
+		{"all of 2 s", []step{{bad(0), false}, {bad(4), false}}, true, 2 * time.Second, []time.Duration{1500 * time.Millisecond, 3500 * time.Millisecond}, false, false, false},
+		{"the second of 4 s", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false, 4 * time.Second, []time.Duration{4 * time.Second, 8 * time.Second, 12 * time.Second}, false, false, false},
+		{"all of 4 s", []step{{bad(0), false}}, true, 4 * time.Second, []time.Duration{time.Second}, false, false, false},
 		// Its decoder stops for good at a damaged picture, so it never gets one. The copy
 		// ends at the second in a row only, and then nothing of it follows, sound or not.
-		{"a web page, one damaged piece", []step{{pieces[0], true}, {bad(4), false}, {pieces[4], true}, {bad(4), false}, {pieces[4], true}}, false, 0, nil, true, false},
-		{"a web page, two in a row", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {pieces[0], false}}, true, 0, nil, true, false},
+		{"a web page, one damaged piece", []step{{pieces[0], true}, {bad(4), false}, {pieces[4], true}, {bad(4), false}, {pieces[4], true}}, false, 0, nil, true, false, false},
+		{"a web page, two in a row", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {pieces[0], false}}, true, 0, nil, true, false, false},
 		// One without its description goes on from what the page did not get: it is damaged.
-		{"a web page, the next relies on the one before", []step{{pieces[0], true}, {bad(4), false}, {pieces[1], false}, {pieces[4], false}}, true, 0, nil, true, false},
-		{"a web page, no headers and no encoder", []step{{pieces[0], true}, {bad(4), false}, {pieces[1], false}, {pieces[2], false}, {pieces[4], true}}, false, 0, nil, true, true},
-		{"a web page, the start", []step{{bad(0), false}, {pieces[4], true}}, false, 0, nil, true, false},
+		{"a web page, the next relies on the one before", []step{{pieces[0], true}, {bad(4), false}, {pieces[1], false}, {pieces[4], false}}, true, 0, nil, true, false, false},
+		{"a web page, no headers and no encoder", []step{{pieces[0], true}, {bad(4), false}, {pieces[1], false}, {pieces[2], false}, {pieces[4], true}}, false, 0, nil, true, true, false},
+		{"a web page, the start", []step{{bad(0), false}, {pieces[4], true}}, false, 0, nil, true, false, false},
 		// However little they last: the channel is running and nothing of these is listed.
-		{"a web page, two short ones", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {pieces[0], false}}, true, time.Millisecond, nil, true, false},
-		{"a web page, no encoder can take over", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {bad(4), false}, {pieces[0], true}}, false, 0, nil, true, true},
+		{"a web page, two short ones", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {pieces[0], false}}, true, time.Millisecond, nil, true, false, false},
+		{"a web page, no encoder can take over", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {bad(4), false}, {pieces[0], true}}, false, 0, nil, true, true, false},
+		// It stops at the first damaged piece and does not come back, so it gets none.
+		{"an Apple TV, one damaged piece", []step{{pieces[0], true}, {bad(4), false}, {pieces[4], false}}, true, 0, nil, false, false, true},
+		{"an Apple TV, no encoder can take over", []step{{pieces[0], true}, {bad(4), false}, {pieces[0], true}}, false, 0, nil, false, true, true},
+		{"an Apple TV, the start", []step{{bad(0), false}, {pieces[4], true}}, false, 0, nil, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := testService(t, Options{Transcoder: &decoderAt{path: bin}})
@@ -234,6 +239,9 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 			var caps core.ClientCaps
 			if tc.web {
 				caps.Product = "Jellyfin Web"
+			}
+			if tc.apple {
+				caps = core.ClientCaps{Protocol: "plex", Product: "Plex for Apple TV", Platform: "tvOS"}
 			}
 			p := s.newRelayProducer(ss, info, caps, core.Decision{Container: "mpegts", VideoCopy: true}, 2*time.Second)
 			if tc.rests {
@@ -245,7 +253,7 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 					p.created = time.Now().Add(-tc.at[i])
 				}
 				dur := cmp.Or(tc.dur, time.Second)
-				if i == 1 && tc.web {
+				if i == 1 && (tc.web || tc.apple) {
 					p.tl.window = []*ownedSegment{{}} // the channel is running
 				}
 				seg := &ownedSegment{ext: "ts", dur: dur, data: st.data, format: mediaFormat{known: true, video: "h264", width: 640, height: 360}}
@@ -253,7 +261,7 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 					t.Fatalf("piece %d is shown: %v", i, aired)
 				}
 				from := len(tc.steps) - 1
-				if tc.web {
+				if tc.web || tc.apple {
 					from-- // one follows the third, and finds the copy ended
 				}
 				// A piece kept from a web page is no producer that hangs. While no encoder can
@@ -334,6 +342,31 @@ func TestAWebPageGetsTheNextProgramme(t *testing.T) {
 		first, again := p.accept(piece(bad)), p.accept(piece(bad))
 		if first || again || !p.damaged.Load() {
 			t.Fatalf("programme %d: two damaged pieces in a row did not end its copy", programme)
+		}
+	}
+	p.tl.window = nil
+}
+
+// A copy whose groups lean on the one before (an open group of pictures) is sound, cut in
+// front of any of them: an Apple TV, for which one damaged piece ends the copy, keeps it.
+func TestAHealthyOpenGroupSourceStaysACopyOnAnAppleTV(t *testing.T) {
+	pieces := describedOnce(t, "h264", true)
+	ffmpeg, _ := exec.LookPath("ffmpeg")
+	s := testService(t, Options{Transcoder: &decoderAt{path: ffmpeg}})
+	ss := &session{ctx: t.Context(), info: SessionInfo{ID: "open", Channel: Channel{ID: "c"}}, inputSource: StreamSource{ID: "src"}}
+	info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
+	p := s.newRelayProducer(ss, info, core.ClientCaps{Protocol: "plex", Product: "Plex for Apple TV", Platform: "tvOS"}, core.Decision{Container: "mpegts", VideoCopy: true}, 2*time.Second)
+	p.created = time.Now().Add(time.Hour) // however slow this machine is
+	if !p.stopsAtDamage {
+		t.Fatal("this player is not taken for one that stops at damage")
+	}
+	for i, data := range pieces {
+		if i == 1 {
+			p.tl.window = []*ownedSegment{{}} // the channel is running
+		}
+		seg := &ownedSegment{ext: "ts", dur: time.Second, data: data, format: mediaFormat{known: true, video: "h264", width: 640, height: 360}}
+		if !p.accept(seg) || p.damaged.Load() {
+			t.Fatalf("sound piece %d is taken for damaged", i)
 		}
 	}
 	p.tl.window = nil

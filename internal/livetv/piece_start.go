@@ -18,9 +18,13 @@ const pieceStartSlack = 500 * time.Millisecond
 // nextPiece finds the piece that follows what the copy has handed out, or nil where the
 // count does not lead to a full picture: after a jump in the timestamps, or when the
 // copy connected again in between.
-func (p *relayProducer) nextPiece() *pieceStart {
+func (p *relayProducer) nextPiece() *pieceStart { return p.pieceBack(0) }
+
+// pieceBack is the same for the piece that begins back before what the copy has handed
+// out.
+func (p *relayProducer) pieceBack(back time.Duration) *pieceStart {
 	p.mu.Lock()
-	startedAt, taken, none := p.startedAt, p.ingest.taken, p.ingest.lastMSN < 0 || p.ingest.uncounted
+	startedAt, taken, none := p.startedAt, p.ingest.taken-back, p.ingest.lastMSN < 0 || p.ingest.uncounted
 	p.mu.Unlock()
 	g := p.s.sessionGrant(p.inputSession())
 	if g == nil || none {

@@ -169,6 +169,10 @@ type relayProducer struct {
 	// overlong is set when a cut outlasted the target for a player that takes
 	// none of those (run loop only).
 	overlong bool
+	// stopsAtDamage: see stopsAtDamage. heldFrom is where the first damaged piece kept
+	// from such a player begins, for the encoder that takes over.
+	stopsAtDamage bool
+	heldFrom      *pieceStart
 	// encodeFrom is where the encoder that takes over from a copy begins; nil is
 	// where the copy stopped reading (run loop only).
 	encodeFrom *pieceStart
@@ -321,7 +325,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 			tl.startHoldEnd = began.Add(startPairLimit)
 		}
 	}
-	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst, created: time.Now(), web: webPlayer(caps)}
+	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst, created: time.Now(), web: webPlayer(caps), stopsAtDamage: stopsAtDamage(caps)}
 	tl.leavesStill.Store(leavesStillPlaylist(caps))
 	p.updateOutputDeadline(info, dec)
 	p.bind(ss)
@@ -339,6 +343,11 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 func keyframeRelayOpening(info core.MediaInfo) bool {
 	return info.Container == "mpegts" && info.Video() != nil
 }
+
+// stopsAtDamage reports a player that does not get over a copied piece whose pictures miss
+// their references: it gives the channel up, tunes it anew and stays still. Such a player
+// gets no damaged piece. A web page's player is another matter (webPlayer).
+func stopsAtDamage(caps core.ClientCaps) bool { return plexOnAppleTV(caps) }
 
 // opensBeforeItsPlaylist reports an app that opens the channel with a call of its
 // own and gets the playlist's address afterwards. An app that knows only a link
@@ -896,9 +905,10 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	opened := p.openedMedia
 	dropped := p.droppedSkewed
 	p.mu.Unlock()
-	// A web page's player gets no damaged segment of a copy (webPlayer). Once the
+	// Some players get no damaged segment of a copy (webPlayer, stopsAtDamage). Once the
 	// copy is to end, nothing more of it is listed: it isn't looked at any more.
-	if p.web && copyMode && !p.copyFirst && p.damaged.Load() {
+	without := p.web || p.stopsAtDamage
+	if without && copyMode && !p.copyFirst && p.damaged.Load() {
 		return false
 	}
 	var piece [][]byte
@@ -978,14 +988,24 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			if p.web && p.tl.started() {
 				after = 2
 			}
+			// What the decoder found wanting, this player does not get over even once. A
+			// count of the input's packets alone does not say which piece lacks them.
+			first := p.stopsAtDamage && !missing && p.tl.started()
+			if first {
+				after = 1
+			}
 			p.mu.Lock()
 			rests := time.Now().Before(p.damageRetryAt)
 			p.mu.Unlock()
-			if late || p.badSegments >= after && (p.web || !p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
+			if late || p.badSegments >= after && (p.web || first || !p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
 				if rests {
 					p.badSegments, p.badMedia = 0, 0
 				} else {
 					p.damaged.Store(true)
+					if first {
+						p.heldFrom = p.pieceBack(p.ingest.offered)
+						return false
+					}
 					// A running copy goes on until the encoder has caught up, so this
 					// piece stays in it.
 					if !missing && !p.keepsDamaged() {
@@ -996,7 +1016,9 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// A web page's player stops for good at such a segment, so it goes without: the
 			// copy goes on behind it. That holds, too, while no encoder can take over: a
 			// picture that stands comes back, a stopped decoder does not.
-			if p.web {
+			// Nor does one that stops at it get it while no encoder can take over: a short
+			// hole is the lesser harm.
+			if p.web || first {
 				if !rests {
 					p.mu.Lock()
 					p.progress = time.Now() // the producer works, this is no hang
@@ -1454,6 +1476,11 @@ func (p *relayProducer) run(ctx context.Context) {
 			switch {
 			case gaveUp:
 				p.staysCopied()
+			case started && p.stopsAtDamage:
+				// The damaged piece was not listed: the encoder begins with it, so
+				// no picture is missing and none comes twice.
+				p.encodeFrom, p.heldFrom = p.heldFrom, nil
+				p.escalate(ctx, "input damage: re-encoding conceals it")
 			case !started || !p.overlapDamage(ctx):
 				p.escalate(ctx, "input damage: re-encoding conceals it")
 			}
@@ -2176,8 +2203,8 @@ func (p *relayProducer) escalate(ctx context.Context, why string) {
 	p.dropTrial()
 	next, ok := p.reencodeDecision()
 	if !ok {
-		if p.web {
-			p.staysCopied() // and goes on being looked at, for the page's sake
+		if p.web || p.stopsAtDamage {
+			p.staysCopied() // and goes on being looked at, for the player's sake
 		}
 		return
 	}

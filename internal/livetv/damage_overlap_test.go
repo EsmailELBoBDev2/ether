@@ -6,6 +6,9 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +43,10 @@ type burstSource struct {
 	warmUp  time.Duration // until the encoder has its first piece; 0 it never has one
 	pace    time.Duration // the least between two pieces of the encoder; 0 is none
 	broken  bool          // the encoder's list can't be had
+	// real is a sound piece of picture the copy's pieces carry, for a check that
+	// decodes them; decoder is the program that does.
+	real    []byte
+	decoder string
 
 	mu         sync.Mutex
 	torn       int64
@@ -65,14 +72,38 @@ func (e *burstSource) StartHLS(_ context.Context, req core.HLSRequest) (core.HLS
 	if req.Decision.VideoCopy {
 		return &burstPieces{src: e, started: time.Now()}, nil
 	}
+	join := e.g.joinAt.Swap(nil)
 	var first time.Duration
-	for !e.sourceAt(first).After(time.Now()) {
-		first += e.cut
+	if join != nil {
+		join.tap.mu.Lock()
+		for _, m := range join.tap.marks {
+			if m.entry == join.entry {
+				first = tsTime(m.clock - join.tap.marks[0].clock)
+			}
+		}
+		join.tap.mu.Unlock()
+	} else {
+		for !e.sourceAt(first).After(time.Now()) {
+			first += e.cut
+		}
 	}
 	p := &burstPieces{src: e, encoder: true, first: first, started: time.Now()}
 	e.encoders = append(e.encoders, p)
-	e.decision, e.joinedAt = req.Decision, e.g.joinAt.Swap(nil)
+	e.decision, e.joinedAt = req.Decision, join
 	return p, nil
+}
+
+func (e *burstSource) FFmpegPath() string { return e.decoder }
+
+// pieceName is what a piece of the stand-in says it is.
+func pieceName(data []byte) string {
+	for _, prefix := range []string{"cut-", "conv-"} {
+		if _, rest, ok := strings.Cut(string(data), prefix); ok {
+			name, _, _ := strings.Cut(rest, "|")
+			return prefix + name
+		}
+	}
+	return ""
 }
 
 func (p *burstPieces) Close() error {
@@ -130,19 +161,30 @@ func (p *burstPieces) ServeSegment(w http.ResponseWriter, _ *http.Request, n int
 		p.src.mu.Unlock()
 	}
 	from := p.first + time.Duration(n)*cut
-	fmt.Fprintf(w, "%s-%d-%d", name, from.Milliseconds(), (from + cut).Milliseconds())
+	label := fmt.Sprintf("%s-%d-%d", name, from.Milliseconds(), (from + cut).Milliseconds())
+	if p.encoder || p.src.real == nil {
+		fmt.Fprint(w, label)
+		return
+	}
+	// The picture, and a stuffing packet that names the piece and says if it is broken.
+	if p.src.damaged[n] {
+		label += "|bad"
+	}
+	stuffing := append([]byte{0x47, 0x1f, 0xff, 0x10}, label+"|"...)
+	_, _ = w.Write(slices.Concat(p.src.real, stuffing, make([]byte, tsPacket-len(stuffing))))
 }
 
 // burstTap is the input's store with a full picture every two seconds and the copy
 // reading it, so the producer can tell where the piece after the copied ones begins.
-func burstTap(g *inputGrant) {
+func burstTap(g *inputGrant, cut time.Duration) {
 	const second = 25
+	every := int(cut * second / time.Second)
 	gen := &tsGen{cc: map[int]byte{}, gop: 1 << 30, dts: 900000}
 	tap, feed := keyStartTap()
 	tap.ring = make([]byte, 1<<22)
 	for f := range 120 * second {
 		gen.frame = 1
-		if f%(2*second) == 0 {
+		if f%every == 0 {
 			gen.frame = 0
 		}
 		feed(gen.next())
@@ -175,18 +217,32 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 		within    time.Duration // the latest the copy may end after the encoder's start
 		broken    bool
 		dies      bool
+		apple     bool // an Apple TV plays it, and one piece is damaged
 		converted bool
 	}{
 		{name: "ten seconds at once", burst: 5, warmUp: 3300 * time.Millisecond, converted: true},
 		{name: "a source without gaps", burst: 1, warmUp: 3300 * time.Millisecond, within: 6 * time.Second, converted: true},
 		{name: "copy pieces of 3.2 seconds", cut: 3200 * time.Millisecond, slack: time.Second, burst: 1, warmUp: 3300 * time.Millisecond, converted: true},
 		{name: "copy pieces of 3.2 seconds, three at once", cut: 3200 * time.Millisecond, slack: time.Second, burst: 3, warmUp: 3300 * time.Millisecond, converted: true},
+		{name: "a player that does not get over a damaged piece", apple: true, burst: 1, warmUp: 3300 * time.Millisecond, converted: true},
 		{name: "the encoder is slower than the channel", burst: 1, warmUp: 3300 * time.Millisecond, pace: 3300 * time.Millisecond},
 		{name: "the encoder never has a piece", burst: 5},
 		{name: "the encoder fails", burst: 5, warmUp: time.Second, broken: true},
 		{name: "the source dies while the encoder starts", burst: 5, dies: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var real []byte
+			var decoder string
+			if tc.apple {
+				if runtime.GOOS == "windows" {
+					t.Skip("the stand-in for ffmpeg is a shell script")
+				}
+				real = describedOnce(t, "h264", false)[0]
+				decoder = filepath.Join(t.TempDir(), "ffmpeg")
+				if err := os.WriteFile(decoder, []byte("#!/bin/sh\nif grep -q '|bad'; then echo 'error while decoding MB 1 1' >&2; echo 'error while decoding MB 2 2' >&2; fi\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			synctest.Test(t, func(t *testing.T) {
 				cut := tc.cut
 				if cut == 0 {
@@ -196,7 +252,12 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 				defer cancel()
 				g := &inputGrant{ctx: ctx, cancel: func() {}, reserve: 12 * time.Second}
 				src := &burstSource{g: g, start: time.Now(), cut: cut, burst: tc.burst, warmUp: tc.warmUp, pace: tc.pace, broken: tc.broken,
-					damaged: map[int]bool{10: true, 11: true, 12: true, 40: true, 41: true, 42: true}}
+					damaged: map[int]bool{10: true, 11: true, 12: true, 40: true, 41: true, 42: true}, real: real, decoder: decoder}
+				var caps core.ClientCaps
+				if tc.apple {
+					src.damaged = map[int]bool{10: true}
+					caps = core.ClientCaps{Protocol: "plex", Product: "Plex for Apple TV", Platform: "tvOS"}
+				}
 				var log lockedBuffer
 				s := &Service{ctx: ctx, o: Options{Logger: slog.New(slog.NewTextHandler(&log, nil)), Now: time.Now}}
 				s.setTranscoder(src)
@@ -207,7 +268,7 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 				s.inputRelay.bySess = map[*session]*inputGrant{ss: g}
 				info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 1920, Height: 1080}, {Type: "audio", Codec: "ac3"}}}
 				dec := core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true, AudioCopy: true}
-				p := s.newRelayProducer(ss, info, ss.caps, dec, cut)
+				p := s.newRelayProducer(ss, info, caps, dec, cut)
 				p.tl.slates = func(slateProfile) *slateClip {
 					return &slateClip{ext: "ts", dur: 2 * time.Second, data: slateTS(0)}
 				}
@@ -215,7 +276,7 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 				if err := p.adopt("copied", copying, func() {}, info, dec, cut, true); err != nil {
 					t.Fatal(err)
 				}
-				burstTap(g)
+				burstTap(g, cut)
 				lease := s.runRelay(ss, p)
 				defer lease.release()
 
@@ -226,7 +287,7 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 					defer p.tl.mu.Unlock()
 					for _, seg := range slices.Concat(p.tl.history, p.tl.window) {
 						if !seg.slate && len(seg.data) > 0 {
-							got[seg.seq] = string(seg.data)
+							got[seg.seq] = pieceName(seg.data)
 						}
 					}
 				}
@@ -294,6 +355,12 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 				if !src.decision.AudioCopy || src.decision.Container != transcode.ContainerMPEGTS {
 					t.Errorf("the encoder changes what the player gets: %+v", src.decision)
 				}
+				if tc.apple {
+					// The encoder begins with the piece that was kept back.
+					if enc.first != 20*time.Second || slices.Contains(pieces, "cut-20000-22000") || !slices.Contains(pieces, "conv-20000-22000") {
+						t.Errorf("the encoder began at %s: %v", enc.first, pieces)
+					}
+				}
 				if src.joinedAt == nil {
 					t.Error("the encoder was not told to begin with the next piece")
 				}
@@ -309,7 +376,8 @@ func TestADamagedCopyPlaysOnUntilTheEncoderHasCaughtUp(t *testing.T) {
 					}
 					return
 				}
-				if src.copyClosed.IsZero() || enc.listed.IsZero() || src.copyClosed.Before(enc.listed) {
+				// The player that may get no damaged piece does not wait with the copy.
+				if src.copyClosed.IsZero() || enc.listed.IsZero() || !tc.apple && src.copyClosed.Before(enc.listed) {
 					t.Errorf("the copy was ended at %s, the encoder's first piece came at %s", src.copyClosed.Sub(src.start), enc.listed.Sub(src.start))
 				}
 				if took := src.copyClosed.Sub(enc.started); tc.within > 0 && took > tc.within {

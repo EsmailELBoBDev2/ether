@@ -82,6 +82,8 @@ type hlsIngest struct {
 	// skip is how much of a new origin is on the timeline already, from another.
 	skip      time.Duration
 	uncounted bool // numbers are missing in between, so taken says nothing
+	// offered is how much of taken is still to be accepted, the part asked about included.
+	offered time.Duration
 
 	lastMSN     int64
 	lastURI     string
@@ -352,8 +354,11 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 		disc := s.disc && (in.lastMSN >= 0 || in.position.valid)
 		in.lastMSN, in.lastURI = s.msn, s.uri
 		in.taken += s.dur
+		in.offered = s.dur
 		for _, part := range parts {
-			if in.accept != nil && !in.accept(part) {
+			accepted := in.accept == nil || in.accept(part)
+			in.offered -= part.dur
+			if !accepted {
 				in.gapNext = true
 				continue
 			}

@@ -72,6 +72,11 @@ type ReleaseTarget struct {
 	OriginalLanguage string   `json:"originalLanguage,omitempty"`
 	// FileIndex is a zero-based index in the complete torrent/NZB file list; the selected file must be a video unless AllowNonVideo is set.
 	FileIndex *int `json:"fileIndex,omitempty"`
+	// AddonFile is set when FileIndex is an add-on's, to the file name the
+	// add-on sent with it ("" without one). The number counts the torrent's
+	// own order, which a provider need not list, so the name and then the
+	// ordinary choice of a film's file stand beside it.
+	AddonFile *string `json:"addonFile,omitempty"`
 	// ExactFile selects a plugin-requested path or unambiguous basename.
 	ExactFile string `json:"exactFile,omitempty"`
 	// FileSelector resolves an exact file after a provider reveals the list.

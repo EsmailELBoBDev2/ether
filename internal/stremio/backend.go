@@ -642,7 +642,7 @@ func convertWith(streams []stream, req core.SearchRequest, packs bool, opts conv
 			rel.Protocol = core.ProtocolTorrent
 			rel.InfoHash = hash
 			if req.Type == core.TypeMovie && s.FileIdx != nil {
-				rel.Target = &core.ReleaseTarget{FileIndex: s.FileIdx}
+				rel.Target = &core.ReleaseTarget{FileIndex: s.FileIdx, AddonFile: &file}
 			}
 			rel.MagnetURL = newznab.MagnetFor(hash, cmp.Or(torrent, name), streamTrackers(s))
 			if streamURL != "" && !packs {

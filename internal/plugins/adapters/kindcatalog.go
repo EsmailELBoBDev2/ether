@@ -299,6 +299,9 @@ func (c *KindCatalog) cacheKeyTaken(ctx context.Context, r plugins.Record, key s
 			return true, nil
 		}
 	}
+	if c.heldByAnother(r.ID, key) {
+		return true, nil
+	}
 	if c.mgr == nil {
 		return false, nil
 	}
@@ -319,6 +322,38 @@ func (c *KindCatalog) cacheKeyTaken(ctx context.Context, r plugins.Record, key s
 		}
 	}
 	return false, nil
+}
+
+// heldByAnother reports that a second plugin already uses key without a
+// library: it keeps the key and the files in it.
+func (c *KindCatalog) heldByAnother(pluginID, key string) bool {
+	c.quotaMu.RLock()
+	defer c.quotaMu.RUnlock()
+	for other, keys := range c.cacheOnly {
+		if other != pluginID && keys[key] {
+			return true
+		}
+	}
+	return false
+}
+
+// takeCacheKey gives a library's key to its plugin alone. A plugin that used
+// it without a library loses it, and the library starts without its files.
+func (c *KindCatalog) takeCacheKey(pluginID, key string) {
+	var lost []string
+	c.quotaMu.Lock()
+	for other, keys := range c.cacheOnly {
+		if other != pluginID && keys[key] {
+			delete(keys, key)
+			delete(c.quotas, other+"\x00"+key)
+			lost = append(lost, other)
+		}
+	}
+	c.quotaMu.Unlock()
+	if len(lost) > 0 {
+		c.log.Warn("another plugin's library uses this cache key", "plugins", lost, "key", key)
+		c.purgeBlobNamespace(key)
+	}
 }
 
 func (c *KindCatalog) isCacheOnly(pluginID, key string) bool {
@@ -405,6 +440,7 @@ func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
 				lib.Present = reconciled.Effective
 			}
 		}
+		c.takeCacheKey(r.ID, lib.Key)
 		c.bindCache(r.ID, lib.Key, k.Cache)
 		// Cancel any in-flight pull sync BEFORE UpsertKind so a running
 		// sync pass releases kindLock after at most one chunk rather than

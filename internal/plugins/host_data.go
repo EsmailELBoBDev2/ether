@@ -419,6 +419,9 @@ func (h *host) fetchReleaseToCache(ctx context.Context, req FetchCacheRequest, f
 		return FetchCacheResult{}, err
 	}
 	defer media.Close()
+	if media.Size() <= 0 {
+		return FetchCacheResult{}, fmt.Errorf("plugins: the release file has no known size: %w", core.ErrSourceUnavailable)
+	}
 	return h.storeFetchCacheResponse(ctx, req, &http.Response{
 		StatusCode:    http.StatusOK,
 		ContentLength: media.Size(),

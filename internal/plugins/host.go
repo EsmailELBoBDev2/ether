@@ -86,11 +86,13 @@ const copyReleasesQuestion = "Waiting for your answer about copying files from o
 // askToCopyReleases puts the question to the owner: once per plugin, on its
 // first try.
 func (h *host) askToCopyReleases(ctx context.Context) error {
-	if err := h.m.store.askToCopyReleases(ctx, h.plugin); err != nil {
-		return err
-	}
+	// Held across both writes, so an answer given meanwhile clears what this sets.
 	h.m.healthMu.Lock()
 	defer h.m.healthMu.Unlock()
+	asked, err := h.m.store.askToCopyReleases(ctx, h.plugin)
+	if err != nil || !asked {
+		return err
+	}
 	if hh, err := h.m.store.health(ctx, h.plugin); err == nil && hh.Status == "ok" {
 		hh.Status, hh.Reason = "attention", copyReleasesQuestion
 		_ = h.m.store.putHealth(ctx, h.plugin, hh)

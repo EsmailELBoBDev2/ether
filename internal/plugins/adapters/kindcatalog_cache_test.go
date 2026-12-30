@@ -132,3 +132,39 @@ func TestCacheKeyOfAnotherPluginIsRefused(t *testing.T) {
 		_ = f.Close()
 	}
 }
+
+// A plugin that holds a key without a library loses it to another plugin's
+// library, which starts without its files. It keeps it against another plugin
+// that only asks for a cache later, even one installed first.
+func TestCacheKeyHasOneHolder(t *testing.T) {
+	const holder, other = "community.example.field-finder", "community.example.field.finder"
+	key := core.PluginLibraryKey(holder, "recordings")
+	for _, withLibrary := range []bool{true, false} {
+		h := newKindTestHarness(t, 0, nil)
+		early := cacheOnlyManifest(other, "1.0.0", false)
+		kind := early["ether"].(map[string]any)["contributes"].(map[string]any)["mediaKinds"].([]map[string]any)[0]
+		kind["key"] = "drafts"
+		installStudioManifest(t, h.mgr, early, cacheOnlyFiles)
+		installStudioManifest(t, h.mgr, cacheOnlyManifest(holder, "1.0.0", false), cacheOnlyFiles)
+		put, open, _ := h.blobs.HostBackends(h.catalog.QuotaFor)
+		ref, err := put(t.Context(), holder, key, "list.json", strings.NewReader("where things are"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The update keeps the kind it had and adds one with the holder's key.
+		update := cacheOnlyManifest(other, "1.1.0", withLibrary)
+		kinds := update["ether"].(map[string]any)["contributes"].(map[string]any)
+		kinds["mediaKinds"] = append(kinds["mediaKinds"].([]map[string]any), kind)
+		installStudioManifest(t, h.mgr, update, cacheOnlyFiles)
+		if h.catalog.OwnsCacheLibrary(other, key) != withLibrary || h.catalog.OwnsCacheLibrary(holder, key) == withLibrary {
+			t.Fatalf("library=%v: holder %v, other %v", withLibrary, h.catalog.OwnsCacheLibrary(holder, key), h.catalog.OwnsCacheLibrary(other, key))
+		}
+		f, err := open(t.Context(), holder, ref)
+		if err == nil {
+			_ = f.Close()
+		}
+		if (err == nil) == withLibrary {
+			t.Fatalf("library=%v: the holder's file: %v", withLibrary, err)
+		}
+	}
+}

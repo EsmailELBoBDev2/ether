@@ -91,13 +91,20 @@ func TestFetchToCacheStoresAPluginRelease(t *testing.T) {
 		h = env.m.HostFor(rec.ID)
 	}
 	// Grants as they were saved before releases could be copied.
-	if _, err := env.m.store.saveGrants(ctx, rec, &Grants{}, rec.Manifest, false, nil); err != nil {
+	if _, err := env.m.store.db.ExecContext(ctx, `UPDATE plugins_grants SET grants='{}' WHERE plugin=?`, rec.ID); err != nil {
 		t.Fatal(err)
 	}
 	refused(CopyReleasesWanted)
 	answer(CopyReleasesDeclined)
 	refused(CopyReleasesDeclined)
 	answer(CopyReleasesAllowed)
+	// A client that leaves the answer out changes nothing.
+	if err := env.m.SetGrants(ctx, rec.ID, Grants{}); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := env.m.GrantsOf(ctx, rec.ID); err != nil || g.CopyReleases != CopyReleasesAllowed {
+		t.Fatalf("answer after a save without it = %q (%v)", g.CopyReleases, err)
+	}
 
 	got, err := fetch("")
 	if err != nil {

@@ -342,7 +342,7 @@ func PermissionSheet(man Manifest) (lines []string, needsViewers, needsFolders b
 		lines = append(lines, "Reads your catalogue")
 	}
 	if normLevel(p.Viewers.Identity) != "none" {
-		lines = append(lines, "Sees who is watching (viewers you choose)")
+		lines = append(lines, identityDescription(p.Viewers.Identity))
 		needsViewers = needsViewers || normLevel(p.Viewers.Identity) == "granted_viewers"
 	}
 	if normLevel(p.Viewers.WatchHistory) != "none" {
@@ -404,14 +404,12 @@ func PermissionSheet(man Manifest) (lines []string, needsViewers, needsFolders b
 	for range p.Secrets {
 		lines = append(lines, "Stores an access token")
 	}
-	if man.HasCapability(CapEvents) {
-		ev := man.Ether.Contributes.Events
-		if ev == nil || len(ev.Subscribe) > 0 || len(ev.Publish) == 0 {
-			lines = append(lines, "Gets play and new-release events")
-		}
-		if ev != nil && len(ev.Publish) > 0 {
-			lines = append(lines, "Publishes custom events to Flows")
-		}
+	receives, publishes := eventUse(man)
+	if receives {
+		lines = append(lines, "Gets play and new-release events")
+	}
+	if publishes {
+		lines = append(lines, "Publishes custom events to Flows")
 	}
 	if man.HasCapability(CapFlowActions) {
 		lines = append(lines, "Adds actions to Flows")
@@ -493,7 +491,7 @@ func (m *Manager) permissionDiff(cur, next Manifest) []string {
 		added = append(added, "Reads your catalogue")
 	}
 	if raised(a.Viewers.Identity, b.Viewers.Identity) {
-		added = append(added, "Sees who is watching (viewers you choose)")
+		added = append(added, identityDescription(b.Viewers.Identity))
 	}
 	historyLevel := map[string]int{"own_items": 1, "granted_viewers": 2, "all": 3}
 	if historyLevel[normLevel(b.Viewers.WatchHistory)] > historyLevel[normLevel(a.Viewers.WatchHistory)] {
@@ -570,20 +568,13 @@ func (m *Manager) permissionDiff(cur, next Manifest) []string {
 			added = append(added, "Stores an access token")
 		}
 	}
-	if !cur.HasCapability(CapEvents) && next.HasCapability(CapEvents) {
-		ev := next.Ether.Contributes.Events
-		if ev == nil || len(ev.Subscribe) > 0 || len(ev.Publish) == 0 {
-			added = append(added, "Gets play and new-release events")
-		}
-		if ev != nil && len(ev.Publish) > 0 {
-			added = append(added, "Publishes custom events to Flows")
-		}
-	} else if cur.HasCapability(CapEvents) && next.HasCapability(CapEvents) {
-		curPub := cur.Ether.Contributes.Events != nil && len(cur.Ether.Contributes.Events.Publish) > 0
-		nextPub := next.Ether.Contributes.Events != nil && len(next.Ether.Contributes.Events.Publish) > 0
-		if !curPub && nextPub {
-			added = append(added, "Publishes custom events to Flows")
-		}
+	received, published := eventUse(cur)
+	receives, publishes := eventUse(next)
+	if receives && !received {
+		added = append(added, "Gets play and new-release events")
+	}
+	if publishes && !published {
+		added = append(added, "Publishes custom events to Flows")
 	}
 	if !cur.HasCapability(CapFlowActions) && next.HasCapability(CapFlowActions) {
 		added = append(added, "Adds actions to Flows")
@@ -738,6 +729,24 @@ func runtimeLimitDiff(cur, next *RuntimeLimits) []string {
 		}
 	}
 	return added
+}
+
+// eventUse says which way events go for a plugin: to it, from it, or both. One
+// that names nothing it publishes is given events.
+func eventUse(man Manifest) (receives, publishes bool) {
+	if !man.HasCapability(CapEvents) {
+		return false, false
+	}
+	ev := man.Ether.Contributes.Events
+	publishes = ev != nil && len(ev.Publish) > 0
+	return !publishes || len(ev.Subscribe) > 0, publishes
+}
+
+func identityDescription(level string) string {
+	if normLevel(level) == "all" {
+		return "Sees who is watching (every viewer)"
+	}
+	return "Sees who is watching (viewers you choose)"
 }
 
 func watchHistoryDescription(level string) string {

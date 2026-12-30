@@ -20,6 +20,7 @@ type relayOutputKey struct {
 	height, bitrate   int
 	copyOnly, hdr, dv bool
 	copyFirst         bool
+	keepAudio         bool // a backup can need a different audio encoder for this output
 	web               bool // see webPlayer: what a web page gets, no TV shares
 	cut               time.Duration
 	viewer            int64  // personal channels are private to a viewer
@@ -42,6 +43,7 @@ func outputKey(ss *session, caps core.ClientCaps, dec core.Decision, cut time.Du
 	key := relayOutputKey{
 		channel: ss.info.Channel.ID, decision: string(encoded), cut: cut, copyFirst: ss.copyFirst, web: webPlayer(caps),
 		audioShaping: strings.Join(liveAudioFilters(caps, 2), ","),
+		keepAudio:    dec.Container == transcode.ContainerMPEGTS && plexOnAppleTV(caps),
 		video:        strings.Join(caps.VideoCodecs, ","), audio: strings.Join(caps.AudioCodecs, ","),
 		height: caps.MaxHeight, bitrate: caps.MaxBitrateKbps, audience: ss.info.Channel.audience,
 		copyOnly: caps.NoVideoTranscode, hdr: caps.HDR10, dv: caps.DolbyVision,

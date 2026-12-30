@@ -853,9 +853,9 @@ func hlsCopyTarget(h UpstreamHealth, cut time.Duration) time.Duration {
 
 // accept vets codec, picture integrity and the HLS target before a cut airs.
 func (p *relayProducer) accept(seg *ownedSegment) bool {
-	if seg.format.mislabeled {
-		// A copy remux declares the codec it started with; after a source
-		// codec change its PMT lies about the payload. Drop it and reopen.
+	// A copy can retain a stale PMT. A new HLS programme can also have
+	// a correct PMT but a sound change the running player cannot take.
+	if seg.format.mislabeled || (len(seg.format.audio) == 1 && p.runningAudio().codecChanged(seg.format.audio[0].codec)) {
 		p.description = nil
 		p.mu.Lock()
 		if p.reformat == nil || !p.reformat.fromInput {
@@ -864,7 +864,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 		}
 		p.mu.Unlock()
 		if p.log != nil {
-			p.log.Warn("owned relay output no longer matches its declared codecs", "payload", seg.format.String())
+			p.log.Warn("owned relay needs to reopen for a changed audio format", "payload", seg.format.String())
 		}
 		return false
 	}
@@ -1475,7 +1475,7 @@ func (p *relayProducer) reencodeDecision() (core.Decision, bool) {
 		}
 	}
 	next.Container = dec.Container
-	return next, true
+	return p.keepAudio(info, next), true
 }
 
 type relayHedge struct {
@@ -1658,7 +1658,51 @@ func (p *relayProducer) reopenPlan(f mediaFormat) (core.MediaInfo, core.Decision
 			dec = next
 		}
 	}
-	return info, dec
+	return info, p.keepAudio(info, dec)
+}
+
+// Plex on tvOS keeps fetching after an AC-3 to AAC switch but stops
+// playing. AC-3 surround to stereo plays, so stereo needs no upmix.
+// Use the last published programme, even while a card is on air.
+func (p *relayProducer) runningAudio() audioFormat {
+	if !plexOnAppleTV(p.caps) {
+		return audioFormat{}
+	}
+	p.tl.mu.Lock()
+	defer p.tl.mu.Unlock()
+	if p.tl.hint.container == "ts" && len(p.tl.format.audio) == 1 {
+		a := p.tl.format.audio[0]
+		if (a.codec == "aac" || a.codec == "ac3" || a.codec == "eac3") && a.rate > 0 && a.channels > 0 && a.channels <= 6 {
+			return a
+		}
+	}
+	return audioFormat{}
+}
+
+func (a audioFormat) codecChanged(codec string) bool {
+	return a.codec != "" && codec != "" && a.codec != codec
+}
+
+func (p *relayProducer) keepAudio(info core.MediaInfo, d core.Decision) core.Decision {
+	want := p.runningAudio()
+	if want.codec == "" || d.Container != transcode.ContainerMPEGTS || d.AudioSampleRate < 0 {
+		return d
+	}
+	for _, a := range info.Streams {
+		if a.Type != "audio" || a.Index != d.AudioStream {
+			continue
+		}
+		codec := d.AudioCodec
+		if d.AudioCopy {
+			codec = a.Codec
+		}
+		if want.codecChanged(codec) {
+			d.AudioCopy, d.AudioCodec = false, want.codec
+			d.AudioChannels, d.AudioSampleRate = min(want.channels, a.Channels), want.rate
+		}
+		break
+	}
+	return d
 }
 
 // startOverlap starts a producer on the input's new program as soon as the
@@ -2333,6 +2377,7 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 		info = *probed
 		info.Duration = 0
 		dec, cut, _ = p.s.relayPlan(ss, info)
+		dec = p.keepAudio(info, dec)
 	}
 	err = p.start(sctx, info, dec, cut, false, !renew)
 	started = err == nil

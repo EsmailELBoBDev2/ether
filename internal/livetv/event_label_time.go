@@ -2,28 +2,96 @@ package livetv
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	eventDayText   = `(?:\p{Nd}{4}-\p{Nd}{2}-\p{Nd}{2}|\p{Nd}{1,2}/\p{Nd}{1,2}(?:/\p{Nd}{4})?|\p{Nd}{1,2}\s+[a-z]{3}(?:\s+\p{Nd}{4})?|today|tomorrow|mañana)`
-	eventHourText  = `(?:\p{Nd}{1,2}[:.]\p{Nd}{2}(?:\s*(?:am|pm|ص|م))?|\p{Nd}{1,2}\s*(?:am|pm|ص|م))`
-	eventClockText = eventHourText + `(?:\s*[-–]\s*` + eventHourText + `)?(?:\s*(?:utc|gmt|z|[+-]\d{2}:?\d{2}))?`
+	eventMonthText   = `(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`
+	eventWeekdayText = `(?:(?:mon|tues?|wed|thur?s?|fri|sat|sun)\b\.?|(?:mon|tues|wednes|thurs|fri|satur|sun)day)`
+	eventMonthDay    = `\p{Nd}{1,2}(?:st|nd|rd|th)?`
+	eventDayText     = `(?:\p{Nd}{4}-\p{Nd}{2}-\p{Nd}{2}|\p{Nd}{1,2}/\p{Nd}{1,2}(?:/\p{Nd}{4})?|` +
+		eventMonthDay + `\s+` + eventMonthText + `\b\.?(?:,?\s+\p{Nd}{4})?|` +
+		eventMonthText + `\b\.?\s+` + eventMonthDay + `(?:,?\s+\p{Nd}{4})?|today|tomorrow|mañana)`
+	eventHourText = `(?:\p{Nd}{1,2}[:.]\p{Nd}{2}(?:\s*(?:am|pm|ص|م))?|\p{Nd}{1,2}\s*(?:am|pm|ص|م))`
+	// The letter zones are read in capitals only: "et" and "uk" are words.
+	eventZoneText  = `(?:utc|gmt|z|[+-]\d{2}:?\d{2}|(?-i:ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|UK|BST|WET|CET|CEST|EET|EEST))`
+	eventClockText = eventHourText + `(?:\s*[-–]\s*` + eventHourText + `)?(?:\s*` + eventZoneText + `)?` +
+		`(?:\s*[/|]\s*` + eventHourText + `\s*` + eventZoneText + `)?`
 )
 
 var (
-	eventWhen       = regexp.MustCompile(`(?i)(?:\s+|[|•,]\s*)(?:ore\s+)?(?:((?:` + eventDayText + `))\s+)?(` + eventClockText + `)(?:\s+(` + eventDayText + `))?(?:\s+direkt)?$`)
+	// Groups: weekday, day, weekday, clock, weekday, day.
+	eventWhen = regexp.MustCompile(`(?i)(?:\s+(?:[@\-–—]\s+)?|\s*[|•,]\s*)(?:ore\s+)?` +
+		`(?:(` + eventWeekdayText + `),?\s+)?` +
+		`(?:(` + eventDayText + `)(?:\s*[@|,•\-–—]\s*|\s+))?` +
+		`(?:(` + eventWeekdayText + `),?\s+)?` +
+		`(` + eventClockText + `)` +
+		`(?:,?\s+(` + eventWeekdayText + `))?` +
+		`(?:(?:\s*[|,•\-–—]\s*|\s+)(` + eventDayText + `))?(?:\s+direkt)?$`)
 	eventClockHint  = regexp.MustCompile(`(?i)` + eventHourText)
-	eventClockParts = regexp.MustCompile(`(?i)^(` + eventHourText + `)(?:\s*[-–]\s*(` + eventHourText + `))?\s*(utc|gmt|z|[+-]\d{2}:?\d{2})?$`)
+	eventBracket    = regexp.MustCompile(`\s*[(\[]([^()\[\]]*)[)\]]\s*$`)
+	eventClockParts = regexp.MustCompile(`(?i)^(` + eventHourText + `)(?:\s*[-–]\s*(` + eventHourText + `))?\s*(` + eventZoneText + `)?` +
+		`(?:\s*[/|]\s*(` + eventHourText + `)\s*(` + eventZoneText + `))?$`)
 )
 
-func splitEventTime(body string) (title, date, clock string) {
-	m := eventWhen.FindStringSubmatch(body)
-	if m == nil {
-		return body, "", ""
+// A name says EST in summer too: each set of letters means the place's time.
+var eventPlaces = map[string]string{
+	"ET": "America/New_York", "EST": "America/New_York", "EDT": "America/New_York",
+	"CT": "America/Chicago", "CST": "America/Chicago", "CDT": "America/Chicago",
+	"MT": "America/Denver", "MST": "America/Denver", "MDT": "America/Denver",
+	"PT": "America/Los_Angeles", "PST": "America/Los_Angeles", "PDT": "America/Los_Angeles",
+	"UK": "Europe/London", "BST": "Europe/London", "WET": "Europe/Lisbon",
+	"CET": "Europe/Paris", "CEST": "Europe/Paris", "EET": "Europe/Athens", "EEST": "Europe/Athens",
+}
+
+// eventTimeText is the time a name ends with.
+type eventTimeText struct {
+	date, clock string
+	weekdays    []string
+	todayOnly   bool // the weekday may be part of a team's name: only today is certain
+}
+
+func splitEventTime(body string) (title string, when eventTimeText) {
+	// "(8:00 PM ET)" and "8:00 PM (ET)" read like the same words without brackets.
+	if b := eventBracket.FindStringSubmatchIndex(body); b != nil {
+		open := body[:b[0]] + " " + body[b[2]:b[3]]
+		if m := eventWhen.FindStringIndex(open); m != nil && m[0] <= b[0] {
+			body = open
+		}
 	}
-	return strings.TrimRight(body[:len(body)-len(m[0])], " ,|•"), m[1] + m[3], m[2]
+	m := eventWhen.FindStringSubmatchIndex(body)
+	if m == nil {
+		return body, when
+	}
+	group := func(i int) string {
+		if m[2*i] < 0 {
+			return ""
+		}
+		return body[m[2*i]:m[2*i+1]]
+	}
+	end := m[0]
+	when.date, when.clock = group(2)+group(6), group(4)
+	for _, i := range []int{1, 3, 5} {
+		day := strings.ToLower(strings.TrimSuffix(group(i), "."))
+		if day == "" {
+			continue
+		}
+		// Connecticut Sun and Sheffield Wed(nesday) end like a weekday.
+		if i == 1 && (day == "sun" || day == "wed" || day == "wednesday") && strings.TrimSpace(body[m[0]:m[2]]) == "" {
+			end = m[3]
+			if when.date != "" {
+				continue
+			}
+			when.todayOnly = true
+		}
+		when.weekdays = append(when.weekdays, day[:3])
+	}
+	if group(2) != "" && group(6) != "" {
+		when.date = "?" // two dates
+	}
+	return strings.TrimRight(body[:end], " ,|•"), when
 }
 
 func foldEventDigits(s string) string {
@@ -73,24 +141,97 @@ func eventWallTime(day, hour time.Time, zone *time.Location) time.Time {
 	return at
 }
 
-func parseEventTime(date, clock string, now time.Time, zone *time.Location) (start, end time.Time) {
-	parts := eventClockParts.FindStringSubmatch(foldEventDigits(clock))
+// eventZoneFor is the time zone a name states, nil when it can't be loaded.
+func eventZoneFor(z string) *time.Location {
+	if place := eventPlaces[z]; place != "" {
+		zone, err := time.LoadLocation(place)
+		if err != nil {
+			return nil
+		}
+		return zone
+	}
+	if z[0] != '+' && z[0] != '-' {
+		return time.UTC
+	}
+	offset := strings.ReplaceAll(z, ":", "")
+	if offset[1:3] > "14" || offset[3:] > "59" {
+		return nil
+	}
+	parsed, err := time.ParseInLocation("-0700", offset, time.UTC)
+	if err != nil {
+		return nil
+	}
+	return parsed.Location()
+}
+
+// eventDay reads a date as a name writes it. American names put the month first.
+func eventDay(date string, american bool, local time.Time) (time.Time, bool) {
+	fields := strings.FieldsFunc(strings.ToLower(foldEventDigits(date)), func(r rune) bool { return r == ' ' || r == ',' || r == '.' || r == '/' || r == '-' })
+	if len(fields) < 2 || len(fields) > 3 {
+		return time.Time{}, false
+	}
+	month := func(s string) int {
+		if len(s) < 3 {
+			return 0
+		}
+		i := strings.Index("janfebmaraprmayjunjulaugsepoctnovdec", s[:3])
+		if i < 0 || i%3 != 0 {
+			return 0
+		}
+		return i/3 + 1
+	}
+	number := func(s string) int {
+		n, err := strconv.Atoi(strings.TrimRight(s, "stndrh"))
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	var y, m, d int
+	switch {
+	case len(fields) == 3 && len(fields[0]) == 4 && number(fields[0]) > 0:
+		y, m, d = number(fields[0]), number(fields[1]), number(fields[2])
+	case month(fields[0]) > 0:
+		m, d = month(fields[0]), number(fields[1])
+	case month(fields[1]) > 0:
+		d, m = number(fields[0]), month(fields[1])
+	case american:
+		m, d = number(fields[0]), number(fields[1])
+	default:
+		d, m = number(fields[0]), number(fields[1])
+	}
+	if y == 0 {
+		if len(fields) == 3 {
+			if y = number(fields[2]); y < 1000 {
+				return time.Time{}, false
+			}
+		} else {
+			y = local.Year()
+			if m-int(local.Month()) > 6 {
+				y--
+			}
+			if int(local.Month())-m > 6 {
+				y++
+			}
+		}
+	}
+	day := time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC)
+	return day, m >= 1 && m <= 12 && d >= 1 && day.Month() == time.Month(m) && day.Day() == d
+}
+
+// parseEventTime is the instant a name's time means, zero when in doubt.
+func parseEventTime(when eventTimeText, now time.Time, zone *time.Location) (start, end time.Time) {
+	parts := eventClockParts.FindStringSubmatch(foldEventDigits(when.clock))
 	if parts == nil {
 		return
 	}
-	if z := parts[3]; z != "" {
-		zone = time.UTC
-		if z[0] == '+' || z[0] == '-' {
-			offset := strings.ReplaceAll(z, ":", "")
-			if offset[1:3] > "14" || offset[3:] > "59" {
-				return
-			}
-			parsed, err := time.ParseInLocation("-0700", offset, time.UTC)
-			if err != nil {
-				return
-			}
-			zone = parsed.Location()
+	american := false
+	if z := strings.ToUpper(parts[3]); parts[3] != "" {
+		if eventPlaces[parts[3]] != "" {
+			z = parts[3]
+			american = strings.HasPrefix(eventPlaces[z], "America/")
 		}
+		zone = eventZoneFor(z)
 	}
 	if zone == nil {
 		return
@@ -101,37 +242,29 @@ func parseEventTime(date, clock string, now time.Time, zone *time.Location) (sta
 	}
 	local := now.In(zone)
 	day := local
-	switch strings.ToLower(date) {
+	switch strings.ToLower(when.date) {
 	case "", "today":
 	case "tomorrow", "mañana":
 		day = local.AddDate(0, 0, 1)
 	default:
-		s := foldEventDigits(date)
-		for _, layout := range []string{"2006-01-02", "2/1/2006", "2 Jan 2006", "2/1", "2 Jan"} {
-			day, err = time.Parse(layout, s)
-			if err == nil {
-				break
-			}
-		}
-		if err != nil {
+		var ok bool
+		if day, ok = eventDay(when.date, american, local); !ok {
 			return
 		}
-		if day.Year() == 0 {
-			year := local.Year()
-			if day.Month()-local.Month() > 6 {
-				year--
-			}
-			if local.Month()-day.Month() > 6 {
-				year++
-			}
-			candidate := time.Date(year, day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
-			if candidate.Month() != day.Month() {
+	}
+	for i, name := range when.weekdays {
+		want := time.Weekday(strings.Index("sunmontuewedthufrisat", name) / 3)
+		if when.date == "" && i == 0 {
+			ahead := (int(want) - int(local.Weekday()) + 7) % 7
+			if when.todayOnly && ahead != 0 {
 				return
 			}
-			day = candidate
+			day = local.AddDate(0, 0, ahead)
+		} else if day.Weekday() != want {
+			return
 		}
 	}
-	if date == "" {
+	if when.date == "" && len(when.weekdays) == 0 {
 		delta := (hour.Hour()-local.Hour())*60 + hour.Minute() - local.Minute()
 		switch {
 		case delta == 720 || delta == -720:
@@ -143,7 +276,24 @@ func parseEventTime(date, clock string, now time.Time, zone *time.Location) (sta
 		}
 	}
 	start = eventWallTime(day, hour, zone)
-	if start.IsZero() || parts[2] == "" {
+	if start.IsZero() {
+		return
+	}
+	// A second time has to mean the same instant.
+	if parts[4] != "" {
+		z := parts[5]
+		if eventPlaces[z] == "" {
+			z = strings.ToUpper(z)
+		}
+		other, second := eventZoneFor(z), time.Time{}
+		if second, err = eventHour(parts[4]); err != nil || other == nil {
+			return time.Time{}, time.Time{}
+		}
+		if at := start.In(other); at.Hour() != second.Hour() || at.Minute() != second.Minute() {
+			return time.Time{}, time.Time{}
+		}
+	}
+	if parts[2] == "" {
 		return
 	}
 	finish, err := eventHour(parts[2])

@@ -1,0 +1,62 @@
+package livetv
+
+import (
+	"testing"
+	"time"
+)
+
+// The times American, British and European providers write. An empty start
+// means the name is not scheduled: in doubt there is no time.
+func TestEventLabelZonesAndDates(t *testing.T) {
+	tuesday := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	spring := time.Date(2026, 3, 7, 15, 0, 0, 0, time.UTC)
+	autumn := time.Date(2026, 10, 31, 15, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		now              time.Time
+		raw, title, want string
+	}{
+		{tuesday, "PPV 02: Harbor Fight Night 8:00 PM ET", "Harbor Fight Night", "2026-12-30T01:00:00Z"},
+		{tuesday, "PPV 02: Harbor Fight Night (8:00 PM ET)", "Harbor Fight Night", "2026-12-30T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets @ 8PM EST", "Otters vs Comets", "2026-12-30T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets 7PM CT", "Otters vs Comets", "2026-12-30T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets 6PM MST", "Otters vs Comets", "2026-12-30T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets [5PM PT]", "Otters vs Comets", "2026-12-30T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets 20:00 UK", "Otters vs Comets", "2026-12-29T20:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets 21:00 CET", "Otters vs Comets", "2026-12-29T20:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets 8PM ET / 5PM PT", "Otters vs Comets", "2026-12-30T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets 8PM ET / 6PM PT", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets 8:00 PM (ET)", "Otters vs Comets", "2026-12-30T01:00:00Z"},
+		{tuesday, "PPV 01: Dec 30: Otters vs Comets 8PM ET", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets (Dec 30) Early Card 8PM ET", "", ""},
+		{tuesday, "PPV 01: Saturday: Otters vs Comets 8PM ET", "", ""},
+		{tuesday, "PPV 01: Friday Night Fights 8PM ET", "Friday Night Fights", "2026-12-30T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets 8PM IST", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets 8PM AST", "", ""},
+		{tuesday, "Otters at Comets Dec 30 8PM ET", "Otters at Comets", "2026-12-31T01:00:00Z"},
+		{tuesday, "Otters at Comets December 30 8:00 PM ET", "Otters at Comets", "2026-12-31T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets | 30 Dec | 20:00 UTC", "Otters vs Comets", "2026-12-30T20:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets 12/31 8PM ET", "Otters vs Comets", "2027-01-01T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets 01/02 20:00", "Otters vs Comets", "2027-02-01T20:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets 12/31 20:00", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets 12/31/26 8PM ET", "", ""},
+		{tuesday, "PPV 01: Otters vs Comets Sat 8PM ET", "Otters vs Comets", "2027-01-03T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets 8PM ET Saturday", "Otters vs Comets", "2027-01-03T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets Thu, Dec 31 8PM ET", "Otters vs Comets", "2027-01-01T01:00:00Z"},
+		{tuesday, "PPV 01: Otters vs Comets Fri Dec 31 8PM ET", "", ""},
+		{tuesday, "PPV 01: Otters @ Connecticut Sun 19:00 UTC", "", ""},
+		{tuesday, "PPV 01: Otters @ Connecticut Sun Dec 30 7PM ET", "Otters at Connecticut Sun", "2026-12-31T00:00:00Z"},
+		{tuesday, "PPV 01: Otters v Sheffield Wednesday 3PM UK", "", ""},
+		{spring, "PPV 01: Otters vs Comets Mar 8 2:30 AM ET", "", ""},
+		{spring, "PPV 01: Otters vs Comets Mar 8 8PM ET", "Otters vs Comets", "2026-03-09T00:00:00Z"},
+		{autumn, "PPV 01: Otters vs Comets Nov 1 1:30 AM ET", "", ""},
+		{autumn, "PPV 01: Otters vs Comets Nov 1 8PM EDT", "Otters vs Comets", "2026-11-02T01:00:00Z"},
+	} {
+		title, start := "", ""
+		if e := eventFromLabel(readChannelLabel(tc.raw, tc.now, time.UTC), tc.raw, nil, tc.now); e != nil {
+			title, start = e.Title, e.Start.UTC().Format(time.RFC3339)
+		}
+		if title != tc.title || start != tc.want {
+			t.Errorf("%q: %q %s, want %q %s", tc.raw, title, start, tc.title, tc.want)
+		}
+	}
+}

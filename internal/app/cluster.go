@@ -222,7 +222,10 @@ func (a *App) nodeCaps() cluster.Caps {
 	if a.livetv != nil && a.clustered() && a.liveTVWorkAllowed() {
 		caps.LiveTVWorker = true
 		caps.LiveTVRelay = a.autoLiveRelay()
-		caps.LiveTVRouted = caps.LiveTVRelay && a.livetv.HasRoutedViewer()
+		if caps.LiveTVRelay {
+			caps.LiveTVRouted = a.livetv.HasRoutedViewer()
+			caps.LiveTVInputs = a.livetv.LiveInputHints()
+		}
 		if caps.LiveTVRelay && caps.HardwareEncoderWorking {
 			caps.LiveTVEncoderBusy = a.transcoder != nil && a.transcoder.VideoEncoderBusy("")
 		}

@@ -423,12 +423,16 @@ func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer n
 			http.Error(w, "Invalid Live TV request", http.StatusBadRequest)
 			return
 		}
+		if !dedicated && path == "control/owner-stop" && livetv.SessionRoute(input.ID) != liveRoute(a.cluster.Self()) {
+			http.Error(w, "Invalid Live TV session", http.StatusBadRequest)
+			return
+		}
 		if !dedicated && (path == "control/tune" || path == "control/tune-direct") {
 			if !a.admitCardTune(r.Context(), input) {
 				http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			r = r.WithContext(livetv.WithViewerRoute(r.Context(), liveRoute(a.cluster.Self()), true))
+			r = r.WithContext(livetv.WithViewerRoute(r.Context(), liveRoute(a.cluster.Self()), true, a.endPreviousLive))
 		}
 		ctx, observed := livetv.WithPlaybackFailureObservation(r.Context())
 		value, err := a.liveTVControl(ctx, strings.TrimPrefix(path, "control/"), input)
@@ -557,6 +561,16 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 	case "tune-direct":
 		id, info, err := l.tuneDirectHere(ctx, u, in.Direct, in.Caps, in.Session)
 		return frontend.LiveTVSessionInfo{ID: id, MediaInfo: info}, err
+	case "release-line":
+		if a.nodeDraining() && !in.Handover && in.Choices != nil {
+			a.livetv.ReleaseDrainingLine(ctx, in.ID, u.ID, in.Caps, in.Choices.Pressed)
+		}
+		return nil, nil
+	case "replaced":
+		if in.Choices != nil {
+			a.livetv.EndPrevious(in.ID, u.ID, in.Caps, in.Choices.Pressed)
+		}
+		return nil, nil
 	case "stop":
 		return nil, h.Stop(ctx, in.ID, u)
 	case "session":

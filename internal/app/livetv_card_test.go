@@ -9,17 +9,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/playback"
 )
 
 func cardMember(t *testing.T, id string, working bool) cluster.Node {
@@ -89,11 +92,13 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 	ctx := t.Context()
 	base := setupTestAppConfigured(t, true, Options{}, func(c *config.Config) { c.Server.InternalAddress = "https://127.0.0.1" })
 	origin := setupTestApp(t, true)
-	if _, err := base.db.ExecContext(ctx, `INSERT INTO auth_users(id,plex_id,username,active,stream_limit,created_at,updated_at) VALUES(2,1,'viewer',1,1,0,0),(3,2,'second',1,1,0,0)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := base.users.RefreshViewers(ctx); err != nil {
-		t.Fatal(err)
+	for _, app := range []*App{base, origin} {
+		if _, err := app.db.ExecContext(ctx, `INSERT INTO auth_users(id,plex_id,username,active,stream_limit,created_at,updated_at) VALUES(2,1,'viewer',1,1,0,0),(3,2,'second',1,1,0,0)`); err != nil {
+			t.Fatal(err)
+		}
+		if err := app.users.RefreshViewers(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var piece atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,10 +115,11 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	nodes := []cluster.Node{cardMember(t, "one", false), cardMember(t, "two", true), cardMember(t, "three", false)}
+	var age time.Duration
 	members := func() []cluster.Node {
 		current := append([]cluster.Node(nil), nodes...)
 		for i := range current {
-			current[i].LastSeen = time.Now()
+			current[i].LastSeen = time.Now().Add(-age)
 		}
 		return current
 	}
@@ -152,7 +158,7 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 	nodes[1].InternalAddress = remote.URL
 	refresh := func() {
 		for _, a := range servers {
-			a.noteMembers(nodes, time.Now(), true)
+			a.noteMembers(members(), time.Now(), true)
 		}
 	}
 	refresh()
@@ -224,6 +230,10 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 		t.Fatal("active channel ignored")
 	}
 	// The card has no spare encoder but the single input can be shared.
+	if _, err := origin.livetv.ImportSource(ctx, livetv.Source{ID: "single", Name: "Single", Playlist: playlist, LoginPool: true, MaxConnections: 1, TuneGapSeconds: -1}); err != nil {
+		t.Fatal(err)
+	}
+	nodes[1].Caps.LiveTVInputs = worker.livetv.LiveInputHints()
 	nodes[1].Caps.LiveTVSessions = 1
 	nodes[1].Caps.LiveTVEncoderBusy = true
 	refresh()
@@ -307,6 +317,144 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	nodes[2].Caps.HardwareEncoderWorking = false
+	t.Run("two missed beats", func(t *testing.T) {
+		age = 11 * time.Second
+		defer func() { age = 0 }()
+		count := calls.Load()
+		if _, info, _, ok := servers[0].routeLiveTune(ctx, viewer, channels[0].ID, nil, caps, "client"); ok || calls.Load() != count {
+			first.Stop(ctx, viewer, info.ID)
+			t.Error("contacted a stale member")
+		}
+	})
+	t.Run("card drains during channel change", func(t *testing.T) {
+		id, err := tune(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer base.livetv.Stop(ctx, id, viewer)
+		local, e := livetv.New(livetv.Options{DB: base.db, Sealer: base.cfg, Clustered: func() bool { return true }, Node: "one"})
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer local.Close()
+		servers[0].livetv = local
+		defer func() { servers[0].livetv = origin.livetv; nodes[1] = working; worker.draining.Store(false); refresh() }()
+		nodes[1].Caps.LiveTVInputs = worker.livetv.LiveInputHints()
+		nodes[1].Caps.LiveTVSessions = 1
+		nodes[1].Draining = true
+		worker.draining.Store(true)
+		refresh()
+		public := surfaceLiveTV{app: servers[0]}
+		for _, test := range []struct {
+			who    *core.User
+			client core.ClientCaps
+		}{{other, caps}, {viewer, second}} {
+			_, _, _, _ = servers[0].routeLiveTune(ctx, test.who, channels[1].ID, nil, test.client, "client")
+			if !worker.livetv.Running(id) {
+				t.Fatal("another device released the line")
+			}
+		}
+		switched, e := public.TuneWithSession(ctx, viewer, channels[1].ID, caps, "client")
+		if e != nil {
+			t.Errorf("same device change to B while draining: %v, original A still running=%v held=%d", e, worker.livetv.Running(id), held())
+			return
+		}
+		defer public.Stop(ctx, switched.ID, viewer)
+		if worker.livetv.Running(id) {
+			t.Error("both channels active")
+		}
+	})
+	hub := clusterbus.NewHub()
+	hub.Node("two")
+	public := servers[0]
+	public.playback, err = playback.New(playback.Deps{DB: base.db, Cluster: hub.Node("one"), Resolver: ticketTestResolver{}, Engine: stubKindEngine{}, Transcoder: stubKindTranscoder{}, Catalog: stubKindCatalog{}, SelectProfile: func(core.ClientCaps, *core.User, string) core.QualityProfile { return core.QualityProfile{} }}, config.Config{}, playback.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer public.playback.Close()
+	// Seed the other server's registry snapshot without waiting for a heartbeat.
+	mirror := func(t *testing.T, old string) {
+		ps := core.PlaySession{ID: old, UserID: viewer.ID, ClientID: caps.ClientID, Client: caps, Origin: "Live TV", LiveChannel: &core.LiveChannel{ID: channels[0].ID}, Liveness: core.SessionLivenessPlaying}
+		raw, _ := json.Marshal(ps)
+		if _, err := base.db.ExecContext(ctx, "INSERT INTO playback_live_sessions(id,node_id,user_id,client_id,grp,kind,data,updated_at) VALUES(?,'two',?,?,?,'group',?,?)", "group/"+old, viewer.ID, caps.ClientID, old, string(raw), time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { base.db.Exec("DELETE FROM playback_live_sessions WHERE grp=?", old) })
+	}
+	t.Run("owner stop", func(t *testing.T) {
+		old, err := tune(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.Stop(ctx, viewer, old)
+		mirror(t, old)
+		if ps, ok := (ownerPlayback{app: public, Playback: public.playback}).Session(ctx, old); !ok || ps.Node != "two" {
+			t.Fatal("routed viewer missing from Activity")
+		}
+		if err := public.stopOwnerSession(old); err != nil || base.livetv.Running(old) || held() != 0 {
+			t.Errorf("owner stop did not release viewer: %v", err)
+		}
+	})
+	t.Run("switch after card returns", func(t *testing.T) {
+		src := livetv.Source{ID: "dual", Name: "Dual", Playlist: strings.NewReplacer("a.m3u8", "c.m3u8", "b.m3u8", "d.m3u8", `"a",A`, `"c",C`, `"b",B`, `"d",D`).Replace(playlist), MaxConnections: 2, TuneGapSeconds: -1}
+		for _, svc := range []*livetv.Service{base.livetv, origin.livetv} {
+			if _, err := svc.ImportSource(ctx, src); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dual, err := origin.livetv.Channels(ctx)
+		dual = slices.DeleteFunc(dual, func(c livetv.Channel) bool { return c.SourceID != "dual" })
+		if err != nil || len(dual) != 2 {
+			t.Fatal(dual, err)
+		}
+		old, err := base.livetv.TuneWithSession(ctx, viewer, dual[0].ID, caps, "client")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer base.livetv.Stop(ctx, old.ID, viewer)
+		mirror(t, old.ID)
+		if base.livetv.KeepsLiveInput(ctx, dual[1].ID) {
+			t.Fatal("two-line fixture treated as one line")
+		}
+		nodes[1].Caps.HardwareEncoderWorking = false
+		nodes[1].Caps.LiveTVInputs = worker.livetv.LiveInputHints()
+		nodes[1].Caps.LiveTVSessions = 1
+		nodes[0].Caps.HardwareEncoderWorking = true
+		public.transcoder = newTestTranscodeManagerForNodeControl(t, true)
+		refresh()
+		defer func() {
+			public.transcoder = nil
+			nodes[0].Caps.HardwareEncoderWorking = false
+			nodes[1] = working
+			refresh()
+		}()
+		before := calls.Load()
+		if _, err := first.Tune(ctx, viewer, "missing", caps, "client"); err == nil || !base.livetv.Running(old.ID) {
+			t.Fatal("failed press ended previous channel")
+		}
+		for _, tc := range []struct {
+			who    *core.User
+			client core.ClientCaps
+		}{{other, caps}, {viewer, second}, {viewer, caps}} {
+			next, err := first.Tune(ctx, tc.who, dual[1].ID, tc.client, "client")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !origin.livetv.Running(next) {
+				t.Fatal("new channel not on returned card")
+			}
+			if err := first.Stop(ctx, tc.who, next); err != nil {
+				t.Fatal(err)
+			}
+			same := tc.who.ID == viewer.ID && tc.client.ClientID == caps.ClientID
+			if !same && calls.Load() != before {
+				t.Error("unrelated channel or device probed")
+			}
+			if base.livetv.Running(old.ID) == same {
+				t.Errorf("wrong previous channel state after viewer %d device %q", tc.who.ID, tc.client.ClientID)
+			}
+		}
+	})
 	// An unexpired claim after a hard stop remains fenced. A refused
 	// press still carries the provider's explanation through the relay.
 	if _, err := base.db.ExecContext(ctx, `INSERT INTO livetv_login_slots(source_id,login_id,slot,holder,until_ms,claimed_ms) VALUES('single',?,0,'lost',?,?)`, login, time.Now().Add(livetv.LoginPlaceFor).UnixMilli(), time.Now().UnixMilli()); err != nil {

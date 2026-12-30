@@ -243,6 +243,9 @@ func (tx *deviceSwitch) commit(ctx context.Context, ss *session, archive *catchU
 	delete(s.deviceSwitches, tx.id)
 	s.mu.Unlock()
 	tx.closePrevious(replaced)
+	if r, ok := ctx.Value(viewerRouteKey{}).(viewerRoute); ok && r.committed != nil && !tx.callerHandover && !tx.caps.GuidePreview && tx.caps.ClientID != "" && !lookAlike(tx.caps) {
+		r.committed(ctx, tx.userID, tx.caps, tx.pressed)
+	}
 	if vela != nil && vela.SessionID != "" {
 		s.emitDirectVelaPlayback(ctx, ss, "SessionStarted", nil)
 	}

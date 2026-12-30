@@ -5,6 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // A routed session has a version 8 UUID with a worker hint and 74 random
@@ -22,25 +25,28 @@ func SessionRoute(id string) string {
 	return id[24:]
 }
 
+type viewerRouteKey struct{}
+
 type viewerRoute struct {
-	tag     string
-	checked bool
+	tag       string
+	checked   bool
+	committed func(context.Context, int64, core.ClientCaps, time.Time)
 }
 
 // WithViewerRoute marks viewer tunes in a cluster using private delivery.
 // The public server has already applied its upload cap to forwarded tunes.
-func WithViewerRoute(ctx context.Context, tag string, checked bool) context.Context {
-	return context.WithValue(ctx, viewerRoute{}, viewerRoute{tag, checked})
+func WithViewerRoute(ctx context.Context, tag string, checked bool, committed func(context.Context, int64, core.ClientCaps, time.Time)) context.Context {
+	return context.WithValue(ctx, viewerRouteKey{}, viewerRoute{tag, checked, committed})
 }
 
 func uploadChecked(ctx context.Context) bool {
-	route, _ := ctx.Value(viewerRoute{}).(viewerRoute)
+	route, _ := ctx.Value(viewerRouteKey{}).(viewerRoute)
 	return route.checked
 }
 
 func viewerSessionID(ctx context.Context) string {
 	id := liveSessionID()
-	if r, ok := ctx.Value(viewerRoute{}).(viewerRoute); ok && len(r.tag) == 12 {
+	if r, ok := ctx.Value(viewerRouteKey{}).(viewerRoute); ok && len(r.tag) == 12 {
 		return id[:14] + "8" + id[15:24] + r.tag
 	}
 	return id
@@ -112,4 +118,80 @@ func (s *Service) KeepsLiveInput(ctx context.Context, id string) bool {
 	taps.mu.Lock()
 	defer taps.mu.Unlock()
 	return len(taps.kept[source]) != 0
+}
+
+// LiveInputHints identifies channels and accounts that could share a line.
+// No viewer or provider credentials are included in the heartbeat.
+func (s *Service) LiveInputHints() []string {
+	var hints []string
+	s.mu.Lock()
+	for _, ss := range s.sessions {
+		if !ss.parked() {
+			ch := ss.info.Channel
+			hints = append(hints, ViewerRoute("channel", ch.ID))
+			for _, account := range channelAccounts(ch) {
+				hints = append(hints, ViewerRoute("account", account))
+			}
+		}
+	}
+	s.mu.Unlock()
+	taps := &s.inputRelay.taps
+	taps.mu.Lock()
+	for account := range taps.kept {
+		hints = append(hints, ViewerRoute("account", account))
+	}
+	taps.mu.Unlock()
+	return hints
+}
+
+func (s *Service) SingleLineHint(ctx context.Context, id string) string {
+	if ch, err := s.Channel(ctx, id); err == nil {
+		if account := lineAccount(ch); account != "" && s.sourceConnectionLimit(ctx, account) == 1 {
+			return ViewerRoute("account", account)
+		}
+	}
+	return ""
+}
+
+// EndPrevious checks the exact session again on its own server. A stale
+// registry row must never stop another device, a recording or a newer tune.
+func (s *Service) EndPrevious(id string, user int64, caps core.ClientCaps, pressed time.Time) {
+	s.mu.Lock()
+	ss := s.sessions[id]
+	if ss == nil || ss.recorder != nil || caps.GuidePreview || caps.ClientID == "" || lookAlike(caps) || !ss.pressed.Before(pressed) || !switchConflicts(ss.info.UserID, ss.caps, user, caps) {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.sessions, id)
+	s.mu.Unlock()
+	ss.closeWithReason(s, false, true)
+	s.notifySessionsChanged()
+}
+
+// ReleaseDrainingLine makes room only on the selected one-line provider.
+func (s *Service) ReleaseDrainingLine(ctx context.Context, channel string, user int64, caps core.ClientCaps, pressed time.Time) {
+	ch, err := s.Channel(ctx, channel)
+	if err != nil {
+		return
+	}
+	account := lineAccount(ch)
+	if account == "" || s.sourceConnectionLimit(ctx, account) != 1 {
+		return
+	}
+	s.mu.Lock()
+	var previous []*session
+	for _, ss := range s.sessions {
+		if ss.recorder == nil && switchConflicts(ss.info.UserID, ss.caps, user, caps) {
+			previous = append(previous, ss)
+		}
+	}
+	s.mu.Unlock()
+	for _, ss := range previous {
+		ss.mu.Lock()
+		holds := ss.holdsAccountLocked(account)
+		ss.mu.Unlock()
+		if holds {
+			s.EndPrevious(ss.info.ID, user, caps, pressed)
+		}
+	}
 }

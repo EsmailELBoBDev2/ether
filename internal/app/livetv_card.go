@@ -83,7 +83,7 @@ func (a *App) viewerTransport(ctx context.Context, id string, target *cluster.No
 // refresh, recording and guide calls remain exclusive to dedicated nodes.
 func viewerOperation(path string) bool {
 	switch path {
-	case "control/tune", "control/tune-direct", "control/allowed-session", "control/encoded", "control/window",
+	case "control/release-line", "control/owner-stop", "control/replaced", "control/tune", "control/tune-direct", "control/allowed-session", "control/encoded", "control/window",
 		"control/running", "control/stop", "control/session", "control/sessions", "control/touch",
 		"media/grant", "media/playlist", "media/segment", "media/resource", "media/dash", "media/dash-part", "media/http", "media/broker":
 		return true
@@ -159,28 +159,43 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 	if err != nil {
 		return ctx, empty, nil, false
 	}
-	var cards, sharing []cluster.Node
+	var cards, sharing, draining []cluster.Node
+	channel := livetv.ViewerRoute("channel", id)
+	var account string
+	if id != "" && slices.ContainsFunc(nodes, func(n cluster.Node) bool { return len(n.Caps.LiveTVInputs) > 0 }) {
+		account = a.livetv.SingleLineHint(ctx, id)
+	}
 	for _, n := range nodes {
-		if !liveRelayMember(n) || n.Draining || n.LastSeenAge(time.Now()) >= clusterLiveAfter {
+		if !liveRelayMember(n) || n.LastSeenAge(time.Now()) >= 10*time.Second {
 			continue
 		}
-		if liveCard(n) && !n.Caps.LiveTVEncoderBusy {
+		if n.Draining {
+			if n.ID != self.ID && account != "" && slices.Contains(n.Caps.LiveTVInputs, account) {
+				draining = append(draining, n)
+			}
+			continue
+		}
+		if id != "" && (slices.Contains(n.Caps.LiveTVInputs, channel) || account != "" && slices.Contains(n.Caps.LiveTVInputs, account)) {
+			sharing = append(sharing, n)
+		} else if liveCard(n) && !n.Caps.LiveTVEncoderBusy {
 			cards = append(cards, n)
 		}
-		if id != "" && (n.Caps.LiveTVSessions > 0 || n.Caps.LiveTVRecordings > 0) {
-			sharing = append(sharing, n)
-		}
 	}
-	if len(cards) == 0 && len(sharing) == 0 {
+	if len(cards) == 0 && len(sharing) == 0 && len(draining) == 0 {
 		return ctx, empty, nil, false
 	}
-	local := livetv.WithViewerRoute(ctx, liveRoute(self), false)
+	local := livetv.WithViewerRoute(ctx, liveRoute(self), false, a.endPreviousLive)
 	if a.livetv.KeepsLiveInput(ctx, id) {
 		return local, empty, nil, false
 	}
-	// A fixed order keeps channel changes on the same worker and lets
-	// different public servers share one provider input.
-	slices.SortFunc(cards, func(x, y cluster.Node) int { return strings.Compare(x.ID, y.ID) })
+	// Rendezvous hashing gives each channel a stable first card.
+	key := id
+	if direct != nil {
+		key = direct.ItemID
+	}
+	slices.SortFunc(cards, func(x, y cluster.Node) int {
+		return strings.Compare(livetv.ViewerRoute(key, x.ID), livetv.ViewerRoute(key, y.ID))
+	})
 	in := liveTVWorkFor(ctx, viewer)
 	in.ID, in.Direct, in.Caps, in.Session = id, direct, liveTVClientCaps(caps), session
 	in.DeferPlaylist = caps.DeferLivePlaylist
@@ -188,12 +203,21 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 	if direct != nil {
 		method = "tune-direct"
 	}
+	// A draining server cannot start B. Only the device using its sole
+	// line may release A before the new server opens B.
+	for _, n := range draining {
+		in.target = &n
+		if in.Choices == nil {
+			in.prepareTune(ctx, a)
+		}
+		_, _ = callLiveTVWorker[any](ctx, a, "release-line", in)
+	}
 	// Check a running input before a free card. Even another card may
 	// already be recording on this provider's last line.
 	for i, n := range append(sharing, cards...) {
-		in.ShareOnly = i < len(sharing)
+		in.ShareOnly = i < len(sharing) && (!liveCard(n) || n.Caps.LiveTVEncoderBusy)
 		if n.ID == self.ID {
-			if i >= len(sharing) && a.admitCardTune(ctx, in) {
+			if a.admitCardTune(ctx, in) {
 				return local, empty, nil, false
 			}
 			continue
@@ -239,4 +263,26 @@ func (a *App) routedLiveSessions(ctx context.Context, u *core.User, local []fron
 		}
 	}
 	return local
+}
+
+// Called after local admission commits, including on a newly returned card.
+// The previous tune may predate the private listener and have an ordinary UUID.
+func (a *App) endPreviousLive(ctx context.Context, user int64, caps core.ClientCaps, pressed time.Time) {
+	kept := a.members.Load()
+	if a.playback == nil || kept == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	for _, old := range a.playback.RemoteSessions(ctx) {
+		if old.UserID != user || old.ClientID != caps.ClientID {
+			continue
+		}
+		for _, n := range kept.nodes {
+			if n.ID == old.Node && liveRelayMember(n) && n.LastSeenAge(time.Now()) < 10*time.Second {
+				_, _ = callLiveTVWorker[any](ctx, a, "replaced", liveTVWorkRequest{ID: old.ID, ViewerID: user, Caps: caps, Choices: &liveTuneOptions{Pressed: pressed}, target: &n})
+				break
+			}
+		}
+	}
 }

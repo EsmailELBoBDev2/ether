@@ -260,7 +260,10 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 	}
 	var stopErr error
 	stoppedLive := false
-	if a.liveTVRemote() {
+	if !a.liveTVRemote() && a.liveSessionRemote(id) {
+		_, stopErr = callLiveTVWorker[any](ctx, a, "owner-stop", liveTVWorkRequest{ID: id})
+		stoppedLive = true
+	} else if a.liveTVRemote() {
 		for _, s := range a.placedViewingSessions() {
 			if s.ID == id {
 				_, stopErr = callLiveTVWorker[any](ctx, a, "owner-stop", liveTVWorkRequest{ID: id})

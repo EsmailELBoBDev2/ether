@@ -91,30 +91,27 @@ func remapOfferedAudio(intent *frontend.PlayIntent, offered, opened core.MediaIn
 	}
 }
 
-// listedVersionOffer fills a concrete handle from the title-scoped index
-// when the original menu is no longer in memory.
-func (b *Broker) listedVersionOffer(item core.RatingKey, release string, offer core.ReleaseVariant) core.ReleaseVariant {
-	if offer.Release.ID == "" && b.deps.LookupVersionRelease != nil {
-		if current, ok := b.deps.LookupVersionRelease(item, release); ok {
-			offer.Release = current
-		}
-	}
-	return offer
-}
-
 // exactVersionContext reuses the advertised release if it carries enough
 // metadata to resolve. A display-only active row can use the local index.
-func (b *Broker) exactVersionContext(ctx context.Context, item core.RatingKey, release string, offer core.ReleaseVariant) context.Context {
+func (b *Broker) exactVersionContext(ctx context.Context, item core.RatingKey, release string, offer core.ReleaseVariant) (context.Context, core.ReleaseVariant) {
 	candidate := offer.Release
 	if b.deps.LookupVersionRelease != nil {
-		if current, ok := b.deps.LookupVersionRelease(item, release); ok {
+		lookup := ctx
+		if candidate.ID == release && (candidate.GUID != "" || candidate.NZBRef != "" || candidate.InfoHash != "") {
+			// Refresh from memory only when the offer already carries its source.
+			lookup = core.WithoutExplicitPlay(ctx)
+		}
+		if current, ok := b.deps.LookupVersionRelease(lookup, item, release); ok {
 			candidate = current
+			if offer.Release.ID == "" {
+				offer.Release = current
+			}
 		}
 	}
 	if candidate.ID == release && (candidate.Protocol != "" || candidate.NZBURL != "" || candidate.NZBRef != "" || candidate.GUID != "") {
-		return core.WithExactReleaseChoice(ctx, candidate)
+		return core.WithExactReleaseChoice(ctx, candidate), offer
 	}
-	return ctx
+	return ctx, offer
 }
 
 // pickedSlotFor is the explicit version slot whose listed release a handle

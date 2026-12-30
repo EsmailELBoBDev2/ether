@@ -833,7 +833,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if redeem {
 		if s.listedTicketVersions != nil && req.Version != "" && req.Intent.ExactVersion {
-			scope := frontend.VersionScope{Viewer: viewer, Device: req.Device, Protocol: s.protocol, Caps: req.Caps}
+			scope := frontend.VersionScope{Viewer: viewer, Device: req.Device, Protocol: s.protocol, Caps: req.Caps, Playback: r.Method == http.MethodGet}
 			if _, err := s.listedTicketVersions.ResolveListed(ctx, scope, req.Item, req.Version); err != nil {
 				http.NotFound(w, r)
 				return

@@ -257,7 +257,17 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 	if err != nil {
 		return frontend.VersionTarget{}, err
 	}
-	return v.resolveListedClaims(ctx, scope, handle, claims)
+	target, err := v.resolveListedClaims(ctx, scope, handle, claims)
+	// A partial menu can expire while its page is still open. As for a
+	// stored handle, check the full ID against this authorized title only.
+	if scope.Playback && errors.Is(err, core.ErrNotFound) && v.db != nil && !v.broker.isKindKey(item) {
+		if release, e := v.publishedVersion(ctx, scope, handle, claims); e != nil {
+			return frontend.VersionTarget{}, e
+		} else if release != "" {
+			return frontend.VersionTarget{Item: item, Release: release}, nil
+		}
+	}
+	return target, err
 }
 
 func (v *versionHandles) resolveListedClaims(ctx context.Context, scope frontend.VersionScope, handle string, claims versionClaims) (frontend.VersionTarget, error) {

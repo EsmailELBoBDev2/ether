@@ -24,6 +24,22 @@ import (
 	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
+// Keep the same public 404 for a hidden item and an unknown source.
+func playbackNotFound(w http.ResponseWriter, r *http.Request, reason string) {
+	for out := w; out != nil; {
+		if logger, ok := out.(interface{ SetPlaybackMiss(string) }); ok {
+			logger.SetPlaybackMiss(reason)
+			break
+		}
+		wrapper, ok := out.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		out = wrapper.Unwrap()
+	}
+	http.NotFound(w, r)
+}
+
 type playbackRequest struct {
 	ScreenResolution    string             `json:"-"`
 	DevicePixelRatio    string             `json:"-"`
@@ -452,7 +468,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	capability.Client.Screen = playbackScreen(r, dev.Client, dev.Platform, body.ScreenResolution, body.DevicePixelRatio)
 	adaptiveHLS := queryBool(r, "EnableAdaptiveBitrateStreaming", false)
 	capability.Client.AwaitAdmissionIndex = capability.Client.AwaitAdmissionIndex || adaptiveHLS
-	scope := frontend.VersionScope{Viewer: v, Device: dev, Protocol: i.protocol, Caps: capability.Client}
+	scope := frontend.VersionScope{Viewer: v, Device: dev, Protocol: i.protocol, Caps: capability.Client, Playback: playback || infuseQuality}
 	timings := newPlaybackInfoTimings(r)
 	defer i.logPlaybackInfoTimings(r, timings)
 	versionFromItem := ""
@@ -511,7 +527,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				i.playbackInfoFailure(w, r, v, "placeholder", err)
 				return
 			}
-			http.NotFound(w, r)
+			playbackNotFound(w, r, "item")
 			return
 		}
 		if key.IsPluginKey() && mbIsBookItem(playbackItem) {
@@ -690,11 +706,11 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					}
 					version = ""
 				} else {
-					http.NotFound(w, r)
+					playbackNotFound(w, r, "source length="+strconv.Itoa(len(version)))
 					return
 				}
 			} else {
-				http.NotFound(w, r)
+				playbackNotFound(w, r, "source length="+strconv.Itoa(len(version)))
 				return
 			}
 		} else if kind == "detail" {

@@ -69,7 +69,7 @@ type BrokerDeps struct {
 	DiscVariants     func(context.Context, *core.Viewer, *core.Title, core.ClientCaps, string, []string) ([]core.ReleaseVariant, error)
 	SelectTracks     func(context.Context, *core.Viewer, *core.Title, core.MediaInfo, core.DecideOptions, bool, bool) (core.DecideOptions, error)
 	// LookupVersionRelease retrieves title-scoped metadata for a stored release.
-	LookupVersionRelease func(core.RatingKey, string) (core.Release, bool)
+	LookupVersionRelease func(context.Context, core.RatingKey, string) (core.Release, bool)
 	// ProjectVersionSlots reconstructs the cheap list projection on a play request.
 	ProjectVersionSlots func(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error)
 	// VersionSourceUnavailable reports a copy that is known to be broken.
@@ -1082,7 +1082,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
 		h := b.versionHandles(req.Protocol)
-		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
+		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps, Playback: play && allowListedLookup}
 		item, release, err := h.resolveItemVersion(ctx, scope, req.Item, req.Version, allowListedLookup || discStart && b.deps.DiscVariants != nil)
 		if err == nil && item == req.Item && discStart && b.deps.DiscVariants != nil {
 			if core.IsAutoVersionSelector(release) || core.IsExplicitVersionSlotSelector(release) {
@@ -1334,7 +1334,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if prepareExact && versionHandle != "" && !autoRelease && !discStart {
 			// The listing names the viewer's choice even if the search now
 			// ranks a different release for the same slot.
-			prepareCtx = b.exactVersionContext(ctx, req.Item, release, versionDeliveryFacts(chosen, offered))
+			prepareCtx, offered = b.exactVersionContext(ctx, req.Item, release, versionDeliveryFacts(chosen, offered))
 			// A slot's listed release opens exactly, but it is still that
 			// slot's pick: playback records the slot, so the pick stays
 			// behind its own entry and Auto keeps its own choice.
@@ -1354,7 +1354,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			!autoRelease && !core.IsAutoVersionSelector(selector)
 		var picked core.Release
 		if givesWay {
-			picked = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered)).Release
+			picked = offered.Release
 			picked.ID = release
 			var endPatience context.CancelFunc
 			openCtx, endPatience = b.withPickPatience(prepareCtx, v, title, req, picked)
@@ -1363,7 +1363,6 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		ps, err = b.prepareSurface(openCtx, playback, v, req.Item, req.Caps, release, prepareExact)
 		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && !req.Intent.KeepVersion && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) &&
 			!(givesWay && b.titleSilent(v, req)) { // copies of it hang: Auto comes next and waits for each only briefly
-			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))
 			audio := req.Intent.AudioLanguage
 			if track, _ := selectedOfferedAudio(&req.Intent, offered.PlaybackFacts()); track != nil {
 				audio = track.Language

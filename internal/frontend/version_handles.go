@@ -15,6 +15,7 @@ type VersionScope struct {
 	Device   core.Device
 	Protocol Protocol
 	Caps     core.ClientCaps
+	Playback bool // Permit a missed listing to use the published Part on Play.
 }
 
 // MaxVersionHandleLength fits the longest version token, including a

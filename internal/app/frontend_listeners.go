@@ -943,9 +943,12 @@ func (m *frontendListeners) observeTraffic(id frontend.Protocol, mountPrefix str
 // buffering successful media responses.
 type statusReasonWriter struct {
 	http.ResponseWriter
-	code int
-	body []byte
+	code         int
+	body         []byte
+	playbackMiss string
 }
+
+func (w *statusReasonWriter) SetPlaybackMiss(reason string) { w.playbackMiss = reason }
 
 func (w *statusReasonWriter) WriteHeader(code int) {
 	w.code = code
@@ -985,6 +988,9 @@ func (w *statusReasonWriter) Flush() {
 }
 
 func (w *statusReasonWriter) reason() string {
+	if w.code == http.StatusNotFound && w.playbackMiss != "" {
+		return w.playbackMiss
+	}
 	s := strings.TrimSpace(string(w.body))
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]

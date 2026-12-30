@@ -140,6 +140,39 @@ func storedReleaseSetDescriptor(r core.Release) (core.Release, []byte, bool) {
 	return out, data, true
 }
 
+// LookupOfferedRelease recovers the descriptor for an authenticated pick.
+// The ordinary exact open still decides if the viewer can play it.
+func (s *Service) LookupOfferedRelease(ctx context.Context, key core.RatingKey, id string) (core.Release, bool) {
+	if rel, item, ok := s.LookupReleaseMeta(id); ok && key == item {
+		return rel, true
+	}
+	if !core.ExplicitPlay(ctx) || core.IsPlaybackProbe(ctx) || core.PrerollPreparation(ctx) || id == "" || strings.HasPrefix(id, core.VersionSelectorPrefix) {
+		return core.Release{}, false
+	}
+	s.relSets.mu.Lock()
+	if set := s.relSets.sets[key]; set != nil {
+		if i, ok := set.index[id]; ok {
+			m := set.members[i]
+			s.relSets.mu.Unlock()
+			if m.full != nil {
+				return *m.full, m.full.ID == id
+			}
+			return m.rel, m.rel.ID == id
+		}
+	}
+	s.relSets.mu.Unlock()
+	if s.db == nil {
+		return core.Release{}, false
+	}
+	var data []byte
+	var rel core.Release
+	err := s.db.QueryRowContext(ctx, `SELECT release_json FROM resolver_release_set WHERE rating_key=? AND member=?`, key, id).Scan(&data)
+	if err != nil || json.Unmarshal(data, &rel) != nil || rel.ID != id {
+		return core.Release{}, false
+	}
+	return rel, true
+}
+
 // releaseSetFor returns the title's set, reading it from the database when
 // this process does not hold it. ok is false when the set is unknown: no
 // search for the title has completed with results here or on another node.

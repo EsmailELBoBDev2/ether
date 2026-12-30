@@ -938,7 +938,7 @@ func (s *Server) openReleaseChoice(ctx context.Context, pr *Request, t *frontend
 			}
 			release = choices[i].Release
 		} else {
-			release, ok = source.LookupReleaseChoice(ctx, key, id)
+			release, ok = source.LookupReleaseChoice(frontend.WithExplicitPlay(ctx), key, id)
 			if !ok {
 				return nil, frontend.ErrVersionUnavailable
 			}

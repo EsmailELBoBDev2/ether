@@ -33,8 +33,8 @@ import (
 )
 
 const (
-	legacyPosterRendererVersion = "compositor-v7"
-	studioPosterRendererVersion = "compositor-studio-v12"
+	legacyPosterRendererVersion = "compositor-v8"
+	studioPosterRendererVersion = "compositor-studio-v13"
 	wideLookRendererVersion     = "landscape-look-v3"
 	statusFrameRendererVersion  = "status-frame-v2"
 )
@@ -1276,7 +1276,10 @@ func studioPixelStyle(v Settings) []any {
 	return style
 }
 
-func (s *Service) decodeAndScale(ctx context.Context, data []byte, width int) (*image.RGBA, error) {
+// decodeAndScale decodes a title's artwork at width. Poster cards are 2:3 and
+// cut away what overflows, overlays at the edges included, so with card set a
+// source that is nearly 2:3 is drawn onto exactly that shape.
+func (s *Service) decodeAndScale(ctx context.Context, data []byte, width int, card bool) (*image.RGBA, error) {
 	cfg, _, e := image.DecodeConfig(bytes.NewReader(data))
 	if e != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 20_000_000 {
 		return nil, errors.New("poster dimensions invalid")
@@ -1293,6 +1296,10 @@ func (s *Service) decodeAndScale(ctx context.Context, data []byte, width int) (*
 	}
 	w := max(1, min(width, cfg.Width, 4000*cfg.Width/cfg.Height))
 	h := max(1, min(cfg.Height*w/cfg.Width, 4000))
+	if card && nearlyPosterShape(cfg.Width, cfg.Height) {
+		w = min(w, 2666)
+		h = max(1, (w*3+1)/2)
+	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	if src.Bounds().Dx() == w && src.Bounds().Dy() == h {
 		draw.Draw(dst, dst.Bounds(), src, src.Bounds().Min, draw.Src)
@@ -1302,8 +1309,16 @@ func (s *Service) decodeAndScale(ctx context.Context, data []byte, width int) (*
 	return dst, ctx.Err()
 }
 
+// nearlyPosterShape reports a source within 7% of 2:3, where stretching it to
+// fit goes unnoticed. Fanart.tv's 1000x1426 is 5% off; TVDB and TMDB have
+// posters up to 6% off. A square or 3:4 picture keeps its shape.
+func nearlyPosterShape(width, height int) bool {
+	off := 3*width - 2*height
+	return max(off, -off)*100 <= 7*2*height
+}
+
 func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string, settings Settings, width int, marks legacyRatingMarks) ([]byte, error) {
-	dst, e := s.decodeAndScale(ctx, data, width)
+	dst, e := s.decodeAndScale(ctx, data, width, true)
 	if e != nil {
 		return nil, e
 	}
@@ -1318,7 +1333,7 @@ func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string
 
 func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements PosterElements, labels []string, logoBytes []byte, settings Settings, width int) ([]byte, error) {
 	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
-	dst, e := s.decodeAndScale(ctx, data, width)
+	dst, e := s.decodeAndScale(ctx, data, width, !settings.usesLandscapeLook())
 	if e != nil {
 		if preview == nil || ctx.Err() != nil {
 			return nil, e

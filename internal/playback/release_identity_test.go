@@ -315,6 +315,18 @@ func TestOpenTimeAcceptsResolverSeasonLocalAnimeNumber(t *testing.T) {
 	if payloadMatchesTitle(payload("[Erai-raws] Tensei Shitara Ken Deshita II - 03 [720p HIDIVE WEB-DL AVC AAC][7BA12B85].mkv"), title) {
 		t.Error("resumed pick payload accepted the wrong season-local episode")
 	}
+	for _, path := range []string{
+		"Tensei Shitara Ken Deshita.S01E02.mkv",
+		"Season 1/Tensei Shitara Ken Deshita - 02.mkv",
+		"Season 3/Tensei Shitara Ken Deshita - 02.mkv",
+	} {
+		if payloadMatchesTitle(payload(path), title) {
+			t.Errorf("another season's file %q passed for season 2", path)
+		}
+	}
+	if !payloadMatchesTitle(payload("Season 2/Tensei Shitara Ken Deshita - 02.mkv"), title) {
+		t.Error("the season's own file was refused")
+	}
 }
 
 func TestSeasonLocalResolverTargetSelectsDebridFile(t *testing.T) {

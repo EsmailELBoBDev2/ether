@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -125,6 +126,27 @@ func TestSampleNeverChangesOrder(t *testing.T) {
 	}
 	if got := s.rankInputs(c, "motion", true); len(got) != 2 || got[0].ID != "a" {
 		t.Fatal("unknown audio penalized", got)
+	}
+}
+
+func TestARescueAsksAHealthyBackupBeforeARestedPrimary(t *testing.T) {
+	now := time.Date(2026, 11, 19, 18, 0, 0, 0, time.UTC)
+	s := testService(t, Options{Now: func() time.Time { return now }})
+	c := Channel{ID: "one", StreamSources: []StreamSource{
+		{ID: "primary", Enabled: true, URL: "https://a.invalid"},
+		{ID: "backup", Enabled: true, URL: "https://b.invalid", Priority: 1, AutoFrom: "donor"},
+	}}
+	s.recordSourceHealth(c.ID, c.StreamSources[0], errors.New("no picture"), false)
+	s.recordSourceHealth(c.ID, c.StreamSources[1], nil, true)
+	now = now.Add(time.Hour) // the primary has had its rest
+	if state := s.sourceStatus(c.ID, c.StreamSources[0]).State; state != "retry_ready" {
+		t.Fatal("primary", state)
+	}
+	if got := s.pressCandidates(c); len(got) != 2 || got[0].ID != "primary" {
+		t.Fatal("a new press", got)
+	}
+	if got := s.orderedSourceCandidates(c); len(got) != 2 || got[0].ID != "backup" {
+		t.Fatal("a rescue", got)
 	}
 }
 

@@ -39,21 +39,10 @@ func (c *Catalog) saveDetailList(ctx context.Context, source string, id int64, n
 		}
 		c.stampListMirrored(list)
 	}
-	// Summary upserts preserve detailed rows. Link those movies too, without
-	// replacing their details or advancing their own freshness timestamp.
+	// Summary upserts preserve detailed rows: link those movies too.
 	if source == "collection" && id > 0 && len(items) > 0 {
-		where, args := c.keyMembership("key", false, keyList(items))
-		res, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET collection_id=?,
-			collection_name=COALESCE(NULLIF(?, ''), collection_name)
-			WHERE type='movie' AND (collection_id<>? OR (?<>'' AND collection_name<>?)) AND `+where,
-			append([]any{id, name, id, name, name}, args...)...)
-		if err != nil {
+		if err := c.linkCollectionParts(ctx, id, name, keyList(items)); err != nil {
 			return err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n > 0 {
-			c.writeGen.Add(1)
 		}
 	}
 	_, err = c.db.ExecContext(ctx, `INSERT INTO catalog_detail_lists(source,id,fetched_at,name,items) VALUES(?,?,?,?,?)

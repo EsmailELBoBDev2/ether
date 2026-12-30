@@ -3,7 +3,11 @@ package catalog_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,8 +20,13 @@ import (
 
 func newCollectionLinkCatalog(t *testing.T, now time.Time) (*catalog.Catalog, *sql.DB) {
 	t.Helper()
+	return newCollectionLinkCatalogAt(t, now, fakeTMDB(t).URL)
+}
+
+func newCollectionLinkCatalogAt(t *testing.T, now time.Time, tmdbURL string) (*catalog.Catalog, *sql.DB) {
+	t.Helper()
 	db := store.OpenTest(t)
-	client := tmdb.New("testkey", nil, tmdb.WithBaseURL(fakeTMDB(t).URL))
+	client := tmdb.New("testkey", nil, tmdb.WithBaseURL(tmdbURL))
 	t.Cleanup(client.Close)
 	c, err := catalog.New(db, client,
 		config.Catalog{Language: "en-US", Region: "US", RefreshInterval: config.Duration(24 * time.Hour)},
@@ -141,6 +150,7 @@ func TestCollectionRefreshedWithinDayRepairsMissingLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedCollectionFilm(t, ctx, c, 552, "Saga Two", time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC), false)
+	publishCollectionParts(t, ctx, db, now, core.MovieKey(550), core.MovieKey(552))
 
 	_, parts, err := c.Collection(ctx, 10)
 	if err != nil {
@@ -158,5 +168,50 @@ func TestCollectionRefreshedWithinDayRepairsMissingLinks(t *testing.T) {
 	_, parts, err = c.Collection(ctx, 10)
 	if err != nil || len(parts) != 2 {
 		t.Fatalf("collection after repair: %d parts, %v", len(parts), err)
+	}
+}
+
+// publishCollectionParts stores a franchise's part list as a refresh leaves it.
+func publishCollectionParts(t *testing.T, ctx context.Context, db *sql.DB, at time.Time, keys ...core.RatingKey) {
+	t.Helper()
+	raw, err := json.Marshal(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO catalog_detail_lists(source,id,fetched_at,name,items) VALUES('collection',10,?,'Saga Collection',?)`, at.Unix(), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A part the catalogue has no film row for can never be linked. Reads of its
+// franchise must not ask TMDB for it again and again.
+func TestCollectionPartThatCannotLinkAsksTMDBNothing(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	var asked atomic.Int64
+	upstream := fakeTMDB(t).Config.Handler
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		upstream.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	c, db := newCollectionLinkCatalogAt(t, now, server.URL)
+	if _, err := db.ExecContext(ctx, `INSERT INTO catalog_collections(tmdb_id,name,summary,poster,backdrop,fetched_at) VALUES(10,'Saga Collection','','','',?)`, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	seedCollectionFilm(t, ctx, c, 550, "Fjord Harbor", time.Date(1999, 10, 15, 0, 0, 0, 0, time.UTC), false)
+	if _, err := db.ExecContext(ctx, `UPDATE catalog_titles SET collection_id=10, collection_name='Saga Collection' WHERE key=?`, int64(core.MovieKey(550))); err != nil {
+		t.Fatal(err)
+	}
+	publishCollectionParts(t, ctx, db, now, core.MovieKey(550), core.MovieKey(999999))
+
+	for range 3 {
+		if _, parts, err := c.Collection(ctx, 10); err != nil || len(parts) != 1 {
+			t.Fatalf("collection: %d parts, %v", len(parts), err)
+		}
+		c.WaitRefreshes()
+	}
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("TMDB was asked %d times for a part that cannot link", n)
 	}
 }

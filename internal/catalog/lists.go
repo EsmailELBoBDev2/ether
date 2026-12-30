@@ -1858,7 +1858,7 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 		return "", nil, core.ErrNotFound
 	}
 	// A franchise the mirror holds is served from it; TMDB refreshes it
-	// behind the read daily or to repair missing links (new parts land for
+	// behind the read at most once a day (new parts land in the mirror for
 	// the next read). A franchise page never waits on TMDB or writes on the
 	// request, except for one the mirror has no parts of yet.
 	var name string
@@ -1872,10 +1872,14 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 		return "", nil, err
 	}
 	if len(items) > 0 {
-		if c.TMDBConfigured() && (c.now().Sub(time.Unix(fetchedAt, 0)) > collectionRefreshAfter || c.collectionLinksMissing(ctx, tmdbCollection, parts, len(items))) {
+		if c.TMDBConfigured() && c.now().Sub(time.Unix(fetchedAt, 0)) > collectionRefreshAfter {
 			_ = c.hydrate(ctx, fmt.Sprintf("collection-refresh:%d", tmdbCollection), 0, func(ctx context.Context) error {
 				_, _, err := c.fetchCollection(ctx, tmdbCollection, true)
 				return err
+			})
+		} else if keys := c.unlinkedCollectionParts(ctx, tmdbCollection, parts, len(items)); keys != nil {
+			_ = c.hydrate(ctx, fmt.Sprintf("collection-link:%d", tmdbCollection), 0, func(ctx context.Context) error {
+				return c.linkCollectionParts(ctx, tmdbCollection, name, keys)
 			})
 		}
 		if name == "" {
@@ -1901,20 +1905,40 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 // collectionRefreshAfter spaces a mirrored franchise's TMDB refreshes.
 const collectionRefreshAfter = 24 * time.Hour
 
-// Reuse the published membership rather than keeping a second part count.
-// A viewer may not see every movie; check the underlying links before refetching.
-func (c *Catalog) collectionLinksMissing(ctx context.Context, id int64, parts sql.NullString, visible int) bool {
+// unlinkedCollectionParts returns the stored part list of a franchise when a
+// film of it that the catalogue holds isn't linked to it yet. The link is made
+// from what is stored, so TMDB is never asked for it. A part without a film row
+// can't be linked and is no reason to try.
+func (c *Catalog) unlinkedCollectionParts(ctx context.Context, id int64, parts sql.NullString, visible int) []core.RatingKey {
 	var keys []core.RatingKey
-	if !parts.Valid || json.Unmarshal([]byte(parts.String), &keys) != nil {
-		return true
-	}
-	if len(keys) <= visible {
-		return false
+	if !parts.Valid || json.Unmarshal([]byte(parts.String), &keys) != nil || len(keys) <= visible {
+		return nil
 	}
 	where, args := c.keyMembership("key", false, keys)
-	var linked int
-	err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles WHERE type='movie' AND collection_id=? AND `+where, append([]any{id}, args...)...).Scan(&linked)
-	return err == nil && linked < len(keys)
+	var one int
+	if err := c.db.QueryRowContext(ctx, `SELECT 1 FROM catalog_titles WHERE type='movie' AND collection_id<>? AND `+where+` LIMIT 1`,
+		append([]any{id}, args...)...).Scan(&one); err != nil {
+		return nil
+	}
+	return keys
+}
+
+// linkCollectionParts links the films of a franchise's part list to it,
+// without replacing their details or advancing their own freshness timestamp.
+func (c *Catalog) linkCollectionParts(ctx context.Context, id int64, name string, keys []core.RatingKey) error {
+	where, args := c.keyMembership("key", false, keys)
+	res, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET collection_id=?,
+		collection_name=COALESCE(NULLIF(?, ''), collection_name)
+		WHERE type='movie' AND (collection_id<>? OR (?<>'' AND collection_name<>?)) AND `+where,
+		append([]any{id, name, id, name, name}, args...)...)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if n > 0 {
+		c.writeGen.Add(1)
+	}
+	return err
 }
 
 // fetchCollection reads TMDB parts. Only the detached fill writes them directly.

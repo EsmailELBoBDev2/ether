@@ -249,7 +249,6 @@ func (p *torBox) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retEr
 	var env tbEnvelope
 	derr := decodeJSON("torbox", body, &env)
 	if status >= 200 && status < 300 && derr == nil && env.Success {
-		p.api.notePlanAccess(r)
 		return env.Data, nil
 	}
 	if derr != nil {
@@ -666,15 +665,16 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (_ *Acquired, 
 					tid, qid = "", "" // another torrent's
 				}
 			}
-			switch {
-			case (tid == "") == (qid == ""):
+			if (tid == "") == (qid == "") {
 				att.ack(claimAnswer{})
 				return nil, fmt.Errorf("torbox: create answer did not identify one item: %w", ErrTransport)
-			case tid != "":
+			}
+			p.api.notePlanAccess()
+			if tid != "" {
 				id, added = tid, true
 				// The add of a held hash can answer with its existing id.
 				att.ack(claimAnswer{itemID: id, itemKind: itemTorrent})
-			default:
+			} else {
 				// A queued id in this add's own answer is taken as this add's
 				// entry, provisionally: that is not measured.
 				att.ack(claimAnswer{itemKind: itemQueued, altID: qid, origin: originUnknown, proof: proofPartial,
@@ -817,6 +817,7 @@ func (p *torBox) directLink(link string, size int64) (DirectLink, error) {
 	if err := guardProviderURL(p.key, dl.URL, true); err != nil {
 		return DirectLink{}, err
 	}
+	p.api.notePlanAccess()
 	return dl, nil
 }
 

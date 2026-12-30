@@ -127,7 +127,6 @@ func (p *realDebrid) request(ctx context.Context, r apiRequest, out any) error {
 				return fmt.Errorf("%w: %w", ErrTransport, err)
 			}
 		}
-		p.pace.notePlanAccess(r)
 		return nil
 	}
 	var e rdError
@@ -919,6 +918,7 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 				p.pace.writeAnswer(ctx, key, learnedAnswer{verdict: answerReconcile}, at)
 				return nil, errProviderCredentialEcho
 			case err == nil && out.ID != "":
+				p.pace.notePlanAccess()
 				id, added = out.ID, true
 				// A Real-Debrid add answered 201 made a new item: the id is
 				// this add's own. Another success status proves nothing.
@@ -1171,6 +1171,7 @@ func (p *realDebrid) link(ctx context.Context, h Handle) (DirectLink, error) {
 	if out.Download == "" {
 		return DirectLink{}, errRDNoLink
 	}
+	p.pace.notePlanLink(p.key, out.Download)
 	return DirectLink{URL: out.Download, Size: out.Filesize, Expires: p.opts.Now().Add(realDebridLinkTTL)}, nil
 }
 

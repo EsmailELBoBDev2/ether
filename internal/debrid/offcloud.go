@@ -122,7 +122,6 @@ func (p *offcloud) do(ctx context.Context, r apiRequest, body any) (_ json.RawMe
 		if (t[0] != '{' && t[0] != '[') || !json.Valid(t) {
 			return nil, fmt.Errorf("offcloud: unexpected response: %w", ErrTransport)
 		}
-		p.api.notePlanAccess(r)
 		return t, nil
 	}
 	msg := e.Error
@@ -341,6 +340,7 @@ func (p *offcloud) Acquire(ctx context.Context, req AcquireRequest) (_ *Acquired
 			return nil, errors.New("offcloud: cloud add returned no request id")
 		}
 		id, added, state = out.RequestID, true, out.Status
+		p.api.notePlanAccess()
 		if keepSent(ctx) {
 			state = keepCloudState(out.Status)
 		}
@@ -390,6 +390,7 @@ func (p *offcloud) Acquire(ctx context.Context, req AcquireRequest) (_ *Acquired
 		return nil, err
 	}
 	p.list.remember(req.InfoHash, id)
+	p.api.notePlanLink(p.key, chosen.Link)
 	p.recent.put(id, chosen.ID, chosen.Link, p.opts.Now())
 	return &Acquired{TorrentID: id, File: chosen, Added: added}, nil
 }
@@ -425,6 +426,7 @@ func (p *offcloud) Link(ctx context.Context, h Handle) (DirectLink, error) {
 	if size <= 0 {
 		size = h.Size
 	}
+	p.api.notePlanLink(p.key, f.Link)
 	return DirectLink{URL: f.Link, Size: size, Expires: now.Add(offcloudLinkTTL)}, nil
 }
 

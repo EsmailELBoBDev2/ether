@@ -119,7 +119,6 @@ func (p *debridLink) request(ctx context.Context, r apiRequest) (json.RawMessage
 	var env dlEnvelope
 	derr := decodeJSON("debrid-link", body, &env)
 	if status >= 200 && status < 300 && derr == nil && env.Success {
-		p.pace.notePlanAccess(r)
 		return env.Value, nil
 	}
 	if derr != nil && status >= 200 && status < 300 {
@@ -340,6 +339,7 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 				return nil, errors.New("debrid-link: add returned no torrent id")
 			}
 			id, added = out.ID, true
+			p.pace.notePlanAccess()
 			// Whether an add of a held hash answers with the existing id is
 			// not known here, so the answer proves nothing about who made it.
 			att.ack(claimAnswer{itemID: id, itemKind: itemTorrent})
@@ -403,6 +403,7 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 	}
 	p.rememberKnown(req.InfoHash, id)
 	p.list.remember(req.InfoHash, id)
+	p.pace.notePlanLink(p.key, chosen.Link)
 	p.recent.put(id, chosen.ID, chosen.Link, p.opts.Now())
 	return &Acquired{TorrentID: id, File: chosen, Added: added}, nil
 }
@@ -441,6 +442,7 @@ func (p *debridLink) link(ctx context.Context, h Handle) (DirectLink, error) {
 	if size <= 0 {
 		size = h.Size
 	}
+	p.pace.notePlanLink(p.key, f.DownloadURL)
 	return DirectLink{URL: f.DownloadURL, Size: size, Expires: now.Add(debridLinkLinkTTL)}, nil
 }
 

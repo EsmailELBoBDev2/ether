@@ -116,7 +116,6 @@ func (p *allDebrid) request(ctx context.Context, r apiRequest) (json.RawMessage,
 				return nil, adRequestError(r.path, status, e.Code, cleanProviderDiagnostic(ctx, e.Message, p.key))
 			}
 		}
-		p.pace.notePlanAccess(r)
 		return env.Data, nil
 	}
 	if derr != nil && status >= 200 && status < 300 {
@@ -633,6 +632,9 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 			// when the upload answers with its id.
 			receipt := ms[0]
 			id, ready = receipt.ID.String(), receipt.Ready != nil && *receipt.Ready
+			if id != "" {
+				p.pace.notePlanAccess()
+			}
 			added = !slices.Contains(held.failed, id)
 			if !held.complete {
 				baselineAt = time.Time{}
@@ -753,6 +755,7 @@ func (p *allDebrid) link(ctx context.Context, h Handle) (DirectLink, error) {
 		// Delayed links need a second polling API; treat as temporarily unavailable.
 		return DirectLink{}, fmt.Errorf("alldebrid: link generation delayed: %w", ErrPending)
 	}
+	p.pace.notePlanLink(p.key, out.Link)
 	return DirectLink{URL: out.Link, Size: out.Filesize, Expires: p.opts.Now().Add(allDebridLinkTTL)}, nil
 }
 

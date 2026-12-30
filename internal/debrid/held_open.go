@@ -774,6 +774,7 @@ func openHeldFile(ctx context.Context, p Provider, id, hash, path string, size i
 			return none(errHeldNotReady)
 		}
 		f := files[at]
+		p.pace.notePlanLink(p.key, f.Link)
 		return f, DirectLink{URL: f.Link, Size: f.Size, Expires: p.opts.Now().Add(debridLinkLinkTTL)}, nil
 	case *torrin:
 		job, err := p.keepJob(ctx, id, &reply)

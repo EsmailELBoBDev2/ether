@@ -83,11 +83,8 @@ func (p *premiumize) do(ctx context.Context, r apiRequest, out any) (retErr erro
 	derr := decodeJSON("premiumize", body, &st)
 	if status >= 200 && status < 300 && derr == nil && st.Status == "success" {
 		if out != nil {
-			if err := decodeJSON("premiumize", body, out); err != nil {
-				return err
-			}
+			return decodeJSON("premiumize", body, out)
 		}
-		p.api.notePlanAccess(r)
 		return nil
 	}
 	msg := st.Message
@@ -197,7 +194,11 @@ func (p *premiumize) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 				att.fail(err)
 				return nil, fmt.Errorf("premiumize: create transfer: %w", err)
 			}
-			att.ack(claimAnswer{itemKind: itemTransfer, altID: rawID(out.ID)})
+			id := rawID(out.ID)
+			if id != "" {
+				p.api.notePlanAccess()
+			}
+			att.ack(claimAnswer{itemKind: itemTransfer, altID: id})
 			return nil, &untrackedPending{err: fmt.Errorf("premiumize: %w", core.ErrNotCached)}
 		}
 		return nil, fmt.Errorf("premiumize: %w", core.ErrNotCached)
@@ -210,6 +211,7 @@ func (p *premiumize) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 	if err != nil {
 		return nil, err
 	}
+	p.api.notePlanLink(p.key, chosen.Link)
 	return &Acquired{File: chosen}, nil
 }
 
@@ -236,6 +238,7 @@ func (p *premiumize) Link(ctx context.Context, h Handle) (DirectLink, error) {
 	if err != nil {
 		return DirectLink{}, err
 	}
+	p.api.notePlanLink(p.key, f.Link)
 	return DirectLink{URL: f.Link, Size: f.Size, Expires: p.opts.Now().Add(premiumizeLinkTTL)}, nil
 }
 

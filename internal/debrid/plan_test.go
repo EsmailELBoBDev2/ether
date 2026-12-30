@@ -202,3 +202,34 @@ func TestPlanRefusalSurvivesAccountChange(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanProofNeedsFreshDownloadURL(t *testing.T) {
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"success":true,"data":""}`)
+	}))
+	defer empty.Close()
+	list := httptest.NewServer((&fakeDL{cached: true, torrents: map[string]bool{"T9": true}}).handler(t))
+	defer list.Close()
+	files := httptest.NewServer((&fakeOC{cached: true}).handler(t))
+	defer files.Close()
+	rd := newRealDebrid(testKey, fastOpts(empty.URL))
+	tb := newTorBox(testKey, fastOpts(empty.URL))
+	dl := newDebridLink(testKey, fastOpts(list.URL))
+	oc := newOffcloud(testKey, fastOpts(files.URL))
+	for _, tc := range []struct {
+		p      Provider
+		pace   *accountPacer
+		handle Handle
+		ok     bool
+	}{
+		{rd, rd.pace, Handle{Link: "https://example.org/file"}, false},
+		{tb, tb.api, Handle{TorrentID: "2", FileID: "1"}, false},
+		{dl, dl.pace, Handle{TorrentID: "T9", FileID: "T9-2"}, true},
+		{oc, oc.api, Handle{TorrentID: "R1", FileID: "f2"}, true},
+	} {
+		link, err := tc.p.Link(t.Context(), tc.handle)
+		if (err == nil && link.URL != "") != tc.ok || (tc.pace.planAccess.Load() != 0) != tc.ok {
+			t.Errorf("%s: valid link %t, access=%d err=%v", tc.p.Kind(), link.URL != "", tc.pace.planAccess.Load(), err)
+		}
+	}
+}

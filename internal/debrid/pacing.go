@@ -79,11 +79,15 @@ func (r *accountPaces) forAccount(kind, key string, now func() time.Time) *accou
 	return r.accounts[id]
 }
 
-// Only successful provider responses count. A remembered link never passes
-// through here, nor does an HTTP 200 carrying an API refusal.
-func (p *accountPacer) notePlanAccess(r apiRequest) {
-	if op := endpointClass(r); op == "add" || op == "link" {
-		p.planAccess.Store(p.clock().UnixNano())
+// Only a fresh add receipt or usable download URL proves plan access.
+// A successful envelope can still contain a missing file or a delayed link.
+func (p *accountPacer) notePlanAccess() {
+	p.planAccess.Store(p.clock().UnixNano())
+}
+
+func (p *accountPacer) notePlanLink(key, link string) {
+	if link != "" && guardProviderURL(key, link, true) == nil {
+		p.notePlanAccess()
 	}
 }
 

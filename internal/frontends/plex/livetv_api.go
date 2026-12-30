@@ -722,10 +722,11 @@ func (s *Server) liveGuideMetadataCapture(r *http.Request, captured *[]frontend.
 		from = time.UnixMilli(ms)
 		until = from.Add(time.Second)
 		if noGuideDetail {
-			if !from.Equal(from.UTC().Truncate(24 * time.Hour)) {
+			start, end := liveNoGuideWindow(from)
+			if !from.Equal(start) {
 				return nil, frontend.ErrNotFound
 			}
-			until = from.Add(24 * time.Hour)
+			until = end
 		}
 	}
 	if !until.After(from) || until.Sub(from) > 7*24*time.Hour {
@@ -813,6 +814,12 @@ func (s *Server) movedProgrammeID(id string) string {
 
 const noGuideProgrammePrefix = "no-guide-"
 
+// The grid and On Now show the same placeholder for the whole UTC day.
+func liveNoGuideWindow(at time.Time) (start, end time.Time) {
+	start = at.UTC().Truncate(24 * time.Hour)
+	return start, start.Add(24 * time.Hour)
+}
+
 func (s *Server) liveNoGuideProgrammes(r *http.Request, programmes []frontend.LiveTVProgramme, channels map[string]frontend.LiveTVChannel, from, until time.Time) ([]frontend.LiveTVProgramme, error) {
 	withGuide := make(map[string]bool, len(channels))
 	for _, programme := range programmes {
@@ -839,12 +846,14 @@ func (s *Server) liveNoGuideProgrammes(r *http.Request, programmes []frontend.Li
 		if !ok {
 			continue
 		}
-		for day := from.UTC().Truncate(24 * time.Hour); day.Before(until); day = day.Add(24 * time.Hour) {
+		for at := from; at.Before(until); {
+			start, end := liveNoGuideWindow(at)
 			out = append(out, frontend.LiveTVProgramme{
-				GuideGap: true, ID: fmt.Sprintf("%s%s-%d", noGuideProgrammePrefix, id, day.UnixMilli()),
-				ChannelID: id, Start: day, End: day.Add(24 * time.Hour),
+				GuideGap: true, ID: fmt.Sprintf("%s%s-%d", noGuideProgrammePrefix, id, start.UnixMilli()),
+				ChannelID: id, Start: start, End: end,
 				Item: frontend.LiveTVItem{Title: frontend.LiveTVNoGuideMessage(pr.Language), ShowTitle: channel.Name},
 			})
+			at = end
 		}
 	}
 	return out, nil
@@ -1016,7 +1025,12 @@ func (s *Server) liveOnNowProjection(r *http.Request) (*model.Hub, frontend.Row)
 	return h, row
 }
 func (s *Server) liveChannelMetadata(r *http.Request, c frontend.LiveTVChannel) model.Metadata {
+	// A channel search hit or detail can have listings. Keep its rolling tune window.
 	now := s.now().Unix()
+	return s.liveChannelCard(r, c, now-1800, now+5400)
+}
+
+func (s *Server) liveChannelCard(r *http.Request, c frontend.LiveTVChannel, beginsAt, endsAt int64) model.Metadata {
 	logo := s.liveGuideLogo(r, c)
 	return model.Metadata{
 		RatingKey:     "channel-" + c.ID,
@@ -1041,8 +1055,8 @@ func (s *Server) liveChannelMetadata(r *http.Request, c frontend.LiveTVChannel) 
 			Protocol: "livetv",
 			Extra: []model.Attr{
 				model.A("origin", "livetv"),
-				model.A("beginsAt", now-1800),
-				model.A("endsAt", now+5400),
+				model.A("beginsAt", beginsAt),
+				model.A("endsAt", endsAt),
 				model.A("channelIdentifier", c.ID),
 				model.A("channelID", tagID("live-channel", c.ID)),
 				model.A("gridKey", c.ID),

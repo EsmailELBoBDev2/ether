@@ -289,6 +289,13 @@ func (s *Server) savedHomeEntry(r *http.Request, pr *Request, shape homeShape, n
 	if doc, err := unpackHome(raw); err != nil || json.Unmarshal(doc, &saved) != nil || saved.Version != savedHomeVersion {
 		return nil
 	}
+	// Before no-guide cards carried the grid window, their stored start and
+	// end were both zero. Don't replay those incomplete cards after an update.
+	for _, airing := range saved.Shows.Live {
+		if airing.Start == 0 && airing.End == 0 {
+			return nil
+		}
+	}
 	rights, layout := s.savedHomeInputs(ctx, pr)
 	if rights == "" || rights != saved.Rights || saved.Own != now.own {
 		s.log.DebugContext(ctx, "the saved Plex Home is not shown", "why", "rights")

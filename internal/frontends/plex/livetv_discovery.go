@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/go-chi/chi/v5"
 )
@@ -439,8 +440,15 @@ func (s *Server) liveDiscoveryToMetadata(r *http.Request, ps []frontend.LiveTVPr
 	for _, p := range ps {
 		c := cs[p.ChannelID]
 		if p.ID == "" {
-			md := s.liveChannelMetadata(r, c)
-			md.LiveChannel = c.ID
+			// On Now needs both durations and both onAir flags even without
+			// listings. Keep the channel key and skipDetails for direct tuning.
+			start, end := liveNoGuideWindow(now)
+			md := s.liveChannelCard(r, c, start.Unix(), end.Unix())
+			md.Duration = end.Sub(start).Milliseconds()
+			md.Media[0].Duration = md.Duration
+			md.Extra = append(md.Extra, model.A("onAir", true))
+			md.LiveChannel, md.LiveEnd = c.ID, end.Unix()
+			responseexpiry.Note(r.Context(), end)
 			out = append(out, md)
 			continue
 		}

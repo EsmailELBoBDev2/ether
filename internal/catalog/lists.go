@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -1857,18 +1858,21 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 		return "", nil, core.ErrNotFound
 	}
 	// A franchise the mirror holds is served from it; TMDB refreshes it
-	// behind the read at most once a day (new parts land in the mirror for
+	// behind the read daily or to repair missing links (new parts land for
 	// the next read). A franchise page never waits on TMDB or writes on the
 	// request, except for one the mirror has no parts of yet.
 	var name string
 	var fetchedAt int64
-	_ = c.db.QueryRowContext(ctx, `SELECT name, fetched_at FROM catalog_collections WHERE tmdb_id=?`, tmdbCollection).Scan(&name, &fetchedAt)
+	var parts sql.NullString
+	_ = c.db.QueryRowContext(ctx, `SELECT c.name, c.fetched_at, d.items FROM catalog_collections c
+		LEFT JOIN catalog_detail_lists d ON d.source='collection' AND d.id=c.tmdb_id
+		WHERE c.tmdb_id=?`, tmdbCollection).Scan(&name, &fetchedAt, &parts)
 	items, err := c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE collection_id=? AND type='movie' ORDER BY released_ts ASC`, tmdbCollection)
 	if err != nil {
 		return "", nil, err
 	}
 	if len(items) > 0 {
-		if c.TMDBConfigured() && c.now().Sub(time.Unix(fetchedAt, 0)) > collectionRefreshAfter {
+		if c.TMDBConfigured() && (c.now().Sub(time.Unix(fetchedAt, 0)) > collectionRefreshAfter || c.collectionLinksMissing(ctx, tmdbCollection, parts, len(items))) {
 			_ = c.hydrate(ctx, fmt.Sprintf("collection-refresh:%d", tmdbCollection), 0, func(ctx context.Context) error {
 				_, _, err := c.fetchCollection(ctx, tmdbCollection, true)
 				return err
@@ -1896,6 +1900,22 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 
 // collectionRefreshAfter spaces a mirrored franchise's TMDB refreshes.
 const collectionRefreshAfter = 24 * time.Hour
+
+// Reuse the published membership rather than keeping a second part count.
+// A viewer may not see every movie; check the underlying links before refetching.
+func (c *Catalog) collectionLinksMissing(ctx context.Context, id int64, parts sql.NullString, visible int) bool {
+	var keys []core.RatingKey
+	if !parts.Valid || json.Unmarshal([]byte(parts.String), &keys) != nil {
+		return true
+	}
+	if len(keys) <= visible {
+		return false
+	}
+	where, args := c.keyMembership("key", false, keys)
+	var linked int
+	err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles WHERE type='movie' AND collection_id=? AND `+where, append([]any{id}, args...)...).Scan(&linked)
+	return err == nil && linked < len(keys)
+}
 
 // fetchCollection reads TMDB parts. Only the detached fill writes them directly.
 func (c *Catalog) fetchCollection(ctx context.Context, tmdbCollection int64, background bool) (string, []core.Title, error) {

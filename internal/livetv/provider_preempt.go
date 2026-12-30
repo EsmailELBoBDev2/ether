@@ -78,8 +78,15 @@ func (s *Service) longestSlotWait(ctx context.Context, c Channel, srcs []StreamS
 
 // awaitFreeSource is for a tune that found every input it could play full. It waits
 // once for all of them, takes the first that gets a place, and returns its index.
-func (s *Service) awaitFreeSource(ctx context.Context, c Channel, srcs []StreamSource, admit func(context.Context, int) error) (int, error) {
+func (s *Service) awaitFreeSource(ctx context.Context, c Channel, srcs []StreamSource, admit func(context.Context, int) error) (index int, err error) {
 	busy := ErrProviderBusy
+	// Who waits in vain is told of the account that is full, which need not be the one the
+	// channel asks first: that input may not even have got as far as asking.
+	defer func() {
+		if err == busy && len(srcs) > 0 {
+			err = &linesSaid{account: providerSourceID(c, srcs[0])}
+		}
+	}()
 	if ctx.Err() != nil {
 		return -1, ctx.Err()
 	}

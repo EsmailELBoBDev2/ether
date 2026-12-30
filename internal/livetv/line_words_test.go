@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -52,5 +53,21 @@ func TestTheLinesAreThoseOfTheAccountThatIsAsked(t *testing.T) {
 	}}
 	if account := lineAccount(c); account != "other" {
 		t.Fatalf("account %q", account)
+	}
+}
+
+// Where the input the channel asks first never gets to asking, and another is full, the
+// lines are still those of the one that is full.
+func TestAWaitInVainNamesTheFullAccount(t *testing.T) {
+	s := &Service{ctx: t.Context()}
+	c := Channel{ID: "c", SourceID: "own", StreamSources: []StreamSource{
+		{ID: "first", AuthSourceID: "unreachable", Enabled: true},
+		{ID: "backup", AuthSourceID: "full", Enabled: true},
+	}}
+	recording := context.WithValue(t.Context(), dvrTuneKey{}, &dvrRecorder{}) // it doesn't wait
+	_, err := s.awaitFreeSource(recording, c, c.StreamSources[1:], nil)
+	var said *linesSaid
+	if !errors.As(err, &said) || said.account != "full" || !errors.Is(err, ErrProviderBusy) {
+		t.Fatalf("%v: %+v", err, said)
 	}
 }

@@ -2,6 +2,7 @@ import { Button, Input, Spinner, Switch, confirmDialog, toast } from "@braedonsa
 import { useId, useState } from "react";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, MutationError } from "../../components/feedback";
+import { ListInput } from "../../components/fields";
 import { useUnsavedGuard } from "../../components/SaveBar";
 import { t, tn } from "../../i18n";
 import { api } from "../../lib/api";
@@ -26,6 +27,9 @@ function dvrConfig(value?: LiveTVConfig["dvr"]): DVRConfig {
     minFreeGb: Math.max(0, value?.minFreeGb || 10),
   };
 }
+
+/** The host and port of an address, also when somebody pastes a whole link. */
+const logoHost = (value: string) => value.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
 
 export function LiveTVSettings({
   onClose,
@@ -56,11 +60,16 @@ export function LiveTVSettings({
   const [draftDVR, setDraftDVR] = useState<Partial<DVRConfig>>({});
   const dvr = { ...savedDVR, ...draftDVR };
   const dvrDirty = JSON.stringify(dvr) !== JSON.stringify(savedDVR);
+  const savedLogoHosts = config.data?.value?.logoHosts ?? [];
+  const [draftLogoHosts, setDraftLogoHosts] = useState<string[] | null>(null);
+  const logoHosts = draftLogoHosts ?? savedLogoHosts;
+  const logoHostsDirty = logoHosts.join() !== savedLogoHosts.join();
   const dirty =
     minutes !== saved ||
     offerToApps !== savedOffer ||
     viewerSources !== savedViewerSources ||
     stability !== savedStability ||
+    logoHostsDirty ||
     dvrDirty;
   const form = useId();
   function updateDVR(partial: Partial<DVRConfig>) {
@@ -94,6 +103,7 @@ export function LiveTVSettings({
       if (offerToApps !== savedOffer) patch.offerToApps = offerToApps;
       if (viewerSources !== savedViewerSources) patch.viewerSources = viewerSources;
       if (stability !== savedStability) patch.stability = stability;
+      if (logoHostsDirty) patch.logoHosts = logoHosts.map(logoHost).filter(Boolean);
       if (dvrDirty) {
         patch.dvr = {
           ...dvr,
@@ -107,6 +117,7 @@ export function LiveTVSettings({
       setDraftOffer(null);
       setDraftViewerSources(null);
       setDraftStability(null);
+      setDraftLogoHosts(null);
       setDraftDVR({});
       if (dvrDirty) onSaved?.();
       toast.success(t("Settings saved"));
@@ -203,6 +214,20 @@ export function LiveTVSettings({
             </p>
           </div>
           <StabilityPanel value={stability} onChange={setDraftStability} disabled={saving} />
+          <div className="space-y-1.5 rounded-xl border border-border bg-surface px-4 py-4">
+            <Field label={t("Local addresses for channel logos")}>
+              <ListInput
+                value={logoHosts}
+                placeholder="192.168.1.70:3000"
+                onChange={(hosts) => setDraftLogoHosts(hosts.map(String))}
+              />
+            </Field>
+            <p className="text-sm text-fg-muted">
+              {t(
+                "If your channel logos are on another device in your network, enter its address and port. Separate several with commas.",
+              )}
+            </p>
+          </div>
           <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
             <h2 className="text-sm font-semibold">{t("Recordings")}</h2>
             <Field label={t("Recordings folder")}>

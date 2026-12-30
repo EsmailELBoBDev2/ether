@@ -74,14 +74,6 @@ func parseUserConfiguration(object map[string]any) (userConfigurationPatch, erro
 		}
 		patch.subtitleLanguages = languages
 	}
-	// Lenient: a client that sends something else for these keeps saving
-	// the rest of its configuration.
-	if value, ok := object["EnableNextEpisodeAutoPlay"].(bool); ok {
-		patch.nextEpisodeAutoPlay = &value
-	}
-	if value, ok := object["IntroSkipMode"].(string); ok {
-		patch.skipIntro = appSkipMode(value)
-	}
 	if raw, present := object["AudioLanguagePreference"]; present {
 		// Clients send null for a viewer without a preference.
 		text, ok := raw.(string)
@@ -93,6 +85,14 @@ func parseUserConfiguration(object map[string]any) (userConfigurationPatch, erro
 			return patch, err
 		}
 		patch.audio = &choice
+	}
+	// Lenient: a client that sends something else for these keeps saving
+	// the rest of its configuration.
+	if value, ok := object["EnableNextEpisodeAutoPlay"].(bool); ok {
+		patch.nextEpisodeAutoPlay = &value
+	}
+	if value, ok := object["IntroSkipMode"].(string); ok {
+		patch.skipIntro = appSkipMode(value)
 	}
 	return patch, nil
 }

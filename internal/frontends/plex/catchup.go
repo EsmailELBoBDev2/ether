@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -52,7 +53,7 @@ const catchUpMetadataPrefix = "/library/metadata/"
 
 func (s *Server) viewerSections(r *http.Request) []Section {
 	pr := FromContext(r.Context())
-	sections := s.browsableSections(pr)
+	sections := s.browsableSections(r.Context(), pr)
 	exp := s.exp()
 	// The viewer's own hidden libraries and library order (My settings).
 	layout := pr.User != nil && frontend.ViewerLibraryLayoutActive(r.Context(), exp, pr.User)
@@ -102,12 +103,28 @@ func catchUpMetadata(sec Section, item frontend.CatchUpItem) model.Metadata {
 		LibrarySectionID: sec.ID, LibrarySectionTitle: sec.Title, LibrarySectionUUID: sec.UUID,
 		LibrarySectionKey: "/library/sections/" + strconv.Itoa(sec.ID),
 	}
+	hasPoster := false
 	for _, img := range item.Artwork {
 		switch img.Kind {
+		case frontend.ImagePoster:
+			hasPoster = true
+			md.Thumb = "/library/catchup/art/" + item.ID + "/" + img.Kind
 		case frontend.ImageStill:
+			if md.Thumb != "" {
+				continue
+			}
 			md.Thumb = "/library/catchup/art/" + item.ID + "/" + img.Kind
 		case frontend.ImageBackdrop:
 			md.Art = "/library/catchup/art/" + item.ID + "/" + img.Kind
+		}
+	}
+	if hasPoster {
+		if item.Type != frontend.TypeShow {
+			md.ParentThumb = "/library/catchup/art/" + item.ShowID + "/" + frontend.ImagePoster
+		}
+		if item.Type == frontend.TypeEpisode {
+			md.ParentThumb = "/library/catchup/art/" + item.SeasonID + "/" + frontend.ImagePoster
+			md.GrandparentThumb = "/library/catchup/art/" + item.ShowID + "/" + frontend.ImagePoster
 		}
 	}
 	if item.Type != frontend.TypeEpisode && item.Watch.Episodes > 0 {
@@ -228,6 +245,10 @@ func (s *Server) catchUpScrobble(w http.ResponseWriter, r *http.Request, watched
 		writeHTTPError(w, http.StatusNotFound)
 		return true
 	}
+	if r.Method == http.MethodHead {
+		writeStateMutationOK(w)
+		return true
+	}
 	if err := watch.CatchUpSetWatched(r.Context(), pr.User, id, watched); err != nil {
 		s.writeErr(w, r, err)
 		return true
@@ -264,9 +285,11 @@ func (s *Server) catchUpSectionHubs(r *http.Request, sec Section, promotedOnly b
 			continue
 		}
 		row.query.Limit = countParam(r, 12)
+		row.query.Home = true
 		page, err := lib.CatchUpItems(r.Context(), viewer, row.query)
 		if err != nil {
 			s.log.Warn("catch-up section hub", "hub", row.id, "err", err)
+			responseexpiry.Note(r.Context(), s.now())
 			continue
 		}
 		if len(page.Items) == 0 {
@@ -284,6 +307,7 @@ func (s *Server) catchUpSectionHubs(r *http.Request, sec Section, promotedOnly b
 			mh.Metadata = append(mh.Metadata, catchUpMetadata(sec, item))
 		}
 		mc.Hub = append(mc.Hub, mh)
+
 	}
 	mc.Size = len(mc.Hub)
 	return mc

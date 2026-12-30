@@ -41,13 +41,21 @@ type appearanceEntry struct {
 	branding      object
 	packs         []json.RawMessage
 	documents     []SkinDocumentEntry
+	kinds         map[string]string
 	etag          string
 	payload       []byte
 }
 
-// Only immutable presentation data is cached. Config reads are snapshots and
-// constant time; no catalogue, filesystem, provider or viewer work happens here.
 func (i *instance) appearanceDocument() *appearanceEntry {
+	ctx := i.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return i.appearanceDocumentWithContext(ctx)
+}
+
+// Cache immutable presentation data using the config and installed skin snapshots.
+func (i *instance) appearanceDocumentWithContext(ctx context.Context) *appearanceEntry {
 	skin, force, revision := "cinematic", false, uint64(0)
 	var settings map[string]any
 	announcement := ""
@@ -65,10 +73,6 @@ func (i *instance) appearanceDocument() *appearanceEntry {
 	}
 	if f, ok := settings["force"].(bool); ok {
 		force = f
-	}
-	ctx := i.ctx
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	skinsGen, packs, documents, kinds := i.skins.Snapshot(ctx)
 	if i.skins != nil && !IsBuiltinSkinID(skin) && kinds[skin] == "" {
@@ -88,22 +92,6 @@ func (i *instance) appearanceDocument() *appearanceEntry {
 		iconDigest = icon.Digest
 		iconExt = icon.Ext
 	}
-	// The client merges its built-ins from /vela/skins/catalog.json itself.
-	doc := object{
-		"revision":        revision,
-		"defaultSkinId":   skin,
-		"defaultEngineId": skinEngine(skin, kinds[skin]),
-		"branding":        branding,
-		"force":           force,
-		"packs":           packs,
-		"documents":       documents,
-	}
-	// The owner's home-screen note, left out when there is none so documents
-	// without one, and their ETags, are unchanged.
-	if announcement != "" {
-		doc["announcement"] = announcement
-	}
-	payload, _ := json.Marshal(doc)
 	c := &appearanceEntry{
 		revision:      revision,
 		stateKey:      stateKey,
@@ -117,18 +105,57 @@ func (i *instance) appearanceDocument() *appearanceEntry {
 		branding:      branding,
 		packs:         packs,
 		documents:     documents,
-		payload:       payload,
-		etag:          `"` + hash(string(payload)) + `"`,
+		kinds:         kinds,
 	}
+	c.encode()
 	i.appearanceCache = c
 	return c
 }
 
-// Public so sign-in can use the owner's look. Never includes viewer information.
+func (c *appearanceEntry) encode() {
+	// The client merges its built-ins from /vela/skins/catalog.json itself.
+	doc := object{
+		"revision":        c.revision,
+		"defaultSkinId":   c.skinID,
+		"defaultEngineId": skinEngine(c.skinID, c.kinds[c.skinID]),
+		"branding":        c.branding,
+		"force":           c.force,
+		"packs":           c.packs,
+		"documents":       c.documents,
+	}
+	// The owner's home-screen note, left out when there is none so documents
+	// without one, and their ETags, are unchanged.
+	if c.announcement != "" {
+		doc["announcement"] = c.announcement
+	}
+	c.payload, _ = json.Marshal(doc)
+	c.etag = `"` + hash(string(c.payload)) + `"`
+}
+
+func (c *appearanceEntry) forProfile(skin string) *appearanceEntry {
+	if c.force || skin == "" || skin == c.skinID || (!IsBuiltinSkinID(skin) && c.kinds[skin] == "") {
+		return c
+	}
+	profile := *c
+	profile.skinID = skin
+	profile.encode()
+	return &profile
+}
+
+// Sign-in can read the public appearance. A bound device grant selects the
+// active profile's private appearance without recording any viewer activity.
 func (i *instance) appearance(w http.ResponseWriter, r *http.Request) {
 	c := i.appearanceDocument()
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Add("Vary", "Authorization, X-Vela-Device-Id")
 	w.Header().Set("Cache-Control", "public, max-age=0, must-revalidate")
+	if r.Header.Get("Authorization") != "" {
+		w.Header().Set("Cache-Control", "private, no-store")
+		v, _, err := i.resolveViewer(r.WithContext(frontend.WithQuietIdentity(r.Context())))
+		if err == nil {
+			c = c.forProfile(v.DefaultVelaSkinID)
+		}
+	}
 	w.Header().Set("ETag", c.etag)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	for _, tag := range strings.Split(r.Header.Get("If-None-Match"), ",") {
@@ -146,7 +173,8 @@ func (i *instance) appearance(w http.ResponseWriter, r *http.Request) {
 // A viewer subscribes only while using Vela. No timers or goroutines exist at
 // idle. Reconnection always starts with the latest snapshot, including revision 0.
 func (i *instance) appearanceEvents(w http.ResponseWriter, r *http.Request) {
-	_, token, err := i.viewer(r)
+	r = r.WithContext(frontend.WithQuietIdentity(r.Context()))
+	v, token, err := i.resolveViewer(r)
 	if err != nil {
 		fail(w, err, r)
 		return
@@ -170,9 +198,14 @@ func (i *instance) appearanceEvents(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var previous string
+	var base, c *appearanceEntry
+	skin := v.DefaultVelaSkinID
 	count := 0
 	for {
-		c := i.appearanceDocument()
+		if latest := i.appearanceDocument(); latest != base || skin != v.DefaultVelaSkinID {
+			base, skin = latest, v.DefaultVelaSkinID
+			c = base.forProfile(skin)
+		}
 		if c.etag != previous {
 			cursor := strconv.FormatUint(c.revision, 10)
 			b, _ := json.Marshal(object{"type": "appearance", "cursor": cursor, "appearance": json.RawMessage(c.payload)})
@@ -198,7 +231,8 @@ func (i *instance) appearanceEvents(w http.ResponseWriter, r *http.Request) {
 		case <-ticker.C:
 			// Revoked grants must not keep an authenticated stream alive.
 			if count%15 == 0 {
-				if _, _, err := i.viewer(r); err != nil {
+				v, _, err = i.resolveViewer(r)
+				if err != nil {
 					return
 				}
 			}

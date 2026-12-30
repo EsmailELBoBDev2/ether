@@ -61,7 +61,7 @@ func viewerHideRules(rules []core.LibraryExclusion) []core.LibraryExclusion {
 		if rule.Action != "" && rule.Action != "hide" {
 			continue
 		}
-		if rule.Scope == core.VisibilityLibrary {
+		if rule.Scope == core.VisibilityLibrary || core.IsSeasonRule(rule) {
 			continue
 		}
 		rule.Action = "hide"
@@ -89,15 +89,15 @@ func hidesFor(hides []core.LibraryExclusion, mediaType string, owner int) []core
 // compileViewerRulesWithHides compiles a viewer's rules with their own
 // hides. A hide that no longer compiles is dropped rather than closing the
 // viewer's whole catalogue.
-func (c *Catalog) compileViewerRulesWithHides(p ViewerRules, pol LibraryPolicies, hides []core.LibraryExclusion) (*libraryfilter.Filter, error) {
+func (c *Catalog) compileViewerRulesWithHides(ctx context.Context, p ViewerRules, pol LibraryPolicies, hides []core.LibraryExclusion) (*libraryfilter.Filter, error) {
 	if len(hides) > 0 {
 		f, err := compileViewerRulesDocument(p, pol, hides...)
 		if err == nil {
-			return c.bindLibraryRules(f)
+			return c.bindLibraryRules(ctx, f)
 		}
 		c.log.Warn("catalog: viewer hide rules skipped", "err", err)
 	}
-	return c.compileViewerRules(p, pol)
+	return c.compileViewerRules(ctx, p, pol)
 }
 
 // viewerHideFields are the fields a viewer's own hide rule may test.
@@ -117,7 +117,7 @@ func ValidateViewerHides(rules []core.LibraryExclusion) error {
 		if rule.Action != "" && rule.Action != "hide" {
 			return fmt.Errorf("rule %d: your own rules can only hide titles", i+1)
 		}
-		if rule.Scope == core.VisibilityLibrary {
+		if rule.Scope == core.VisibilityLibrary || core.IsSeasonRule(rule) {
 			return fmt.Errorf("rule %d: choose movies, shows or both", i+1)
 		}
 		for _, condition := range rule.Rules {
@@ -138,9 +138,12 @@ func (c *Catalog) ReloadViewerHides(ctx context.Context, id int64) error {
 		return err
 	}
 	c.viewerRules.RLock()
-	iv := c.viewerRules.bus
+	iv, onWrite := c.viewerRules.bus, c.viewerRules.onWrite
 	c.viewerRules.RUnlock()
 	iv.Notify(fmt.Sprint(id))
+	if onWrite != nil {
+		onWrite(context.WithoutCancel(ctx), id)
+	}
 	return nil
 }
 

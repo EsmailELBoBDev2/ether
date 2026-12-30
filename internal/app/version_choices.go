@@ -95,7 +95,7 @@ func (a *App) versionChoices(ctx context.Context, st *selfServiceState) []versio
 		if known && hidden(title) {
 			continue
 		}
-		entry := versionChoice{ID: vc.Key.String(), Label: a.resolver.ViewerChoiceLabel(vc), keys: []core.RatingKey{vc.Key}}
+		entry := versionChoice{ID: vc.Key.String(), Label: a.resolver.ViewerChoiceLabel(ctx, vc), keys: []core.RatingKey{vc.Key}}
 		switch {
 		case vc.Scope == "show":
 			entry.Kind, entry.Title = "show", title.Title

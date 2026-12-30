@@ -169,6 +169,7 @@ func (c *Catalog) selectPersonWorks(ctx context.Context, credits *tmdb.PersonCom
 		case "movie":
 			queue = &movies
 			title.Key, title.Type, title.Released = core.MovieKey(credit.ID), core.TypeMovie, tmdb.ParseDate(credit.ReleaseDate)
+			title.VideoRelease = credit.Video
 		case "tv":
 			queue = &shows
 			title.Key, title.Type, title.Released = core.ShowKey(credit.ID), core.TypeShow, tmdb.ParseDate(credit.FirstAirDate)
@@ -188,7 +189,7 @@ func (c *Catalog) selectPersonWorks(ctx context.Context, credits *tmdb.PersonCom
 				return
 			}
 		}
-		if !title.IsReleased(now) || (!meetsBars(cfg, title) && !c.isOwnerIncluded(title.Key)) {
+		if c.omitsVideo(title) || !title.IsReleased(now) || (!meetsBars(cfg, title) && !c.isOwnerIncluded(title.Key)) {
 			return
 		}
 		if len(page) < PersonSearchCandidateLimit {
@@ -238,7 +239,7 @@ func (c *Catalog) persistSearchedPerson(ctx context.Context, key string, person 
 				p, err := pd.PersonDetails(detailsCtx, person.ID)
 				cancel()
 				if err == nil && p != nil && p.ID == person.ID {
-					c.savePersonMetadata(person.ID, p)
+					c.savePersonMetadata(work, person.ID, p)
 					person.Name, person.ProfilePath = p.Name, p.ProfilePath
 					if imdb == "" && validPersonIMDB(p.IMDBID) {
 						imdb = p.IMDBID

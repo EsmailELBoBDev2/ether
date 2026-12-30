@@ -49,7 +49,7 @@ func TestNewerBackupSettlesAnOlderBackupFailure(t *testing.T) {
 	// An automatic run fails, and the last good backup is older.
 	saved(now.Add(-72 * time.Hour))
 	failed := now.Add(-48 * time.Hour)
-	if err := a.saveMaintenance(ctx, task.id, failed, failed.Add(time.Hour), "disk full"); err != nil {
+	if err := a.saveMaintenance(ctx, task.id, failed, failed.Add(time.Hour), "disk full", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := row(); got.Failure != "disk full" || got.LastRun == nil || !got.LastRun.Equal(failed) {

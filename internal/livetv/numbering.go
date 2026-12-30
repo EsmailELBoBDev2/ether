@@ -108,12 +108,10 @@ func numberEditChannels(ctx context.Context, tx *sql.Tx, ids []string) (map[stri
 	return out, nil
 }
 
-func readNumberReservations(ctx context.Context, tx *sql.Tx, now time.Time) ([]numberReservation, error) {
+func readNumberReservations(ctx context.Context, q store.Querier, now time.Time) ([]numberReservation, error) {
 	cutoff := now.Add(-numberReserve - numberSeenRefresh).UnixMilli()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_numbers WHERE seen_ms < ?`, cutoff); err != nil {
-		return nil, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT source_id,channel_id,group_name,number,seen_ms,number_origin,owner_number,playlist_identity FROM livetv_numbers`)
+	rows, err := q.QueryContext(ctx, `SELECT source_id,channel_id,group_name,number,seen_ms,number_origin,owner_number,playlist_identity
+		FROM livetv_numbers WHERE seen_ms>=?`, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -146,13 +144,75 @@ type numberSlot struct{ group, number string }
 
 // Active assignments win over historical holds. Allocate retained numbers
 // before new provider requests, and provider requests before generated numbers.
-func assignImportedNumbers(ctx context.Context, tx *sql.Tx, source string, cs []Channel, old map[string]Channel, all []Channel, now time.Time, lineupUnique bool) error {
+func assignImportedNumbers(ctx context.Context, tx *sql.Tx, source string, viewer int64, cs []Channel, old map[string]Channel, all []Channel, now time.Time, lineupUnique bool) error {
 	if len(cs) == 0 {
 		return nil
 	}
-	reservations, err := readNumberReservations(ctx, tx, now)
+	reservations, err := planImportedNumbers(ctx, tx, source, viewer, cs, old, all, now, lineupUnique)
 	if err != nil {
 		return err
+	}
+	return saveImportedNumbers(ctx, tx, now, reservations)
+}
+
+func saveImportedNumbers(ctx context.Context, tx *sql.Tx, now time.Time, reservations []numberReservation) error {
+	cutoff := now.Add(-numberReserve - numberSeenRefresh).UnixMilli()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_numbers WHERE seen_ms < ?`, cutoff); err != nil {
+		return err
+	}
+	return writeNumberReservations(ctx, tx, reservations)
+}
+
+func (s *Service) pruneImportedNumbers(ctx context.Context, now time.Time) error {
+	cutoff := now.Add(-numberReserve - numberSeenRefresh).UnixMilli()
+	_, err := deleteGuideImportBatches(ctx, s.o.DB, "livetv_numbers", "seen_ms<?", cutoff)
+	return err
+}
+
+// viewerSourceOwners maps each viewer's own source to its viewer. The owner's
+// sources are not in it, so they read as 0.
+func viewerSourceOwners(ctx context.Context, q store.Querier) (map[string]int64, error) {
+	// Only viewer sources write the key, and they hold no uploads. SQLite keeps
+	// data as a blob, which LIKE never matches without the cast.
+	rows, err := q.QueryContext(ctx, `SELECT id,data FROM livetv_sources WHERE CAST(data AS TEXT) LIKE '%"viewer"%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var b []byte
+		if err := rows.Scan(&id, &b); err != nil {
+			return nil, err
+		}
+		var src struct {
+			Viewer int64 `json:"viewer"`
+		}
+		if err := json.Unmarshal(b, &src); err != nil {
+			return nil, err
+		}
+		if src.Viewer != 0 {
+			out[id] = src.Viewer
+		}
+	}
+	return out, rows.Err()
+}
+
+// planImportedNumbers numbers one source's channels. A viewer's own channels
+// count only among that viewer's: they never take a number from the owner's
+// lineup, and the owner's never move them. viewer is 0 for an owner's source.
+func planImportedNumbers(ctx context.Context, q store.Querier, source string, viewer int64, cs []Channel, old map[string]Channel, all []Channel, now time.Time, lineupUnique bool) ([]numberReservation, error) {
+	if len(cs) == 0 {
+		return nil, nil
+	}
+	reservations, err := readNumberReservations(ctx, q, now)
+	if err != nil {
+		return nil, err
+	}
+	owners, err := viewerSourceOwners(ctx, q)
+	if err != nil {
+		return nil, err
 	}
 	bucket := func(group string) string {
 		if lineupUnique {
@@ -169,19 +229,19 @@ func assignImportedNumbers(ctx context.Context, tx *sql.Tx, source string, cs []
 			if r.identity != "" && cs[0].playlistFresh {
 				var identity playlistIdentity
 				if err := json.Unmarshal([]byte(r.identity), &identity); err != nil {
-					return err
+					return nil, err
 				}
 				history[r.id] = &identity
 			}
 		}
-		if !lineupUnique || r.source == source {
+		if r.source == source || (!lineupUnique && owners[r.source] == viewer) {
 			holds[numberSlot{bucket(r.group), r.number}] = true
 		}
 	}
 	matchPlaylistChannels(cs, old, history)
 	active := make(map[numberSlot]bool)
 	for _, c := range all {
-		if c.SourceID != source && c.Number != "" {
+		if c.SourceID != source && c.Number != "" && c.Viewer == viewer {
 			active[numberSlot{bucket(c.Group), c.Number}] = true
 		}
 	}
@@ -284,5 +344,5 @@ func assignImportedNumbers(ctx context.Context, tx *sql.Tx, source string, cs []
 			writes = append(writes, r)
 		}
 	}
-	return writeNumberReservations(ctx, tx, writes)
+	return writes, nil
 }

@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -15,6 +16,7 @@ func viewerGenreRule(action, mediaType, genre string) core.LibraryExclusion {
 }
 
 func TestViewerHidesOnlyHideMore(t *testing.T) {
+	ctx := context.Background()
 	// The owner shows dramas and hides every other movie.
 	pol := LibraryPolicies{MovieRules: []core.LibraryExclusion{viewerGenreRule("show", "movie", "Drama")}, MovieDefault: "hide"}
 	hides := []core.LibraryExclusion{viewerGenreRule("hide", "mixed", "Drama")}
@@ -24,10 +26,10 @@ func TestViewerHidesOnlyHideMore(t *testing.T) {
 	}
 	drama := &core.Title{Type: core.TypeMovie, Genres: []string{"Drama"}}
 	comedy := &core.Title{Type: core.TypeMovie, Genres: []string{"Comedy"}}
-	if !f.Hidden(drama) {
+	if !f.Hidden(ctx, drama) {
 		t.Fatal("a viewer's own hide rule must hide a title the owner shows")
 	}
-	if !f.Hidden(comedy) {
+	if !f.Hidden(ctx, comedy) {
 		t.Fatal("a viewer's own rules must never show a title the owner hides")
 	}
 	// The same holds for an owner's custom set.
@@ -35,7 +37,7 @@ func TestViewerHidesOnlyHideMore(t *testing.T) {
 	if f, err = compileViewerRulesDocument(custom, LibraryPolicies{}, hides...); err != nil {
 		t.Fatal(err)
 	}
-	if !f.Hidden(drama) || !f.Hidden(comedy) {
+	if !f.Hidden(ctx, drama) || !f.Hidden(ctx, comedy) {
 		t.Fatal("custom rules: viewer hides must apply on top")
 	}
 }

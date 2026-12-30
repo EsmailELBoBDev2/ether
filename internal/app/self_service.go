@@ -86,18 +86,15 @@ func (a *App) adultLibraries(ctx context.Context) map[core.LibraryID]bool {
 		if err != nil {
 			return ids
 		}
-		records, err := a.pluginsRT.mgr.List(ctx)
+		records, err := a.pluginsRT.mgr.MarketplaceRecords(ctx)
 		if err != nil {
 			return ids
 		}
-		adultPlugins := map[string]bool{}
-		for _, rec := range records {
-			if rec.Manifest.BehaviorHints.Adult {
-				adultPlugins[rec.ID] = true
-			}
-		}
 		for _, lib := range libs {
-			if lib.PluginID != "" && adultPlugins[lib.PluginID] {
+			if lib.PluginID == "" {
+				continue
+			}
+			if rec, ok := records[lib.PluginID]; ok && rec.Manifest.MarketplaceAdult() {
 				next[lib.ID] = true
 			}
 		}
@@ -234,16 +231,16 @@ func (a *App) selfServiceLibraryLayoutActive(ctx context.Context, v *core.User) 
 	return len(doc.HiddenLibraries) > 0 || len(doc.LibraryOrder) > 0 || len(a.adultLibraries(ctx)) > 0
 }
 
+// selfServiceRowHidden is experience.RowServiceDeps.ViewerRowHidden.
+func (a *App) selfServiceRowHidden(ctx context.Context, v *core.User, kind string) bool {
+	return v != nil && !v.IsOwner && a.selfServiceStore().Cached(ctx, v.ID).RowHidden(kind)
+}
+
 // selfServiceRowsShown is experience.RowServiceDeps.ViewerRowsShown.
 func (a *App) selfServiceRowsShown(_ context.Context, v *core.User, kinds []string) {
 	if v != nil && !v.IsOwner {
 		a.selfServiceStore().NoteHomeRows(v.ID, kinds)
 	}
-}
-
-// selfServiceRowHidden is experience.RowServiceDeps.ViewerRowHidden.
-func (a *App) selfServiceRowHidden(ctx context.Context, v *core.User, kind string) bool {
-	return v != nil && !v.IsOwner && a.selfServiceStore().Cached(ctx, v.ID).RowHidden(kind)
 }
 
 // applyViewerPreferredQuality turns the viewer's own preferred quality into
@@ -717,10 +714,7 @@ func (m selfServicePortal) save(ctx context.Context, viewerID int64, fields map[
 		}
 	}
 	if (touched[selfservice.KeyBedtime] || touched[selfservice.KeyBlocked]) && a.safety != nil {
-		// v0.4.1 has no safety.Patch: edit the current policy and store it,
-		// as the parent controls on /ether/me do.
-		policy := a.safety.Get(viewerID)
-		if err := func(p *safety.Policy) error {
+		if err := a.safety.Patch(ctx, viewerID, func(p *safety.Policy) error {
 			if p.KidProfile {
 				return errors.New("a parent or the server owner manages this account's limits")
 			}
@@ -753,10 +747,7 @@ func (m selfServicePortal) save(ctx context.Context, viewerID int64, fields map[
 				p.BlockedKeywords = e.BlockedKeywords
 			}
 			return nil
-		}(&policy); err != nil {
-			return nil, admin.SelfServiceInvalid(upperFirstText(err.Error()) + ".")
-		}
-		if err := a.safety.Put(ctx, viewerID, policy); err != nil {
+		}); err != nil {
 			return nil, admin.SelfServiceInvalid(upperFirstText(err.Error()) + ".")
 		}
 	}

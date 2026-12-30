@@ -40,11 +40,6 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", 401)
 		return
 	}
-	key, err := ids.ParseRatingKeyGUID(r.PathValue("id"))
-	if err != nil || key == 0 {
-		http.NotFound(w, r)
-		return
-	}
 	width, err := strconv.Atoi(r.PathValue("width"))
 	if err != nil || width <= 0 {
 		http.NotFound(w, r)
@@ -55,15 +50,38 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// A tile can queue extraction, but it must leave time for the client's
+	// next tile and for playback. Findroid can still pick up an early frame
+	// or use its existing artwork fallback.
+	request := i.identityContext(r)
+	ctx, cancel := context.WithTimeout(request, 250*time.Millisecond)
+	defer cancel()
+	r = r.WithContext(ctx)
+	key, err := i.resolveItemKey(r, viewer, r.PathValue("id"))
+	if ctx.Err() != nil {
+		writeTrickplayError(w, r, frontend.ErrNotAvailable)
+		return
+	}
+	if err != nil || key == 0 {
+		http.NotFound(w, r)
+		return
+	}
 	title, ok := i.authorizePlaybackItem(r, viewer, key)
+	if ctx.Err() != nil {
+		writeTrickplayError(w, r, frontend.ErrNotAvailable)
+		return
+	}
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	access := frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: i.protocol}
 	findroid := findroidTrickplay(access)
-	ctx := i.identityContext(r)
 	current, ready := tiles.TrickplayOffer(ctx, access, key)
+	if ctx.Err() != nil {
+		writeTrickplayError(w, r, frontend.ErrNotAvailable)
+		return
+	}
 	offer, ok := current, ready
 	if findroid {
 		current = frontend.FindroidSheetOffer(current)
@@ -103,7 +121,13 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 				window = min(index, sheets-1)
 			}
 		}
-		body, err := tiles.TrickplaySheet(ctx, access, key, window)
+		tile := ctx
+		if !findroid {
+			// Other apps ask once per spot under the pointer. The broker holds
+			// the newest of those until their pictures are drawn.
+			tile = request
+		}
+		body, err := tiles.TrickplaySheet(tile, access, key, window)
 		if findroid && errors.Is(err, frontend.ErrSeekPreviewFailed) {
 			return i.findroidFallbackSheet(r, access, key, title, offer)
 		}
@@ -369,7 +393,7 @@ func (i *instance) trickplayItemAccess(w http.ResponseWriter, r *http.Request) (
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return frontend.SessionAccess{}, frontend.Title{}, false
 	}
-	key, err := ids.ParseRatingKeyGUID(r.PathValue("id"))
+	key, err := i.resolveItemKey(r, viewer, r.PathValue("id"))
 	if err != nil || key == 0 {
 		http.NotFound(w, r)
 		return frontend.SessionAccess{}, frontend.Title{}, false

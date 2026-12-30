@@ -64,15 +64,20 @@ func (a *App) extensionHandlers() map[string]http.Handler {
 		m["notifications"] = a.notifications.Handler()
 	}
 	if a.livetv != nil {
-		// Turning Live TV off for a viewer locks it on their My settings.
-		m["livetv"] = route.Wrap(a.livetv.Handler(), a.selfServiceLiveTVLocks)
+		m["livetv"] = a.livetv.HandlerWithMiddleware(func(local http.Handler) http.Handler {
+			// Turning Live TV off for a viewer locks it on their My settings.
+			return a.selfServiceLiveTVLocks(proxyLiveTVOwner(a, "livetv", local))
+		})
 	} else if !a.cfg.OperatorPolicy().Allows(operatorpolicy.LiveTV) {
 		m["livetv"] = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			a.cfg.OperatorPolicy().AdmitHTTP(w, operatorpolicy.LiveTV)
 		})
 	}
 	if a.onair != nil {
-		m["onair"] = a.onair.Handler()
+		router := a.onair.Handler()
+		m["onair"] = route.OpaqueChiWith(router, route.Wrap(router, func(local http.Handler) http.Handler {
+			return proxyLiveTVOwner(a, "onair", local)
+		}))
 	}
 	if a.calendar != nil {
 		m["calendar"] = a.calendar.Handler()
@@ -102,8 +107,10 @@ func (a *App) extensionHandlers() map[string]http.Handler {
 			syncQuality = a.qualitySync.Sync
 		}
 		m["releases"] = a.resolver.ConsoleHandler(resolver.ConsoleDeps{
-			Catalog:         a.catalog,
-			BlockBadRelease: a.blockBadRelease,
+			Catalog:                a.catalog,
+			BlockBadRelease:        a.blockBadRelease,
+			TitleBlockSwitchNodes:  a.titleBlockSwitchNodes,
+			WakeTitleBlockSwitches: a.notifyTitleBlockSwitches,
 			Invalidate: func(key core.RatingKey) {
 				if a.playback != nil {
 					// Every node drops its warm entries for the title.

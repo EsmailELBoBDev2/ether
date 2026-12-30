@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/jellyfinweb"
 )
 
@@ -131,6 +132,23 @@ html:not([data-theme]) .button-submit:focus {
 	return b.String()
 }
 
+// Jellyfin Web uses the same user views for its My Media cards and Latest
+// rows and renders the cards without consulting MyMediaExcludes.
+func homeRowTileCSS() string {
+	selectors := make([]string, 0, 16)
+	for n := int64(0); n < 4; n++ {
+		id, _ := ids.GUID(ids.View, ids.PersonalViewBit|n<<60)
+		compact := id[:17]
+		dashed := id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:17]
+		for _, prefix := range []string{compact, dashed} {
+			selectors = append(selectors,
+				fmt.Sprintf(`.homeSectionsContainer .card[data-type="CollectionFolder"][data-id^="%s"]`, prefix),
+				fmt.Sprintf(`.homeSectionsContainer .homeLibraryButton[href*="%s"]`, prefix))
+		}
+	}
+	return strings.Join(selectors, ",\n") + " { display: none; }"
+}
+
 // unusedSettingsCSS hides the Jellyfin Web playback and display settings that
 // change nothing on Ether, which would otherwise reset or be ignored after a
 // save. A saved audio language already outranks the default track, track
@@ -154,7 +172,7 @@ func (i *instance) brandingCSS() string {
 		return ""
 	}
 	cfg := i.host.Config()
-	parts := []string{unusedSettingsCSS}
+	parts := []string{homeRowTileCSS(), unusedSettingsCSS}
 	if i.host.HostConfig != nil {
 		if css := announcementCSS(frontend.Announcement(i.host.HostConfig())); css != "" {
 			parts = append(parts, css)

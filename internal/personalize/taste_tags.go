@@ -19,12 +19,8 @@ func (e *Engine) TasteTags(ctx context.Context, user *core.User) []string {
 	if user == nil || user.ID <= 0 {
 		return nil
 	}
-	e.mu.Lock()
-	var ts *Taste
-	if m := e.models[user.ID]; m != nil {
-		ts = m.taste
-	}
-	e.mu.Unlock()
+	ctx = withTasteDetail(core.WithCatalogViewer(ctx, user))
+	ts := e.detailedTaste(ctx, e.readyViewerModel(ctx, user))
 	if ts == nil {
 		e.ensureModel(user.ID)
 		return nil

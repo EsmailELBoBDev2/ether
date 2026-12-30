@@ -27,6 +27,22 @@ func TestShuffleRankMatchesSQL(t *testing.T) {
 	}
 }
 
+func TestShuffleReadyFollowsItsMigration(t *testing.T) {
+	s, db := openTestService(t, Options{})
+	if _, err := db.ExecContext(t.Context(), "DELETE FROM schema_migrations WHERE component=?", shuffleOrderComponent); err != nil {
+		t.Fatal(err)
+	}
+	if s.ShuffleReady(t.Context()) {
+		t.Fatal("ready before the index is built")
+	}
+	if _, err := db.ExecContext(t.Context(), "INSERT INTO schema_migrations(component,version) VALUES (?,1)", shuffleOrderComponent); err != nil {
+		t.Fatal(err)
+	}
+	if !s.ShuffleReady(t.Context()) {
+		t.Fatal("not ready once the index is built")
+	}
+}
+
 func TestShuffledBrowseListsEveryItemOnce(t *testing.T) {
 	ctx := context.Background()
 	s, db := openTestService(t, Options{DisableWriteChunkBudget: true})
@@ -129,6 +145,12 @@ func TestShuffledBrowseListsEveryItemOnce(t *testing.T) {
 						t.Fatalf("seed %d %s: page at %d = %v (skipped %d, %v), want %v", seed, tc.name, at, ids(page.Items), skipped, err, got[at:min(at+7, len(got))])
 					}
 				}
+			}
+
+			q.Cursor, q.Offset = "", 9
+			jumped, err := s.Browse(ctx, q)
+			if err != nil || !slices.Equal(ids(jumped.Items), got[9:min(16, len(got))]) {
+				t.Fatalf("seed %d %s: offset page = %v, %v, want %v", seed, tc.name, ids(jumped.Items), err, got[9:min(16, len(got))])
 			}
 		}
 	}

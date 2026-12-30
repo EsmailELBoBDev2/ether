@@ -42,7 +42,7 @@ func (p Policy) Permits(id string, private bool) bool {
 // channelPermitted is the one channel access check for playback, lineups and
 // guides: the viewer's policy, which the owner passes. A channel from a
 // viewer's own source (Viewer set) belongs to that viewer alone: no grant
-// shares it, and the owner sees it only on the console, never in apps.
+// shares it, a Kids account does not get it, and the owner sees it only on the console, never in apps.
 func channelPermitted(u *core.User, pol Policy, c Channel) bool {
 	if u == nil {
 		return false
@@ -51,7 +51,7 @@ func channelPermitted(u *core.User, pol Policy, c Channel) bool {
 		if u.IsOwner && u.ID == 0 {
 			return true // the console's owner view
 		}
-		return u.ID == c.Viewer && !pol.Disabled
+		return u.ID == c.Viewer && !pol.Disabled && !pol.kid
 	}
 	return u.IsOwner || pol.Permits(c.ID, c.Private)
 }
@@ -247,9 +247,7 @@ func (s *Service) SetChannelViewers(ctx context.Context, channelID string, chang
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if err := s.refreshVirtualGuideIfWarm(ctx); err != nil {
-		return err
-	}
+	s.refreshGuideAfterSave(ctx)
 	s.wakePersonalLoop()
 	s.bumpLineup()
 	return nil
@@ -345,7 +343,7 @@ func (s *Service) VisibleTo(ctx context.Context, u *core.User) bool {
 	}
 	// A viewer's own channels count for that viewer only.
 	viewerCol := store.JSONInt(d, "data", "viewer")
-	if u.ID > 0 && !pol.Disabled && s.ViewerSourcesAllowed() && exists(enabled+" AND "+viewerCol+"=?", u.ID) {
+	if u.ID > 0 && !pol.Disabled && !pol.kid && s.ViewerSourcesAllowed() && exists(enabled+" AND "+viewerCol+"=?", u.ID) {
 		return true
 	}
 	enabled += " AND (" + viewerCol + " IS NULL OR " + viewerCol + "=0)"

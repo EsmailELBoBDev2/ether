@@ -12,7 +12,7 @@ import (
 // show library that expanded each matching series into its seasons and
 // episodes and ran past the deadline; it lists the series instead.
 func TestFacetListingNarrowsToTitles(t *testing.T) {
-	studio := frontend.ItemQuery{MediaBrowserTypes: true, Recursive: true, Filter: core.Filter{Studio: "netflix"}}
+	studio := frontend.ItemQuery{MediaBrowserTypes: true, Recursive: true, Filter: core.Filter{Studios: []string{"netflix"}}}
 	if typ, ok := facetListingTypes(core.TypeShow, facetListingRequest(studio)); !ok || !slices.Equal(typ, []core.MediaType{core.TypeShow}) {
 		t.Fatalf("show library = %v %v", typ, ok)
 	}
@@ -36,7 +36,7 @@ func TestFacetListingNarrowsToTitles(t *testing.T) {
 }
 
 func TestFacetFilterDropped(t *testing.T) {
-	asked := core.Filter{Studio: "netflix"}
+	asked := core.Filter{Studios: []string{"netflix"}}
 	if !facetFilterDropped(asked, core.Filter{}) {
 		t.Fatal("an undeclared studio must not list the whole plugin library")
 	}

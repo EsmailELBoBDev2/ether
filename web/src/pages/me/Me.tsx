@@ -1,12 +1,21 @@
 import { ViewerContactForm } from "../../components/ViewerContactForm";
-import { parseViewerContact, type ContactFields } from "../../lib/contact";
+import { hasContact, parseViewerContact } from "../../lib/contact";
 import { useAsync } from "../../lib/hooks";
 import { pollPlexLink } from "./plex-link";
 import { t } from "../../i18n";
 import { SeasonLayer } from "../../components/SeasonLayer";
 import { SkinPortalArt } from "../../components/SkinPortalArt";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Loader2 } from "lucide-react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { ChevronDown, Loader2 } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { HeaderTabs } from "../../components/PageHeader";
 import {
   Alert,
   AlertDescription,
@@ -18,7 +27,13 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import { PasswordInput, Segmented } from "../../components/fields";
 import { EtherLogo } from "../../components/brand";
-import { ContactOwnerHint, ServerOwnerCard, useOwnerContact } from "../../components/ContactLinks";
+import {
+  ContactLinks,
+  ContactOwnerHint,
+  ServerOwnerCard,
+  useOwnerContact,
+} from "../../components/ContactLinks";
+import { SettingsRow } from "../../components/SettingsRow";
 import type { Bootstrap } from "../../lib/types";
 import { useRouteDocumentTitle } from "../../lib/document-title";
 import { useVelaSkinTheme } from "../../lib/vela-skin-theme";
@@ -26,12 +41,14 @@ import { ConnectApps } from "./ConnectApps";
 import { ReportProblem } from "./ReportProblem";
 import { ProfileEditor } from "../viewers/ProfileEditor";
 import { MyKids } from "./MyKids";
-import { MyLiveTVSource } from "./MyLiveTVSource";
 import { MySettings } from "./MySettings";
+import { MyLiveTVSource } from "./MyLiveTVSource";
 import { PortalTrakt } from "./PortalTrakt";
 import { SeasonalThemes } from "./SeasonalThemes";
 import { WatchTogether } from "./WatchTogether";
 import SignInMethods, { MIN_LOCAL_PASSWORD } from "./SignInMethods";
+import { PortalError, request } from "./portal-request";
+import { NewPasswordFields, ResetPassword } from "./ResetPassword";
 
 const SESSION_KEY = "ether.viewerPortal";
 /** Set while this tab shows a viewer's page that the server owner opened. */
@@ -86,6 +103,30 @@ async function etherReady(): Promise<boolean> {
     return false;
   }
 }
+
+function portalTabs() {
+  return [
+    { key: "apps", label: t("TV & apps") },
+    { key: "account", label: t("Account") },
+    { key: "help", label: t("Help") },
+  ];
+}
+
+function moveTabFocus(event: KeyboardEvent<HTMLDivElement>) {
+  if (!(event.target instanceof HTMLButtonElement) || event.target.role !== "tab") return;
+  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+  const index = tabs.indexOf(event.target);
+  const next = {
+    ArrowLeft: (index + tabs.length - 1) % tabs.length,
+    ArrowRight: (index + 1) % tabs.length,
+    Home: 0,
+    End: tabs.length - 1,
+  }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  tabs[next]?.focus();
+}
+
 type Method = "plex" | "local";
 type Viewer = {
   id: number;
@@ -108,70 +149,6 @@ const APP_NAMES: Record<string, string> = {
   silo: "Silo",
   stremio: "Stremio",
 };
-
-class PortalError extends Error {
-  code: string;
-  constructor(
-    code: string,
-    message: string,
-    readonly fields?: { field: string }[],
-  ) {
-    super(message);
-    this.code = code;
-  }
-}
-
-async function request<T>(
-  path: string,
-  token: string,
-  body?: unknown,
-  method?: "POST" | "PUT" | "DELETE",
-  signal?: AbortSignal,
-): Promise<T> {
-  const res = await fetch(`/ether/api/me${path}`, {
-    signal,
-    method: method ?? (body === undefined ? "GET" : "POST"),
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(body === undefined ? {} : { "Content-Type": "application/json", "X-Ether-Request": "1" }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const text = await res.text();
-  const data = text
-    ? (JSON.parse(text) as { error?: { code?: string; fields?: { field: string }[] } })
-    : {};
-  if (!res.ok) {
-    throw new PortalError(
-      data.error?.code ?? "",
-      failureMessage(res.status, data.error?.code),
-      data.error?.fields,
-    );
-  }
-  return (text ? JSON.parse(text) : undefined) as T;
-}
-
-function failureMessage(status: number, code: string | undefined): string {
-  if (code === "invite_unavailable")
-    return t(
-      "This invite link has already been used or has expired. Ask the person who sent it for a new one.",
-    );
-  if (code === "reset_unavailable")
-    return t(
-      "This reset link has already been used or has expired. Ask the person who sent it for a new one.",
-    );
-  if (code === "used")
-    return t(
-      "This code has already been used to sign in a device. If the TV still isn't signed in, start again on the TV to get a new code.",
-    );
-  if (code === "expired")
-    return t("That code has expired. Get a new one on your TV and try again.");
-  if (code === "invalid")
-    return t("That code isn't valid. Check the code on your TV and try again.");
-  if (status === 429) return t("Too many tries. Wait a moment, then enter the code again.");
-  if (status === 401) return t("Sign-in failed. Check your credentials.");
-  return t("The request could not be completed. Try again.");
-}
 
 function normalizeCode(raw: string): string {
   return raw
@@ -218,11 +195,15 @@ function playApprovalSound() {
 }
 
 export default function Me() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const tabs = portalTabs();
+  const activeTab = tabs.find(({ key }) => location.pathname === `/me/${key}`) ?? tabs[0]!;
+  const [tvFlow] = useState(() => Boolean(new URLSearchParams(location.search).get("code")));
   const [asViewer] = useState(() => {
-    const id = Number(new URLSearchParams(window.location.search).get("as"));
+    const id = Number(new URLSearchParams(location.search).get("as"));
     return Number.isSafeInteger(id) && id > 0 ? id : 0;
   });
-  const [tvFlow] = useState(() => Boolean(new URLSearchParams(window.location.search).get("code")));
   const [token, setToken] = useState(() =>
     asViewer ? "" : (sessionStorage.getItem(SESSION_KEY) ?? ""),
   );
@@ -231,6 +212,8 @@ export default function Me() {
   );
   const [opening, setOpening] = useState(asViewer > 0);
   const [starting, setStarting] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [viewerStarting, setViewerStarting] = useState(false);
   const [viewerAttempt, setViewerAttempt] = useState(0);
   const [editingProfile, setEditingProfile] = useState(false);
@@ -239,7 +222,9 @@ export default function Me() {
   const [method, setMethod] = useState<Method>("plex");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [code, setCode] = useState("");
+  const [code, setCode] = useState(() =>
+    normalizeCode(new URLSearchParams(location.search).get("code") ?? ""),
+  );
   const [message, setMessage] = useState("");
   const [approved, setApproved] = useState<Approval | null>(null);
   const [error, setError] = useState("");
@@ -280,9 +265,7 @@ export default function Me() {
   // The server owner opened this viewer's page from the console (?as=<id>).
   useEffect(() => {
     if (!asViewer) return;
-    const url = new URL(window.location.href);
-    url.searchParams.delete("as");
-    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    void navigate("/me", { replace: true });
     sessionStorage.removeItem(SESSION_KEY);
     sessionStorage.removeItem(OWNER_VIEW_KEY);
     if (!adminSession()) {
@@ -313,14 +296,17 @@ export default function Me() {
     return () => {
       stop = true;
     };
+    // Runs once: navigate only drops ?as= from the address.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [asViewer]);
 
   // While Ether starts, bootstrap fails or is not ready yet: wait and ask
-  // again instead of saying there is no way to sign in.
+  // again instead of saying there is no way to sign in. When it keeps failing
+  // although Ether is ready, waiting won't help: show the error.
   useEffect(() => {
     let stop = false;
     let timer: number | undefined;
-    async function load() {
+    async function load(again = false) {
       let boot: Bootstrap | null = null;
       try {
         const res = await fetch("/ether/api/bootstrap", {
@@ -334,13 +320,22 @@ export default function Me() {
       const offered = (boot?.viewerSignInMethods ?? boot?.signInMethods ?? []).filter(
         (item): item is Method => item === "local" || item === "plex",
       );
-      if (!boot || (offered.length === 0 && !(await etherReady()))) {
+      if (!boot || offered.length === 0) {
+        const ready = await etherReady();
         if (stop) return;
-        setStarting(true);
-        timer = window.setTimeout(() => void load(), STARTUP_POLL_MS);
-        return;
+        if (!ready) {
+          setStarting(true);
+          timer = window.setTimeout(() => void load(), STARTUP_POLL_MS);
+          return;
+        }
+        if (!boot) {
+          // Ether may have become ready just after bootstrap failed.
+          if (!again) return load(true);
+          setStarting(false);
+          setLoadFailed(true);
+          return;
+        }
       }
-      if (stop) return;
       setStarting(false);
       setMethods(offered);
       setMethod(offered.includes("plex") ? "plex" : "local");
@@ -350,7 +345,7 @@ export default function Me() {
       stop = true;
       window.clearTimeout(timer);
     };
-  }, []);
+  }, [loadAttempt]);
 
   useEffect(() => {
     if (!token) {
@@ -400,6 +395,11 @@ export default function Me() {
   useEffect(() => {
     if (viewer && !approved) codeRef.current?.focus();
   }, [viewer, approved]);
+
+  function retryLoad() {
+    setLoadFailed(false);
+    setLoadAttempt((n) => n + 1);
+  }
 
   async function redeemInvite() {
     setBusy(true);
@@ -513,7 +513,6 @@ export default function Me() {
   const plexOn = methods?.includes("plex") ?? false;
   const inviting = Boolean(inviteSecret);
   const resetting = Boolean(resetSecret);
-  // The password is the viewer's to choose, so the owner's view skips that step.
   const settingUp =
     !inviting && !resetting && !ownerView && Boolean(token && viewer?.needsSignInSetup);
   const signedIn = !inviting && !resetting && !settingUp && Boolean(token && viewer);
@@ -526,26 +525,17 @@ export default function Me() {
       ? t("Choose your password")
       : tvFlow
         ? t("Approve a TV")
-        : signedIn
-          ? t("Your account")
-          : t("Sign in to Ether");
+        : t("Sign in to Ether");
   const subheading = inviting
     ? inviteUnavailable
       ? ""
       : t("You were invited to watch on this server. Accept to create your account.")
     : settingUp || resetting
       ? t("You'll use it to sign in here and in the Jellyfin and Emby apps.")
-      : approved
-        ? ""
-        : signedIn
-          ? t("Enter the code shown on your TV.")
-          : tvFlow
-            ? t("Sign in, then enter the code shown on your TV.")
-            : t("Your viewer page: settings, devices and watch history.");
-  const pageTitle =
-    inviting || resetting || settingUp || signedIn || tvFlow ? heading : t("Sign in");
-
-  useRouteDocumentTitle({ matched: true, parts: [pageTitle] });
+      : tvFlow
+        ? t("Sign in, then enter the code shown on your TV.")
+        : t("Your viewer page: settings, devices and watch history.");
+  const pageTitle = inviting || resetting || settingUp || tvFlow ? heading : t("Sign in");
 
   function signOut() {
     if (ownerView) {
@@ -556,6 +546,7 @@ export default function Me() {
     }
     sessionStorage.removeItem(SESSION_KEY);
     setToken("");
+    setEditingProfile(false);
     setViewer(null);
     setApproved(null);
     setMessage("");
@@ -569,18 +560,209 @@ export default function Me() {
     setMessage(t("Viewer page closed. You can close this tab."));
   }
 
+  useRouteDocumentTitle({
+    matched: true,
+    parts: signedIn ? [activeTab.label, t("Viewer portal")] : [pageTitle],
+  });
+
+  if (signedIn && viewer) {
+    return (
+      <main className="min-h-screen bg-bg-subtle px-4 py-6 sm:py-10">
+        {skinArtBase ? <SkinPortalArt key={skinArtBase} base={skinArtBase} /> : null}
+        {viewer.hasSeasons ? <SeasonLayer portalToken={token} /> : null}
+        <div className="relative z-10 mx-auto w-full max-w-2xl">
+          {ownerView ? (
+            <OwnerViewBar
+              name={viewer.title || viewer.username || ownerView.name}
+              onClose={closeOwnerView}
+            />
+          ) : null}
+          <header className="rounded-t-xl border border-border bg-surface px-4 pt-4 sm:px-5">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <div className="min-w-0 space-y-2">
+                <EtherLogo className="w-20" />
+                <h1 className="break-words text-xl font-semibold text-fg sm:text-2xl">
+                  {viewer.title || viewer.username || t("Account")}
+                </h1>
+              </div>
+              <Button variant="outline" type="button" className="shrink-0" onClick={signOut}>
+                {t("Sign out")}
+              </Button>
+            </div>
+            <div className="flex min-h-11 py-2.5 sm:py-3" onKeyDown={moveTabFocus}>
+              <HeaderTabs
+                set={{
+                  tabs,
+                  active: activeTab.key,
+                  ariaLabel: t("Viewer portal"),
+                  onSelect: (key) => {
+                    if (key === activeTab.key) return;
+                    void navigate({
+                      pathname: `/me/${key}`,
+                      search: location.search,
+                    });
+                  },
+                }}
+              />
+            </div>
+          </header>
+          <section role="tabpanel" aria-label={activeTab.label} className="space-y-4 py-4">
+            {message ? (
+              <p role="status" className="text-sm text-fg">
+                {message}
+              </p>
+            ) : null}
+            {activeTab.key === "apps" ? (
+              <>
+                <SettingsSection title={t("Approve a TV")}>
+                  <div className="space-y-4 px-5 py-4">
+                    {error ? (
+                      <Alert variant="destructive" role="alert">
+                        <AlertDescription>{error}</AlertDescription>
+                      </Alert>
+                    ) : null}
+                    {approved ? (
+                      <div role="status" className="space-y-5 text-center">
+                        <div className="ether-approve text-primary" aria-hidden="true">
+                          <span className="ether-approve-ring" />
+                          <span className="ether-approve-burst">
+                            {Array.from({ length: 8 }, (_, i) => (
+                              <span
+                                key={i}
+                                style={{ ["--ether-burst" as string]: `${i * 45}deg` }}
+                              />
+                            ))}
+                          </span>
+                          <svg viewBox="0 0 160 160" className="ether-approve-pop h-40 w-40">
+                            <circle
+                              cx="80"
+                              cy="80"
+                              r="68"
+                              className="ether-approve-glow fill-primary/15"
+                            />
+                            <path
+                              d="M46 84 L72 110 L116 54"
+                              className="ether-approve-check fill-none stroke-current"
+                              strokeWidth="10"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </div>
+                        <div className="space-y-2">
+                          <h2 className="text-4xl font-semibold tracking-tight text-fg">
+                            {t("Device approved")}
+                          </h2>
+                          {detail ? <p className="text-lg text-fg">{detail}</p> : null}
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="w-full"
+                          onClick={() => {
+                            submitted.current = "";
+                            setApproved(null);
+                            setCode("");
+                          }}
+                        >
+                          {t("Approve another device")}
+                        </Button>
+                      </div>
+                    ) : (
+                      <form
+                        className="space-y-4"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void approve(code);
+                        }}
+                      >
+                        <div className="space-y-2">
+                          <Label htmlFor="me-code">{t("Enter the code shown on your TV")}</Label>
+                          <Input
+                            ref={codeRef}
+                            id="me-code"
+                            value={code}
+                            onChange={(e) => onCode(e.currentTarget.value)}
+                            autoComplete="one-time-code"
+                            autoCapitalize="characters"
+                            spellCheck={false}
+                            inputMode="text"
+                            aria-label={t("Enter the code shown on your TV")}
+                            className="h-16 text-center font-mono text-3xl tracking-[0.3em] uppercase"
+                          />
+                        </div>
+                        <Button
+                          type="submit"
+                          className="w-full"
+                          disabled={busy || code.length !== CODE_LENGTH}
+                        >
+                          {t("Approve device")}
+                        </Button>
+                      </form>
+                    )}
+                  </div>
+                </SettingsSection>
+                <ConnectApps base="/me" token={token} />
+                <WatchTogether key={`watch-together:${token}`} token={token} />
+              </>
+            ) : activeTab.key === "account" ? (
+              <>
+                <SettingsSection>
+                  <SettingsRow
+                    className="max-sm:flex-row max-sm:items-center"
+                    title={<h2 className="font-semibold">{t("Profile")}</h2>}
+                    description={viewer.title || viewer.username || undefined}
+                    control={
+                      <Button
+                        variant="outline"
+                        type="button"
+                        onClick={() => setEditingProfile(true)}
+                      >
+                        {t("Edit profile")}
+                      </Button>
+                    }
+                  />
+                </SettingsSection>
+                <PortalDisclosure title={t("Sign-in methods")}>
+                  <SignInMethods base="/me" token={token} grouped />
+                </PortalDisclosure>
+                {!viewer.isOwner ? <YourContactInfo key={token} token={token} /> : null}
+                {!viewer.isOwner && viewer.selfService ? <MySettings token={token} /> : null}
+                <MyKids token={token} />
+                {!viewer.isOwner ? <MyLiveTVSource key={token} token={token} /> : null}
+                <PortalTrakt token={token} />
+                {viewer.hasSeasons ? <SeasonalThemes token={token} /> : null}
+              </>
+            ) : (
+              <SettingsSection title={hasContact(ownerContact) ? t("Server owner") : t("Help")}>
+                {hasContact(ownerContact) ? (
+                  <div className="px-5 py-4">
+                    <ContactLinks contact={ownerContact} />
+                  </div>
+                ) : null}
+                <ReportProblem token={token} asRow />
+              </SettingsSection>
+            )}
+          </section>
+        </div>
+        {editingProfile ? (
+          <ProfileEditor
+            name={viewer.title || viewer.username || ""}
+            path="/me/profile"
+            token={token}
+            onClose={() => setEditingProfile(false)}
+            onSaved={(name) => setViewer({ ...viewer, title: name })}
+          />
+        ) : null}
+      </main>
+    );
+  }
+
   return (
     <main className="grid min-h-screen place-items-center bg-bg-subtle p-4">
       {skinArtBase ? <SkinPortalArt key={skinArtBase} base={skinArtBase} /> : null}
-      {signedIn && viewer?.hasSeasons ? <SeasonLayer portalToken={token} /> : null}
       <div className="relative z-10 w-full max-w-2xl space-y-6">
-        {ownerView && token ? (
-          <OwnerViewBar
-            name={viewer?.title || viewer?.username || ownerView.name}
-            onClose={closeOwnerView}
-          />
-        ) : null}
-        <Card className="mx-auto w-full max-w-md space-y-6 p-7 shadow-lg">
+        <Card className="mx-auto w-full max-w-md space-y-6 p-5 shadow-lg sm:p-7">
           <EtherLogo className="mx-auto w-40" />
           <div className="space-y-1 text-center">
             <h1 className="text-xl font-semibold text-fg">{heading}</h1>
@@ -612,7 +794,7 @@ export default function Me() {
               <p className="text-center text-sm text-fg-muted">
                 <button
                   type="button"
-                  className="underline underline-offset-2 hover:text-fg"
+                  className="underline underline-offset-2 hover:text-fg max-md:inline-flex max-md:min-h-10 max-md:items-center max-md:px-2"
                   disabled={busy}
                   onClick={() => {
                     setInviteSecret("");
@@ -626,17 +808,11 @@ export default function Me() {
           ) : resetting ? (
             <ResetPassword
               secret={resetSecret}
-              contact={ownerContact}
               onSignIn={() => setResetSecret("")}
               onDone={(name, session) => {
                 // A different viewer may have been signed in on this browser.
-                sessionStorage.removeItem(OWNER_VIEW_KEY);
-                setOwnerView(null);
+                signOut();
                 if (session) sessionStorage.setItem(SESSION_KEY, session);
-                else sessionStorage.removeItem(SESSION_KEY);
-                setViewer(null);
-                setApproved(null);
-                setError("");
                 setToken(session);
                 setResetSecret("");
                 setMessage(
@@ -648,7 +824,9 @@ export default function Me() {
             />
           ) : settingUp && viewer ? (
             methods === null ? (
-              starting ? (
+              loadFailed ? (
+                <LoadFailed onRetry={retryLoad} />
+              ) : starting ? (
                 <StartingNotice />
               ) : (
                 <p role="status">{t("Loading…")}</p>
@@ -676,7 +854,9 @@ export default function Me() {
             </p>
           ) : !token ? (
             methods == null ? (
-              starting ? (
+              loadFailed ? (
+                <LoadFailed onRetry={retryLoad} />
+              ) : starting ? (
                 <StartingNotice />
               ) : (
                 <p role="status" className="text-center text-sm text-fg-muted">
@@ -756,89 +936,6 @@ export default function Me() {
                 ) : null}
               </div>
             )
-          ) : viewer ? (
-            approved ? (
-              <div role="status" className="space-y-5 text-center">
-                <div className="ether-approve text-primary" aria-hidden="true">
-                  <span className="ether-approve-ring" />
-                  <span className="ether-approve-burst">
-                    {Array.from({ length: 8 }, (_, i) => (
-                      <span key={i} style={{ ["--ether-burst" as string]: `${i * 45}deg` }} />
-                    ))}
-                  </span>
-                  <svg viewBox="0 0 160 160" className="ether-approve-pop h-40 w-40">
-                    <circle cx="80" cy="80" r="68" className="ether-approve-glow fill-primary/15" />
-                    <path
-                      d="M46 84 L72 110 L116 54"
-                      className="ether-approve-check fill-none stroke-current"
-                      strokeWidth="10"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </div>
-                <div className="space-y-2">
-                  <h2 className="text-4xl font-semibold tracking-tight text-fg">
-                    {t("Device approved")}
-                  </h2>
-                  {detail ? <p className="text-lg text-fg">{detail}</p> : null}
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full"
-                  onClick={() => {
-                    submitted.current = "";
-                    setApproved(null);
-                    setCode("");
-                  }}
-                >
-                  {t("Approve another device")}
-                </Button>
-              </div>
-            ) : (
-              <form
-                className="space-y-4"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void approve(code);
-                }}
-              >
-                <p className="text-center text-sm text-fg-muted">
-                  {t("Signed in as {name}", { name: viewer.title || viewer.username || "" })}
-                </p>
-                <div className="space-y-2">
-                  <Label htmlFor="me-code" className="sr-only">
-                    {t("Enter the code shown on your TV")}
-                  </Label>
-                  <Input
-                    ref={codeRef}
-                    id="me-code"
-                    value={code}
-                    onChange={(e) => onCode(e.currentTarget.value)}
-                    autoFocus
-                    autoComplete="one-time-code"
-                    autoCapitalize="characters"
-                    spellCheck={false}
-                    inputMode="text"
-                    aria-label={t("Enter the code shown on your TV")}
-                    className="h-16 text-center font-mono text-3xl tracking-[0.3em] uppercase"
-                  />
-                </div>
-                <Button
-                  type="submit"
-                  className="w-full"
-                  disabled={busy || code.length !== CODE_LENGTH}
-                >
-                  {t("Approve device")}
-                </Button>
-                <p className="text-center text-xs text-fg-muted">
-                  {t(
-                    "On the TV, choose Quick Connect in Jellyfin or use your app’s Ether code sign-in.",
-                  )}
-                </p>
-              </form>
-            )
           ) : error ? (
             <Button type="button" variant="outline" onClick={() => window.location.reload()}>
               {t("Try again")}
@@ -848,79 +945,17 @@ export default function Me() {
           ) : (
             <p role="status">{t("Loading…")}</p>
           )}
-          {token && !inviting && !settingUp ? (
+          {token && !inviting && !resetting && !settingUp ? (
             <Button variant="ghost" type="button" className="w-full" onClick={signOut}>
               {t("Sign out")}
             </Button>
           ) : null}
-          {!inviting && !signedIn && (localOn || plexOn) ? (
+          {!inviting && !resetting && !signedIn && (localOn || plexOn) ? (
             <ServerOwnerCard contact={ownerContact} />
           ) : null}
         </Card>
-        {signedIn ? (
-          <>
-            <ServerOwnerCard contact={ownerContact} />
-            {viewer && !viewer.isOwner ? <YourContactInfo key={token} token={token} /> : null}
-            <ReportProblem token={token} />
-            {viewer && (
-              <Button variant="outline" onClick={() => setEditingProfile(true)}>
-                {t("Edit profile")}
-              </Button>
-            )}
-            {viewer && editingProfile && (
-              <ProfileEditor
-                name={viewer.title || viewer.username || ""}
-                path="/me/profile"
-                token={token}
-                onClose={() => setEditingProfile(false)}
-                onSaved={(name) => setViewer({ ...viewer, title: name })}
-              />
-            )}
-            <ConnectApps base="/me" token={token} />
-            <WatchTogether key={`watch-together:${token}`} token={token} />
-            {viewer && !viewer.isOwner && viewer.selfService ? <MySettings token={token} /> : null}
-            <MyKids token={token} />
-            {viewer && !viewer.isOwner ? <MyLiveTVSource key={token} token={token} /> : null}
-            <PortalTrakt token={token} />
-            {viewer?.hasSeasons ? <SeasonalThemes token={token} /> : null}
-            <SignInMethods base="/me" token={token} />
-          </>
-        ) : null}
       </div>
     </main>
-  );
-}
-
-/** Ether is still starting; the page asks again by itself. */
-function StartingNotice() {
-  return (
-    <p role="status" className="flex flex-col items-center gap-2 text-center text-sm text-fg-muted">
-      <Loader2 size={16} aria-hidden="true" className="shrink-0 animate-spin" />
-      {t("Ether is starting. This page continues by itself in a moment.")}
-    </p>
-  );
-}
-
-/** Shown while the server owner looks at a viewer's page as that viewer. */
-function OwnerViewBar({ name, onClose }: { name: string; onClose: () => void }) {
-  return (
-    <div
-      role="status"
-      className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-warning bg-warning-subtle px-4 py-2 text-sm text-fg"
-    >
-      <span>
-        {t("You're viewing {name}'s viewer page as the server owner. Changes apply to them.", {
-          name,
-        })}
-      </span>
-      <button
-        type="button"
-        className="font-medium underline underline-offset-2 hover:text-fg max-md:inline-flex max-md:min-h-10 max-md:items-center"
-        onClick={onClose}
-      >
-        {t("Close")}
-      </button>
-    </div>
   );
 }
 
@@ -1080,178 +1115,31 @@ function FirstPassword({
   );
 }
 
-/** A starting username from the viewer's name: lower case, letters and digits. */
-function NewPasswordFields({
-  password,
-  confirm,
-  onPassword,
-  onConfirm,
-}: {
-  password: string;
-  confirm: string;
-  onPassword: (value: string) => void;
-  onConfirm: (value: string) => void;
-}) {
-  const tooShort = password !== "" && password.length < MIN_LOCAL_PASSWORD;
-  const mismatch = confirm !== "" && confirm !== password;
+/** The sign-in choices couldn't be loaded, and waiting won't change that. */
+function LoadFailed({ onRetry }: { onRetry: () => void }) {
   return (
-    <>
-      <div className="space-y-2">
-        <Label htmlFor="setup-password">{t("New password")}</Label>
-        <PasswordInput
-          id="setup-password"
-          autoComplete="new-password"
-          aria-invalid={tooShort || undefined}
-          value={password}
-          onChange={(e) => onPassword(e.currentTarget.value)}
-          autoFocus
-          required
-        />
-        <p className={tooShort ? "text-xs text-danger" : "text-xs text-fg-muted"}>
-          {t("Use at least 12 characters.")}
-        </p>
-      </div>
-      <div className="space-y-2">
-        <Label htmlFor="setup-confirm">{t("Confirm new password")}</Label>
-        <PasswordInput
-          id="setup-confirm"
-          autoComplete="new-password"
-          aria-invalid={mismatch || undefined}
-          value={confirm}
-          onChange={(e) => onConfirm(e.currentTarget.value)}
-          required
-        />
-        {mismatch ? (
-          <p role="alert" className="text-xs text-danger">
-            {t("Passwords do not match.")}
-          </p>
-        ) : null}
-      </div>
-    </>
-  );
-}
-
-/** A reset link from the server owner: choose a new password without the old one. */
-function ResetPassword({
-  secret,
-  contact,
-  onSignIn,
-  onDone,
-}: {
-  secret: string;
-  contact: ContactFields | null | undefined;
-  onSignIn: () => void;
-  onDone: (username: string, session: string) => void;
-}) {
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const [error, setError] = useState("");
-  const [unavailable, setUnavailable] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-
-  const failed = useCallback((err: unknown) => {
-    const code = err instanceof PortalError ? err.code : "";
-    setUnavailable(code === "reset_unavailable");
-    setError(
-      code === "reset_unavailable" && err instanceof PortalError
-        ? err.message
-        : code === "rate_limit"
-          ? t("Too many tries. Wait a moment, then try again.")
-          : t("The request could not be completed. Try again."),
-    );
-  }, []);
-
-  useEffect(() => {
-    let stop = false;
-    setError("");
-    request<{ username: string }>("/password/reset", "", { secret })
-      .then((result) => {
-        if (!stop) setUsername(result.username);
-      })
-      .catch((err: unknown) => {
-        if (!stop) failed(err);
-      });
-    return () => {
-      stop = true;
-    };
-  }, [secret, attempt, failed]);
-
-  async function save(e: FormEvent) {
-    e.preventDefault();
-    if (password.length < MIN_LOCAL_PASSWORD || password !== confirm) return;
-    setBusy(true);
-    setError("");
-    try {
-      const result = await request<{ username: string; token?: string }>("/password/reset", "", {
-        secret,
-        password,
-      });
-      onDone(result.username, result.token ?? "");
-    } catch (err) {
-      failed(err);
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="space-y-5">
-      {error ? (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
-      {unavailable ? (
-        <ServerOwnerCard contact={contact} />
-      ) : username ? (
-        <form className="space-y-4" onSubmit={(e) => void save(e)}>
-          <div className="space-y-2">
-            <Label htmlFor="reset-username">{t("Username")}</Label>
-            <Input id="reset-username" autoComplete="username" value={username} readOnly />
-          </div>
-          <NewPasswordFields
-            password={password}
-            confirm={confirm}
-            onPassword={setPassword}
-            onConfirm={setConfirm}
-          />
-          <Button
-            type="submit"
-            className="w-full"
-            disabled={busy || password.length < MIN_LOCAL_PASSWORD || password !== confirm}
-          >
-            {t("Save and continue")}
-          </Button>
-        </form>
-      ) : error ? (
-        <Button
-          type="button"
-          variant="outline"
-          className="w-full"
-          onClick={() => setAttempt((n) => n + 1)}
-        >
-          {t("Try again")}
-        </Button>
-      ) : (
-        <p role="status" className="text-center text-sm text-fg-muted">
-          {t("Loading…")}
-        </p>
-      )}
-      <p className="text-center text-sm text-fg-muted">
-        <button
-          type="button"
-          className="underline underline-offset-2 hover:text-fg"
-          disabled={busy}
-          onClick={onSignIn}
-        >
-          {t("Sign in")}
-        </button>
-      </p>
+    <div className="space-y-4">
+      <Alert variant="destructive" role="alert">
+        <AlertDescription>{t("The request could not be completed. Try again.")}</AlertDescription>
+      </Alert>
+      <Button type="button" variant="outline" className="w-full" onClick={onRetry}>
+        {t("Try again")}
+      </Button>
     </div>
   );
 }
 
+/** Ether is still starting; the page asks again by itself. */
+function StartingNotice() {
+  return (
+    <p role="status" className="flex flex-col items-center gap-2 text-center text-sm text-fg-muted">
+      <Loader2 size={16} aria-hidden="true" className="shrink-0 animate-spin" />
+      {t("Ether is starting. This page continues by itself in a moment.")}
+    </p>
+  );
+}
+
+/** A starting username from the viewer's name: lower case, letters and digits. */
 function suggestUsername(viewer: Viewer): string {
   if (viewer.username) return viewer.username;
   return (viewer.title ?? "")
@@ -1261,6 +1149,22 @@ function suggestUsername(viewer: Viewer): string {
     .slice(0, 32);
 }
 
+function PortalDisclosure({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <details className="group/disclosure rounded-xl border border-border bg-surface">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-5 py-4 text-fg hover:bg-bg-subtle focus-visible:outline-2 focus-visible:outline-primary">
+        <h2 className="text-sm font-semibold">{title}</h2>
+        <ChevronDown
+          size={16}
+          aria-hidden="true"
+          className="shrink-0 text-fg-muted group-open/disclosure:rotate-180"
+        />
+      </summary>
+      <div className="border-t border-border">{children}</div>
+    </details>
+  );
+}
+
 function YourContactInfo({ token }: { token: string }) {
   const contact = useAsync(
     async (signal) =>
@@ -1268,10 +1172,7 @@ function YourContactInfo({ token }: { token: string }) {
     [token],
   );
   return (
-    <SettingsSection
-      title={t("Your contact info")}
-      description={t("Only the server owner sees this.")}
-    >
+    <PortalDisclosure title={t("Your contact info")}>
       <div className="px-5 py-4">
         {contact.loading ? (
           <p role="status" className="text-sm text-fg-muted">
@@ -1295,6 +1196,29 @@ function YourContactInfo({ token }: { token: string }) {
           />
         )}
       </div>
-    </SettingsSection>
+    </PortalDisclosure>
+  );
+}
+
+/** Shown while the server owner looks at a viewer's page as that viewer. */
+function OwnerViewBar({ name, onClose }: { name: string; onClose: () => void }) {
+  return (
+    <div
+      role="status"
+      className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-warning bg-warning-subtle px-4 py-2 text-sm text-fg"
+    >
+      <span>
+        {t("You're viewing {name}'s viewer page as the server owner. Changes apply to them.", {
+          name,
+        })}
+      </span>
+      <button
+        type="button"
+        className="font-medium underline underline-offset-2 hover:text-fg max-md:inline-flex max-md:min-h-10 max-md:items-center"
+        onClick={onClose}
+      >
+        {t("Close")}
+      </button>
+    </div>
   );
 }

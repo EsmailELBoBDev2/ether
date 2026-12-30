@@ -25,6 +25,7 @@ import {
   Shield,
   Trash2,
   Tv,
+  UserCog,
 } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
@@ -37,9 +38,10 @@ import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { t, tn } from "../../i18n";
 import { api, ApiError, apiFetch, errorMessage } from "../../lib/api";
 import type { Viewer, ViewerDetail } from "../../lib/contract";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import { PluginActionMenu } from "../../viewspec/slots/Slots";
 import { MIN_LOCAL_PASSWORD } from "../me/SignInMethods";
+import { readViewerSettings, writeViewerSettings } from "./copySettings";
 import { ViewerContactDrawer } from "./ViewerContact";
 import { KidProfileSwitch } from "./ViewerKidControls";
 import { PLEX_ACCESS_URL, viewerLifecycle } from "./ViewerStatus";
@@ -76,6 +78,7 @@ export function ViewerActions({
   rebuilding,
   onPreviewHome,
   onOpenDetails,
+  showDetailsInMenu = false,
 }: {
   viewer: ViewerDetail;
   onChange: () => void;
@@ -84,7 +87,9 @@ export function ViewerActions({
   rebuilding: boolean;
   onPreviewHome: () => void;
   onOpenDetails: () => void;
+  showDetailsInMenu?: boolean;
 }) {
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const [panel, setPanel] = useState<Panel>(null);
   const navigate = useNavigate();
   const id = viewer.id;
@@ -177,6 +182,17 @@ export function ViewerActions({
   }
 
   const items: ContextMenuEntry[] = [
+    ...(isPhone && showDetailsInMenu
+      ? [
+          {
+            key: "details",
+            label: t("Details"),
+            icon: UserCog,
+            onSelect: onOpenDetails,
+          } satisfies ContextMenuEntry,
+          { key: "sep-details", separator: true } satisfies ContextMenuEntry,
+        ]
+      : []),
     {
       key: "rebuild",
       label: t("Rebuild rows"),
@@ -356,12 +372,17 @@ export function ViewerActions({
         items={items}
         onRefresh={onPluginRefresh}
         variant="outline"
-        size="sm"
+        size={isPhone ? "icon" : "sm"}
+        className={isPhone ? "size-10" : undefined}
         label={t("Actions")}
         scrollable
         separatePluginActions
       >
-        {t("Actions")} <ChevronDown size={14} />
+        {isPhone ? undefined : (
+          <>
+            {t("Actions")} <ChevronDown size={14} />
+          </>
+        )}
       </PluginActionMenu>
       {panel === "contact" && canSeeContact && (
         <ViewerContactDrawer viewerId={id} viewerName={name} onClose={() => setPanel(null)} />
@@ -836,36 +857,7 @@ function CopySettingsPanel({
     setBusy(true);
     setError("");
     try {
-      const [users, safetyPolicy, streamPrefs, liveTVPolicy] = await Promise.all([
-        api.users(),
-        apiFetch<unknown>(`/safety/policies/${source.id}`),
-        apiFetch<unknown>(`/stream-preferences/${source.id}`),
-        apiFetch<unknown>(`/livetv/policies/${source.id}`).catch((err: unknown) => {
-          if (err instanceof ApiError && err.status === 404) return null;
-          throw err;
-        }),
-      ]);
-      const template = users.find((u) => u.id === source.id);
-      if (!template) throw new Error(t("That viewer no longer exists."));
-      await api.updateUser(viewer.id, {
-        streamLimit: template.streamLimit,
-        maxContentRating: template.maxContentRating,
-        allowedLibraries: template.allowedLibraries ?? [],
-      });
-      await apiFetch(`/safety/policies/${viewer.id}`, {
-        method: "PUT",
-        body: JSON.stringify(safetyPolicy),
-      });
-      await apiFetch(`/stream-preferences/${viewer.id}`, {
-        method: "PUT",
-        body: JSON.stringify(streamPrefs),
-      });
-      if (liveTVPolicy !== null) {
-        await apiFetch(`/livetv/policies/${viewer.id}`, {
-          method: "PUT",
-          body: JSON.stringify(liveTVPolicy),
-        });
-      }
+      await writeViewerSettings(viewer.id, await readViewerSettings(source.id));
       toast.success(t("Settings copied"), {
         description: t("{name} now has {source}'s settings.", {
           name,

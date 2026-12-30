@@ -1,54 +1,35 @@
 import type { ReactNode } from "react";
-import { t } from "../i18n";
-import { openTitleInWebPlayer } from "../lib/webPlayer";
 
-/** A title name that opens the title in the console's chosen web player (Vela or Jellyfin web).
- *  Without a rating key it is plain text. It never opens the row it sits in. */
+/** A title's name or poster that opens the title's drawer. It never opens the row it sits in. */
 export function TitleLink({
-  ratingKey,
+  onOpen,
+  label,
   className,
   children,
 }: {
-  ratingKey?: number | null;
+  onOpen?: () => void;
+  /** Names a link without text, such as a poster. */
+  label?: string;
   className?: string;
   children: ReactNode;
 }) {
-  if (!ratingKey || ratingKey <= 0) return <span className={className}>{children}</span>;
+  if (!onOpen) return className ? <span className={className}>{children}</span> : <>{children}</>;
   return (
     <button
       type="button"
       data-title-link
-      title={t("Open the web player")}
-      className={`${className ?? ""} cursor-pointer text-left hover:underline focus-visible:underline focus-visible:outline-none`}
+      aria-label={label}
+      aria-haspopup="dialog"
+      className={`${className ?? ""} cursor-pointer text-left focus-visible:outline-none ${
+        label
+          ? "shrink-0 rounded-md transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50"
+          : "hover:underline focus-visible:underline"
+      }`}
       onClick={(e) => {
         e.stopPropagation();
-        void openTitleInWebPlayer(ratingKey);
-      }}
-    >
-      {children}
-    </button>
-  );
-}
-
-/** A poster that opens its title in the console's chosen web player; plain without a key. */
-export function PosterLink({
-  ratingKey,
-  children,
-}: {
-  ratingKey?: number | null;
-  children: ReactNode;
-}) {
-  if (!ratingKey || ratingKey <= 0) return <>{children}</>;
-  return (
-    <button
-      type="button"
-      data-title-link
-      title={t("Open the web player")}
-      aria-label={t("Open the web player")}
-      className="shrink-0 cursor-pointer rounded-md transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-      onClick={(e) => {
-        e.stopPropagation();
-        void openTitleInWebPlayer(ratingKey);
+        // Safari leaves a clicked button unfocused; the drawer gives focus back to it.
+        e.currentTarget.focus({ preventScroll: true });
+        onOpen();
       }}
     >
       {children}

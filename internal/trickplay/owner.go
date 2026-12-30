@@ -104,6 +104,14 @@ func (p *borrowed) TrickplayFailed(id string, request *core.TrickplayRequest) bo
 	return ok && failures.TrickplayFailed(id, request)
 }
 
+func (p *borrowed) StoredTrickplayIndex(src core.TrickplaySource) string {
+	stored, ok := p.TrickplayProvider.(core.StoredTrickplay)
+	if !ok {
+		return ""
+	}
+	return stored.StoredTrickplayIndex(src)
+}
+
 // TrickplayPending implements core.TrickplayPending. Without it nothing waits
 // for a frame that is being made.
 func (p *borrowed) TrickplayPending(id string, slot int) bool {

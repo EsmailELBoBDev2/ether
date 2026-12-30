@@ -15,14 +15,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/debrid"
 )
 
-const (
-	ebmlIDSegment = 0x18538067
-	ebmlIDInfo    = 0x1549a966
-	ebmlIDTracks  = 0x1654ae6b
-	ebmlIDCues    = 0x1c53bb6b
-	ebmlIDCluster = 0x1f43b675
-)
-
 // The container index says where a seek preview's frame starts, not how long
 // it is. One read from there covers most frames whole. The end of the frame
 // stands in those bytes, so a read that was too short is completed by exactly

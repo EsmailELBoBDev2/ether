@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -88,6 +89,9 @@ func TestAppearanceCarriesTheAnnouncement(t *testing.T) {
 	}
 	if i.appearanceDocument().etag == before.etag {
 		t.Fatal("ETag kept after the announcement changed, so the event stream wouldn't send it")
+	}
+	if c := i.appearanceDocument().forProfile("lounge"); !strings.Contains(string(c.payload), "Movie night is Friday") {
+		t.Fatalf("profile appearance lost the announcement: %s", c.payload)
 	}
 	cfg.Server.Announcement = "two\nlines"
 	if _, ok := announcement(); ok {

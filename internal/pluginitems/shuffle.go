@@ -9,12 +9,24 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const shuffleOrderIndex = "plugin_items_shuffle_order"
+const (
+	shuffleOrderIndex     = "plugin_items_shuffle_order"
+	shuffleOrderComponent = "plugin_library_shuffle"
+)
 
+// A migration that only creates a plain index is built after the server
+// listens, on both databases (internal/store/online_upgrade.go).
 func init() {
-	store.RegisterAfter("plugin_library_shuffle", "pluginitems")
-	store.Register("plugin_library_shuffle", 1, "CREATE INDEX IF NOT EXISTS "+shuffleOrderIndex+
+	store.RegisterAfter(shuffleOrderComponent, "pluginitems")
+	store.Register(shuffleOrderComponent, 1, "CREATE INDEX IF NOT EXISTS "+shuffleOrderIndex+
 		" ON plugin_items (library_id,("+core.ShuffleRankSQL("seq")+"),seq);")
+}
+
+// ShuffleReady reports whether the shuffled order has its index. Without it
+// every page would sort the whole library.
+func (s *Service) ShuffleReady(ctx context.Context) bool {
+	ready, err := store.Applied(ctx, s.db, shuffleOrderComponent, 1)
+	return err == nil && ready
 }
 
 // browseShuffle is one seeded order of a library: up or down from pivot, then

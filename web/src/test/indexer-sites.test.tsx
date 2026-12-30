@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Indexer } from "../lib/types";
-import { calls, renderApp } from "./harness";
+import { calls, renderApp, openSection } from "./harness";
 
 // Load the lazy route before DOM assertions start their timeout.
 beforeAll(async () => {
@@ -82,7 +82,7 @@ describe("Sources › Indexers sites", () => {
     ).toBeVisible();
     expect(within(list).getByText("Torrent site")).toBeVisible();
     // The definition now backs an indexer, so it leaves the unused list.
-    fireEvent.click(screen.getByRole("tab", { name: "Site definitions" }));
+    await openSection("Site definitions", "Indexers");
     const unused = await screen.findByRole("list", { name: "Unused definitions" });
     await waitFor(() => expect(within(unused).queryByText("Example Private")).toBeNull());
     expect(within(unused).getByText("Example Tracker")).toBeInTheDocument();

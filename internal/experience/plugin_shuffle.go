@@ -15,11 +15,22 @@ import (
 
 var _ frontend.LibraryShuffler = (*Service)(nil)
 
+// pluginShuffleOrder is a plugin catalogue that says when the index its
+// shuffled order walks is there. An update builds it after the server listens.
+type pluginShuffleOrder interface {
+	ShuffleReady(ctx context.Context) bool
+}
+
+func (s *Service) pluginShuffleReady(ctx context.Context) bool {
+	order, ok := s.d.PluginLibraries.(pluginShuffleOrder)
+	return ok && order.ShuffleReady(ctx)
+}
+
 // ShufflesLibrary reports a plugin library whose Random order covers it
 // whole. A plugin collection keeps its own row order.
 func (s *Service) ShufflesLibrary(ctx context.Context, viewID string) bool {
 	id, err := strconv.ParseInt(viewID, 10, 64)
-	if err != nil || s.d.PluginLibraries == nil {
+	if err != nil || !s.pluginShuffleReady(ctx) {
 		return false
 	}
 	lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryID(id))
@@ -35,7 +46,7 @@ func (s *Service) shuffledPluginQuery(ctx context.Context, v *core.User, lib cor
 	q.Sort, q.Desc = "", false
 	// Without a scope the next page could not find this one's order.
 	scope := core.BrowseScope(ctx)
-	if scope != "" && s.pluginShuffles != nil && lib.Source == core.LibraryPlugin && strings.TrimSpace(q.Filter.Query) == "" {
+	if scope != "" && s.pluginShuffles != nil && lib.Source == core.LibraryPlugin && strings.TrimSpace(q.Filter.Query) == "" && s.pluginShuffleReady(ctx) {
 		viewer := int64(0)
 		if v != nil {
 			viewer = v.ID

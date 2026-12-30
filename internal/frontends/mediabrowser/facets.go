@@ -47,7 +47,10 @@ func (i *instance) facets(kind string) http.HandlerFunc {
 		total := 0
 		viewID := facetView(r)
 		// The filter dialogs ask for a list without a Limit and show what they
-		// get: that is the whole list, not its first page.
+		// get: that is the whole list, not its first page. A list over
+		// maxPageSize names starts with the ones on the most titles; a request
+		// for the rest (a StartIndex without a Limit, which these dialogs do
+		// not send) goes on by name, so it can repeat or miss some.
 		whole := kind != "person" && term == "" && len(route.Query(r.URL.Query(), "Limit")) == 0
 		if whole {
 			limit = maxPageSize
@@ -108,10 +111,19 @@ func (i *instance) facets(kind string) http.HandlerFunc {
 		}
 		items := make([]any, 0, len(page))
 		typeName := map[string]string{"genre": "Genre", "musicgenre": "MusicGenre", "studio": "Studio", "person": "Person", "tag": "Tag"}[kind]
+		var numbers map[string]int32
+		if kind != "person" && i.protocol == "emby" {
+			keys := make([]string, len(page))
+			for n, facet := range page {
+				keys[n] = facet.Key
+			}
+			numbers = i.embyFacetNumbers(r.Context(), kind, keys)
+		}
 		for _, facet := range page {
 			id := facet.ID
-			if kind != "person" && i.protocol == "emby" {
-				if compact, err := i.embyFacetNumber(r.Context(), kind, facet.Key); err == nil && compact > 0 {
+			if i.protocol == "emby" && kind != "person" {
+				id = embyFacetFallback(kind, facet.Key)
+				if compact := numbers[facet.Key]; compact > 0 {
 					id = ids.Decimal(int64(compact))
 				}
 			}
@@ -218,6 +230,10 @@ func (i *instance) resolveBrowseFilters(r *http.Request, v *frontend.Viewer, q *
 
 func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuery, artistIDs bool, resolve func(string, string) (frontend.FacetValue, error)) error {
 	var studios []string
+	var people []int64
+	if q.Filter.Person != 0 {
+		people = append(people, q.Filter.Person)
+	}
 	for _, field := range []struct {
 		name, kind string
 	}{
@@ -237,7 +253,11 @@ func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuer
 			continue
 		}
 		for _, value := range route.Query(r.URL.Query(), field.name) {
-			for _, id := range strings.FieldsFunc(value, func(c rune) bool { return c == ',' || field.kind == "studio" && c == '|' }) {
+			values := strings.Split(value, ",")
+			if field.name == "StudioIds" || field.name == "PersonIds" {
+				values = strings.FieldsFunc(value, func(c rune) bool { return c == ',' || c == '|' })
+			}
+			for _, id := range values {
 				id = strings.TrimSpace(id)
 				if id == "" {
 					continue
@@ -258,37 +278,51 @@ func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuer
 				case "genre":
 					q.Filter.Genres = append(q.Filter.Genres, facet.Key)
 				case "studio":
-					studios = append(studios, facet.Key)
+					if !slices.Contains(studios, facet.Key) {
+						studios = append(studios, facet.Key)
+					}
 				case "person":
 					n, e := strconv.ParseInt(facet.Key, 10, 64)
-					if e != nil || n <= 0 || (q.Filter.Person != 0 && q.Filter.Person != n) {
+					if e != nil || n <= 0 {
 						return strconv.ErrSyntax
 					}
-					q.Filter.Person = n
+					if !slices.Contains(people, n) {
+						people = append(people, n)
+					}
 				}
 			}
 		}
 	}
 	addStudios(&q.Filter, studios)
-	if q.Filter.Person == 0 {
-		for _, value := range route.Query(r.URL.Query(), "Artists") {
-			for _, name := range strings.Split(value, ",") {
-				name = strings.TrimSpace(name)
-				if name == "" {
-					continue
-				}
-				pid := frontend.PluginPersonID(name)
-				fid := frontend.FacetID("person", strconv.FormatInt(pid, 10))
-				facet, e := resolve("person", fid)
-				if e != nil {
-					return e
-				}
-				n, e := strconv.ParseInt(facet.Key, 10, 64)
-				if e != nil || n <= 0 || (q.Filter.Person != 0 && q.Filter.Person != n) {
+	switch {
+	case len(people) == 1:
+		q.Filter.Person = people[0]
+	case len(people) > 1:
+		// Ranked search supports an OR across all requested credit IDs.
+		// A plugin browse page still accepts only one plugin person.
+		if !slices.ContainsFunc(route.Query(r.URL.Query(), "SearchTerm"), func(term string) bool { return strings.TrimSpace(term) != "" }) {
+			for _, n := range people {
+				if frontend.IsPluginPersonID(n) {
 					return strconv.ErrSyntax
 				}
-				q.Filter.Person = n
 			}
+		}
+		q.Filter.Person = 0
+		q.Filter.Credits = append(q.Filter.Credits, frontend.CreditFilter{People: people})
+	}
+	if q.Filter.Person == 0 && len(people) < 2 {
+		for _, name := range itemTextList(route.Query(r.URL.Query(), "Artists")) {
+			pid := frontend.PluginPersonID(name)
+			fid := frontend.FacetID("person", strconv.FormatInt(pid, 10))
+			facet, e := resolve("person", fid)
+			if e != nil {
+				return e
+			}
+			n, e := strconv.ParseInt(facet.Key, 10, 64)
+			if e != nil || n <= 0 || (q.Filter.Person != 0 && q.Filter.Person != n) {
+				return strconv.ErrSyntax
+			}
+			q.Filter.Person = n
 		}
 	}
 	return nil
@@ -320,7 +354,7 @@ func (i *instance) resolvePersonalFacet(r *http.Request, v *frontend.Viewer, she
 		}
 		return frontend.FacetValue{}, frontend.ErrNotFound
 	}
-	if _, err := strconv.ParseInt(id, 10, 32); err == nil && i.protocol == "emby" {
+	if isEmbyFacetRef(id) && i.protocol == "emby" {
 		refKind, name, err := i.embyFacetRef(ctx, id)
 		if err != nil || (refKind != kind && !(kind == "genre" && refKind == "musicgenre")) {
 			return frontend.FacetValue{}, frontend.ErrNotFound
@@ -341,7 +375,7 @@ func (i *instance) resolvePersonalFacet(r *http.Request, v *frontend.Viewer, she
 
 func (i *instance) resolveFacetFilter(r *http.Request, viewer *frontend.Viewer, view, kind, id string) (frontend.FacetValue, error) {
 	ctx := r.Context()
-	if _, err := strconv.ParseInt(id, 10, 32); err != nil || i.protocol != "emby" || kind == "person" {
+	if !isEmbyFacetRef(id) || i.protocol != "emby" || kind == "person" {
 		return i.host.Experience.ResolveFacet(ctx, viewer, device(r), view, kind, id)
 	}
 	refKind, name, err := i.embyFacetRef(ctx, id)
@@ -372,7 +406,9 @@ func (i *instance) writeFacetItem(w http.ResponseWriter, r *http.Request, v *fro
 
 // writeFacetIDItem answers a detail request for a studio or genre id. Jellyfin
 // Web reads the item behind a studio or genre link before it lists that
-// studio's or genre's titles, and waits on that read.
+// studio's or genre's titles, and waits on that read. The vocabulary holds the
+// names of every library, so a name is given only to a viewer whose own list
+// has a title under it.
 func (i *instance) writeFacetIDItem(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, wireID string) bool {
 	id := strings.ToLower(wireID)
 	if !guidLike(id) || i.host.Experience == nil {
@@ -381,7 +417,17 @@ func (i *instance) writeFacetIDItem(w http.ResponseWriter, r *http.Request, v *f
 	id = strings.ReplaceAll(id, "-", "")
 	for _, kind := range []string{"studio", "genre"} {
 		facet, err := i.host.Experience.ResolveFacet(r.Context(), v, device(r), "", kind, id)
-		if err == nil && facet.Title != "" {
+		if err != nil || facet.Title == "" {
+			continue
+		}
+		q := frontend.ItemQuery{Limit: 1, NoTotal: true, Recursive: true, MediaBrowserTypes: true}
+		if kind == "studio" {
+			q.Filter.Studio = facet.Key
+		} else {
+			q.Filter.Genres = []string{facet.Key}
+		}
+		page, err := i.host.Experience.LibraryItems(r.Context(), v, device(r), "", q)
+		if err == nil && len(page.Items) > 0 {
 			i.writeFacetDetail(w, wireID, facet.Title, kind)
 			return true
 		}
@@ -410,17 +456,16 @@ func (i *instance) facetByName(kind string) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
-		id, err := i.embyFacetNumber(r.Context(), kind, title)
-		if err != nil || id <= 0 {
-			http.Error(w, "Unavailable", 503)
-			return
+		id := embyFacetFallback(kind, title)
+		if compact, err := i.embyFacetNumber(r.Context(), kind, title); err == nil && compact > 0 {
+			id = ids.Decimal(int64(compact))
 		}
-		i.writeFacetDetail(w, ids.Decimal(int64(id)), title, kind)
+		i.writeFacetDetail(w, id, title, kind)
 	}
 }
 
 func (i *instance) writeFacetDetail(w http.ResponseWriter, id, title, kind string) {
-	typeName := map[string]string{"genre": "Genre", "musicgenre": "MusicGenre", "studio": "Studio"}[kind]
+	typeName := map[string]string{"genre": "Genre", "musicgenre": "MusicGenre", "studio": "Studio", "tag": "Tag"}[kind]
 	jsonReply(w, map[string]any{"Id": id, "Name": title, "Type": typeName, "ServerId": i.info.ID, "IsFolder": true,
 		"UserData": i.userDataDTO(id, frontend.WatchStatus{})})
 }
@@ -464,7 +509,6 @@ func addStudios(f *frontend.Filter, studios []string) {
 		}
 	}
 	switch len(all) {
-	case 0:
 	case 1:
 		f.Studio, f.Studios = all[0], nil
 	default:

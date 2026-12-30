@@ -39,6 +39,8 @@ type Thumbnails struct {
 	maxReleases  int
 	retryBackoff time.Duration
 
+	seekSheetTimeout time.Duration
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	sem    chan struct{}
@@ -58,8 +60,8 @@ type Thumbnails struct {
 	previewInput        func(context.Context, string) (string, func(), error)
 	indexedPreviewInput func(context.Context, string, time.Duration) (string, func(), error)
 	hardware            func(*core.StreamInfo) previewDecoder
-
-	seekSheetTimeout time.Duration
+	storedPreview       func(string) string
+	storedPaths         map[string]*storedPath // by input, guarded by mu
 }
 
 var (
@@ -79,6 +81,9 @@ type ThumbOptions struct {
 	PreviewInput        func(context.Context, string) (string, func(), error)
 	IndexedPreviewInput func(context.Context, string, time.Duration) (string, func(), error)
 	Hardware            func(*core.StreamInfo) previewDecoder
+	// StoredPreview returns the path of a BIF another program already made for
+	// a local input, or "". The file is only read and need not exist.
+	StoredPreview func(input string) string
 
 	Runner Runner
 	FFmpeg string
@@ -111,6 +116,7 @@ type thumbJob struct {
 type thumbEntry struct {
 	local           bool
 	previewRestored bool
+	storedLoaded    bool
 	frames          map[time.Duration][]byte
 	slotTimes       []time.Duration
 	fallback        []byte
@@ -178,13 +184,14 @@ func NewThumbnails(o ThumbOptions) *Thumbnails {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Thumbnails{
-		disabled: o.Disabled, demand: o.OnDemand, cacheDir: o.CacheDir, waitForPlayback: o.WaitForPlayback, previewInput: o.PreviewInput, indexedPreviewInput: o.IndexedPreviewInput, hardware: o.Hardware,
+		disabled: o.Disabled, demand: o.OnDemand, cacheDir: o.CacheDir, waitForPlayback: o.WaitForPlayback, previewInput: o.PreviewInput, indexedPreviewInput: o.IndexedPreviewInput, hardware: o.Hardware, storedPreview: o.StoredPreview,
 		runner: o.Runner, ffmpeg: o.FFmpeg, log: o.Logger.With("component", "trickplay"),
 		interval: o.Interval, width: o.Width, quality: o.Quality,
 		frameTimeout: o.FrameTimeout, batchFrames: o.BatchFrames, batchPause: o.BatchPause,
-		maxBytes: o.MaxBytes, maxReleases: o.MaxReleases, retryBackoff: o.RetryBackoff, seekSheetTimeout: o.SeekSheetTimeout,
+		maxBytes: o.MaxBytes, maxReleases: o.MaxReleases, retryBackoff: o.RetryBackoff,
 		ctx: ctx, cancel: cancel, sem: make(chan struct{}, o.MaxConcurrent),
 		entries: map[string]*thumbEntry{}, running: map[string]*thumbJob{},
+		seekSheetTimeout: o.SeekSheetTimeout,
 	}
 }
 
@@ -466,7 +473,13 @@ func (t *Thumbnails) TrickplayFrame(releaseID string, at time.Duration) ([]byte,
 	}
 	t.touchLocked(e)
 	if e.local {
-		frame := e.frames[at-at%t.interval]
+		slot := at - at%t.interval
+		frame := e.frames[slot]
+		if len(frame) == 0 && e.storedLoaded && slot+t.interval >= e.duration {
+			// A stored index can end one frame short of the video. A gap in the
+			// middle is extracted instead.
+			frame = e.frames[slot-t.interval]
+		}
 		return append([]byte(nil), frame...), len(frame) != 0
 	}
 	var best, first time.Duration
@@ -925,6 +938,9 @@ func (t *Thumbnails) generate(ctx context.Context, src core.TrickplaySource) {
 	}()
 	if t.demand {
 		defer t.finishPreviewJob(src)
+		// Reading a stored preview decodes no video, so it must not wait
+		// behind another title's extraction or a starting playback.
+		t.loadStoredPreview(src)
 	}
 	select {
 	case t.sem <- struct{}{}:

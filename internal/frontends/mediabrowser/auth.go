@@ -316,6 +316,10 @@ func rokuBaseDeviceID(claim, viewerName string) (string, bool) {
 }
 
 func (i *instance) viewer(r *http.Request) (*frontend.Viewer, string, error) {
+	return requestViewer(r)
+}
+
+func requestViewer(r *http.Request) (*frontend.Viewer, string, error) {
 	p, ok := r.Context().Value(principalKey{}).(principal)
 	if !ok || p.viewer == nil {
 		return nil, "", errors.New("missing credential")
@@ -351,8 +355,7 @@ func (i *instance) userDTO(r *http.Request, v *frontend.Viewer) map[string]any {
 	if i.protocol == "emby" {
 		defer i.embyUserDTO(result)
 	}
-	// Runs before embyUserDTO, which keeps the IntroSkipMode set here, and
-	// after the owner's bitrate cap below, which it never raises.
+	// Runs before embyUserDTO, which keeps the IntroSkipMode set here.
 	defer i.applyAppSettings(r.Context(), v, policy, configuration)
 	audio := frontend.TrackPreferences{AudioLanguages: v.AudioLanguages}
 	if len(v.SubtitleLanguages) > 0 {
@@ -376,6 +379,9 @@ func (i *instance) userDTO(r *http.Request, v *frontend.Viewer) map[string]any {
 		configuration["PlayDefaultAudioTrack"] = false
 	}
 	i.applyOrderedViews(r, v, configuration)
+	if i.protocol == "jellyfin" {
+		policy["EnableCollectionManagement"] = v.IsOwner && !v.Delegated
+	}
 	liveAccess := i.liveTVEnabled(r.Context(), v)
 	policy["EnableLiveTvAccess"] = liveAccess
 	if i.protocol == "emby" && !v.CreatedAt.IsZero() {
@@ -856,6 +862,7 @@ func (i *instance) routes() error {
 			jsonReply(w, response)
 		}},
 		{"GET", "/QuickConnect/Connect", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
 			secret := route.Query(r.URL.Query(), "secret")
 			if len(secret) != 1 || secret[0] == "" {
 				http.Error(w, "Bad Request", 400)

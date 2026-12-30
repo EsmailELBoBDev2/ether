@@ -192,6 +192,12 @@ type TrickplayPending interface {
 	TrickplayPending(releaseID string, slot int) bool
 }
 
+// StoredTrickplay is a provider that can find a preview index another program
+// already made for a local source. The file is complete, or there is no path.
+type StoredTrickplay interface {
+	StoredTrickplayIndex(TrickplaySource) (path string)
+}
+
 // TrickplayFailures reports terminal failure for a release or requested window.
 // A nil request checks release-wide failure only.
 type TrickplayFailures interface {

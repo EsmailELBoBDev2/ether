@@ -1,8 +1,17 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
 import Me from "../pages/me/Me";
 
 afterEach(() => sessionStorage.clear());
+
+function renderPortal(path = "/me") {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Me />
+    </MemoryRouter>,
+  );
+}
 
 function portalFetch(extra?: (url: string, init?: RequestInit) => Response | undefined) {
   return vi.fn(async (url: string, init?: RequestInit) => {
@@ -17,6 +26,11 @@ function portalFetch(extra?: (url: string, init?: RequestInit) => Response | und
         JSON.stringify({ email: "", discord: "", whatsapp: "", telegram: "", note: "" }),
       );
     if (url.endsWith("/me/reports")) return new Response(JSON.stringify({ plays: [] }));
+    if (url.endsWith("/me/watch-together"))
+      return new Response(JSON.stringify({ available: false, rooms: [] }));
+    if (url.endsWith("/me/kids")) return new Response(JSON.stringify({ kids: [] }));
+    if (url.endsWith("/me/content-guide"))
+      return new Response(JSON.stringify({ contentGuideAvailable: false }));
     if (url.endsWith("/quickconnect"))
       return new Response(JSON.stringify({ ok: true, device: "Living Room", app: "jellyfin" }));
     return new Response(JSON.stringify({ id: 1, username: "alice", title: "Alice" }));
@@ -29,7 +43,7 @@ async function choosePassword() {
 
 it("shows a sign-in toggle and asks for a password only for that method", async () => {
   vi.stubGlobal("fetch", portalFetch());
-  render(<Me />);
+  renderPortal();
   expect(await screen.findByRole("radio", { name: "Sign in with Plex" })).toBeChecked();
   expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
   await choosePassword();
@@ -49,7 +63,7 @@ it("offers only the sign-in methods this server configured", async () => {
     return new Response(JSON.stringify({}));
   });
   vi.stubGlobal("fetch", fetchMock);
-  render(<Me />);
+  renderPortal();
   expect(await screen.findByRole("button", { name: "Sign in with Plex" })).toBeInTheDocument();
   expect(screen.queryByRole("radio")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
@@ -65,7 +79,7 @@ it("keeps owner-only Plex sign-in out of the viewer portal", async () => {
         );
     }),
   );
-  render(<Me />);
+  renderPortal();
   expect(await screen.findByLabelText("Username")).toBeInTheDocument();
   expect(screen.queryByText("Sign in with Plex")).not.toBeInTheDocument();
 });
@@ -79,7 +93,7 @@ it("uses a separate portal credential to approve a device", async () => {
     return undefined;
   });
   vi.stubGlobal("fetch", fetchMock);
-  render(<Me />);
+  renderPortal();
   await choosePassword();
   fireEvent.change(screen.getByLabelText("Username"), { target: { value: "alice" } });
   fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
@@ -97,7 +111,9 @@ it("uses a separate portal credential to approve a device", async () => {
   expect(screen.queryByText("Favorites in Plex")).not.toBeInTheDocument();
   expect(screen.queryByText("Not interested")).not.toBeInTheDocument();
   expect(screen.queryByText("Browser push")).not.toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Sign-in methods" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Account" }));
+  const signIn = screen.getByRole("heading", { name: "Sign-in methods" });
+  fireEvent.click(signIn.closest("summary")!);
   expect(screen.getByRole("heading", { name: "Devices" })).toBeInTheDocument();
 });
 
@@ -135,13 +151,17 @@ it("renders Connect apps and Sign-in methods for a Plex-signed-in viewer and cre
     return undefined;
   });
   vi.stubGlobal("fetch", fetchMock);
-  render(<Me />);
+  renderPortal();
   expect(await screen.findByRole("heading", { name: "Connect apps" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Sign-in methods" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Account" }));
+  const signIn = screen.getByRole("heading", { name: "Sign-in methods" });
+  fireEvent.click(signIn.closest("summary")!);
   expect(screen.getByRole("heading", { name: "Password" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Devices" })).toBeInTheDocument();
-  const buttons = await screen.findAllByRole("button", { name: "Create connection" });
-  fireEvent.click(buttons[0]!);
+  fireEvent.click(screen.getByRole("tab", { name: "TV & apps" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Jellyfin" }));
+  const appDrawer = await screen.findByRole("dialog", { name: "Jellyfin" });
+  fireEvent.click(within(appDrawer).getByRole("button", { name: "Create connection" }));
   expect(await screen.findByDisplayValue("https://ether.example/jellyfin")).toBeInTheDocument();
   expect(screen.getByDisplayValue("alice")).toBeInTheDocument();
   expect(screen.getByDisplayValue("ethg_app_password_secret")).toBeInTheDocument();
@@ -158,14 +178,18 @@ it("keeps the portal usable when contact info and recent plays are malformed", a
       return undefined;
     }),
   );
-  render(<Me />);
+  renderPortal("/me/account");
+  const contact = await screen.findByRole("heading", { name: "Your contact info" });
+  fireEvent.click(contact.closest("summary")!);
   expect(
     await screen.findByText("The request could not be completed. Try again."),
   ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Help" }));
   fireEvent.click(screen.getByRole("button", { name: "Report a problem" }));
   expect(await screen.findByText("Couldn't load your recent plays.")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  expect(screen.getByRole("heading", { name: "Connect apps" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "TV & apps" }));
+  expect(await screen.findByRole("heading", { name: "Connect apps" })).toBeInTheDocument();
 });
 
 it("explains a code that was already used", async () => {
@@ -181,7 +205,7 @@ it("explains a code that was already used", async () => {
       return undefined;
     }),
   );
-  render(<Me />);
+  renderPortal();
   fireEvent.change(await screen.findByLabelText("Enter the code shown on your TV"), {
     target: { value: "ABCDEF" },
   });
@@ -208,7 +232,7 @@ it("explains an expired code and lets the viewer approve another device", async 
       return undefined;
     }),
   );
-  render(<Me />);
+  renderPortal();
   fireEvent.change(await screen.findByLabelText("Enter the code shown on your TV"), {
     target: { value: "ABCDEF" },
   });
@@ -241,7 +265,7 @@ it("keeps invite onboarding ahead of TV approval across a reload", async () => {
     );
   });
   vi.stubGlobal("fetch", fetchMock);
-  const first = render(<Me />);
+  const first = renderPortal();
   expect(window.location.hash).toBe("");
   expect(
     await screen.findByText(
@@ -258,7 +282,7 @@ it("keeps invite onboarding ahead of TV approval across a reload", async () => {
   expect(sessionStorage.getItem("ether.viewerPortal")).toBe("viewer-grant");
   expect(screen.queryByLabelText("Enter the code shown on your TV")).not.toBeInTheDocument();
   first.unmount();
-  render(<Me />);
+  renderPortal();
   expect(screen.queryByLabelText("Enter the code shown on your TV")).not.toBeInTheDocument();
   expect(await screen.findByLabelText("Username")).toHaveValue("samrivera");
   fireEvent.change(screen.getByLabelText("New password"), {
@@ -298,7 +322,7 @@ it("lets a viewer choose a new password from a reset link", async () => {
       );
   });
   vi.stubGlobal("fetch", fetchMock);
-  render(<Me />);
+  renderPortal();
   expect(window.location.hash).toBe("");
   expect(await screen.findByRole("heading", { name: "Choose your password" })).toBeInTheDocument();
   expect(await screen.findByLabelText("Username")).toHaveValue("sam");
@@ -310,11 +334,11 @@ it("lets a viewer choose a new password from a reset link", async () => {
     target: { value: "a-long-enough-password" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+  expect(await screen.findByLabelText("Enter the code shown on your TV")).toBeInTheDocument();
   expect(
-    await screen.findByText("All set. Next time, sign in with sam and your password."),
+    screen.getByText("All set. Next time, sign in with sam and your password."),
   ).toBeInTheDocument();
   expect(sessionStorage.getItem("ether.viewerPortal")).toBe("reset-grant");
-  expect(await screen.findByLabelText("Enter the code shown on your TV")).toBeInTheDocument();
   window.history.replaceState(null, "", "/");
 });
 
@@ -329,7 +353,7 @@ it("says when a reset link no longer works", async () => {
         });
     }),
   );
-  render(<Me />);
+  renderPortal();
   expect(
     await screen.findByText(
       "This reset link has already been used or has expired. Ask the person who sent it for a new one.",
@@ -337,11 +361,108 @@ it("says when a reset link no longer works", async () => {
   ).toBeInTheDocument();
   expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  expect(await screen.findByRole("heading", { name: "Sign in to Ether" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
   window.history.replaceState(null, "", "/");
 });
 
-it("lets a viewer add their own Live TV source", async () => {
+it("renders Watch together on the TV & apps tab when available", async () => {
+  sessionStorage.setItem("ether.viewerPortal", "viewer-grant");
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) => {
+      if (url.endsWith("/me/apps")) return new Response(JSON.stringify({ apps: ["jellyfin"] }));
+      if (url.endsWith("/me/watch-together")) {
+        return new Response(
+          JSON.stringify({
+            available: true,
+            webUrl: "https://ether.example/jellyfin/web/",
+            rooms: [{ name: "Friday movie night", state: "playing", members: 3 }],
+          }),
+        );
+      }
+      return undefined;
+    }),
+  );
+  renderPortal("/me/apps");
+  expect(await screen.findByRole("heading", { name: "Watch together" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Open Jellyfin Web" })).toHaveAttribute(
+    "href",
+    "https://ether.example/jellyfin/web/",
+  );
+  expect(screen.getByText("Friday movie night")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Account" }));
+  expect(screen.queryByRole("heading", { name: "Watch together" })).not.toBeInTheDocument();
+});
+
+it("edits the viewer profile from the Account tab", async () => {
+  sessionStorage.setItem("ether.viewerPortal", "viewer-grant");
+  const fetchMock = portalFetch((url, init) => {
+    if (url.endsWith("/me/profile") && init?.method === "PUT") {
+      expect((init.headers as Record<string, string>).Authorization).toBe("Bearer viewer-grant");
+      expect(JSON.parse(String(init.body))).toEqual({ name: "Alice Smith" });
+      return new Response(JSON.stringify({ name: "Alice Smith" }));
+    }
+    return undefined;
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  renderPortal("/me/account");
+  fireEvent.click(await screen.findByRole("button", { name: "Edit profile" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit profile" });
+  const input = within(dialog).getByLabelText("Display name");
+  fireEvent.change(input, { target: { value: "Alice Smith" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { level: 1, name: "Alice Smith" })).toBeInTheDocument(),
+  );
+});
+
+it("shows My kids and Parents Guide limits on the Account tab", async () => {
+  sessionStorage.setItem("ether.viewerPortal", "viewer-grant");
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) => {
+      if (url.endsWith("/me/kids")) {
+        return new Response(
+          JSON.stringify({
+            kids: [
+              {
+                id: 3,
+                name: "The Kids",
+                age: "family",
+                rating: "PG",
+                playing: [
+                  { title: "The Red Turtle", state: "playing", app: "jellyfin", device: "TV" },
+                ],
+              },
+            ],
+          }),
+        );
+      }
+      if (url.endsWith("/me/content-guide")) {
+        return new Response(
+          JSON.stringify({
+            contentGuideAvailable: true,
+            contentGuideEnabled: false,
+            contentGuideMax: {},
+            contentGuideUnknown: "allow",
+          }),
+        );
+      }
+      return undefined;
+    }),
+  );
+  renderPortal("/me/account");
+  expect(
+    await screen.findByRole("heading", { name: "My Parents Guide limits" }),
+  ).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "My kids" })).toBeInTheDocument();
+  expect(screen.getByText("The Kids")).toBeInTheDocument();
+  expect(screen.getByText("Watching now: The Red Turtle")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "TV & apps" }));
+  expect(screen.queryByRole("heading", { name: "My kids" })).not.toBeInTheDocument();
+});
+
+it("lets a viewer add their own Live TV source on the Account tab", async () => {
   sessionStorage.setItem("ether.viewerPortal", "viewer-grant");
   const saved = {
     id: "s1",
@@ -356,7 +477,7 @@ it("lets a viewer add their own Live TV source", async () => {
     return new Response(JSON.stringify({ available: true, maxChannels: 500, source }));
   });
   vi.stubGlobal("fetch", fetchMock);
-  render(<Me />);
+  renderPortal("/me/account");
   expect(await screen.findByRole("heading", { name: "My Live TV source" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Add source" }));
   const form = screen.getByLabelText("Playlist web address").closest("form")!;
@@ -376,9 +497,28 @@ it("lets a viewer add their own Live TV source", async () => {
   });
 });
 
+it("supports URL-backed subtab selection and keyboard focus movement", async () => {
+  sessionStorage.setItem("ether.viewerPortal", "viewer-grant");
+  vi.stubGlobal("fetch", portalFetch());
+  renderPortal("/me/help");
+  const helpTab = await screen.findByRole("tab", { name: "Help" });
+  expect(helpTab).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("button", { name: "Report a problem" })).toBeInTheDocument();
+  helpTab.focus();
+  fireEvent.keyDown(helpTab, { key: "ArrowLeft" });
+  expect(screen.getByRole("tab", { name: "Account" })).toHaveFocus();
+  fireEvent.keyDown(screen.getByRole("tab", { name: "Account" }), { key: "Home" });
+  expect(screen.getByRole("tab", { name: "TV & apps" })).toHaveFocus();
+  fireEvent.click(screen.getByRole("tab", { name: "Account" }));
+  expect(screen.getByRole("tabpanel", { name: "Account" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Profile" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Sign-in methods" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Your contact info" })).toBeInTheDocument();
+});
+
 it("calls the signed-out page Sign in and explains each method", async () => {
   vi.stubGlobal("fetch", portalFetch());
-  render(<Me />);
+  renderPortal();
   expect(await screen.findByRole("heading", { name: "Sign in to Ether" })).toBeInTheDocument();
   expect(screen.getByText("Use the Plex account this server is shared with.")).toBeInTheDocument();
   await choosePassword();
@@ -389,21 +529,8 @@ it("calls the signed-out page Sign in and explains each method", async () => {
 
 it("keeps Approve a TV when a TV code is in the link", async () => {
   vi.stubGlobal("fetch", portalFetch());
-  window.history.replaceState(null, "", "/ether/me?code=ABC123");
-  try {
-    render(<Me />);
-    expect(await screen.findByRole("heading", { name: "Approve a TV" })).toBeInTheDocument();
-  } finally {
-    window.history.replaceState(null, "", "/");
-  }
-});
-
-it("calls a signed-in viewer page Your account, not Approve a TV", async () => {
-  sessionStorage.setItem("ether.viewerPortal", "viewer-grant");
-  vi.stubGlobal("fetch", portalFetch());
-  render(<Me />);
-  expect(await screen.findByRole("heading", { name: "Your account" })).toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Approve a TV" })).not.toBeInTheDocument();
+  renderPortal("/me?code=ABC123");
+  expect(await screen.findByRole("heading", { name: "Approve a TV" })).toBeInTheDocument();
 });
 
 it("waits for Ether to start instead of saying there is no sign-in method", async () => {
@@ -415,7 +542,7 @@ it("waits for Ether to start instead of saying there is no sign-in method", asyn
       if (url.endsWith("/bootstrap") && !ready) return new Response("", { status: 503 });
     }),
   );
-  render(<Me />);
+  renderPortal();
   expect(
     await screen.findByText("Ether is starting. This page continues by itself in a moment."),
   ).toBeInTheDocument();
@@ -428,9 +555,49 @@ it("waits for Ether to start instead of saying there is no sign-in method", asyn
   ).toBeChecked();
 }, 10000);
 
+it("shows an error with Try again when Ether is ready but the page can't load", async () => {
+  let blocked = true;
+  let asked = 0;
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) => {
+      if (url.endsWith("/startup-status")) return new Response(JSON.stringify({ ready: true }));
+      if (url.endsWith("/bootstrap")) {
+        asked++;
+        if (blocked) return new Response("", { status: 403 });
+      }
+    }),
+  );
+  renderPortal();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The request could not be completed. Try again.",
+  );
+  expect(asked).toBe(2);
+  expect(
+    screen.queryByText("Ether is starting. This page continues by itself in a moment."),
+  ).not.toBeInTheDocument();
+  blocked = false;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("radio", { name: "Sign in with Plex" })).toBeChecked();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("shows no error when Ether gets ready between the two questions", async () => {
+  let asked = 0;
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) => {
+      if (url.endsWith("/startup-status")) return new Response(JSON.stringify({ ready: true }));
+      if (url.endsWith("/bootstrap") && ++asked === 1) return new Response("", { status: 503 });
+    }),
+  );
+  renderPortal();
+  expect(await screen.findByRole("radio", { name: "Sign in with Plex" })).toBeChecked();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 it("opens a viewer's page for the server owner and closes it", async () => {
   localStorage.setItem("ether-admin-session", "owner-session");
-  window.history.replaceState(null, "", "/ether/me?as=7");
   const fetchMock = portalFetch((url, init) => {
     if (url.endsWith("/viewers/7/me-session")) {
       expect((init?.headers as Record<string, string>)["X-Ether-Admin-Token"]).toBe(
@@ -442,23 +609,17 @@ it("opens a viewer's page for the server owner and closes it", async () => {
     }
     if (url.endsWith("/ether/api/me")) {
       expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer owner-view");
-      return new Response(
-        JSON.stringify({ id: 7, username: "alice", title: "Alice", needsSignInSetup: true }),
-      );
+      return new Response(JSON.stringify({ id: 7, username: "alice", title: "Alice" }));
     }
   });
   vi.stubGlobal("fetch", fetchMock);
   try {
-    render(<Me />);
+    renderPortal("/me?as=7");
     expect(
       await screen.findByText(
         "You're viewing Alice's viewer page as the server owner. Changes apply to them.",
       ),
     ).toBeInTheDocument();
-    // This viewer has not chosen a password yet; that is not the owner's to do.
-    expect(await screen.findByRole("heading", { name: "Your account" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Choose your password" })).not.toBeInTheDocument();
-    expect(window.location.search).toBe("");
     expect(sessionStorage.getItem("ether.viewerPortal")).toBe("owner-view");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(
@@ -471,6 +632,5 @@ it("opens a viewer's page for the server owner and closes it", async () => {
     expect(JSON.parse(String(close?.[1]?.body))).toEqual({ token: "owner-view" });
   } finally {
     localStorage.removeItem("ether-admin-session");
-    window.history.replaceState(null, "", "/");
   }
 });

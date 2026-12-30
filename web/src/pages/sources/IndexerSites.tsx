@@ -213,7 +213,7 @@ export function SiteSettingsFields({
                 key={s.name}
                 title={label}
                 control={
-                  <div className="w-56">
+                  <div className="w-full sm:w-56">
                     <SearchSelect
                       value={value}
                       onChange={(v) => setSetting(s.name, v)}
@@ -350,10 +350,11 @@ export function SitePicker({
 
   return (
     <div className="space-y-4">
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Input
           aria-label={t("Search sites")}
           placeholder={t("Search sites")}
+          className="min-w-0 flex-1 basis-40"
           value={query}
           onChange={(e) => setQuery(e.currentTarget.value)}
         />
@@ -383,7 +384,7 @@ export function SitePicker({
           <ul className="divide-y divide-border rounded-xl border border-border">
             {installed.map((d) => (
               <li key={d.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5">
-                <div className="min-w-0 flex-1 basis-48">
+                <div className="min-w-0 flex-1 basis-40 sm:basis-48">
                   <p className="text-sm font-medium text-fg">{d.name}</p>
                   {d.description ? (
                     <p className="truncate text-xs text-fg-muted">{d.description}</p>
@@ -434,7 +435,7 @@ export function SitePicker({
               : t("Everything the source offers is installed.")}
           </p>
         ) : (
-          <ul className="max-h-80 divide-y divide-border overflow-y-auto rounded-xl border border-border">
+          <ul className="divide-y divide-border rounded-xl border border-border md:max-h-80 md:overflow-y-auto">
             {offered.map((e) => (
               <li key={e.id} className="flex items-center gap-3 px-4 py-2">
                 <span className="min-w-0 flex-1 truncate text-sm text-fg">{e.id}</span>
@@ -495,7 +496,7 @@ export function UploadDrawer({
       )}
       size="lg"
       footer={
-        <div className="flex w-full justify-end gap-2">
+        <div className="flex w-full flex-wrap justify-end gap-2">
           <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>
             {t("Cancel")}
           </Button>
@@ -512,7 +513,7 @@ export function UploadDrawer({
             type="file"
             accept=".yml,.yaml,text/yaml"
             aria-label={t("Definition file")}
-            className="text-sm text-fg-muted"
+            className="max-w-full text-sm text-fg-muted"
             onChange={(e) => {
               const file = e.currentTarget.files?.[0];
               if (file) void file.text().then(setYaml);
@@ -676,7 +677,7 @@ export function SiteDefinitions({
             >
               {unused.map((d) => (
                 <li key={d.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5">
-                  <div className="min-w-0 flex-1 basis-48">
+                  <div className="min-w-0 flex-1 basis-40 sm:basis-48">
                     <p className="truncate text-sm font-medium text-fg">{d.name}</p>
                     <p className="text-xs text-fg-muted">
                       {[d.id, definitionOrigin(d), d.login ? t("Needs an account") : ""]
@@ -688,7 +689,7 @@ export function SiteDefinitions({
                   <span className="flex flex-wrap items-center gap-2">
                     <DefinitionBadges def={d} />
                   </span>
-                  <span className="flex items-center gap-1">
+                  <span className="flex flex-wrap items-center gap-1">
                     <Button
                       size="sm"
                       variant="outline"

@@ -16,6 +16,9 @@ import (
 const (
 	explicitTMDBSearchWait = 1500 * time.Millisecond
 	externalIDSearchWait   = 125 * time.Millisecond
+	// searchProviderWait is the most one search waits for the provider in all:
+	// for a place among the refreshes, the answer and its commit.
+	searchProviderWait = 2500 * time.Millisecond
 )
 
 type explicitTMDBRequestKey struct{}
@@ -26,6 +29,23 @@ func boundedExplicitTMDB(ctx context.Context) bool {
 }
 
 func (c *Catalog) cachedExplicitTMDBSearch(ctx context.Context, key string, wait time.Duration, fetch func(context.Context) ([]core.Title, error)) ([]core.Title, bool) {
+	return c.explicitTMDBSearch(ctx, key, fetch, func(lookup func(context.Context) (any, error)) (any, error) {
+		work := WithReadWaitBudget(core.WithoutLocalResponse(ctx), wait)
+		return c.hydrateValue(work, key, wait, lookup)
+	})
+}
+
+// awaitExplicitTMDBSearch is cachedExplicitTMDBSearch for a title search the
+// viewer's response waits on: it returns TMDB's answer once the lookup ends, or
+// nothing after searchPatience. The lookup's request timeout
+// (explicitTMDBSearchWait) bounds a slow or unreachable TMDB.
+func (c *Catalog) awaitExplicitTMDBSearch(ctx context.Context, key string, fetch func(context.Context) ([]core.Title, error)) ([]core.Title, bool) {
+	return c.explicitTMDBSearch(ctx, key, fetch, func(lookup func(context.Context) (any, error)) (any, error) {
+		return c.awaitHydrationValue(withoutReadWaitBudget(core.WithoutLocalResponse(ctx)), key, lookup)
+	})
+}
+
+func (c *Catalog) explicitTMDBSearch(ctx context.Context, key string, fetch func(context.Context) ([]core.Title, error), run func(func(context.Context) (any, error)) (any, error)) ([]core.Title, bool) {
 	if hits, ok := c.remoteSearches.get(key, c.now()); ok {
 		return hits, false
 	}
@@ -40,8 +60,7 @@ func (c *Catalog) cachedExplicitTMDBSearch(ctx context.Context, key string, wait
 	if c.refreshMissed(key) {
 		return nil, false
 	}
-	work := WithReadWaitBudget(core.WithoutLocalResponse(ctx), wait)
-	got, err := c.hydrateValue(work, key, wait, func(ctx context.Context) (any, error) {
+	got, err := run(func(ctx context.Context) (any, error) {
 		if hits, ok := c.remoteSearches.get(key, c.now()); ok {
 			return hits, nil
 		}
@@ -271,6 +290,13 @@ func IsExternalTitleSearch(query string) bool {
 	return parseSearchTitleID(query).external()
 }
 
+// IsStoredTitleIDSearch identifies direct title lookups with a bounded
+// provider result. Person IDs identify a separate filmography query.
+func IsStoredTitleIDSearch(query string) bool {
+	id := parseSearchTitleID(query)
+	return !id.person() && (id.valid() || id.rejectedLink)
+}
+
 // IsPersonIDSearch reports whether the query names a person by provider ID.
 func IsPersonIDSearch(query string) bool {
 	return parseSearchTitleID(query).person()
@@ -278,6 +304,15 @@ func IsPersonIDSearch(query string) bool {
 
 func (id searchTitleID) external() bool {
 	return id.tvdb != 0 || id.animeID != 0 || id.person() || id.rejectedLink
+}
+
+// Match IDs kept on old rows too, including aliases made before canonical
+// writes began carrying forward complementary external IDs.
+func externalTitleSearchKeys(column string) string {
+	return `catalog_titles.key IN (
+		SELECT key FROM catalog_titles WHERE ` + column + `=?
+		UNION SELECT a.canonical_key FROM catalog_titles old
+		JOIN catalog_identity_alias a ON a.old_key=old.key WHERE old.` + column + `=?)`
 }
 
 func (c *Catalog) searchByTitleID(ctx context.Context, id searchTitleID, wantMovie, wantTV bool) ([]core.Title, error) {
@@ -319,14 +354,14 @@ func (c *Catalog) searchByTitleID(ctx context.Context, id searchTitleID, wantMov
 	if tv {
 		localTypes = append(localTypes, "'show'")
 	}
-	where := " FROM catalog_titles WHERE adult=0 AND type IN (" + strings.Join(localTypes, ",") + ") AND "
+	where := " FROM catalog_titles WHERE adult=0 AND type IN (" + strings.Join(localTypes, ",") + ") AND " + searchWithoutAlias("catalog_titles.key") + " AND "
 	switch {
 	case id.imdb != "":
-		hits, err = c.queryTitlesUnfiltered(ctx, "SELECT "+titleCols+where+"imdb=? LIMIT 2", id.imdb)
+		hits, err = c.queryTitlesUnfiltered(ctx, "SELECT "+titleCols+where+externalTitleSearchKeys("imdb")+" LIMIT 2", id.imdb, id.imdb)
 	case id.tmdb == 0 && id.tvdb != 0:
 		// Check identities before excluding adult titles. Two rows with the
 		// same provider ID cannot be disambiguated by viewer policy.
-		hits, err = c.queryTitleRowsUnfiltered(ctx, "SELECT "+titleCols+" FROM catalog_titles WHERE type='show' AND tvdb=? LIMIT 2", id.tvdb)
+		hits, err = c.queryTitleRowsUnfiltered(ctx, "SELECT "+titleCols+" FROM catalog_titles WHERE type='show' AND "+searchWithoutAlias("catalog_titles.key")+" AND "+externalTitleSearchKeys("tvdb")+" LIMIT 2", id.tvdb, id.tvdb)
 		if err == nil && len(hits) > 0 {
 			if len(hits) != 1 || hits[0].Adult {
 				return nil, nil

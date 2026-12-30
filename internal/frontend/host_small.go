@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"path/filepath"
@@ -24,6 +25,9 @@ type HostQualityConfig = config.Quality
 func Announcement(cfg HostConfig) string {
 	return config.PublicAnnouncement(cfg.Server.Announcement)
 }
+
+// ReleaseModeImmediate is the host's release mode without an availability gate.
+const ReleaseModeImmediate = config.ModeImmediate
 
 // Operator capabilities checked at frontend request boundaries.
 const (
@@ -69,6 +73,11 @@ func RegisterMigration(component string, version int, sql string) {
 	store.Register(component, version, sql)
 }
 
+// RegisterPostgresMigration supplies the PostgreSQL form of a frontend migration.
+func RegisterPostgresMigration(component string, version int, sql string) {
+	store.RegisterDialect(component, version, store.Postgres, sql)
+}
+
 // DatabaseLockWait reports the write-lock wait recorded so far for the unit of
 // work ctx measures (one HTTP request in production), and false when ctx
 // carries no measurement. Callers log the difference between two readings.
@@ -80,6 +89,10 @@ func DatabaseLockWait(ctx context.Context) (time.Duration, bool) {
 	return stats.LockWait(), true
 }
 
+func CarryQueryStats(ctx, request context.Context) context.Context {
+	return store.CarryQueryStats(ctx, request)
+}
+
 func DetachQueryStats(ctx context.Context) context.Context {
 	return store.DetachQueryStats(ctx)
 }
@@ -87,6 +100,15 @@ func DetachQueryStats(ctx context.Context) context.Context {
 func SQLPlaceholders(n int) string {
 	return store.Placeholders(n)
 }
+
+// DatabaseBusy reports that err only says another write held the database.
+func DatabaseBusy(err error) bool { return store.IsDatabaseWriteContention(err) }
+
+// PostgresDatabase reports whether db is a PostgreSQL store.
+func PostgresDatabase(db *sql.DB) bool { return store.DialectOf(db) == store.Postgres }
+
+// BackgroundDatabase returns the pool reserved for background work, or db.
+func BackgroundDatabase(db *sql.DB) *sql.DB { return store.BackgroundDB(db) }
 
 // DiskUsage reports the total and free bytes on the volume holding path. If a
 // subdirectory has not been created yet, it inspects the nearest existing

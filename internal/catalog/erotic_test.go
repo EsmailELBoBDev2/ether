@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -910,5 +911,92 @@ func TestEroticChoiceReadAfterRequest(t *testing.T) {
 	cancel()
 	if err := c.OwnerChose(gone, key); err != nil || !c.isOwnerIncluded(key) {
 		t.Fatalf("the choice was not read: %v", err)
+	}
+}
+
+func storedMark(t *testing.T, c *Catalog, key core.RatingKey) (raw string) {
+	t.Helper()
+	err := c.db.QueryRowContext(t.Context(), `SELECT v FROM catalog_meta WHERE k=?`, "tmdb-mark/"+strconv.FormatInt(int64(key), 10)).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// A softer answer a server still has queued does not weaken the adult mark
+// another server has stored since.
+func TestEroticQueuedAnswerKeepsAdult(t *testing.T) {
+	for _, soft := range []bool{true, false} {
+		c := switchedOn(t)
+		other, err := New(c.db, nil, config.Catalog{IncludeAdult: true}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Close()
+		row, no := softFilm(t, c, 81), false
+		if !soft { // a correction of softcore, which this server knew
+			said(t, other, row.Key, true)
+			written(t, other)
+		}
+		said(t, other, row.Key, soft)
+		c.TMDBHidden(tmdb.Background(t.Context()), row.Key, true, &no)
+		written(t, c)
+		stillAdult(t, other, row.Key)
+		if got := storedMark(t, c, row.Key); got != "adult" {
+			t.Fatalf("stored %q", got)
+		}
+	}
+}
+
+// A correction of an adult mark the server knew goes through.
+func TestEroticAdultCorrected(t *testing.T) {
+	for _, soft := range []bool{true, false} {
+		c := switchedOn(t)
+		row, no := softFilm(t, c, 81), false
+		c.TMDBHidden(tmdb.Background(t.Context()), row.Key, true, &no)
+		written(t, c)
+		said(t, c, row.Key, soft)
+		written(t, c)
+		want := ""
+		if soft {
+			want = "softcore"
+		}
+		if _, hidden := hiddenRows(t, c, "key", row.Key); hidden != 0 || storedMark(t, c, row.Key) != want || c.mark(row.Key).raw != want {
+			t.Errorf("softcore %t: hidden %d stored %q", soft, hidden, storedMark(t, c, row.Key))
+		}
+	}
+}
+
+// A flush that PostgreSQL lets another answer overtake, between taking up its
+// softcore entry and writing it, leaves the adult mark stored.
+func TestEroticOvertakenFlushKeepsAdult(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	if store.DialectOf(c.db) != store.Postgres {
+		t.Skip("SQLite has one writer")
+	}
+	c.UpdateConfig(config.Catalog{IncludeAdult: true})
+	row, no := softFilm(t, c, 81), false
+	said(t, c, row.Key, true)
+	tx, err := c.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	ctx := during{t.Context(), new(sync.Once), func() {
+		c.TMDBHidden(tmdb.Background(t.Context()), row.Key, true, &no)
+		written(t, c)
+	}}
+	done, err := c.storeMarks(ctx, tx, []core.RatingKey{row.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	done()
+	stillAdult(t, c, row.Key)
+	if got := storedMark(t, c, row.Key); got != "adult" {
+		t.Fatalf("stored %q", got)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -822,24 +823,11 @@ func scanPageRow(row interface{ Scan(...any) error }) (pageRow, error) {
 
 // SpeedSampleKeys returns a bounded window of recent NZBs, largest first.
 func (v *library) SpeedSampleKeys(ctx context.Context) ([]Key, error) {
-	rows, err := v.DB.QueryContext(ctx, `SELECT key FROM (
+	return rowset.Values[Key](v.DB.QueryContext(ctx, `SELECT key FROM (
         SELECT key,size,added FROM vault_releases r
         WHERE kind='usenet' AND dead=0 AND segments>0 AND NOT (`+pluginNZBKeyPredicate+`)
         ORDER BY added DESC,key LIMIT 32
-    ) recent ORDER BY size DESC,added DESC,key LIMIT 4`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var keys []Key
-	for rows.Next() {
-		var k Key
-		if err := rows.Scan(&k); err != nil {
-			return nil, err
-		}
-		keys = append(keys, k)
-	}
-	return keys, rows.Err()
+    ) recent ORDER BY size DESC,added DESC,key LIMIT 4`))
 }
 
 func (v *library) Entry(ctx context.Context, k Key) (Entry, error) {

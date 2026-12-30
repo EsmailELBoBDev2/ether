@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -167,20 +168,7 @@ func OweConfig(ctx context.Context, tx *sql.Tx) error {
 // OwedConfig returns the marks there are. PublishConfig takes them away for whoever read
 // them before the rules it publishes.
 func OwedConfig(ctx context.Context, db *sql.DB) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT value FROM viewer_policy_inputs WHERE field=? AND source=?`, owedField, SourceConfig)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var owed []string
-	for rows.Next() {
-		var mark string
-		if err := rows.Scan(&mark); err != nil {
-			return nil, err
-		}
-		owed = append(owed, mark)
-	}
-	return owed, rows.Err()
+	return rowset.Values[string](db.QueryContext(ctx, `SELECT value FROM viewer_policy_inputs WHERE field=? AND source=?`, owedField, SourceConfig))
 }
 
 // PublishConfig records the inputs of a newly published configuration, advances the epoch

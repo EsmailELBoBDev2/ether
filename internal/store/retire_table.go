@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/braedonsaunders/ether/internal/rowset"
 )
 
 // Retired is something that earlier versions built and this one no longer has. Those
@@ -145,20 +147,7 @@ func (r Retired) stop(ctx context.Context, tx *sql.Tx, d Dialect) error {
 }
 
 func triggersNaming(ctx context.Context, q queryer, table string) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='trigger' AND instr(lower(sql),lower(?))>0`, table)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		names = append(names, name)
-	}
-	return names, rows.Err()
+	return rowset.Values[string](q.QueryContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='trigger' AND instr(lower(sql),lower(?))>0`, table))
 }
 
 func init() { RegisterOnlineSource("retired tables", resumeRetired) }

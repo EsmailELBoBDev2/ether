@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
@@ -1394,21 +1395,8 @@ func (s *storage) kvList(ctx context.Context, plugin, prefix string) ([]string, 
 	// The prefix is matched in the query, before the limit, so a plugin
 	// with many keys still sees every key under the prefix it asks for
 	// (up to kvListLimit; the per-plugin KV quota bounds the total).
-	rows, err := s.db.QueryContext(ctx, `SELECT kkey FROM plugins_kv WHERE plugin=? AND substr(kkey, 1, length(?))=? ORDER BY kkey LIMIT ?`,
-		plugin, prefix, prefix, kvListLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			return nil, err
-		}
-		out = append(out, k)
-	}
-	return out, rows.Err()
+	return rowset.Values[string](s.db.QueryContext(ctx, `SELECT kkey FROM plugins_kv WHERE plugin=? AND substr(kkey, 1, length(?))=? ORDER BY kkey LIMIT ?`,
+		plugin, prefix, prefix, kvListLimit))
 }
 
 // --- Health ---
@@ -1559,20 +1547,7 @@ func (s *storage) pruneJournalWithLimits(ctx context.Context, maxEntries int, ma
 }
 
 func (s *storage) journalPlugins(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT plugin FROM plugins_journal`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	return rowset.Values[string](s.db.QueryContext(ctx, `SELECT DISTINCT plugin FROM plugins_journal`))
 }
 
 // liveJournalCutoff scans pluginID's newest live entries (at most maxEntries+1

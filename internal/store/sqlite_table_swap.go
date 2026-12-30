@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/datafs"
+	"github.com/braedonsaunders/ether/internal/rowset"
 )
 
 // Building indexes on a large table without holding the writer for the build.
@@ -389,19 +390,9 @@ type namedIndex struct{ name, sql string }
 // order. The keys its definition declares come with the definition.
 func ownIndexes(ctx context.Context, q queryer, table string) ([]namedIndex, error) {
 	rows, err := q.QueryContext(ctx, `SELECT name, sql FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL ORDER BY rowid`, table)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []namedIndex
-	for rows.Next() {
-		var n namedIndex
-		if err := rows.Scan(&n.name, &n.sql); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
+	return rowset.Collect(rows, err, func(n *namedIndex) error {
+		return rows.Scan(&n.name, &n.sql)
+	})
 }
 
 var (
@@ -2177,20 +2168,7 @@ func TableSwapRefusals(ctx context.Context, db *sql.DB) ([]TableSwapRefusal, err
 }
 
 func sqliteStrings(ctx context.Context, q queryer, query string, args ...any) ([]string, error) {
-	rows, err := q.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
+	return rowset.Values[string](q.QueryContext(ctx, query, args...))
 }
 
 var uniqueIndexStatement = regexp.MustCompile(`(?is)^\s*CREATE\s+UNIQUE\s+INDEX\b`)

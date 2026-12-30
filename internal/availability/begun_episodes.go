@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -79,22 +80,9 @@ func (s *Service) begunWaiting(ctx context.Context, input discoverySnapshot) []c
 
 // waitingOf are the episodes of a list that wait for a copy.
 func (s *Service) waitingOf(ctx context.Context, input discoverySnapshot, from, order string, args ...any) ([]core.RatingKey, error) {
-	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT e.key FROM `+from+`
+	return rowset.Values[core.RatingKey](store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT e.key FROM `+from+`
  AND e.type='episode' AND e.released_ts>? AND e.released_ts<=? AND NOT `+store.AvailabilityGateVisibleSQL("e.key")+` ORDER BY `+order+` LIMIT 200`,
-		append(args, input.episodeGateCutoff.Unix(), input.now.Unix(), input.gatePolicy)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var keys []core.RatingKey
-	for rows.Next() {
-		var key core.RatingKey
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		keys = append(keys, key)
-	}
-	return keys, rows.Err()
+		append(args, input.episodeGateCutoff.Unix(), input.now.Unix(), input.gatePolicy)...))
 }
 
 // withBegun puts the viewer's begun episodes back into a list, each in its place.

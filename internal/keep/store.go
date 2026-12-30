@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -1124,19 +1125,9 @@ func (s *Store) List(ctx context.Context) ([]Keep, error) {
 // Reasons returns why the title of keep id is kept, whichever of its rows that is.
 func (s *Store) Reasons(ctx context.Context, id int64) ([]Reason, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT reason,source FROM keep_reasons WHERE keep_id=`+titleSQL(`?`)+` ORDER BY reason,source`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Reason
-	for rows.Next() {
-		var r Reason
-		if err := rows.Scan(&r.Reason, &r.Source); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return rowset.Collect(rows, err, func(r *Reason) error {
+		return rows.Scan(&r.Reason, &r.Source)
+	})
 }
 
 // Update writes the settings of a film or episode if k.Revision is

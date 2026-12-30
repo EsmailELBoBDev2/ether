@@ -42,6 +42,7 @@ import (
 	identityschema "github.com/braedonsaunders/ether/internal/identity/schema"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -266,20 +267,7 @@ func sqliteTablesReferencing(ctx context.Context, tx *sql.Tx, parent string) ([]
 }
 
 func sqliteTableColumns(ctx context.Context, tx *sql.Tx, table string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_info(`+quoteSQLiteIdent(table)+`) ORDER BY cid`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var cols []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		cols = append(cols, name)
-	}
-	return cols, rows.Err()
+	return rowset.Values[string](tx.QueryContext(ctx, `SELECT name FROM pragma_table_info(`+quoteSQLiteIdent(table)+`) ORDER BY cid`))
 }
 
 func quoteSQLiteIdent(name string) string {

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/rowset"
 )
 
 // Changing the schema beside viewers.
@@ -112,20 +114,7 @@ func droppedObjects(ctx context.Context, q queryer, tables ...string) ([]dropped
 // keyIndexes lists the indexes SQLite made for table's own constraints. They
 // have no statement, and cannot be dropped alone.
 func keyIndexes(ctx context.Context, q queryer, table string) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NULL AND rootpage<>0 ORDER BY rowid`, table)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		out = append(out, name)
-	}
-	return out, rows.Err()
+	return rowset.Values[string](q.QueryContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NULL AND rootpage<>0 ORDER BY rowid`, table))
 }
 
 // DropSQLiteTablesTurn takes a turn toward taking tables out that nobody uses any more

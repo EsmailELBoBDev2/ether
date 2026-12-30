@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -189,19 +190,9 @@ type sourceMember struct {
 
 func querySourceMembers(ctx context.Context, reader Queryer, query string, args ...any) ([]sourceMember, error) {
 	rows, err := reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []sourceMember
-	for rows.Next() {
-		var member sourceMember
-		if err := rows.Scan(&member.key, &member.source); err != nil {
-			return nil, err
-		}
-		out = append(out, member)
-	}
-	return out, rows.Err()
+	return rowset.Collect(rows, err, func(member *sourceMember) error {
+		return rows.Scan(&member.key, &member.source)
+	})
 }
 
 func (c *Catalog) localSearchNameKeys(ctx context.Context, query string, limit int, movieOnly bool) ([]core.RatingKey, map[core.RatingKey]float64, error) {

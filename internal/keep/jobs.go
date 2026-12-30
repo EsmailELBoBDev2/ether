@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -1232,20 +1233,7 @@ func (s *Store) lockTitlePark(ctx context.Context, keepID int64, title core.Rati
 // and they are locked in ascending ID order (locks.go).
 func (s *Store) lockIDs(ctx context.Context, query string, args ...any) ([]int64, error) {
 	q := query + ` ORDER BY id` + store.ForUpdate(store.DialectOf(s.pool))
-	rows, err := s.db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return rowset.Values[int64](s.db.QueryContext(ctx, q, args...))
 }
 
 // releaseParked releases the parks a rekey's lockParked returned, with the

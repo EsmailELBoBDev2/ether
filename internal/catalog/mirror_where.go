@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -295,18 +296,5 @@ func (m *Mirror) PopularitySample(ctx context.Context, n int) ([]float64, error)
 			args = append(args, lo, hi)
 		}
 	}
-	rows, err := m.db.QueryContext(ctx, `SELECT p FROM (`+strings.Join(parts, ` UNION ALL `)+`) probes WHERE p IS NOT NULL`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []float64
-	for rows.Next() {
-		var p float64
-		if err := rows.Scan(&p); err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
+	return rowset.Values[float64](m.db.QueryContext(ctx, `SELECT p FROM (`+strings.Join(parts, ` UNION ALL `)+`) probes WHERE p IS NOT NULL`, args...))
 }

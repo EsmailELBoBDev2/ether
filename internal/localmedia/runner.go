@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -485,20 +486,7 @@ func (a scanStateAdapter) arrDirectories(rootID, where string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT DISTINCT dir FROM local_files WHERE root_id=? AND arr_revision<>''`+where, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var dirs []string
-	for rows.Next() {
-		var dir string
-		if err := rows.Scan(&dir); err != nil {
-			return nil, err
-		}
-		dirs = append(dirs, dir)
-	}
-	return dirs, rows.Err()
+	return rowset.Values[string](a.r.svc.db.QueryContext(ctx, `SELECT DISTINCT dir FROM local_files WHERE root_id=? AND arr_revision<>''`+where, id))
 }
 
 func scanKeyOrder(db *sql.DB, column string) string {

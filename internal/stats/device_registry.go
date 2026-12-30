@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -66,19 +67,9 @@ func (r *deviceRegistry) load(ctx context.Context) ([]Device, error) {
 		return nil, err
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT id,client_identifier,name,platform,created_at FROM stats_device_registry ORDER BY id LIMIT ?`, maxDevices)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var devices []Device
-	for rows.Next() {
-		var d Device
-		if err = rows.Scan(&d.ID, &d.ClientIdentifier, &d.Name, &d.Platform, &d.CreatedAt); err != nil {
-			return nil, err
-		}
-		devices = append(devices, d)
-	}
-	return devices, rows.Err()
+	return rowset.Collect(rows, err, func(d *Device) error {
+		return rows.Scan(&d.ID, &d.ClientIdentifier, &d.Name, &d.Platform, &d.CreatedAt)
+	})
 }
 
 // reserveLocalIDs reserves the whole bounded local registry before the app

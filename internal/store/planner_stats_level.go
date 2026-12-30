@@ -6,6 +6,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/rowset"
 )
 
 // One number of rows for a table.
@@ -127,20 +129,7 @@ func levelledTables(ctx context.Context, q queryer) ([]string, error) {
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='sqlite_stat1')`).Scan(&recorded); err != nil || !recorded {
 		return nil, err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT DISTINCT tbl FROM main.sqlite_stat1 WHERE instr(stat,?)>0 ORDER BY tbl`, levelledMark)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var table string
-		if err := rows.Scan(&table); err != nil {
-			return nil, err
-		}
-		out = append(out, table)
-	}
-	return out, rows.Err()
+	return rowset.Values[string](q.QueryContext(ctx, `SELECT DISTINCT tbl FROM main.sqlite_stat1 WHERE instr(stat,?)>0 ORDER BY tbl`, levelledMark))
 }
 
 // StatisticsLevelled reports whether table has statistics of a time when it had less than

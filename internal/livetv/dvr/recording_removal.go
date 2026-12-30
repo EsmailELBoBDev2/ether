@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -105,19 +106,9 @@ ORDER BY ` + retentionNewestSQL + ` LIMIT 1 OFFSET ?)`
 
 func (s *Store) PendingRecordingRemovals(ctx context.Context) ([]Recording, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,path FROM livetv_dvr_removals WHERE retry_ms<=? ORDER BY retry_ms,id LIMIT ?`, s.now().UnixMilli(), RetentionBatchSize)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var pending []Recording
-	for rows.Next() {
-		var rec Recording
-		if err := rows.Scan(&rec.ID, &rec.Path); err != nil {
-			return nil, err
-		}
-		pending = append(pending, rec)
-	}
-	return pending, rows.Err()
+	return rowset.Collect(rows, err, func(rec *Recording) error {
+		return rows.Scan(&rec.ID, &rec.Path)
+	})
 }
 
 // DeferRecordingRemoval gives one maintenance worker the retry window.

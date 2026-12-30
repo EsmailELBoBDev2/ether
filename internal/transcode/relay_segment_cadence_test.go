@@ -22,6 +22,7 @@ func TestRelaySegmentCadence(t *testing.T) {
 				r.spec.Info.Container = "hls"
 				r.produced, r.maxDone = 10, 9
 				r.requested = r.started
+				s.firstSentLogged = true
 				s.liveInputGiven = func(from time.Time) (time.Duration, time.Time) {
 					var first time.Time
 					var media time.Duration

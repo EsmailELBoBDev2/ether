@@ -29,6 +29,7 @@ func TestRelayRestartRate(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := s.cur
+		s.firstSentLogged = true
 		r.produced = 2
 		r.maxDone = 1
 		s.ladderSpeeds = map[int]ladderSpeedSample{r.track: {beforeLiveStep: .70}}

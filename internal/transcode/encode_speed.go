@@ -424,6 +424,12 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 }
 
 func (s *Session) lowerForSpeedLocked(r *run, key encodeSpeedKey, speed float64, height int) {
+	// A relay's encoder nobody has taken a piece from is on trial beside the producer on
+	// air. A new run reads its input over, so the pieces of the run before would be counted
+	// twice, and the change to it would repeat them.
+	if s.ownedRelay && s.liveInput && !s.firstSentLogged {
+		return
+	}
 	next := r.next()
 	if height == 0 || r.planEnd > 0 && next >= r.planEnd ||
 		!s.canChangeEncodeQualityLocked(r.track, next, r.planEnd) {

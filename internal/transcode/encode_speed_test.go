@@ -221,6 +221,7 @@ func TestLiveSpeedNeedsInputAheadOfPicture(t *testing.T) {
 			s, r := f.s, f.r
 			s.log = slog.New(slog.DiscardHandler)
 			s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+			s.firstSentLogged = true
 			s.autoEncodeQuality, s.headerRecovering = true, true // hold actual process replacement
 			s.container = ContainerFMP4
 			r.speedCommand = Command{}
@@ -272,6 +273,7 @@ func TestLiveReaderPressure(t *testing.T) {
 			s, r := f.s, f.r
 			s.log = slog.New(slog.DiscardHandler)
 			s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+			s.firstSentLogged = true
 			s.qualityPinned, s.speculative, s.headerRecovering = true, tc.speculative, true
 			s.container = ContainerMPEGTS
 			r.produced, r.maxDone = 10, 9
@@ -311,6 +313,7 @@ func TestRelayDecodeDeficitDropsFramesOnce(t *testing.T) {
 			r.spec.Decision.Container = ContainerFMP4
 			s.log = slog.New(slog.DiscardHandler)
 			s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+			s.firstSentLogged = true
 			s.headerRecovering = true
 			s.container = ContainerFMP4
 			r.produced, r.maxDone = 10, 9
@@ -358,6 +361,7 @@ func TestLiveReaderPressureAfterLongTune(t *testing.T) {
 	s, r := f.s, f.r
 	s.log = slog.New(slog.DiscardHandler)
 	s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+	s.firstSentLogged = true
 	s.headerRecovering = true
 	s.container = ContainerFMP4
 	r.spec.Info.Container = "hls"
@@ -400,13 +404,25 @@ func TestLiveStepAfterReturn(t *testing.T) {
 	s, r := f.s, f.r
 	s.log = slog.New(slog.DiscardHandler)
 	s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+	s.firstSentLogged = true
 	s.headerRecovering = true
 	s.container = ContainerMPEGTS
 	r.produced, r.maxDone = 10, 9
 	s.liveInputGiven = func(time.Time) (time.Duration, time.Time) { return f.now.Sub(r.started), r.started }
+	// Nothing has been taken from it yet: it goes on as it is.
+	s.firstSentLogged = false
+	for n := 1; n <= 6; n++ {
+		at := time.Duration(n) * time.Second * 2
+		f.sample(at, at*9/10)
+	}
+	if d, ok := s.capacityDecisions[0]; ok {
+		t.Fatalf("an encoder on trial was started anew at %dp", d.MaxHeight)
+	}
+	s.firstSentLogged = true
+	r.speedSampler = encodeSpeedSampler{}
 	for stretch := range 2 {
 		for n := 1; n <= 6; n++ {
-			at := time.Duration(stretch*3600+2*n) * time.Second
+			at := time.Duration((stretch+1)*3600+2*n) * time.Second
 			f.sample(at, at*9/10)
 		}
 		if got := s.capacityDecisions[0].MaxHeight; got != 1440 {
@@ -440,6 +456,7 @@ func TestLiveStepDeficitShrinks(t *testing.T) {
 		s, r := f.s, f.r
 		s.log = slog.New(slog.DiscardHandler)
 		s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+		s.firstSentLogged = true
 		s.headerRecovering = true
 		s.container = ContainerMPEGTS
 		r.produced, r.maxDone = 10, 9
@@ -470,6 +487,7 @@ func TestLiveRelayClockJitter(t *testing.T) {
 	s, r := f.s, f.r
 	s.log = slog.New(slog.DiscardHandler)
 	s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+	s.firstSentLogged = true
 	s.headerRecovering = true
 	s.container = ContainerMPEGTS
 	r.produced, r.maxDone = 10, 9

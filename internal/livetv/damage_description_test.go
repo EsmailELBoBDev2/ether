@@ -201,22 +201,32 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 		ends  bool
 		dur   time.Duration
 		at    []time.Duration // when each comes, counted from the start
+		web   bool            // a web page watches
 	}{
-		{"the first", []step{{bad(0), false}, {pieces[4], true}, {pieces[5], true}}, false, 0, nil},
-		{"the first, the next relies on it", []step{{bad(0), false}, {pieces[1], false}, {pieces[4], true}}, false, 0, nil},
-		{"the second", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false, 0, nil},
-		{"three at the start", []step{{bad(0), false}, {bad(4), false}, {bad(0), false}}, true, 0, nil},
-		{"three later on", []step{{pieces[0], true}, {bad(4), true}, {bad(0), true}, {bad(4), false}}, true, 0, nil},
+		{"the first", []step{{bad(0), false}, {pieces[4], true}, {pieces[5], true}}, false, 0, nil, false},
+		{"the first, the next relies on it", []step{{bad(0), false}, {pieces[1], false}, {pieces[4], true}}, false, 0, nil, false},
+		{"the second", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false, 0, nil, false},
+		{"three at the start", []step{{bad(0), false}, {bad(4), false}, {bad(0), false}}, true, 0, nil, false},
+		{"three later on", []step{{pieces[0], true}, {bad(4), true}, {bad(0), true}, {bad(4), false}}, true, 0, nil, false},
 		// Broken from the first piece on. The encoder keeps at least half of the start.
-		{"all of 2 s", []step{{bad(0), false}, {bad(4), false}}, true, 2 * time.Second, []time.Duration{1500 * time.Millisecond, 3500 * time.Millisecond}},
-		{"the second of 4 s", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false, 4 * time.Second, []time.Duration{4 * time.Second, 8 * time.Second, 12 * time.Second}},
-		{"all of 4 s", []step{{bad(0), false}}, true, 4 * time.Second, []time.Duration{time.Second}},
+		{"all of 2 s", []step{{bad(0), false}, {bad(4), false}}, true, 2 * time.Second, []time.Duration{1500 * time.Millisecond, 3500 * time.Millisecond}, false},
+		{"the second of 4 s", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false, 4 * time.Second, []time.Duration{4 * time.Second, 8 * time.Second, 12 * time.Second}, false},
+		{"all of 4 s", []step{{bad(0), false}}, true, 4 * time.Second, []time.Duration{time.Second}, false},
+		// Its decoder stops for good at a damaged picture, so it never gets one. The copy
+		// still ends at the third only, and then nothing of it follows, sound or not.
+		{"a web page, one damaged piece", []step{{pieces[0], true}, {bad(4), false}, {pieces[0], true}, {bad(4), false}, {pieces[0], true}}, false, 0, nil, true},
+		{"a web page, three", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {bad(4), false}, {pieces[0], false}}, true, 0, nil, true},
+		{"a web page, the start", []step{{bad(0), false}, {pieces[4], true}}, false, 0, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := testService(t, Options{Transcoder: &decoderAt{path: bin}})
 			ss := &session{ctx: t.Context(), info: SessionInfo{ID: "opening", Channel: Channel{ID: "c"}}, inputSource: StreamSource{ID: "src"}}
 			info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
 			p := s.newRelayProducer(ss, info, core.ClientCaps{}, core.Decision{Container: "mpegts", VideoCopy: true}, 2*time.Second)
+			if tc.web {
+				// It joins a channel that somebody else started.
+				p.tl.admit(core.ClientCaps{Product: "Jellyfin Web"})
+			}
 			for i, st := range tc.steps {
 				p.created = time.Now().Add(time.Hour) // however slow this machine is
 				if tc.at != nil {
@@ -226,7 +236,15 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 				if aired := p.accept(seg); aired != st.aired {
 					t.Fatalf("piece %d is shown: %v", i, aired)
 				}
-				if ended := p.damaged.Load(); ended != (tc.ends && i == len(tc.steps)-1) {
+				from := len(tc.steps) - 1
+				if tc.web {
+					from-- // one follows the third, and finds the copy ended
+				}
+				// A piece kept from a web page is no producer that hangs.
+				if tc.web && !st.aired && i > 0 && !tc.ends && p.progress.IsZero() {
+					t.Fatalf("piece %d left no sign of the producer", i)
+				}
+				if ended := p.damaged.Load(); ended != (tc.ends && i >= from) {
 					t.Fatalf("the copy ended with piece %d: %v", i, ended)
 				}
 			}
@@ -242,6 +260,23 @@ func TestAPictureHeaderAloneIsNoDescription(t *testing.T) {
 		got, known := pictureDescription([]byte(es), "h264")
 		if string(got) != want || !known {
 			t.Errorf("%q brings %q, known %v", es, got, known)
+		}
+	}
+}
+
+// A long piece takes longer to decode than a short one, and a web page's player stops at
+// what the check gave up on.
+func TestALongPieceIsCheckedForAWebPage(t *testing.T) {
+	for _, tc := range []struct {
+		web         bool
+		piece, want time.Duration
+	}{
+		{true, 9 * time.Second, 3 * time.Second},
+		{true, 1500 * time.Millisecond, 700 * time.Millisecond},
+		{false, 9 * time.Second, 700 * time.Millisecond},
+	} {
+		if got := damageCheckWait(tc.web, tc.piece); got != tc.want {
+			t.Errorf("web %v, a piece of %v is given %v", tc.web, tc.piece, got)
 		}
 	}
 }

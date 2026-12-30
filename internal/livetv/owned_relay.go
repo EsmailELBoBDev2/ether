@@ -312,7 +312,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 		}
 	}
 	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst, created: time.Now()}
-	tl.leavesStill.Store(leavesStillPlaylist(caps))
+	tl.admit(caps)
 	p.updateOutputDeadline(info, dec)
 	p.bind(ss)
 	tl.producing = p.producing.Load
@@ -342,6 +342,15 @@ func opensBeforeItsPlaylist(caps core.ClientCaps) bool {
 // the first playlist holds, so a second segment brings it nothing but a later picture.
 func velaInTheBrowser(caps core.ClientCaps) bool {
 	return caps.Protocol == "vela" && strings.EqualFold(caps.Platform, "web")
+}
+
+// webPlayer is a player on a web page: Jellyfin's, Emby's, Plex's, Vela's or the console's
+// preview. The browser's decoder stops for good at a picture that points at one a damaged
+// input has lost, where a TV's draws something and goes on.
+func webPlayer(caps core.ClientCaps) bool {
+	return velaInTheBrowser(caps) || slices.ContainsFunc([]string{"Jellyfin Web", "Emby Web", "Plex Web", previewCaps.Product}, func(product string) bool {
+		return strings.EqualFold(caps.Product, product)
+	})
 }
 
 // ownedDASHReload is minimumUpdatePeriod in serveOwnedDASH.
@@ -852,6 +861,12 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	opened := p.openedMedia
 	dropped := p.droppedSkewed
 	p.mu.Unlock()
+	// A web page's player gets no damaged segment of a copy (webPlayer). Once the
+	// copy is to end, nothing more of it is listed: it isn't looked at any more.
+	web := p.tl != nil && p.tl.webViewer.Load()
+	if web && copyMode && !p.copyFirst && p.damaged.Load() {
+		return false
+	}
 	var piece [][]byte
 	if copyMode && !p.copyFirst && seg.ext == "ts" && !p.damaged.Load() && damageCheckable(seg.format) {
 		if !opened && dropped == 0 || seg.disc {
@@ -882,7 +897,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 		var damaged bool
 		var detail string
 		if piece != nil {
-			damaged, detail = p.s.segmentDamaged(piece...)
+			damaged, detail = p.s.segmentDamaged(damageCheckWait(web, seg.dur), piece...)
 		}
 		// ffmpeg leaves a picture out that misses packets, so the piece looks sound to the
 		// decoder. The input counted them. That runs ahead of the pieces, so it says nothing
@@ -917,10 +932,10 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// to a re-encode, which conceals; that segment stays off the
 			// playlist. Before the start nobody has a picture yet: there three
 			// are enough, however short, or one that leaves too little time.
+			p.mu.Lock()
+			rests := time.Now().Before(p.damageRetryAt)
+			p.mu.Unlock()
 			if late || p.badSegments >= brokenAfterSegments && (!p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
-				p.mu.Lock()
-				rests := time.Now().Before(p.damageRetryAt)
-				p.mu.Unlock()
 				if rests {
 					p.badSegments, p.badMedia = 0, 0
 				} else {
@@ -929,6 +944,15 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 						return false
 					}
 				}
+			}
+			// A web page's player stops for good at such a segment, so it goes without: the
+			// copy goes on behind it. Where no encoder can take over, the damaged picture is
+			// all there is.
+			if web && !rests {
+				p.mu.Lock()
+				p.progress = time.Now() // the producer works, this is no hang
+				p.mu.Unlock()
+				return false
 			}
 		}
 	}
@@ -1753,18 +1777,27 @@ func (p *relayProducer) judged(seg *ownedSegment) [][]byte {
 	return nil
 }
 
+// damageCheckWait is how long a piece may be decoded for damage before it counts as
+// sound. A web page's player stops at what is missed, so a long piece gets its time.
+func damageCheckWait(web bool, piece time.Duration) time.Duration {
+	if web {
+		return max(700*time.Millisecond, piece/3)
+	}
+	return 700 * time.Millisecond
+}
+
 // segmentDamaged decodes one piece (one thread, errors only, bounded) and
 // reports decoder or transport damage: corrupt or missing packets that a copy
 // relay would otherwise pass to the player. Known benign demuxer/muxer
 // diagnostics (such as repeated CMAF MOOV atoms) are ignored so healthy copy
 // relays are not unnecessarily escalated to re-encode. A check that cannot
 // finish in time reports no damage.
-func (s *Service) segmentDamaged(parts ...[]byte) (bool, string) {
+func (s *Service) segmentDamaged(wait time.Duration, parts ...[]byte) (bool, string) {
 	ffmpeg := s.ffmpegPath()
 	if ffmpeg == "" {
 		return false, ""
 	}
-	ctx, cancel := context.WithTimeout(s.serviceContext(), 700*time.Millisecond)
+	ctx, cancel := context.WithTimeout(s.serviceContext(), wait)
 	defer cancel()
 	return decodedDamage(ctx, ffmpeg, parts...)
 }

@@ -150,9 +150,7 @@ func (s *Service) joinRecoveringRelay(ss *session, src StreamSource, headers htt
 		if !joined {
 			continue
 		}
-		if leavesStillPlaylist(caps) {
-			p.tl.leavesStill.Store(true)
-		}
+		p.tl.admit(caps)
 		ss.inputSource, ss.inputURL, ss.inputHeaders = src, src.URL, headers.Clone()
 		ss.owned = s.sharedRelayLease(key, sh)
 		ss.info.MediaInfo, ss.relayInfo, ss.info.ActiveSourceID = &info, &out, src.ID
@@ -207,9 +205,7 @@ func (s *Service) acquireOwnedRelay(ctx context.Context, ss *session, info core.
 		}
 		if sh.p != nil && sh.stopping == nil {
 			sh.refs++
-			if leavesStillPlaylist(caps) {
-				sh.p.tl.leavesStill.Store(true)
-			}
+			sh.p.tl.admit(caps)
 			state.mu.Unlock()
 			s.revokeInput(ss) // discard the joiner's probe grant
 			return s.sharedRelayLease(key, sh), nil

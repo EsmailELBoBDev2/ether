@@ -1573,7 +1573,7 @@ var heldTargetFields = map[string]string{
 	// Of a pack that holds several shows; no stored target has it.
 	"PackTitles": heldContract,
 	// The proof behind Season/Episode, and a password.
-	"SeasonSplit": heldNone, "EpisodeOrder": heldNone, "ArchivePassword": heldNone,
+	"SeasonSplit": heldNone, "EpisodeOrder": heldNone, "SeasonLocal": heldNone, "ArchivePassword": heldNone,
 }
 
 // Every field of a release target is classified, so a new one cannot slip

@@ -120,7 +120,7 @@ func TestLiveCardTakeover(t *testing.T) {
 	worker := servers[1]
 	worker.transcoder = newTestTranscodeManagerForNodeControl(t, true)
 	for index, name := range []string{
-		"copy", "convert", "two", "block-switch", "block-stop", "block-overlap", "format", "expire", "hang", "owner", "jellyfin", "jellyfin-line",
+		"copy", "convert", "two", "block-switch", "block-stop", "block-overlap", "format", "expire", "hang", "owner", "jellyfin", "jellyfin-line", "revoked",
 		"partition", "partition-stop-first", "partition-card", "notice", "slow-reset", "different-entry", "switch-notice", "reboot", "activity",
 	} {
 		encode := name == "convert"
@@ -268,6 +268,31 @@ func TestLiveCardTakeover(t *testing.T) {
 			id, err := l.Tune(ctx, u, ch.ID, caps, "client")
 			if err != nil || !worker.livetv.Running(id) {
 				t.Fatalf("tune %q: %v", id, err)
+			}
+			if name == "revoked" {
+				defer l.Stop(ctx, u, id)
+				surface := surfaceLiveTV{app: a, surface: "plex"}
+				get := func() *httptest.ResponseRecorder {
+					w := httptest.NewRecorder()
+					surface.ServePlaylist(w, httptest.NewRequestWithContext(ctx, "GET", "/live/index.m3u8", nil), id, u)
+					return w
+				}
+				if w := get(); w.Code != 200 || !strings.Contains(w.Body.String(), "#EXTINF:") {
+					t.Fatal(w.Code, w.Body.String())
+				}
+				ch.HiddenApps = []string{"plex"}
+				if _, err := a.livetv.SaveChannel(ctx, ch); err != nil {
+					t.Fatal(err)
+				}
+				if err := l.Allowed(core.WithLiveApp(ctx, "plex"), u, ch.ID); err == nil {
+					t.Fatal("channel still allowed")
+				}
+				hung.Store(true)
+				defer hung.Store(false)
+				if w := get(); w.Code == 200 || strings.Contains(w.Body.String(), "#EXTINF:") {
+					t.Fatal("replayed a revoked channel")
+				}
+				return
 			}
 			read := func(tail string) string {
 				t.Helper()
@@ -764,13 +789,14 @@ func TestLiveTakeoverPendingReply(t *testing.T) {
 	pw.buf.Reset()
 	pw.buf.WriteString("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:8\n#EXTINF:4,\n/worker/8.ts\n")
 	p.playlist(p.current, "playlist", in, pw)
+	allowed := func() bool { return true }
 	w := httptest.NewRecorder()
-	if !p.pendingReply(w, r, "playlist", in) || w.Code != 200 || !strings.Contains(w.Body.String(), "/public/9.ts") || w.Header().Get("X-Ether-Live-Media-Sequence") != "9" || w.Header().Get("X-Ether-Live-Window-Start") != "3.500" {
+	if !p.pendingReply(w, r, "playlist", in, allowed) || w.Code != 200 || !strings.Contains(w.Body.String(), "/public/9.ts") || w.Header().Get("X-Ether-Live-Media-Sequence") != "9" || w.Header().Get("X-Ether-Live-Window-Start") != "3.500" {
 		t.Fatal(w.Code, w.Header(), w.Body.String())
 	}
 	reject := func(in liveTVMediaRequest) {
 		t.Helper()
-		if p.pendingReply(httptest.NewRecorder(), r, "playlist", in) {
+		if p.pendingReply(httptest.NewRecorder(), r, "playlist", in, allowed) {
 			t.Fatal("replayed scoped list", in)
 		}
 	}
@@ -786,6 +812,15 @@ func TestLiveTakeoverPendingReply(t *testing.T) {
 	other = in
 	other.Base = "/another-grant/"
 	reject(other)
+	p.workerLost(time.Now().Add(-liveRecoveryBudget))
+	p.workerLost(time.Now())
+	reject(in)
+	pw.buf.Reset()
+	pw.buf.WriteString("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:4,\n/worker/10.ts\n")
+	p.playlist(p.current, "playlist", in, pw)
+	if !p.pendingReply(httptest.NewRecorder(), r, "playlist", in, allowed) {
+		t.Fatal("fresh playlist did not reset loss budget")
+	}
 	p.opening = nil
 	reject(in)
 }

@@ -27,16 +27,17 @@ type routedPlay struct {
 	subscription int64
 	format       liveFormat
 
-	mu       sync.Mutex
-	current  string
-	started  time.Time
-	grant    string // session-scoped media grant on the original playlist
-	position livetv.Continuation
-	last     *livePlaylist
-	opening  chan struct{}
-	cancel   context.CancelFunc
-	expire   *time.Timer
-	stopped  bool
+	mu          sync.Mutex
+	current     string
+	started     time.Time
+	grant       string // session-scoped media grant on the original playlist
+	position    livetv.Continuation
+	last        *livePlaylist
+	replayUntil time.Time
+	opening     chan struct{}
+	cancel      context.CancelFunc
+	expire      *time.Timer
+	stopped     bool
 }
 
 type liveFormat struct {
@@ -164,6 +165,7 @@ func (p *routedPlay) playlist(id, action string, in liveTVMediaRequest, pw *live
 		}
 		if next >= p.position.Next {
 			if liveIndex(action, in) {
+				p.replayUntil = time.Time{}
 				p.last = &livePlaylist{
 					action: action, surface: in.Surface, base: in.Base, body: list,
 					sequence: pw.Header().Get("X-Ether-Live-Media-Sequence"),
@@ -216,6 +218,18 @@ func (a *App) lostLiveWorker(ctx context.Context, id string) bool {
 	return errors.Is(ctx.Err(), context.DeadlineExceeded)
 }
 
+const liveRecoveryBudget = livetv.LoginPlaceFor + 15*time.Second
+
+// A failed reopening can be retried, but only a fresh worker list
+// resets the deadline for replaying old addresses.
+func (p *routedPlay) workerLost(now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.replayUntil.IsZero() {
+		p.replayUntil = now.Add(liveRecoveryBudget)
+	}
+}
+
 // One attempt per play, shared by overlapping media and access requests.
 // A busy line can outlive the HTTP request. Its normal claim still applies.
 func (a *App) recoverLive(ctx context.Context, p *routedPlay, id string, deadline time.Time) bool {
@@ -234,7 +248,7 @@ func (a *App) recoverLive(ctx context.Context, p *routedPlay, id string, deadlin
 			p.mu.Unlock()
 			return false
 		}
-		job, cancel := context.WithTimeout(job, livetv.LoginPlaceFor+15*time.Second)
+		job, cancel := context.WithTimeout(job, liveRecoveryBudget)
 		p.opening, p.cancel = make(chan struct{}), cancel
 		go func() {
 			defer done()
@@ -246,6 +260,7 @@ func (a *App) recoverLive(ctx context.Context, p *routedPlay, id string, deadlin
 				p.mu.Unlock()
 			}()
 			if a.lostLiveWorker(job, id) {
+				p.workerLost(time.Now())
 				a.reopenLive(job, p, id)
 			}
 		}()
@@ -478,9 +493,12 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, in live
 // A playlist error ends playback in some players even with Retry-After.
 // Leave the list unchanged until the first discontinuity on the new worker.
 // Pieces have no cached bytes and use the player's fragment retry budget.
-func (p *routedPlay) pendingReply(w http.ResponseWriter, r *http.Request, action string, in liveTVMediaRequest) bool {
+func (p *routedPlay) pendingReply(w http.ResponseWriter, r *http.Request, action string, in liveTVMediaRequest, allowed func() bool) bool {
 	p.mu.Lock()
 	pending, last := p.opening != nil && !p.stopped && p.current == in.ID, p.last
+	if !p.replayUntil.IsZero() && !time.Now().Before(p.replayUntil) {
+		last = nil
+	}
 	p.mu.Unlock()
 	if !pending || r.Context().Err() != nil || !p.matchesViewer(in.ViewerID, in.Delegated) {
 		return false
@@ -489,6 +507,10 @@ func (p *routedPlay) pendingReply(w http.ResponseWriter, r *http.Request, action
 	if liveIndex(action, in) {
 		if last == nil || last.action != action || last.surface != in.Surface || last.base != in.Base {
 			return false
+		}
+		if !allowed() {
+			http.NotFound(w, r)
+			return true
 		}
 		h.Set("Content-Type", "application/vnd.apple.mpegurl")
 		h.Set("Cache-Control", "no-store")
@@ -555,7 +577,18 @@ func (a *App) serveRoutedPlay(w http.ResponseWriter, r *http.Request, action str
 	if !a.liveSessionRemote(id) {
 		a.serveRelayedLiveTV(pw, r, action, in)
 	} else if err := a.relayRoutedMedia(pw, r, action, in, p); err != nil {
-		if p.pendingReply(w, r, action, in) {
+		if p.pendingReply(w, r, action, in, func() bool {
+			ctx := core.WithLiveApp(r.Context(), in.Surface)
+			viewer, err := a.liveTVViewer(ctx, in.ViewerID, in.Delegated)
+			if err != nil {
+				return false
+			}
+			l := sessionLive{app: a, service: a.livetv, cached: a.catalog.CachedGet}
+			if p.tune.Direct != nil {
+				return l.DirectAllowed(ctx, viewer, p.tune.Direct) == nil
+			}
+			return l.Allowed(ctx, viewer, p.tune.ID) == nil
+		}) {
 			return nil
 		}
 		found, next := a.routedPlay(p.id)

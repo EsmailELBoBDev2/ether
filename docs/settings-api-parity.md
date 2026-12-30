@@ -59,7 +59,7 @@ owns it.
 
 | Variables | Equivalent settings and precedence |
 | --- | --- |
-| `ETHER_PORT`, `ETHER_CONSOLE_PORT`, `ETHER_MEDIA_DELIVERY`, `ETHER_OWNER_CONTACT`, `ETHER_TRUSTED_PROXIES` | Config section `server`. The trusted proxy override is applied to forwarding checks and the saved list is retained underneath it. |
+| `ETHER_PORT`, `ETHER_CONSOLE_PORT`, `ETHER_MEDIA_DELIVERY`, `ETHER_MEDIA_DELIVERY_PROVIDERS`, `ETHER_OWNER_CONTACT`, `ETHER_TRUSTED_PROXIES` | Config section `server`. The trusted proxy override is applied to forwarding checks and the saved list is retained underneath it. |
 | `ETHER_LOG_LEVEL` | `server.logLevel` is the saved fallback. A CLI flag or environment variable can supply the startup level. The console can change the saved level while running. |
 | `ETHER_PUBLIC_URL`, `ETHER_PUBLISHED_ADDRESSES`, `ETHER_PLEX_LAN_VIEWER_ID`, `ETHER_PLEX_SHOW_UNWATCHED_EPISODE_COUNTS` | `plex`, frontend settings, and server connection status. The saved address list can be changed for use when the public URL override is removed. |
 | `ETHER_JELLYFIN_CUSTOM_CSS`, `ETHER_JELLYFIN_WEB_THEME` | Jellyfin frontend settings. |

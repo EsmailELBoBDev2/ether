@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -21,6 +22,9 @@ type Capabilities struct {
 	CacheVerdicts bool `json:"cacheVerdicts,omitempty"`
 	// CachedPlaybackOnly: Ether can stream cached files but cannot start downloads.
 	CachedPlaybackOnly bool `json:"cachedPlaybackOnly,omitempty"`
+	// DirectLinks: a player may be given the download link, so how this
+	// service's files are delivered can be chosen.
+	DirectLinks bool `json:"directLinks,omitempty"`
 }
 
 // KindInfo is one registered debrid provider kind: everything the
@@ -78,6 +82,7 @@ func KindInfos() []KindInfo {
 	for i, k := range kinds {
 		k.factory = nil
 		k.Allowed = config.DebridKindAllowed(k.Kind)
+		k.Capabilities.DirectLinks = slices.Contains(config.DebridDirectLinkKinds, k.Kind)
 		out[i] = k
 	}
 	return out

@@ -270,6 +270,8 @@ export interface SiteUpdateReport {
 export type DebridKind = string;
 
 /** One registered debrid service, as GET /status/debrid reports it. */
+export type MediaDelivery = "relay" | "auto" | "redirect";
+
 export interface DebridKindInfo {
   defaultBaseUrl?: string;
   kind: string;
@@ -281,6 +283,8 @@ export interface DebridKindInfo {
     torrentList?: boolean;
     cacheVerdicts?: boolean;
     cachedPlaybackOnly?: boolean;
+    /** Its download link may go to a player, so delivery can be chosen. */
+    directLinks?: boolean;
   };
   /** The service runs against an owner-chosen endpoint (see baseUrl). */
   needsBaseUrl?: boolean;
@@ -500,7 +504,9 @@ export interface EtherConfig {
   posters?: PosterProviderConfig;
   availability?: AvailabilityConfig;
   server: {
-    mediaDelivery?: "relay" | "auto" | "redirect";
+    mediaDelivery?: MediaDelivery;
+    /** Counts over mediaDelivery for the debrid services it names. */
+    mediaDeliveryProviders?: Record<string, MediaDelivery>;
     startupAnimation?: boolean;
     port: number;
     consolePort?: number;

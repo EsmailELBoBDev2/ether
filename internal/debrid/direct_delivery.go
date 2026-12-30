@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -9,13 +10,53 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 )
 
+// MediaRelayReason says why this file is not handed to a player.
 func (s *httpSource) MediaRelayReason() string {
 	s.f.mu.Lock()
-	defer s.f.mu.Unlock()
-	if s.f.pl.Kind == config.DebridTorBox {
-		return "TorBox files always play through Ether."
+	p := s.f.pl
+	s.f.mu.Unlock()
+	switch p.Kind {
+	case config.DebridTorBox:
+		if linkCarriesCredential(p) {
+			return "This TorBox link contains the account's key, so it plays through Ether."
+		}
+	case config.DebridRealDebrid, config.DebridAllDebrid, config.DebridPremiumize:
+		if linkCarriesCredential(p) {
+			label, _ := kindLabel(p.Kind)
+			return "This " + label + " link carries a key or token, so it plays through Ether."
+		}
+	case config.DebridDebrider:
+		return "Debrider's download link carries the account's API key"
+	case config.DebridOffcloud:
+		return "Offcloud's download link also opens the other files of the download"
+	case config.DebridDebridLink, config.DebridTorrin, config.DebridEasyDebrid:
+		label, _ := kindLabel(p.Kind)
+		return "Ether cannot tell that " + label + "'s download link opens only this file"
 	}
 	return ""
+}
+
+// linkCarriesCredential reports a link with a token or key parameter, whatever
+// its value: it may open more than this one file. TorBoxTokenHost marks a link
+// whose token Ether took out and puts back on its own requests.
+func linkCarriesCredential(p Payload) bool {
+	if p.TorBoxTokenHost != "" {
+		return true
+	}
+	u, err := url.Parse(p.URL)
+	if err != nil {
+		return true
+	}
+	for field := range strings.SplitSeq(u.RawQuery, "&") {
+		name, _, _ := strings.Cut(field, "=")
+		name, err := url.QueryUnescape(name)
+		if err != nil || slices.ContainsFunc([]string{"token", "apikey", "api_key"}, func(key string) bool {
+			return strings.EqualFold(name, key)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // DirectURL implements core.DirectURLSource. The link is the file's current
@@ -50,7 +91,11 @@ func (s *httpSource) DirectURL() (core.DirectSourceLink, bool) {
 		}
 	}
 	cached := f.nblocks > 0 && f.present(0)
-	return core.DirectSourceLink{URL: p.URL, Provider: payloadOrigin(p), Edge: dest.Hostname(),
+	kind := p.Kind
+	if p.IsDirect() {
+		kind = ""
+	}
+	return core.DirectSourceLink{URL: p.URL, Provider: payloadOrigin(p), DebridKind: kind, Edge: dest.Hostname(),
 		Expires: p.Expires, Addon: p.IsDirect(), CachedHead: cached}, true
 }
 
@@ -63,5 +108,5 @@ func directKind(p Payload) bool {
 	case config.DebridDebridge:
 		return p.Redirectable
 	}
-	return false
+	return slices.Contains(config.DebridDirectLinkKinds, p.Kind) && !linkCarriesCredential(p)
 }

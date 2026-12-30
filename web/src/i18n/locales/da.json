@@ -823,7 +823,6 @@
   "m_01a37849ef3256": "Optag efter",
   "m_01a3caf1ca0da9": "Når et klip klargøres, kører Ether det gennem et lydstyrkefilter med målet -23 LUFS, så klip fra forskellige kilder afspilles på omtrent samme niveau.",
   "m_01a595007a2f0a": "Fremtoningsstart",
-  "m_01a65d60d3c2ae": "Videresend gennem Ether sender alle filer til direkte afspilning gennem serveren. Auto lader appen hente direkte fra kilden ved fjernvisning og ved lokal start hos en kilde, der tidligere har virket godt. Omdiriger til kilden sender appen til kilden, når det er muligt. Ether videresender, hvis adressen ikke er almindelig offentlig HTTPS, kan indeholde legitimationsoplysninger, eller værten for nylig fejlede.",
   "m_01a68a2b5a6e11": "profil {n}",
   "m_01a7a1d6190393": "Skift guide",
   "m_01a8597ebe010a": "Søg efter enheder, apps, typer",
@@ -5870,7 +5869,6 @@
   "m_0b80be859db483": "Indlæser samling",
   "m_0b8165fbe23160": "Kvalitetsprofiler",
   "m_0b8186a38a1e49": "Fjern markedsplads",
-  "m_0b82f012936235": "Denne indstilling gælder for alle afspilningsapps. Auto sender kvalificerede direkte afspilninger direkte til kilden, når det sparer upload eller får afspilningen til at starte hurtigere. Ethers båndbreddestatistik omfatter ikke data leveret direkte. TorBox-filer afspilles altid via Ether.",
   "m_0b82f63e8fa824": "Foretræk lav forsinkelse",
   "m_0b82fc2701ca30": "Planlagt gendannelse annulleret",
   "m_0b831217357531": "Slå kun til, hvis fanen Samlinger virker rodet.",
@@ -16241,6 +16239,7 @@
     "other": "{count} skabeloner"
   },
   "m_00c2b6854f2e01": "Kopiér indstillinger fra…",
+  "m_00ff236fcb8842": "Omdirigering sender også afspillere uden om en udgående proxyregel for {service}.",
   "m_01322ddc496f85": {
     "one": "Genoptag adgang for {count} seer?",
     "other": "Genoptag adgang for {count} seere?"
@@ -16256,9 +16255,13 @@
   "m_0678762f2d86a4": "{name} accepterer ikke den nøgle eller konto, Ether bruger der. Ether spørger igen af og til, og straks når du ændrer nøglen eller adressen eller trykker på “Test”.",
   "m_0737016037d34a": "Stoppede søgning og download fra denne indexer",
   "m_0781756c944ced": "Konto afvist",
+  "m_0a79cb141e272a": "Med Auto eller omdirigering ser {service} seerens adresse.",
   "m_0bde5c9b3c7db1": "{done} af {total}",
   "m_0c7fc768d5a4db": "De kan logge ind og se med igen.",
+  "m_0d99b9eeeab675": "»Som serveren« afspiller {service}-filer gennem Ether.",
+  "m_0edbdfa46e5225": "Gælder for alle {service}-konti.",
   "m_0f9d0940b816d0": "Optagelser (i gang eller lige ved at starte) og arbejde for andre servere: {count}",
+  "m_11b0a79fe32dec": "Denne indstilling gælder for alle afspilningsapps. Auto sender kvalificerede direkte afspilninger direkte til kilden, når det sparer upload eller får afspilningen til at starte hurtigere. Ethers båndbreddestatistik omfatter ikke data leveret direkte. Den gælder filer fra tilføjelser og Debridge. Real-Debrid, AllDebrid og Premiumize vælges på debrid-kontoen; filer fra andre debrid-tjenester afspilles altid gennem Ether.",
   "m_1592fdc08b191f": "Valgte seere",
   "m_16031223458925": "Dette logger dem ud af alle apps og enheder. De kan logge ind igen.",
   "m_165262f20f51ed": "Når den er slået til, installerer Ether selv nye versioner i vedligeholdelsesvinduet, når ingen ser eller lytter på denne server, og intet optages. En klyngenode tager ingen nye streams, mens den venter, op til grænsen nedenfor.",
@@ -16276,11 +16279,14 @@
   },
   "m_1820961113fcab": "Vælg alle seere på denne liste",
   "m_1978b9090738eb": "Serveren genstarter for at fuldføre opdateringen. Det gør den aldrig af sig selv, mens nogen ser, lytter eller har sat på pause, eller mens den optager.",
+  "m_1b4d3842dafd86": "Som serveren",
   "m_1b5030263e4709": "{failed} af {total} seere blev ikke ændret",
+  "m_1bb409d7510220": "Videresend gennem Ether sender alle filer til direkte afspilning gennem serveren. Auto lader appen hente direkte fra kilden ved fjernvisning og ved lokal start hos en kilde, der tidligere har virket godt. Omdiriger til kilden sender appen til kilden, når det er muligt. Ether videresender, hvis adressen ikke er almindelig offentlig HTTPS, kan indeholde legitimationsoplysninger, eller værten for nylig fejlede. Den gælder filer fra tilføjelser og Debridge. Real-Debrid, AllDebrid og Premiumize vælges på debrid-kontoen eller med ETHER_MEDIA_DELIVERY_PROVIDERS; filer fra andre debrid-tjenester afspilles altid gennem Ether.",
   "m_1c339c52d695cc": "Deres streamgrænse, aldersgrænse, biblioteker, forældrekontrol, lyd- og undertekstvalg samt adgang til live-tv erstattes med indstillingerne fra {source}.",
   "m_1d8618610cd529": "De beholder deres historik, startside og indstillinger, men kan ikke se noget, før du genoptager adgangen.",
   "m_1dff69b0a6ae72": {
     "one": "Vælg en seer som skabelon. Deres streamgrænse, aldersgrænse, tilladte biblioteker, forældrekontrol, lyd- og undertekstvalg samt adgang til live-tv kopieres til den {count} valgte seer. Login, afspilningshistorik og smag forbliver uændrede.",
     "other": "Vælg en seer som skabelon. Deres streamgrænse, aldersgrænse, tilladte biblioteker, forældrekontrol, lyd- og undertekstvalg samt adgang til live-tv kopieres til de {count} valgte seere. Login, afspilningshistorik og smag forbliver uændrede."
-  }
+  },
+  "m_1fb98594e898fd": "Real-Debrid kan blokere en konto, der bruges fra flere adresser på én gang."
 }

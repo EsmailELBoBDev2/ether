@@ -77,6 +77,7 @@ var sectionScopes = map[string]Scope{
 var mixedSections = map[string]map[string]Scope{
 	"server": {
 		"mediaDelivery":            Shared,
+		"mediaDeliveryProviders":   Shared,
 		"trustedProxyCIDRs":        Local,
 		"homeNetworks":             Local,
 		"port":                     Local,

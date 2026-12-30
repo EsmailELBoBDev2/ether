@@ -1227,6 +1227,8 @@ type MIMESource interface {
 // the host in the URL so a redirect is auditable without logging a signed
 // link; it is display metadata, never part of the address.
 type DirectSourceLink struct {
+	// DebridKind names the debrid service holding the file; "" for an add-on.
+	DebridKind string
 	Addon      bool
 	CachedHead bool
 	URL        string

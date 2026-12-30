@@ -263,7 +263,7 @@ func compileSettingLock(path string, raw json.RawMessage) (settingLock, error) {
 			return lock, fmt.Errorf("unknown setting")
 		}
 	}
-	if parts[0] == "sharedCache" || len(parts) < 2 || t.Kind() == reflect.Struct || t.Kind() == reflect.Map || (t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct) {
+	if parts[0] == "sharedCache" || len(parts) < 2 || t.Kind() == reflect.Struct || (t.Kind() == reflect.Map && t != reflect.TypeFor[map[string]string]()) || (t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct) {
 		return lock, fmt.Errorf("expected a leaf setting")
 	}
 	value := reflect.New(t)
@@ -306,6 +306,12 @@ func compileSettingLock(path string, raw json.RawMessage) (settingLock, error) {
 	case "server.mediaDelivery":
 		if !slices.Contains([]string{DeliveryRelay, DeliveryAuto, DeliveryRedirect}, lock.value.(string)) {
 			return lock, fmt.Errorf("expected relay, auto or redirect")
+		}
+	case "server.mediaDeliveryProviders":
+		for kind, mode := range lock.value.(map[string]string) {
+			if !slices.Contains(DebridKinds, kind) || !validDeliveryMode(mode) {
+				return lock, fmt.Errorf("expected debrid services set to relay, auto or redirect")
+			}
 		}
 	case "transcode.videoTranscoding":
 		if !slices.Contains([]string{"on", "off"}, lock.value.(string)) {

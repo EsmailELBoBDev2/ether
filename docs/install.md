@@ -321,6 +321,8 @@ from support bundles.
 | `ETHER_SOURCES_FILE` | Optional path to a read-only JSON file declaring Usenet providers, debrid accounts, and Newznab/Torznab indexers by stable ID. See [Mounted sources](hosting.md#mounted-sources). |
 | `ETHER_USENET_PROVIDERS` | Optional JSON array of Usenet providers by stable ID. See [Provider declarations in the environment](hosting.md#provider-declarations-in-the-environment). |
 | `ETHER_DEBRID_PROVIDERS` | Optional JSON array of debrid accounts by stable ID. See [Provider declarations in the environment](hosting.md#provider-declarations-in-the-environment). |
+| `ETHER_MEDIA_DELIVERY` | `relay`, `auto` or `redirect` for add-on and Debridge files, and **Relay** for everything. Locks **Delivery** in the console. |
+| `ETHER_MEDIA_DELIVERY_PROVIDERS` | The same choice per debrid service, for example `premiumize=redirect,realdebrid=relay`. See [Delivery per debrid service](hosting.md#delivery-per-debrid-service). |
 | `ETHER_TMDB_API_KEY` | TMDB v3 API key or v4 read access token. The TMDB switch still controls whether TMDB is used. |
 | `ETHER_TVDB_API_KEY` | TheTVDB API key. TheTVDB is enabled while a key is available. |
 | `ETHER_FANART_API_KEY` | Fanart.tv API key. Fanart.tv is on while this is set, and its key and switch are read-only in the console. |

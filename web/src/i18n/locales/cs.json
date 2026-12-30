@@ -845,7 +845,6 @@
   "m_01a37849ef3256": "Nahrávat podle",
   "m_01a3caf1ca0da9": "Při přípravě klipu Ether použije filtr hlasitosti s cílem -23 LUFS, aby se klipy z různých zdrojů přehrávaly s podobnou hlasitostí.",
   "m_01a595007a2f0a": "Začátek odhalení",
-  "m_01a65d60d3c2ae": "Přenos přes Ether posílá každý přímo přehrávaný soubor přes server. Auto dovolí stažení přímo ze zdroje u vzdálených diváků a u místních spuštění se spolehlivým zdrojem. Přesměrovat na zdroj pošle aplikaci přímo ke zdroji, kdykoli to jde. Ether použije přenos přes server, pokud odkaz není běžná veřejná adresa HTTPS, může obsahovat přihlašovací údaje nebo hostitel nedávno selhal.",
   "m_01a68a2b5a6e11": "profil {n}",
   "m_01a7a1d6190393": "Změnit program",
   "m_01a8597ebe010a": "Hledat zařízení, aplikace, kategorie",
@@ -6130,7 +6129,6 @@
   "m_0b80be859db483": "Načítání kolekce",
   "m_0b8165fbe23160": "Profily kvality",
   "m_0b8186a38a1e49": "Odebrat obchod",
-  "m_0b82f012936235": "Toto nastavení platí pro všechny aplikace pro přehrávání. Auto posílá vhodné přímé přehrávání přímo na zdroj, když šetří odesílání nebo pomáhá rychlejšímu spuštění přehrávání. Statistiky přenosu Etheru nezahrnují data přenesená přímo. Soubory z TorBoxu se vždy přehrávají přes Ether.",
   "m_0b82f63e8fa824": "Upřednostnit malé zpoždění",
   "m_0b82fc2701ca30": "Naplánovaná obnova zrušena",
   "m_0b831217357531": "Zapněte pouze, pokud karta Kolekce působí nepřehledně.",
@@ -16941,6 +16939,7 @@
     "other": "{count} šablon"
   },
   "m_00c2b6854f2e01": "Kopírovat nastavení od…",
+  "m_00ff236fcb8842": "Přesměrování také posílá přehrávače mimo pravidlo odchozí proxy pro {service}.",
   "m_01322ddc496f85": {
     "one": "Obnovit přístup {count} divákovi?",
     "few": "Obnovit přístup {count} divákům?",
@@ -16960,9 +16959,13 @@
   "m_0678762f2d86a4": "{name} nepřijímá klíč nebo účet, který tam Ether používá. Ether se občas zeptá znovu, a ihned, když změníte klíč nebo adresu nebo stisknete „Test“.",
   "m_0737016037d34a": "Vyhledávání a stahování z tohoto indexeru zastaveno",
   "m_0781756c944ced": "Účet odmítnut",
+  "m_0a79cb141e272a": "Při volbě Auto nebo přesměrování vidí {service} adresu diváka.",
   "m_0bde5c9b3c7db1": "{done} z {total}",
   "m_0c7fc768d5a4db": "Mohou se znovu přihlásit a sledovat.",
+  "m_0d99b9eeeab675": "Volba „Jako server“ přehrává soubory z {service} přes Ether.",
+  "m_0edbdfa46e5225": "Platí pro všechny účty {service}.",
   "m_0f9d0940b816d0": "Nahrávky (běžící nebo brzy začínající) a práce pro jiné servery: {count}",
+  "m_11b0a79fe32dec": "Toto nastavení platí pro všechny aplikace pro přehrávání. Auto posílá vhodné přímé přehrávání přímo na zdroj, když šetří odesílání nebo pomáhá rychlejšímu spuštění přehrávání. Statistiky přenosu Etheru nezahrnují data přenesená přímo. Týká se souborů z doplňků a z Debridge. U Real-Debrid, AllDebrid a Premiumize se volí na účtu debrid; soubory z ostatních služeb debrid se vždy přehrávají přes Ether.",
   "m_1592fdc08b191f": "Vybraní diváci",
   "m_16031223458925": "Tím se odhlásí ze všech aplikací a zařízení. Mohou se znovu přihlásit.",
   "m_165262f20f51ed": "Je-li zapnuto, Ether sám instaluje nová vydání v okně údržby, jakmile na tomto serveru nikdo nesleduje ani neposlouchá a nic se nenahrává. Uzel clusteru během čekání nepřijímá nové streamy, nejdéle po dobu nastavenou níže.",
@@ -16986,7 +16989,9 @@
   },
   "m_1820961113fcab": "Vybrat všechny diváky v tomto seznamu",
   "m_1978b9090738eb": "Server se na konci aktualizace restartuje. Sám to nikdy neudělá, když někdo sleduje, poslouchá nebo pozastavil přehrávání, ani když nahrává.",
+  "m_1b4d3842dafd86": "Jako server",
   "m_1b5030263e4709": "Diváci beze změny: {failed} z {total}",
+  "m_1bb409d7510220": "Přenos přes Ether posílá každý přímo přehrávaný soubor přes server. Auto dovolí stažení přímo ze zdroje u vzdálených diváků a u místních spuštění se spolehlivým zdrojem. Přesměrovat na zdroj pošle aplikaci přímo ke zdroji, kdykoli to jde. Ether použije přenos přes server, pokud odkaz není běžná veřejná adresa HTTPS, může obsahovat přihlašovací údaje nebo hostitel nedávno selhal. Týká se souborů z doplňků a z Debridge. U Real-Debrid, AllDebrid a Premiumize se volí na účtu debrid nebo pomocí ETHER_MEDIA_DELIVERY_PROVIDERS; soubory z ostatních služeb debrid se vždy přehrávají přes Ether.",
   "m_1c339c52d695cc": "Limit streamů, věkové omezení, knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se nahradí nastavením uživatele {source}.",
   "m_1d8618610cd529": "Historie, domovská stránka a nastavení jim zůstanou, ale dokud přístup neobnovíte, nemohou nic sledovat.",
   "m_1dff69b0a6ae72": {
@@ -16994,5 +16999,6 @@
     "few": "Vyberte diváka jako šablonu. Jeho limit streamů, věkové omezení, povolené knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se zkopírují vybraným divákům (počet: {count}). Přihlášení, historie sledování a vkus zůstanou beze změny.",
     "many": "Vyberte diváka jako šablonu. Jeho limit streamů, věkové omezení, povolené knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se zkopírují vybraným divákům (počet: {count}). Přihlášení, historie sledování a vkus zůstanou beze změny.",
     "other": "Vyberte diváka jako šablonu. Jeho limit streamů, věkové omezení, povolené knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se zkopírují vybraným divákům (počet: {count}). Přihlášení, historie sledování a vkus zůstanou beze změny."
-  }
+  },
+  "m_1fb98594e898fd": "Real-Debrid může zablokovat účet používaný z více adres současně."
 }

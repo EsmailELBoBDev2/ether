@@ -43,8 +43,17 @@ func TestHTTPSourceDirectURL(t *testing.T) {
 		edge string
 	}{
 		{
-			name: "TorBox uses server delivery",
+			name: "TorBox link without a token",
 			pl:   Payload{Kind: config.DebridTorBox, Provider: providerID, URL: signedURL, Expires: fresh},
+			want: true, edge: signedEdge,
+		},
+		{
+			name: "TorBox link with any token",
+			pl:   Payload{Kind: config.DebridTorBox, Provider: providerID, URL: signedURL + "&token=one-file", Expires: fresh},
+		},
+		{
+			name: "Premiumize link naming an API key",
+			pl:   Payload{Kind: config.DebridPremiumize, Provider: providerID, URL: signedURL + "&APIKey=other", Expires: fresh},
 		},
 		{
 			name: "legacy TorBox token URL stays on the server",
@@ -99,8 +108,33 @@ func TestHTTPSourceDirectURL(t *testing.T) {
 			pl:   Payload{Kind: config.DebridDebridge, Provider: "debridge-0", Redirectable: true, URL: signedURL, Expires: fresh, OnReplayEdge: true},
 		},
 		{
-			name: "other debrid provider",
+			name: "Real-Debrid per-file link",
 			pl:   Payload{Kind: config.DebridRealDebrid, Provider: providerID, URL: signedURL, Expires: fresh},
+			want: true, edge: signedEdge,
+		},
+		{
+			name: "Premiumize per-file link",
+			pl:   Payload{Kind: config.DebridPremiumize, Provider: providerID, URL: signedURL, Expires: fresh},
+			want: true, edge: signedEdge,
+		},
+		{
+			name: "AllDebrid per-file link",
+			pl:   Payload{Kind: config.DebridAllDebrid, Provider: providerID, URL: signedURL, Expires: fresh},
+			want: true, edge: signedEdge,
+		},
+		{
+			// The path opens every file of the download.
+			name: "Offcloud link",
+			pl:   Payload{Kind: config.DebridOffcloud, Provider: providerID, URL: signedURL, Expires: fresh},
+		},
+		{
+			name: "Debrider link needs the account key",
+			pl:   Payload{Kind: config.DebridDebrider, Provider: providerID, URL: signedURL, Expires: fresh},
+		},
+		{
+			// The harness account is "torbox-0"; its key is testKey.
+			name: "link carries the account key",
+			pl:   Payload{Kind: config.DebridPremiumize, Provider: providerID, URL: signedURL + "&k=" + url.QueryEscape(testKey), Expires: fresh},
 		},
 		{
 			// A direct HTTP stream is read through a safefetch guard with the
@@ -172,11 +206,8 @@ func TestHTTPSourceDirectURL(t *testing.T) {
 				}
 				return
 			}
-			provider := "TorBox"
-			if tc.pl.Kind == config.DebridDebridge {
-				provider = "Debridge"
-			}
-			want := core.DirectSourceLink{URL: tc.pl.URL, Provider: provider, Edge: tc.edge, Expires: tc.pl.Expires}
+			provider, _ := kindLabel(tc.pl.Kind)
+			want := core.DirectSourceLink{URL: tc.pl.URL, Provider: provider, DebridKind: tc.pl.Kind, Edge: tc.edge, Expires: tc.pl.Expires}
 			if got != want {
 				t.Errorf("DirectURL() = %+v, want %+v", got, want)
 			}

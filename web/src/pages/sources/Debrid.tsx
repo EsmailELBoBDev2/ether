@@ -56,6 +56,7 @@ import {
   kindLabel,
   kindOptions,
 } from "./debrid-kinds";
+import { DeliveryChoice } from "./delivery-choice";
 import { debridMark } from "./marks";
 import {
   OrderButtons,
@@ -598,16 +599,25 @@ export function DebridSources({
         afterFields={
           draft &&
           !isNew && (
-            <SourceConnection
-              address={
-                defaultAddress?.locked
-                  ? defaultAddress.url
-                  : savedProvider?.baseUrl ||
-                    defaultAddress?.url ||
-                    kindInfo(kinds, savedProvider?.kind ?? "")?.defaultBaseUrl
-              }
-              route="debrid"
-            />
+            <>
+              {savedProvider && kindInfo(kinds, savedProvider.kind)?.capabilities?.directLinks ? (
+                <DeliveryChoice
+                  key={savedProvider.kind}
+                  kind={savedProvider.kind}
+                  service={debridKindLabel(kinds, savedProvider.kind)}
+                />
+              ) : null}
+              <SourceConnection
+                address={
+                  defaultAddress?.locked
+                    ? defaultAddress.url
+                    : savedProvider?.baseUrl ||
+                      defaultAddress?.url ||
+                      kindInfo(kinds, savedProvider?.kind ?? "")?.defaultBaseUrl
+                }
+                route="debrid"
+              />
+            </>
           )
         }
         summary={

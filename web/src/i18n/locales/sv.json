@@ -823,7 +823,6 @@
   "m_01a37849ef3256": "Spela in efter",
   "m_01a3caf1ca0da9": "När Ether förbereder ett klipp används ett volymfilter med målet -23 LUFS så att klipp från olika källor spelas på ungefär samma nivå.",
   "m_01a595007a2f0a": "Start för framträdande",
-  "m_01a65d60d3c2ae": "Vidarebefordran via Ether skickar alla direktuppspelade filer genom servern. Automatiskt läge låter appar hämta direkt från källan vid fjärruppspelning eller vid lokal start från en källa som fungerat bra tidigare. Omdirigering till källan skickar apparna dit när det går. Ether skickar själv filen om länken inte är en vanlig publik HTTPS-adress, kan innehålla inloggningsuppgifter eller om källservern nyligen misslyckades.",
   "m_01a68a2b5a6e11": "profil {n}",
   "m_01a7a1d6190393": "Ändra guide",
   "m_01a8597ebe010a": "Sök enheter, appar, typer",
@@ -5870,7 +5869,6 @@
   "m_0b80be859db483": "Läser in samling",
   "m_0b8165fbe23160": "Kvalitetsprofiler",
   "m_0b8186a38a1e49": "Ta bort marknadsplats",
-  "m_0b82f012936235": "Den här inställningen gäller alla uppspelningsappar. Auto skickar lämpliga direktuppspelningar direkt till källan när det sparar uppladdning eller hjälper uppspelningen att starta snabbare. Ethers bandbreddsstatistik omfattar inte byte som levereras direkt. TorBox-filer spelas alltid upp via Ether.",
   "m_0b82f63e8fa824": "Föredra låg fördröjning",
   "m_0b82fc2701ca30": "Schemalagd återställning avbröts",
   "m_0b831217357531": "Slå bara på om samlingsfliken känns rörig.",
@@ -16241,6 +16239,7 @@
     "other": "{count} mallar"
   },
   "m_00c2b6854f2e01": "Kopiera inställningar från…",
+  "m_00ff236fcb8842": "Omdirigering skickar även spelare förbi en regel för utgående proxy för {service}.",
   "m_01322ddc496f85": {
     "one": "Återuppta åtkomsten för {count} tittare?",
     "other": "Återuppta åtkomsten för {count} tittare?"
@@ -16256,9 +16255,13 @@
   "m_0678762f2d86a4": "{name} godtar inte nyckeln eller kontot som Ether använder där. Ether frågar igen då och då, och direkt när du ändrar nyckeln eller adressen eller trycker på ”Testa”.",
   "m_0737016037d34a": "Stoppade sökning och nedladdning från den här indexeraren",
   "m_0781756c944ced": "Konto nekat",
+  "m_0a79cb141e272a": "Med Auto eller omdirigering ser {service} tittarens adress.",
   "m_0bde5c9b3c7db1": "{done} av {total}",
   "m_0c7fc768d5a4db": "De kan logga in och titta igen.",
+  "m_0d99b9eeeab675": "”Som servern” spelar {service}-filer via Ether.",
+  "m_0edbdfa46e5225": "Gäller alla {service}-konton.",
   "m_0f9d0940b816d0": "Inspelningar (pågående eller på väg att starta) och arbete för andra servrar: {count}",
+  "m_11b0a79fe32dec": "Den här inställningen gäller alla uppspelningsappar. Auto skickar lämpliga direktuppspelningar direkt till källan när det sparar uppladdning eller hjälper uppspelningen att starta snabbare. Ethers bandbreddsstatistik omfattar inte byte som levereras direkt. Den gäller filer från tillägg och Debridge. Real-Debrid, AllDebrid och Premiumize väljs på debrid-kontot; filer från andra debrid-tjänster spelas alltid via Ether.",
   "m_1592fdc08b191f": "Markerade tittare",
   "m_16031223458925": "De loggas ut från alla appar och enheter. De kan logga in igen.",
   "m_165262f20f51ed": "När det är på installerar Ether själv nya versioner under underhållsfönstret, när ingen tittar eller lyssnar på den här servern och inget spelas in. En klusternod tar inte emot nya strömmar medan den väntar, högst till gränsen nedan.",
@@ -16276,11 +16279,14 @@
   },
   "m_1820961113fcab": "Markera alla tittare i den här listan",
   "m_1978b9090738eb": "Servern startar om för att slutföra uppdateringen. Det gör den aldrig av sig själv medan någon tittar, lyssnar eller har pausat, eller medan den spelar in.",
+  "m_1b4d3842dafd86": "Som servern",
   "m_1b5030263e4709": "{failed} av {total} tittare ändrades inte",
+  "m_1bb409d7510220": "Vidarebefordran via Ether skickar alla direktuppspelade filer genom servern. Automatiskt läge låter appar hämta direkt från källan vid fjärruppspelning eller vid lokal start från en källa som fungerat bra tidigare. Omdirigering till källan skickar apparna dit när det går. Ether skickar själv filen om länken inte är en vanlig publik HTTPS-adress, kan innehålla inloggningsuppgifter eller om källservern nyligen misslyckades. Den gäller filer från tillägg och Debridge. Real-Debrid, AllDebrid och Premiumize väljs på debrid-kontot eller med ETHER_MEDIA_DELIVERY_PROVIDERS; filer från andra debrid-tjänster spelas alltid via Ether.",
   "m_1c339c52d695cc": "Deras strömgräns, åldersgräns, bibliotek, föräldrakontroll, ljud- och undertextval samt åtkomst till live-tv ersätts med inställningarna från {source}.",
   "m_1d8618610cd529": "De behåller sin historik, startsida och sina inställningar, men kan inte titta förrän du återupptar åtkomsten.",
   "m_1dff69b0a6ae72": {
     "one": "Välj en tittare som mall. Strömgräns, åldersgräns, tillåtna bibliotek, föräldrakontroll, ljud- och undertextval samt åtkomst till live-tv kopieras till den {count} markerade tittaren. Inloggning, visningshistorik och smak förblir oförändrade.",
     "other": "Välj en tittare som mall. Strömgräns, åldersgräns, tillåtna bibliotek, föräldrakontroll, ljud- och undertextval samt åtkomst till live-tv kopieras till de {count} markerade tittarna. Inloggning, visningshistorik och smak förblir oförändrade."
-  }
+  },
+  "m_1fb98594e898fd": "Real-Debrid kan spärra ett konto som används från flera adresser samtidigt."
 }

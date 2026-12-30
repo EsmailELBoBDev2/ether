@@ -241,6 +241,9 @@ func upgradeFrontendPublishedAddresses(doc map[string]any) bool {
 
 type Server struct {
 	MediaDelivery string `json:"mediaDelivery"`
+	// MediaDeliveryProviders counts over MediaDelivery for the debrid
+	// services it names, keyed by their DebridKinds name.
+	MediaDeliveryProviders map[string]string `json:"mediaDeliveryProviders,omitempty"`
 	// NodeRoles is node-local; empty retains every full-server responsibility.
 	NodeRoles NodeRoles `json:"nodeRoles,omitempty"`
 	// InternalAddress is the authenticated private transport origin, never a

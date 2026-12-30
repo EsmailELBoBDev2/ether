@@ -834,7 +834,6 @@
   "m_01a37849ef3256": "Registra per",
   "m_01a3caf1ca0da9": "Durante la preparazione Ether usa un filtro del volume con obiettivo di -23 LUFS, in modo che i clip di fonti diverse suonino a livelli simili.",
   "m_01a595007a2f0a": "Inizio rivelazione",
-  "m_01a65d60d3c2ae": "Passa per Ether fa transitare tutti i file in riproduzione diretta dal server. Auto permette l’accesso diretto alla fonte per le riproduzioni a distanza e per quelle locali se la fonte ha funzionato bene in passato. Reindirizza alla fonte indirizza le app alla fonte quando possibile. Il flusso passa invece per Ether se il link non è un normale indirizzo HTTPS pubblico, può contenere credenziali o la fonte ha avuto un problema recente.",
   "m_01a68a2b5a6e11": "profilo {n}",
   "m_01a7a1d6190393": "Cambia guida",
   "m_01a8597ebe010a": "Cerca dispositivi, app, tipi",
@@ -5999,7 +5998,6 @@
   "m_0b80be859db483": "Caricamento della raccolta",
   "m_0b8165fbe23160": "Profili di qualità",
   "m_0b8186a38a1e49": "Rimuovi negozio",
-  "m_0b82f012936235": "Questa impostazione si applica a tutte le app di riproduzione. Auto invia le riproduzioni dirette idonee direttamente alla sorgente quando risparmia banda in upload o velocizza l’avvio della riproduzione. Le statistiche di banda di Ether escludono i byte consegnati direttamente. I file di TorBox vengono sempre riprodotti tramite Ether.",
   "m_0b82f63e8fa824": "Preferisci un ritardo ridotto",
   "m_0b82fc2701ca30": "Ripristino pianificato annullato",
   "m_0b831217357531": "Attivala solo se la scheda Raccolte è troppo piena.",
@@ -16588,6 +16586,7 @@
     "other": "{count} modelli"
   },
   "m_00c2b6854f2e01": "Copia impostazioni da…",
+  "m_00ff236fcb8842": "Il reindirizzamento invia i lettori anche oltre una regola proxy in uscita per {service}.",
   "m_01322ddc496f85": {
     "one": "Ripristinare l'accesso di {count} spettatore?",
     "many": "Ripristinare l'accesso di {count} spettatori?",
@@ -16605,9 +16604,13 @@
   "m_0678762f2d86a4": "{name} non accetta la chiave o l'account che Ether usa lì. Ether riprova ogni tanto, e subito quando cambi la chiave o l'indirizzo o premi “Prova”.",
   "m_0737016037d34a": "Ricerche e download da questo indexer interrotti",
   "m_0781756c944ced": "Account rifiutato",
+  "m_0a79cb141e272a": "Con Auto o reindirizzamento, {service} vede l'indirizzo dello spettatore.",
   "m_0bde5c9b3c7db1": "{done} di {total}",
   "m_0c7fc768d5a4db": "Possono accedere e guardare di nuovo.",
+  "m_0d99b9eeeab675": "«Come il server» riproduce i file di {service} tramite Ether.",
+  "m_0edbdfa46e5225": "Vale per tutti gli account {service}.",
   "m_0f9d0940b816d0": "Registrazioni (in corso o in procinto di iniziare) e lavoro per altri server: {count}",
+  "m_11b0a79fe32dec": "Questa impostazione si applica a tutte le app di riproduzione. Auto invia le riproduzioni dirette idonee direttamente alla sorgente quando risparmia banda in upload o velocizza l’avvio della riproduzione. Le statistiche di banda di Ether escludono i byte consegnati direttamente. Riguarda i file dei componenti aggiuntivi e di Debridge. Per Real-Debrid, AllDebrid e Premiumize si sceglie nell'account debrid; i file degli altri servizi debrid passano sempre da Ether.",
   "m_1592fdc08b191f": "Spettatori selezionati",
   "m_16031223458925": "Vengono disconnessi da tutte le app e i dispositivi. Possono accedere di nuovo.",
   "m_165262f20f51ed": "Se l’opzione è attiva, Ether installa da solo le nuove versioni nella finestra di manutenzione, quando nessuno guarda o ascolta su questo server e nulla è in registrazione. Un nodo del cluster non accetta nuove riproduzioni mentre aspetta, fino al limite impostato sotto.",
@@ -16628,12 +16631,15 @@
   },
   "m_1820961113fcab": "Seleziona tutti gli spettatori in questo elenco",
   "m_1978b9090738eb": "Il server si riavvia per terminare l’aggiornamento. Non lo fa mai da solo mentre qualcuno guarda, ascolta o ha messo in pausa, né durante una registrazione.",
+  "m_1b4d3842dafd86": "Come il server",
   "m_1b5030263e4709": "{failed} spettatori su {total} non sono stati modificati",
+  "m_1bb409d7510220": "Passa per Ether fa transitare tutti i file in riproduzione diretta dal server. Auto permette l’accesso diretto alla fonte per le riproduzioni a distanza e per quelle locali se la fonte ha funzionato bene in passato. Reindirizza alla fonte indirizza le app alla fonte quando possibile. Il flusso passa invece per Ether se il link non è un normale indirizzo HTTPS pubblico, può contenere credenziali o la fonte ha avuto un problema recente. Riguarda i file dei componenti aggiuntivi e di Debridge. Per Real-Debrid, AllDebrid e Premiumize si sceglie nell'account debrid o con ETHER_MEDIA_DELIVERY_PROVIDERS; i file degli altri servizi debrid passano sempre da Ether.",
   "m_1c339c52d695cc": "Il limite di streaming, il limite di classificazione, le librerie, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono sostituiti con quelli di {source}.",
   "m_1d8618610cd529": "Mantengono cronologia, Home e impostazioni, ma non possono guardare nulla finché non ripristini l'accesso.",
   "m_1dff69b0a6ae72": {
     "one": "Scegli uno spettatore come modello. Il suo limite di streaming, il limite di classificazione, le librerie consentite, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono copiati su {count} spettatore selezionato. Accesso, cronologia di visione e gusti restano invariati.",
     "many": "Scegli uno spettatore come modello. Il suo limite di streaming, il limite di classificazione, le librerie consentite, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono copiati sui {count} spettatori selezionati. Accesso, cronologia di visione e gusti restano invariati.",
     "other": "Scegli uno spettatore come modello. Il suo limite di streaming, il limite di classificazione, le librerie consentite, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono copiati sui {count} spettatori selezionati. Accesso, cronologia di visione e gusti restano invariati."
-  }
+  },
+  "m_1fb98594e898fd": "Real-Debrid può bloccare un account usato da più indirizzi contemporaneamente."
 }

@@ -709,11 +709,16 @@ func (d *Downloader) Download(ctx context.Context, req DownloadRequest) (Downloa
 				args = append(args, "--ffmpeg-location", ff)
 			}
 		}
-		args = append(args, youTubeClientArgs(cfg)...)
 		args = append(args, "-o", outTemplate, "--", req.URL)
 	}
 
 	stdout, stderr, runErr := d.executeDownloadCommand(ctx, cmd, args, req.Progress)
+	if runErr != nil {
+		refusal := errors.New(string(stderr))
+		if retry := botCheckRetryArgs(ctx, args, len(cfg.ResolverArgs) > 0, refusal); retry != nil {
+			stdout, stderr, runErr = d.executeDownloadCommand(ctx, cmd, retry, req.Progress)
+		}
+	}
 	if ctx.Err() != nil {
 		return DownloadResult{}, ctx.Err()
 	}

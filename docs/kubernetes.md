@@ -19,6 +19,9 @@ can't start playback. Kubernetes and a singleton PostgreSQL pod do
 not make the database highly available. Redis and a shared media filesystem are
 not required. Media bytes never pass through PostgreSQL.
 
+For a server already running on SQLite, [move it into the chart](#move-an-existing-server-into-the-chart)
+before creating the cluster key.
+
 ## Prepare the namespace and trusted inputs
 
 Requirements: Kubernetes 1.32+, Helm 3.19+, a dynamic provisioner (or matching
@@ -61,6 +64,31 @@ Secret values must never appear in Helm values, ConfigMaps, shell arguments,
 CI artifacts, application logs or screenshots. `kubectl create secret` above
 reads files; its normal output contains the resource name only. Do not add
 `-o yaml` or shell tracing to credential setup commands.
+
+## Move an existing server into the chart
+
+1. Make a backup. The console's **Create cluster** makes a portable backup
+   automatically. The command below doesn't. Stop and disable the old server
+   so it can't restart with the same Plex identity.
+2. Copy the entire data folder to a new private directory, including
+   `config.json`, `.credentials-key`, `ether.db` and any SQLite side files.
+   Include `certs/plexdirect.crt`, `certs/plexdirect.key` and `certs/cert-state.json`
+   so Ether can share the managed certificate and renewal state.
+3. Point the URL file above at an empty PostgreSQL database. Create the
+   namespace and the database and authority Secrets as above. Run init on
+   the copy with Ether stopped. Use the copied key's **32 raw bytes** in
+   place of a new `ether-cluster` Secret key.
+
+   ```sh
+   ETHER_DATABASE_URL="$(cat /secure/database-url)" ether cluster init --data-dir /secure/ether-copy
+   kubectl -n ether create secret generic ether-cluster --from-file=cluster-key=/secure/ether-copy/.credentials-key
+   ```
+
+4. Set `bootstrap: false` for every pool, including `pools.full`. Install
+   with fresh per-pod volumes. Leave the old server stopped. Kept artwork
+   and stored release files stay in the old data folder.
+5. Check the public port, frontend ports and local cache size on each
+   server. Match the exposed ports to the listeners before sending traffic.
 
 ## Install and scale
 

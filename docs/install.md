@@ -837,6 +837,11 @@ all enabled role pools.
 
 ### Start a cluster from an existing server
 
+For Kubernetes, [move the server into the chart](kubernetes.md#move-an-existing-server-into-the-chart).
+Stop and disable the old server first. Run `ether cluster init` offline on a
+copy of its data folder. The command makes no portable backup. The console
+steps below make one and restart Ether on the same machine.
+
 1. Finish this server's normal setup, then open **Cluster** and choose
    **Create cluster**.
 2. Enter the empty database's host, port, name, user, password and TLS setting.
@@ -886,8 +891,7 @@ saved copy stays sensitive afterward. If a token leaks, rotate the database
 password on every node and any stored provider or Plex credentials the
 recipient could have read. Revocation alone does not contain that exposure.
 
-The `ether cluster init`, `token` and `join` commands remain available for
-scripted deployments; the web flow performs their operations automatically.
+For scripted deployments, use `ether cluster token` and `ether cluster join`.
 
 ### Transcode offload and internal certificates
 
@@ -940,7 +944,7 @@ Almost everything is shared: providers, indexers, metadata keys, policies,
 viewers, the server identity and plex.tv sign-in, the update channel. Change
 it on any node and the others follow within 30 seconds.
 
-Each node keeps its own port, private offload port (`server.privatePort` / `ETHER_PRIVATE_PORT`) and listen address, log level, cache location
+Each node keeps its own port, frontend ports, private offload port (`server.privatePort` / `ETHER_PRIVATE_PORT`) and listen address, log level, cache location
 and size, transcoding hardware, ffmpeg paths and transcode limit, public
 port/host and UPnP for its port forward, custom certificate file paths, the
 database URL and its node weight. Edit these on that node's own pages (or in

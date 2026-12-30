@@ -27,7 +27,7 @@ func (c *Config) HomeSettings() (look, limits uint64) {
 	rest.Plex.FileCheckTimeout, rest.Plex.LatestCompatibilityVersion, rest.Plex.DisableWebhooks = 0, "", false
 	rest.Plex.RemoteAccess, rest.Plex.UseUPnP, rest.Plex.PublicPort, rest.Plex.PublicHost = false, false, 0, ""
 	rest.Plex.CertFile, rest.Plex.KeyFile, rest.Plex.CertHash, rest.Plex.SecureConnections = "", "", "", ""
-	rest.LiveTV = LiveTV{OfferToApps: c.LiveTV.OfferToApps}
+	rest.LiveTV = LiveTV{OfferToApps: c.LiveTV.OfferToApps, ViewerSources: c.LiveTV.ViewerSources}
 
 	seen := []any{Server{FriendlyName: c.Server.FriendlyName, MachineIdentifier: c.Server.MachineIdentifier, ResumeAfterSeconds: c.Server.ResumeAfterSeconds},
 		LiveTV{LogoIndexURL: c.LiveTV.LogoIndexURL, LogoHosts: c.LiveTV.LogoHosts},

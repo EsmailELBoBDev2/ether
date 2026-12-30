@@ -415,7 +415,7 @@ func (i *instance) catchUpPlayed(w http.ResponseWriter, r *http.Request, v *fron
 }
 
 func isCatchUpRecursive(r *http.Request) bool {
-	return strings.EqualFold(r.URL.Query().Get("IncludeItemTypes"), "Episode")
+	return strings.EqualFold(firstQuery(r, "IncludeItemTypes"), "Episode")
 }
 
 func (i *instance) patchCatchUpUserData(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, id string, patch frontend.CatchUpUserDataPatch) {

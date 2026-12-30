@@ -539,9 +539,10 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 	}
 }
 func (a Source) transform(ctx context.Context, reference string, data []byte, contentType string, transform frontend.ArtworkTransform) ([]byte, string, error) {
+	// Source variants may round up. A final fit must keep the client's bounds.
 	if cache, ok := a.Images.(interface {
 		BucketForRole(context.Context, int) int
-	}); ok && !strings.HasPrefix(reference, frontend.ViewerAvatarPrefix) && !transform.Cover && !transform.Upscale {
+	}); ok && !transform.Fit && !strings.HasPrefix(reference, frontend.ViewerAvatarPrefix) && !transform.Cover && !transform.Upscale {
 		transform.Width = cache.BucketForRole(ctx, transform.Width)
 		transform.Height = cache.BucketForRole(ctx, transform.Height)
 	}

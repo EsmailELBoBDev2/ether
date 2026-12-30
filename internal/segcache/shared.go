@@ -76,24 +76,26 @@ type sharedCache struct {
 	localFileBudgetCharge atomic.Int64 // NAS usage sampled before entering the node-local file lock
 	beforeUnlink          func()       // tests: runs between an eviction's commit and its unlinks
 
-	db       *sql.DB
-	node     string
-	token    string // published by ready after initialization
-	ready    atomic.Bool
-	files    fileStore
-	smb      *smbFiles
-	fallback *Cache
-	root     string
-	c        *Cache
-	health   atomic.Pointer[store.Availability]
-	// WAL shares its playback outbox. PostgreSQL queues transient pins only.
+	db           *sql.DB
+	node         string
+	token        string // published by ready after initialization
+	ready        atomic.Bool
+	files        fileStore
+	smb          *smbFiles
+	fallback     *Cache
+	root         string
+	c            *Cache
+	health       atomic.Pointer[store.Availability]
 	pinMu        sync.Mutex
 	active       map[string]map[string]bool
 	touches      map[sharedTouch]time.Time // pending recency updates, guarded by c.mu
 	liveSegments map[string]bool           // live pins with a successful segment read or write, guarded by c.mu
-	pinWrites    *store.Outbox[sharedWriteKey, func(context.Context) error]
-	writes       *store.Outbox[sharedWriteKey, func(context.Context) error]
-	writeID      atomic.Uint64
+	// writes takes the index writes no response may wait for: pins of a
+	// running play, play records and damaged entries. Cleanup holds the pool
+	// lock for seconds. Nil where the database has one writer at a time and
+	// no write-ahead log.
+	writes  *store.Outbox[sharedWriteKey, func(context.Context) error]
+	writeID atomic.Uint64
 }
 
 type sharedWriteKey struct {
@@ -155,22 +157,19 @@ func openShared(dir, root string, budget int64, db *sql.DB, node string, logger 
 		return nil, err
 	}
 	if wal || store.DialectOf(db) == store.Postgres {
-		s.pinWrites = store.NewOutbox(store.OutboxOptions[sharedWriteKey, func(context.Context) error]{
+		s.writes = store.NewOutbox(store.OutboxOptions[sharedWriteKey, func(context.Context) error]{
 			SQLiteDB: db,
 			Name:     "shared cache playback", Logger: c.logger, Cap: 4096, MaxBackoff: 4 * time.Second,
 			Apply: func(ctx context.Context, _ sharedWriteKey, write func(context.Context) error) error {
 				return write(ctx)
 			},
 		})
-		if wal {
-			s.writes = s.pinWrites
-		}
 	}
 	err = s.initialize(ctx)
 	if err != nil && smb == nil {
-		if s.pinWrites != nil {
+		if s.writes != nil {
 			closeCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = s.pinWrites.Close(closeCtx)
+			_ = s.writes.Close(closeCtx)
 			stop()
 		}
 		return nil, err
@@ -748,7 +747,7 @@ func (s *sharedCache) pin(id, reason string, add bool) error {
 	if transient(reason) {
 		s.pinMu.Lock()
 		defer s.pinMu.Unlock()
-		if s.pinWrites != nil {
+		if s.writes != nil {
 			if s.closed() {
 				return ErrClosed
 			}
@@ -767,7 +766,7 @@ func (s *sharedCache) pin(id, reason string, add bool) error {
 }
 
 func (s *sharedCache) queuePin(id, reason string, add bool) {
-	s.pinWrites.Enqueue(sharedWriteKey{id: id, purpose: reason}, func(ctx context.Context) error {
+	s.writes.Enqueue(sharedWriteKey{id: id, purpose: reason}, func(ctx context.Context) error {
 		return s.writePin(ctx, id, reason, add)
 	})
 }
@@ -1287,7 +1286,7 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked, forceFloor boo
 			return nil
 		}
 		now := s.c.now()
-		if s.pinWrites != nil {
+		if s.writes != nil {
 			// A local playback pin protects immediately, even while its row
 			// waits behind this eviction transaction.
 			local := make(map[string]bool, len(prot))
@@ -1549,7 +1548,7 @@ func (s *sharedCache) heartbeat() {
 func (s *sharedCache) renewPins(ctx context.Context) error {
 	s.pinMu.Lock()
 	defer s.pinMu.Unlock()
-	if s.pinWrites != nil {
+	if s.writes != nil {
 		for id, reasons := range s.active {
 			for reason := range reasons {
 				s.queuePin(id, reason, true)

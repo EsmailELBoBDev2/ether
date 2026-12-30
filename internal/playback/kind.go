@@ -126,10 +126,14 @@ checkExisting:
 			return nil, errors.New("playback: shutting down")
 		}
 	}
-	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx), fullKindProbe: fullProbe, kindAllowStereo: in.Title.KindAllowStereo, kindStereoMode: stereoMode}
+	fk := flightKey{id: id, reuseID: reuseID, offerID: in.SourceID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx), fullKindProbe: fullProbe, kindAllowStereo: in.Title.KindAllowStereo, kindStereoMode: stereoMode}
 	m.admitForegroundWarmLocked(id)
 	f := m.flights[fk]
 	if f == nil {
+		if err := m.rememberedFailureLocked(ctx, fk, user, caps, true); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
 		parent := context.WithoutCancel(ctx)
 		wctx, cancel := m.startupContext(parent, caps, true)
 		wctx, markPlay := core.WithExplicitPlayLatch(wctx)

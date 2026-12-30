@@ -520,16 +520,18 @@ func (m *Manager) hasFlightLocked(id identity) bool {
 
 // flight is one in-progress Prepare shared by concurrent callers.
 type flight struct {
-	configVersion uint64
-	sources       *sourceLifetime
-	addonPlay     *core.OnDemandPlay
-	done          chan struct{}
-	sourced       chan struct{} // closed when Prepare starts opening a resolved release
-	arrival       *startupArrival
-	headers       plexHeaderProbe
-	cancel        context.CancelFunc
-	waiters       int
-	detached      bool
+	revision    prepareRevision
+	invalidated bool // title changed while this flight ran, guarded by Manager.mu
+
+	sources   *sourceLifetime
+	addonPlay *core.OnDemandPlay
+	done      chan struct{}
+	sourced   chan struct{} // closed when Prepare starts opening a resolved release
+	arrival   *startupArrival
+	headers   plexHeaderProbe
+	cancel    context.CancelFunc
+	waiters   int
+	detached  bool
 	// playRequest: a play request (Prepare, or a bounded PrepareWithin
 	// wait) joined, so the flight outlives its callers for a grace
 	// (abandonFlightLocked). Surface plans and detail pages cancel at once.
@@ -1646,20 +1648,10 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			}
 		}
 	}
-	if f == nil && m.prepareFailures != nil {
-		cacheKey := failureFlightKey(fk)
-		if failure, ok := m.prepareFailures.Get(cacheKey); ok {
-			if m.now().Before(failure.until) {
-				if !failure.final {
-					m.mu.Unlock()
-					return nil, nil, failure.err
-				}
-				if caps.Protocol == "plex" && recordRefusal && !preroll && !caps.Download && failure.settings == m.prepareSettings(key, user, caps) {
-					m.mu.Unlock()
-					return nil, nil, &frontend.RememberedPrepareError{Cause: failure.err, Repeated: true}
-				}
-			}
-			m.prepareFailures.Remove(cacheKey)
+	if f == nil {
+		if err := m.rememberedFailureLocked(ctx, fk, user, caps, recordRefusal && !preroll); err != nil {
+			m.mu.Unlock()
+			return nil, nil, err
 		}
 	}
 	warmForeground := recordRefusal && !detail && !unattended && !preroll
@@ -1673,7 +1665,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		}
 		wctx, cancel := m.startupContext(parent, caps, !detail && !unattended && !preroll)
 		wctx, play := core.WithExplicitPlayLatch(wctx)
-		f = &flight{configVersion: m.reserveConfigVersion.Load(), addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play, preroll: preroll}
+		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play, preroll: preroll}
 		f.arrival, _ = wctx.Value(startupArrivalKey{}).(*startupArrival)
 		m.flights[fk] = f
 		u := *user
@@ -1868,23 +1860,65 @@ type prepareFailure struct {
 	settings prepareSettings
 }
 
-type prepareSettings struct {
-	revision                         uint64
-	pool                             string
-	viewer                           time.Time
-	height, bitrate, preferredHeight int
-	remote                           bool
+type prepareRevision struct{ config, sources uint64 }
+
+func (m *Manager) prepareRevision() prepareRevision {
+	rev := prepareRevision{config: m.reserveConfigVersion.Load()}
+	if r, ok := m.deps.Resolver.(interface{ SourceGeneration() uint64 }); ok {
+		rev.sources = r.SourceGeneration()
+	}
+	return rev
 }
 
-func (m *Manager) prepareSettings(key core.RatingKey, user *core.User, caps core.ClientCaps) prepareSettings {
-	settings := prepareSettings{
-		revision: m.reserveConfigVersion.Load(), viewer: user.UpdatedAt, remote: caps.Remote,
-		height: caps.MaxHeight, bitrate: caps.MaxBitrateKbps, preferredHeight: caps.PreferredSourceHeight,
+type prepareSettings struct {
+	revision                             prepareRevision
+	pool, eligibility                    string
+	viewer                               time.Time
+	directPlay, directStream, negotiated bool
+}
+
+func (m *Manager) prepareSettings(ctx context.Context, key core.RatingKey, user *core.User, caps core.ClientCaps) prepareSettings {
+	settings := prepareSettings{revision: m.prepareRevision(), viewer: user.UpdatedAt}
+	settings.eligibility, _ = clientEligibility(caps)
+	if selection, ok := core.PlaybackSourceDecision(ctx); ok {
+		settings.negotiated = true
+		settings.directPlay, settings.directStream = selection.Options.DirectPlay, selection.Options.DirectStream
 	}
 	if rv, ok := m.deps.Resolver.(candidateRevisioner); ok {
 		settings.pool, _ = rv.CandidateRevision(&core.Title{Key: key})
 	}
 	return settings
+}
+
+func (m *Manager) rememberedFailureLocked(ctx context.Context, fk flightKey, user *core.User, caps core.ClientCaps, play bool) error {
+	if m.prepareFailures == nil {
+		return nil
+	}
+	key := failureFlightKey(fk)
+	failure, ok := m.prepareFailures.Get(key)
+	if !ok {
+		return nil
+	}
+	if !m.now().Before(failure.until) {
+		m.prepareFailures.Remove(key)
+		return nil
+	}
+	if !failure.final {
+		return failure.err
+	}
+	if !play || caps.Protocol != "plex" || caps.Download || core.IsPlaybackProbe(ctx) {
+		return nil
+	}
+	settings := m.prepareSettings(ctx, fk.id.key, user, caps)
+	// A direct file request has no negotiation of its own.
+	if !settings.negotiated {
+		settings.negotiated, settings.directPlay, settings.directStream = failure.settings.negotiated, failure.settings.directPlay, failure.settings.directStream
+	}
+	if settings != failure.settings || settings.eligibility == "" {
+		m.prepareFailures.Remove(key)
+		return nil
+	}
+	return &frontend.RememberedPrepareError{Cause: failure.err, Repeated: true}
 }
 
 func finalPrepareFailure(err error) bool {
@@ -1897,10 +1931,18 @@ func finalPrepareFailure(err error) bool {
 	for _, transient := range []error{context.Canceled, context.DeadlineExceeded, core.ErrJobsBusy,
 		core.ErrPlaybackSourceTimeout, core.ErrSourceUnavailable, core.ErrIndexerHostBusy,
 		core.ErrBudgetExhausted, core.ErrDebridAuth, core.ErrDebridThrottled, core.ErrLocalRootOffline,
-		core.ErrSourceAuth, core.ErrDownloadRefused, core.ErrStreamLimit} {
+		core.ErrSourceAuth, core.ErrNotCached, core.ErrStreamLimit} {
 		if errors.Is(err, transient) {
 			return false
 		}
+	}
+	var pick *core.PickedVersionError
+	if errors.As(err, &pick) {
+		return !pick.Uncached && finalPrepareFailure(pick.Cause)
+	}
+	var pin *core.PinnedReleaseError
+	if errors.As(err, &pin) {
+		return finalPrepareFailure(pin.Cause)
 	}
 	var incompatible *frontend.NoCompatiblePathError
 	return errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNotFound) ||
@@ -1925,6 +1967,7 @@ func failureFlightKey(fk flightKey) flightKey {
 }
 
 func (m *Manager) startFlight(ctx context.Context, f *flight, fk flightKey, user *core.User, caps core.ClientCaps) {
+	f.revision = m.prepareRevision()
 	done := perftrace.BeginBackgroundWork(ctx)
 	go func() {
 		defer done()
@@ -1973,9 +2016,12 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			m.rememberFailureLocked(fk, prepareFailure{err: cooldown, until: cooldown.Until})
 		} else if caps.Protocol == "plex" && fk.id.clientID != "" && !fk.id.decisionHead &&
 			f.playRequest && !fk.discPrewarm && !f.preroll && !caps.Download && f.canceledAt.IsZero() &&
-			ctx.Err() == nil && !core.IsPlaybackProbe(ctx) && f.configVersion == m.reserveConfigVersion.Load() && finalPrepareFailure(err) {
-			m.rememberFailureLocked(fk, prepareFailure{err: err, until: m.now().Add(5 * time.Second), final: true, settings: m.prepareSettings(fk.id.key, user, caps)})
-			err = &frontend.RememberedPrepareError{Cause: err}
+			ctx.Err() == nil && !core.IsPlaybackProbe(ctx) && !f.invalidated && finalPrepareFailure(err) {
+			settings := m.prepareSettings(ctx, fk.id.key, user, caps)
+			if f.revision == settings.revision && settings.eligibility != "" {
+				m.rememberFailureLocked(fk, prepareFailure{err: err, until: m.now().Add(5 * time.Second), final: true, settings: settings})
+				err = &frontend.RememberedPrepareError{Cause: err}
+			}
 		}
 	}
 	if err != nil && m.byIdent[fk.id] == nil {

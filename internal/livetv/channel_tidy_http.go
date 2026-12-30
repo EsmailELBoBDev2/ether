@@ -23,6 +23,8 @@ type tidyRow struct {
 	Name     string `json:"name"`
 	NextName string `json:"nextName"`
 	Hidden   bool   `json:"hidden,omitempty"`
+	// BackupFor is the channel number the game is listed under.
+	BackupFor string `json:"backupFor,omitempty"`
 }
 type tidyResult struct {
 	Rows    []tidyRow `json:"rows"`
@@ -91,7 +93,7 @@ func (s *Service) tidyChannels(ctx context.Context, d tidyDraft, save bool) (res
 	if d.Offset < 0 || d.Limit < 1 || d.Limit > channelPageMax || len(d.Keep) > 200000 || len(d.Groups) > 200000 {
 		return result, errors.New("invalid channel selection")
 	}
-	if len(d.Schedule) > 200000 {
+	if len(d.Schedule) > 200000 || d.EventLead < 0 || d.EventLead > 24*60 || d.EventStay < 0 || d.EventStay > 12*60 {
 		return result, errors.New("invalid schedule")
 	}
 	for _, g := range append(d.Groups[:len(d.Groups):len(d.Groups)], d.Schedule...) {
@@ -231,7 +233,11 @@ func reviewLabels(list []ChannelSummary, next *tidyLookup, d tidyDraft, save boo
 			continue
 		}
 		if result.Total >= d.Offset && len(result.Rows) < d.Limit {
-			result.Rows = append(result.Rows, tidyRow{startsAt, c.ID, c.Number, c.Name, name, hidden})
+			row := tidyRow{StartsAt: startsAt, ID: c.ID, Number: c.Number, Name: c.Name, NextName: name, Hidden: hidden}
+			if flags != nil && flags.Event != nil {
+				row.BackupFor = flags.Event.BackupFor
+			}
+			result.Rows = append(result.Rows, row)
 		}
 		result.Total++
 	}

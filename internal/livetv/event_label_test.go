@@ -26,7 +26,7 @@ func TestEventLabelTiming(t *testing.T) {
 			t.Errorf("%s: %+v %+v", tc.raw, l, e)
 			continue
 		}
-		if e.ListedAt(e.Start.Add(-time.Hour-time.Second)) || !e.ListedAt(e.Start.Add(-time.Hour)) || !e.ListedAt(e.End) || e.ListedAt(e.End.Add(15*time.Minute)) {
+		if listed(e, e.Start.Add(-time.Hour-time.Second)) || !listed(e, e.Start.Add(-time.Hour)) || !listed(e, e.End) || listed(e, e.End.Add(time.Hour)) {
 			t.Errorf("window %+v", e)
 		}
 	}
@@ -58,7 +58,7 @@ func TestEventLabelReplacement(t *testing.T) {
 		return eventFromLabel(readChannelLabel(raw, now, time.UTC), raw, prev, now)
 	}
 	for _, raw := range []string{"", "003", "PPV 03", "PPV 03:", "PPV 03: Offline HD", "PPV 03 | No match"} {
-		if e := bind(raw, nil); e == nil || !e.Empty || e.ListedAt(now) {
+		if e := bind(raw, nil); e == nil || !e.Empty || listed(e, now) {
 			t.Errorf("%q: %+v", raw, e)
 		}
 	}
@@ -77,7 +77,7 @@ func TestEventLabelReplacement(t *testing.T) {
 		}
 		now = now.Add(24 * time.Hour)
 		again := bind(raw, &prev)
-		if again == nil || *again != *first || again.ListedAt(now) {
+		if again == nil || *again != *first || listed(again, now) {
 			t.Fatalf("resurrected %+v as %+v", first, again)
 		}
 		next := bind("PPV 03: Spring Card", again)
@@ -97,7 +97,7 @@ func TestEventLabelFirstSeenNormalization(t *testing.T) {
 	later := first.Add(48 * time.Hour)
 	raw = "PPV ٠١: winter  card"
 	next := eventFromLabel(readChannelLabel(raw, later, nil), raw, old, later)
-	if old == nil || next == nil || next.Key != old.Key || next.Title != "winter  card" || next.ListedAt(later) || !next.FirstSeen.Equal(first) {
+	if old == nil || next == nil || next.Key != old.Key || next.Title != "winter  card" || listed(next, later) || !next.FirstSeen.Equal(first) {
 		t.Fatalf("changed binding %+v to %+v", old, next)
 	}
 	for _, raw := range []string{"PPV 01: Winter Card 29 Dec", "PPV 01: Otters vs 19:30", "PPV 01: Winter Card 19:30 XYZ"} {
@@ -106,3 +106,5 @@ func TestEventLabelFirstSeenNormalization(t *testing.T) {
 		}
 	}
 }
+
+func listed(e *ChannelEvent, at time.Time) bool { return e.inWindow(at, eventMargin, eventMargin) }

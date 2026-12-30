@@ -230,3 +230,52 @@ func TestHiddenSlotKeepsPlexAndRecording(t *testing.T) {
 		t.Fatal("saved recording lost its airing")
 	}
 }
+
+// The owner's two times decide how long before its start and after its end a
+// game's channel is listed, in the guide and in playlists for other apps.
+func TestEventListingTimes(t *testing.T) {
+	ctx := t.Context()
+	day := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	clock := &testClock{now: day.Add(10 * time.Hour)}
+	s := testService(t, Options{Now: clock.Now})
+	src := Source{ID: "bay", Name: "Bay", Playlist: m3uFixture("a=PPV 01: Otters @ Comets 13:00-15:00")}
+	if _, err := s.ImportSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Channels(ctx)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(err, len(rows))
+	}
+	save := func(lead, stay int) {
+		t.Helper()
+		p, err := readTidyPolicy(ctx, s.o.DB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Schedule, p.EventLead, p.EventStay = []tidyGroup{{SourceID: src.ID, Group: rows[0].Group}}, lead, stay
+		if _, err := s.tidyChannels(ctx, tidyDraft{tidyPolicy: p}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listedAt := func(hours float64, app string, want bool) {
+		t.Helper()
+		clock.Set(day.Add(time.Duration(hours * float64(time.Hour))))
+		cs, err := s.AllowedChannels(core.WithLiveApp(ctx, app), ownerUser())
+		if err != nil || len(cs) == 1 != want {
+			t.Fatalf("at %v in %q: %d channels, want listed=%v (%v)", hours, app, len(cs), want, err)
+		}
+	}
+	save(0, 0) // one hour each
+	listedAt(11.5, "", false)
+	listedAt(12, "", true)
+	for _, app := range []string{"", "m3u", "xtream"} {
+		listedAt(15.75, app, true)
+		listedAt(16.25, app, false)
+	}
+	save(180, 240)
+	listedAt(10, "", true)
+	listedAt(9.75, "", false)
+	listedAt(18.75, "", true)
+	listedAt(18.75, "m3u", true)
+	listedAt(19.25, "m3u", false)
+}

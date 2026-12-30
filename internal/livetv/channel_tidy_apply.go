@@ -22,6 +22,7 @@ func ownerNamed(c Channel) bool {
 
 type tidyLookup struct {
 	scheduled  bool
+	lead, stay time.Duration // see eventWindow
 	edges      []int64
 	generation int64
 	byID       map[string]*ChannelTidy

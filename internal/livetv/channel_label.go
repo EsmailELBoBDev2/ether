@@ -15,6 +15,7 @@ type channelLabel struct {
 	Clean, Region, Quality                      string
 	EventTitle                                  string
 	Start, End                                  time.Time
+	dated, zoned                                bool // the name itself gives the day, the time zone
 	Empty, Radio, Continuous, TimeOnly, Heading bool
 }
 

@@ -18,6 +18,7 @@ type broadcastKey struct {
 	channelID  string
 	viewerID   int64
 	recoveryID string
+	audience   string // viewers who may not see the same backups don't share
 }
 type broadcastRegistry struct {
 	mu       sync.Mutex

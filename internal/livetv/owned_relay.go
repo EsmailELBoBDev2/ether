@@ -2046,6 +2046,8 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 		// Reopen the selected feed before probing unrelated backups.
 		candidates = append([]StreamSource{cur}, candidates[:len(candidates)-1]...)
 	}
+	closed := p.s.closedInputs(c)
+	candidates = slices.DeleteFunc(candidates, func(src StreamSource) bool { return slices.Contains(closed, src.ID) })
 	// Only a provider outage needs a last look. A muxer that never
 	// produces a picture despite continuous input keeps the original end.
 	if p.tl != nil {

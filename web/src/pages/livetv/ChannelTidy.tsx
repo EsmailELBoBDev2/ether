@@ -1,7 +1,7 @@
 import { SourceOrder } from "./SourceOrder";
-import { Button, Checkbox, toast } from "@braedonsaunders/appkit-ui";
+import { Button, Checkbox, Select, toast } from "@braedonsaunders/appkit-ui";
 import { useEffect, useMemo, useState } from "react";
-import { t } from "../../i18n";
+import { t, tn } from "../../i18n";
 import { formatDateTime, formatNumber } from "../../lib/format";
 import type { Channel, ChannelSummary } from "./model";
 import {
@@ -108,6 +108,53 @@ export function GroupActions({
   );
 }
 
+const leadHours = [1, 2, 3, 4, 6, 8, 12, 24];
+const stayHours = [0.25, 0.5, 1, 2, 3, 4, 6, 12];
+
+const hoursLabel = (hours: number) =>
+  hours < 1
+    ? tn(hours * 60, "{count} minute", "{count} minutes")
+    : tn(hours, "{count} hour", "{count} hours");
+
+/** When game channels are listed. One setting for the server's event channels. */
+function EventTimes({
+  rule,
+  disabled,
+  onChange,
+}: {
+  rule: Rule;
+  disabled: boolean;
+  onChange: (rule: Rule) => void;
+}) {
+  return (
+    <fieldset className="flex flex-wrap gap-x-6 gap-y-2 border-b border-border p-3">
+      <legend className="sr-only">{t("All event channels")}</legend>
+      {(
+        [
+          ["eventLead", t("Show before the start"), leadHours],
+          ["eventStay", t("Keep after the end"), stayHours],
+        ] as const
+      ).map(([field, label, hours]) => (
+        <label key={field} className="flex items-center gap-2">
+          <span>{label}</span>
+          <Select
+            value={rule[field] || 60}
+            disabled={disabled}
+            onChange={(e) => onChange({ ...rule, [field]: Number(e.currentTarget.value) })}
+          >
+            {hours.map((h) => (
+              <option key={h} value={h * 60}>
+                {hoursLabel(h)}
+              </option>
+            ))}
+          </Select>
+        </label>
+      ))}
+      <span className="self-center text-xs text-fg-muted">{t("All event channels")}</span>
+    </fieldset>
+  );
+}
+
 type PreviewProps = { onCancel: () => void; onSaved: () => void; disabled?: boolean };
 export function TidyPreview({
   request,
@@ -178,11 +225,15 @@ export function TidyPreview({
       setSaving(false);
     }
   }
+  const times = request.events && !request.restore;
   return (
     <section
       aria-label={t("Channel preview")}
       className="flex min-h-0 min-w-0 flex-1 flex-col text-sm"
     >
+      {times && draft && !error && (
+        <EventTimes rule={draft} disabled={saving} onChange={setDraft} />
+      )}
       <div
         key={offset + String(originals)}
         className="app-scroll min-h-0 flex-1 divide-y divide-border overflow-y-auto"
@@ -191,10 +242,10 @@ export function TidyPreview({
           <p role="alert">{error}</p>
         ) : !draft || !page ? (
           <p role="status">{t("Loading preview…")}</p>
-        ) : !page.rows?.length ? (
+        ) : !page.rows?.length && !times ? (
           <p className="p-3">{t("No changes")}</p>
         ) : (
-          page.rows.map((row) => (
+          page.rows?.map((row) => (
             <label
               key={row.id}
               className="flex items-center gap-2 px-3 py-3 hover:bg-surface-hover"
@@ -212,7 +263,11 @@ export function TidyPreview({
               <span className="grid min-w-0 flex-1 gap-1 text-start [overflow-wrap:anywhere] lg:grid-cols-2">
                 <span className="text-fg-muted">{row.name}</span>
                 <span>
-                  {row.hidden ? t("Hidden") : row.nextName}
+                  {row.hidden
+                    ? t("Hidden")
+                    : row.backupFor
+                      ? t("Backup for {number}", { number: row.backupFor })
+                      : row.nextName}
                   {row.startsAt && (
                     <span className="block text-xs text-fg-muted">
                       {formatDateTime(new Date(row.startsAt).toISOString())}

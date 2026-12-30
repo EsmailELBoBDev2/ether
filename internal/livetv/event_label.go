@@ -16,6 +16,9 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
+// Months other languages write after the day.
+const eventForeignMonth = `(?:januar|februar|märz|mär|mai|juni|juli|oktober|okt|dezember|dez|janvier|février|mars|avril|juin|juillet|août|octobre|novembre|septembre|décembre|déc|gennaio|febbraio|marzo|aprile|maggio|mag|giugno|giu|luglio|lug|agosto|ago|settembre|ottobre|ott|dicembre|dic|enero|ene|febrero|abril|abr|mayo|junio|julio|septiembre|octubre|noviembre|diciembre|mrt|mei)`
+
 var (
 	eventSlotPrefix = regexp.MustCompile(`^(?:([A-Z]{2,3})\s+)??(?i:(ppv(?:\s+event)?|event|evento|sports?|nfl|مباشر)\s*#?\p{Nd}{1,5})(?:\s*[:|│•–—-]\s*|$)`)
 	eventNumber     = regexp.MustCompile(`^\p{Nd}{1,5}$`)
@@ -23,7 +26,14 @@ var (
 	eventVersus     = regexp.MustCompile(`(?i)\s+(?:@|at|v|vs\.?|×|ضد|[-–—])\s+`)
 	eventRepeat     = regexp.MustCompile(`(?i)(?:^|[ |•(])(?:replay|repeat|rebroadcast|wiederholung)(?:$|[ )|•])`)
 	eventAway       = regexp.MustCompile(`\s+@\s+`)
-	eventDateHint   = regexp.MustCompile(`(?i)(?:^|[ ,|•])(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}|\d{1,2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|tomorrow|mañana)(?:$|[ ,|•])`)
+	// A day left in the title, in whatever way, is a day the time was not read
+	// with; so is a weekday standing on its own there.
+	eventDateHint = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{1,2}\.\d{1,2}(?:\.(?:\d{2,4})?)?|` +
+		eventMonthDay + ` ?` + eventMonthText + `\.?|` + eventMonthText + `\.? ?` + eventMonthDay + `|` +
+		`\d{1,2}\.? ?` + eventForeignMonth + `\.?|` + eventWeekdayText + `,? ?\d{1,2}(?:st|nd|rd|th)|` +
+		`tomorrow|mañana|demain|morgen|domani|imorgon|amanhã|jutro)(?:$|[^\p{L}\p{N}])` +
+		`|\b\d{1,2}(?:st|nd|rd|th)$` +
+		`|(?:^|[|•:,(\[])\s*` + eventWeekdayText + `\s*(?:$|[|•:,)\]]| [-–—])`)
 	eventIncomplete = regexp.MustCompile(`(?i)(?:^|\s)(?:@|v|vs\.?|×|ضد)$`)
 )
 
@@ -55,8 +65,8 @@ func readEventSlot(l *channelLabel, name, body string, now time.Time, zone *time
 	if eventRepeat.MatchString(body) {
 		return true
 	}
-	title, date, clock := splitEventTime(body)
-	if m == nil && clock == "" {
+	title, when := splitEventTime(body)
+	if m == nil && when.clock == "" {
 		return false
 	}
 	sides := eventVersus.Split(title, 2)
@@ -68,9 +78,15 @@ func readEventSlot(l *channelLabel, name, body string, now time.Time, zone *time
 		return true
 	}
 	l.EventTitle = eventAway.ReplaceAllString(title, " at ")
-	if clock != "" {
-		l.TimeOnly = date == ""
-		l.Start, l.End = parseEventTime(date, clock, now, zone)
+	if when.clock != "" {
+		l.TimeOnly = when.date == "" && len(when.weekdays) == 0
+		l.dated = strings.ContainsAny(foldEventDigits(when.date), "0123456789")
+		parts := eventClockParts.FindStringSubmatch(foldEventDigits(when.clock))
+		l.zoned = parts != nil && parts[3] != ""
+		l.Start, l.End = parseEventTime(when, now, zone)
+		if when.date == "" && len(when.weekdays) == 0 && !l.Start.IsZero() && !titleDaysAgree(title, l.Start) {
+			l.Start, l.End = time.Time{}, time.Time{}
+		}
 	}
 	return true
 }

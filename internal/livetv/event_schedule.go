@@ -27,23 +27,36 @@ type ChannelEvent struct {
 	Empty         bool      `json:"empty,omitempty"`
 	Estimated     bool      `json:"estimated,omitempty"`
 	InferredStart bool      `json:"inferredStart,omitempty"`
+	// BackupFor is the number of the channel of the same game this one is a
+	// backup of.
+	BackupFor string `json:"backupFor,omitempty"`
 }
 
-// ListedAt applies only to new viewer requests. Existing inputs, recordings
-// and the owner editor keep access to the underlying slot.
-func (e *ChannelEvent) ListedAt(at time.Time) bool {
-	return e.inWindow(at, time.Hour, 15*time.Minute)
+// How long a game channel is listed before its start and after its end unless
+// the owner says otherwise.
+const eventMargin = time.Hour
+
+func (l *tidyLookup) eventWindow() (lead, stay time.Duration) {
+	lead, stay = eventMargin, eventMargin
+	if l != nil && l.lead > 0 {
+		lead = l.lead
+	}
+	if l != nil && l.stay > 0 {
+		stay = l.stay
+	}
+	return lead, stay
 }
 
-// Daily playlists need tonight's channels at the morning refresh. A
-// finished slot drops out on the next fetch. Playback IDs do not change.
-func listingWindow(ctx context.Context) (ahead, after time.Duration) {
+// listingWindow applies only to new viewer requests. Existing inputs, recordings
+// and the owner editor keep access to the underlying slot. Daily playlists need
+// tonight's channels at the morning refresh. Playback IDs do not change.
+func (s *Service) listingWindow(ctx context.Context) (ahead, after time.Duration) {
+	ahead, after = s.tidyIndex.Load().eventWindow()
 	switch core.LiveApp(ctx) {
 	case "m3u", "xtream":
-		return 24 * time.Hour, 0
-	default:
-		return time.Hour, 15 * time.Minute
+		ahead = 24 * time.Hour
 	}
+	return ahead, after
 }
 func (e *ChannelEvent) inWindow(at time.Time, ahead, after time.Duration) bool {
 	return e == nil || (!e.Empty && !e.Start.After(at.Add(ahead)) && e.End.After(at.Add(-after)))
@@ -73,9 +86,15 @@ func (s *Service) scheduleLabels(ctx context.Context, list []ChannelSummary, p t
 		return nil
 	}
 	out.scheduled = true
+	out.lead, out.stay = time.Duration(p.EventLead)*time.Minute, time.Duration(p.EventStay)*time.Minute
+	lead, stay := out.eventWindow()
 	m, err := s.compileTidy(ctx, tidyPolicy{Groups: p.Schedule})
 	if err != nil {
 		return err
+	}
+	numbers := make(map[string]string, len(list))
+	for _, row := range list {
+		numbers[row.ID] = row.Number
 	}
 	var mapped [][2]string
 	for _, row := range list {
@@ -87,13 +106,14 @@ func (s *Service) scheduleLabels(ctx context.Context, list []ChannelSummary, p t
 		if e == nil {
 			continue
 		}
+		e.BackupFor = numbers[row.EventPrimary]
 		t := &ChannelTidy{Event: e}
 		if !e.Empty {
 			if !row.ownerLabel {
 				t.DisplayName = e.Title
 				t.CleanName = true
 			}
-			out.edges = append(out.edges, e.Start.Add(-time.Hour).Unix(), e.End.Add(15*time.Minute).Unix())
+			out.edges = append(out.edges, e.Start.Add(-lead).Unix(), e.End.Add(stay).Unix())
 		}
 		if e.Empty && c.GuideID != "" {
 			mapped = append(mapped, [2]string{guideSource(c), c.GuideID})
@@ -131,7 +151,7 @@ func (s *Service) eventListed(ctx context.Context, c Channel) bool {
 	if c.Tidy == nil || c.Tidy.Event == nil || frontend.ProviderAirings(ctx) {
 		return true
 	}
-	ahead, after := listingWindow(ctx)
+	ahead, after := s.listingWindow(ctx)
 	return c.Tidy.Event.inWindow(s.availabilityNow(ctx), ahead, after)
 }
 
@@ -164,6 +184,7 @@ func (s *Service) gapLabel(c Channel, start, stop time.Time) (Programme, bool) {
 // Cache only transition times, never titles. A client that cached the
 // lineup before a slot appeared must refresh even without another import.
 func (s *Service) slotBoundaries(ctx context.Context, keys [][2]string, out *tidyLookup) error {
+	lead, stay := out.eventWindow()
 	form, err := s.guideForm(ctx)
 	if err != nil {
 		return err
@@ -173,7 +194,7 @@ func (s *Service) slotBoundaries(ctx context.Context, keys [][2]string, out *tid
 		return err
 	}
 	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id,channel_id) AS (`+guideKeySet(s.o.DB)+`)
- SELECT DISTINCT p.start_ms,p.end_ms FROM ch CROSS JOIN `+form.rows("ch.source_id", "ch.channel_id")+` AND `+form.endsAfter("?2"), string(data), s.o.Now().Add(-15*time.Minute).UnixMilli())
+ SELECT DISTINCT p.start_ms,p.end_ms FROM ch CROSS JOIN `+form.rows("ch.source_id", "ch.channel_id")+` AND `+form.endsAfter("?2"), string(data), s.o.Now().Add(-stay).UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -183,7 +204,7 @@ func (s *Service) slotBoundaries(ctx context.Context, keys [][2]string, out *tid
 		if err := rows.Scan(&start, &end); err != nil {
 			return err
 		}
-		out.edges = append(out.edges, start/1000-3600, start/1000, end/1000, end/1000+900)
+		out.edges = append(out.edges, start/1000-int64(lead/time.Second), start/1000, end/1000, end/1000+int64(stay/time.Second))
 	}
 	return rows.Err()
 }

@@ -2566,7 +2566,7 @@ func channelFromSummary(c ChannelSummary) Channel {
 		hidden = c.HiddenApps
 	}
 	return Channel{
-		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, inputsKey: c.inputsKey, EventSeen: c.EventSeen, Timezone: c.Timezone, Tidy: c.Tidy, ProviderName: c.ProviderName, labelChecked: c.labelChecked,
+		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, inputsKey: c.inputsKey, EventSeen: c.EventSeen, EventPrimary: c.EventPrimary, Timezone: c.Timezone, Tidy: c.Tidy, ProviderName: c.ProviderName, labelChecked: c.labelChecked,
 		PINLocked: c.PINLocked, PINLockedTitles: c.PINLockedTitles,
 		Private: c.Private, Enabled: c.Enabled, Favorite: c.Favorite, HiddenApps: hidden, ShownApps: c.ShownApps,
 		Rating: c.Rating, Logo: c.Logo, SourceID: c.SourceID,
@@ -3926,6 +3926,7 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 			}
 		}
 		previous := oldByID[c.ID]
+		c.EventPrimary = previous.EventPrimary // decided anew with the backups
 		if previous.sourceName() == c.sourceName() || previous.ID != "" && normalizedSlotText(previous.sourceName()) == normalizedSlotText(c.sourceName()) {
 			c.EventSeen = previous.EventSeen
 		} else if eventClockHint.MatchString(c.sourceName()) {

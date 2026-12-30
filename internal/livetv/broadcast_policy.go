@@ -357,5 +357,15 @@ func (s *Service) audienceAllowed(ctx context.Context, u *core.User, c Channel) 
 	if c.Personal != nil && (s.o.Picker == nil || (pol.Personal != nil && pol.Personal.Enabled != nil && !*pol.Personal.Enabled)) {
 		return false
 	}
-	return u.IsOwner || pol.Permits(c.ID, c.Private)
+	if !u.IsOwner && !pol.Permits(c.ID, c.Private) {
+		return false
+	}
+	first, under := s.shownUnder(ctx, c)
+	if !under || !s.eventListed(ctx, first) || !s.audienceAllowed(ctx, u, first) {
+		return true
+	}
+	// Left out only where the first one surely is in this viewer's list: an app
+	// may hide it, and a limit on programmes is decided for each channel apart.
+	_, pol, listed := s.channelPolicy(ctx, u, first)
+	return !listed || pol.needsProgramme(u) || len(first.PINLockedTitles) > 0
 }

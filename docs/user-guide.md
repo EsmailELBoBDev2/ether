@@ -1589,14 +1589,30 @@ Choose **Event schedule**, check the names and start times, then choose **Apply*
 follow the schedule. The channels keep their numbers and stay in their groups.
 
 A slot such as **PPV 01: Otters @ Comets 13:00–15:00 UTC** appears as
-**Otters at Comets** from noon until 15:15 UTC. Apps see the change when they
-refresh. Ether uses the channel time zone or UTC when the title has no offset.
+**Otters at Comets** from noon until 16:00 UTC. Apps see the change when they
+refresh. Ether reads UTC, GMT, offsets like -05:00, and ET, CT, MT, PT, UK,
+BST, WET, CET and EET with their summer forms, written in capitals. Dates can
+be written 29 Dec, Dec 29, or 12/29 with an American zone. Where both numbers
+in 02/01 could be the month, Ether takes the weekday's word for it, or else the
+date nearer to today. A title with another
+zone, or a day Ether can't be sure of, stays on the list. Ether uses the channel
+time zone or UTC when the title has no zone.
 Check the preview carefully for times without a date. Ether uses the nearest
 start to the time it first saw the title. An end time can be an estimate.
 
 Empty slots stay editable in the console. Titles without a clear start time
 stay on the list. While a schedule is on, a channel name fills empty guide
 space. These labels cannot be recorded. Real programmes keep their listings.
+
+The preview has two times for all event channels. **Show before the start** is
+1 hour unless you change it (up to 24). **Keep after the end** is 1 hour (up to
+12) and applies to the guide and to M3U and Xtream lists. Those lists for other
+apps always show the next 24 hours. Anyone already watching stays on.
+
+When two providers list the same game with the same start, the guide shows the
+first channel once and the other one backs it up. The list says **Backup for**
+with the first channel's number. A viewer only gets a backup they are allowed
+to watch as a channel of its own.
 
 Select the groups and choose **Turn off schedule** to preview and apply the
 change. Other selected groups and **Clean up** keep working.

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -87,6 +88,9 @@ func (s *Service) acquirePassthrough(ctx context.Context, ss *session) *ownedLea
 	}
 	if c.Personal != nil {
 		key += "|" + strconv.FormatInt(ss.info.UserID, 10)
+	}
+	if c.audience != "" {
+		key += "|" + c.audience // shared only by viewers with the same backups closed
 	}
 	st := s.owned()
 	slates, reserve := s.slateFor(c), s.stabilityReserve(c)
@@ -855,9 +859,13 @@ func (p *passthroughProducer) failover(ctx context.Context) bool {
 	} else if len(candidates) == 0 {
 		candidates = []StreamSource{failed}
 	}
+	closed := p.s.closedInputs(c)
 	for _, src := range candidates {
 		if ctx.Err() != nil {
 			return false
+		}
+		if slices.Contains(closed, src.ID) {
+			continue
 		}
 		rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		raw, headers, err := p.s.resolveStreamSource(rctx, c, &src)

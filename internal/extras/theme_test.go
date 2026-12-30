@@ -139,20 +139,21 @@ func TestThemeSourceSelection(t *testing.T) {
 		t.Fatalf("serve: %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 
-	// Plex 404: falls back to YouTube once; the bot check pauses YouTube.
+	// Plex 404: falls back to YouTube, once more as other clients;
+	// the second bot check pauses YouTube.
 	obscure := core.Title{Key: core.ShowKey(2), Title: "Obscure", IDs: core.IDs{TVDB: 404}}
-	if got := open(obscure); got != "" || resolverCalls.Load() != 1 {
+	if got := open(obscure); got != "" || resolverCalls.Load() != 2 {
 		t.Fatalf("fallback = %q, resolver calls %d", got, resolverCalls.Load())
 	}
 	other := core.Title{Key: core.ShowKey(3), Title: "Other"}
-	if got := open(other); got != "" || resolverCalls.Load() != 1 {
+	if got := open(other); got != "" || resolverCalls.Load() != 2 {
 		t.Fatalf("resolver ran during bot-check pause: calls %d", resolverCalls.Load())
 	}
 	if open(obscure); hits["/404.mp3"] != 1 {
 		t.Fatalf("show retried inside its cooldown: %d plex lookups", hits["/404.mp3"])
 	}
 	now = now.Add(themeBotFirst + time.Minute)
-	if open(core.Title{Key: core.ShowKey(4), Title: "Later"}); resolverCalls.Load() != 2 || s.themeBotStep != 2*themeBotFirst {
+	if open(core.Title{Key: core.ShowKey(4), Title: "Later"}); resolverCalls.Load() != 4 || s.themeBotStep != 2*themeBotFirst {
 		t.Fatalf("pause did not expire and double: calls %d step %v", resolverCalls.Load(), s.themeBotStep)
 	}
 

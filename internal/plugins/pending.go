@@ -239,3 +239,37 @@ func (m *Manager) startPendingResolverJob(pluginID, path string, body, initial j
 	}
 	return job, nil
 }
+
+// StartReleasePreparation reads a source plugin's reply for one of its
+// releases. A pending reply starts or joins the job it names, if any, and
+// returns the preparing error; any other reply returns nil. A job that could
+// not start returns core.ErrJobsBusy, and a malformed one makes the release
+// unavailable. The release's file listing and its open share one job, which
+// gets the release id as its payload. That holds on this server while the job
+// runs: after a restart, or on another server, the same job can run again.
+func (m *Manager) StartReleasePreparation(pluginID, releaseID string, reply json.RawMessage) error {
+	var is struct {
+		Pending bool `json:"pending"`
+	}
+	if json.Unmarshal(reply, &is) != nil || !is.Pending {
+		return nil
+	}
+	malformed := fmt.Errorf("plugin %s release %s: malformed pending reply: %w", pluginID, releaseID, core.ErrSourceUnavailable)
+	var pending PendingReply
+	if json.Unmarshal(reply, &pending) != nil {
+		return malformed
+	}
+	initial, err := json.Marshal(map[string]string{"release": releaseID})
+	if err != nil {
+		return err
+	}
+	suffix := fmt.Sprintf("|release|%x", sha256.Sum256([]byte(releaseID)))
+	job, err := m.startPendingResolverJob(pluginID, pending.Job, reply, initial, suffix, pending.RetryInMS)
+	if err != nil {
+		return err
+	}
+	if job == nil && pending.Job != "" {
+		return malformed
+	}
+	return core.PreparingFromPending(pending.RetryInMS)
+}

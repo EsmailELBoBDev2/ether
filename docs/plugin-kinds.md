@@ -57,6 +57,13 @@ the `catalog_provider` / `kind_resolver` capabilities (plus optional
 }
 ```
 
+`library` is optional. A kind without it adds no library, but still gives the
+plugin a cache of its own, under the same `libraryKey`
+(`pk-<plugin>-<kind>`). Use that for a plugin that only finds or prepares
+files, such as a source plugin. The cache has the kind's `cache` limits, and
+its files are deleted when the plugin is removed. An update may drop `library`
+from a kind: the library goes, and the cached files stay.
+
 At least one level must be `playable` or `launchable` unless the kind
 declares `"metadataOnly": true`. Facet fields must be `indexed` (except `people`, which is
 always indexed); `enum` fields declare a closed `enum` list, while
@@ -1080,6 +1087,29 @@ every other add-on keeps refusing scoped searches:
   redirect must be on the plugin's `permissions.network` hosts (or an
   owner-granted local host), so a plugin cannot point Ether at an arbitrary
   host. Header values may use `{secret:name}` with the plugin's own secrets.
+  Answer `{blobRef}` for a file in the plugin's own cache. A blob
+  that was evicted, or that another plugin saved, makes the release
+  unavailable.
+- A release that has to be fetched or built first can answer either route with
+  `{pending: true, retryInMs?, job?, label?}`, as a kind's `/resolve` does.
+  Ether runs the named `/ether/job/*` route in the source plugin with
+  `{release: "<id>"}` as its payload. Meanwhile `release_files` answers
+  `started: true` and an open answers that the item is being prepared. The
+  calling plugin answers its own `/resolve` with `pending` and no `job`, and
+  asks again.
+- While that job runs, asking for the same release again joins it. This holds
+  on one server only: after a restart, or when several servers share the
+  database, the same job can run again, even at the same time. It can also run
+  once more when a `pending` answer crosses with the end of the job. Write it
+  so that running twice does no harm: save the finished file under the same
+  name, and mark the release ready only after the file is saved.
+- Up to four such jobs run at a time for a source plugin, together with the
+  jobs its own kinds start while preparing an item. When a new one finds no
+  place, `release_files` and `http.fetchToCache` fail with `jobs_busy` and
+  `retryAfterSec`, and an open answers 503 `jobs_busy`. Nothing was started, so
+  ask again later. A `job` that is not an `/ether/job/*` route makes the release
+  unavailable. `pending` without a `job` is allowed when the plugin's own work is
+  already under way.
 
 A `pluginRelease` handed back by a caller is honoured only for an enabled
 plugin that declares `source.search`.
@@ -2198,6 +2228,23 @@ from a different URL need the same strong ETag and total length as the probe. Wi
 `resume: true`, retries continue each range's saved progress.
 Incompatible range responses fall back to a single download. The operation
 runs synchronously within the calling plugin invocation. Cache eviction still applies to returned refs.
+
+To save one file of a source plugin's release (`pluginRelease` on a candidate),
+pass `release` and `file` in place of `url`:
+
+```typescript
+const cached = await ctx.ether.http.fetchToCache!({
+  release: candidate.pluginRelease,
+  file: "disc.cue",
+  libraryKey, name: "disc.cue",
+});
+```
+
+Only `libraryKey`, `name` and `timeoutMs` go with it. The source plugin opens
+the file with its own network permission, so the calling plugin needs `sources`
+permission and not the source's hosts. The size limits and the digests in the
+result are the same as for a URL. While the source plugin prepares the file the
+call fails; ask `release_files` first and wait while it answers `started`.
 
 A single explicit HTTP byte range also supports parallel downloads and resume
 when the server returns a verifiable range with a known total length. For

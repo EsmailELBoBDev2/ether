@@ -2085,6 +2085,8 @@ export interface OpenStreamResponse {
   headers?: Record<string, string>;
   expiresAt?: string;
   file?: string;
+  /** A file in this plugin's own library cache. For releases of a category search. */
+  blobRef?: string;
 }
 
 export interface SubtitleItem {

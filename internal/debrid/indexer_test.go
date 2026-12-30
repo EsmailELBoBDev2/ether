@@ -23,6 +23,30 @@ func (r *resolvingInner) ResolveTorrent(_ context.Context, rel core.Release) (co
 	return rel, nil
 }
 
+func TestSearchSkipsRefusedAccounts(t *testing.T) {
+	now := time.Unix(1234, 0)
+	h := newHarnessWithClock(t, 1024, func() time.Time { return now }, config.DebridRealDebrid, config.DebridTorBox)
+	idx := NewIndexer(&fakeInner{}, h.svc)
+	entries := h.svc.active()
+	check := func(want bool) {
+		t.Helper()
+		result := idx.filterControlledSearch(t.Context(), core.IndexerSearchResult{Releases: []core.Release{{ID: "stored", Protocol: core.ProtocolTorrent}}}, true)
+		if (len(result.Releases) > 0) != want {
+			t.Errorf("torrent offered: %t, want %t", len(result.Releases) > 0, want)
+		}
+	}
+	for i, e := range entries {
+		e.mu.Lock()
+		e.state, e.until = "auth_failed", now.Add(authBackoff)
+		e.mu.Unlock()
+		check(i == 0)
+	}
+	entries[0].mu.Lock()
+	entries[0].until = now
+	entries[0].mu.Unlock()
+	check(true)
+}
+
 func TestIndexerSearchFiltersAndOrdersTorrents(t *testing.T) {
 	h := newHarness(t, 1<<20, "torbox")
 	h.provs["torbox-0"].bulk = true

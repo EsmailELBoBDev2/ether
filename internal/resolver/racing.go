@@ -414,7 +414,7 @@ func (s *Service) applyFallbackValidations(ctx context.Context, tr *Trace, fbs [
 				}
 			}
 		}
-		if errors.Is(fv.val.err, core.ErrReleaseIdentity) || fv.val.healthy && fv.val.err == nil {
+		if skipCandidate(fv.val.err) || fv.val.healthy && fv.val.err == nil {
 			continue
 		}
 		if fv.val.err != nil && !permanentFailure(fv.val.err) {
@@ -687,7 +687,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			} else {
 				ct.Reason = "health: unhealthy"
 			}
-			if errors.Is(v.err, core.ErrReleaseIdentity) {
+			if skipCandidate(v.err) {
 				continue
 			}
 			if v.err != nil && !permanentFailure(v.err) {

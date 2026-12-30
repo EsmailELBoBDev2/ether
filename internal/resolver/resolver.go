@@ -2536,7 +2536,9 @@ func (s *Service) rankWith(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	sreq = s.withAnimeNames(ctx, sreq, req.Title)
 	sreq.Daily = sreq.Daily || s.dailyShows.known(sreq, s.now)
-	results = routedReleases(ctx, results)
+	if !env.keep && !env.evidence {
+		results = s.routedReleases(ctx, results)
+	}
 	sreq = s.withBroadcastEpisodes(ctx, sreq, results)
 	results = s.withOtherNumbers(ctx, sreq, results)
 	if only, _ := ctx.Value(streamingVersionKey{}).(bool); only {
@@ -2592,7 +2594,7 @@ func onlyUncachedOrDead(cands []candidate, tr *Trace) bool {
 		switch {
 		case ct.err != nil && errors.Is(ct.err, core.ErrNotCached) && protocolOf(c.rel) == core.ProtocolTorrent:
 			sawUncached = true
-		case errors.Is(ct.err, core.ErrDebridAddPaced), debrid.IsListLookupDeferred(ct.err), errors.Is(ct.err, core.ErrWrongContent), errors.Is(ct.err, core.ErrReleaseIdentity), ct.err == nil, permanentFailure(ct.err):
+		case errors.Is(ct.err, core.ErrDebridAddPaced), debrid.IsListLookupDeferred(ct.err), errors.Is(ct.err, core.ErrWrongContent), skipCandidate(ct.err), ct.err == nil, permanentFailure(ct.err):
 		default:
 			return false
 		}

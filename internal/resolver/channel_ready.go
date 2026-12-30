@@ -31,7 +31,7 @@ func (s *Service) ReadyChannelRelease(ctx context.Context, req core.ResolveReque
 			}
 		}
 	} else {
-		if pin, _ := s.pinForResolve(req); pin != nil {
+		if pin, _ := s.pinForResolve(ctx, req); pin != nil {
 			results = withRelease(results, pin.Release)
 		}
 		if vc := s.viewerTitleChoiceForResolve(ctx, req, channelExcludeSet(req.Exclude)); vc != nil {
@@ -132,7 +132,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 
 	// Owner pins lead Auto. A strict pin never falls back to another source;
 	// a preferred pin falls through if unavailable.
-	if pin, _ := s.pinForResolve(req); pin != nil && route.allowsExplicit(pin.Release) {
+	if pin, _ := s.pinForResolve(ctx, req); pin != nil && route.allowsExplicit(pin.Release) {
 		if idx := slices.IndexFunc(results, func(r core.Release) bool { return r.ID == pin.Release.ID }); idx >= 0 && eligible(results[idx], true) {
 			return results[idx], true
 		}
@@ -219,7 +219,7 @@ func (s *Service) ResolveReadyChannel(ctx context.Context, req core.ResolveReque
 	if exactUHD {
 		req.Prefer = req.Client.BroadcastReadyRelease
 	} else {
-		pin, pinNote := s.pinForResolve(req)
+		pin, pinNote := s.pinForResolve(ctx, req)
 		if pinNote == pinSkippedByRoutingNote {
 			s.notePinSkippedByRouting(context.WithValue(ctx, requestBookkeepingKey{}, true), req, pinNote)
 		}

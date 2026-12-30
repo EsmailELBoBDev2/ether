@@ -76,19 +76,19 @@ func (s *Service) libraryReleases(ctx context.Context, req core.ResolveRequest, 
 	}
 	var releases []core.Release
 	fingerprints := map[vault.Key]string{}
+	accounts := s.playbackAccounts()
 	for _, e := range entries {
-		if e.Health == vault.HealthDead {
-			// A dead private copy still marks its hash after a restart, so
-			// Keep cannot bind a public twin of it as public.
-			if e.Private && core.KeepWork(ctx) {
-				core.NotePrivate(ctx, []core.Release{vaultSearchRelease(e)})
-			}
+		rel := vaultSearchRelease(e)
+		// Even a skipped copy rules out treating its twin as public.
+		if rel.Private {
+			core.NotePrivate(ctx, []core.Release{rel})
+		}
+		if e.Health == vault.HealthDead || !accounts.Allows(rel.Protocol) {
 			continue
 		}
-		releases = append(releases, vaultSearchRelease(e))
+		releases = append(releases, rel)
 		fingerprints[e.Key] = e.ProfileFP
 	}
-	core.NotePrivate(ctx, releases) // the library's private copies count after a restart
 	return releases, fingerprints
 }
 

@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -13,16 +14,34 @@ func (m *Manager) alwaysUsenet() bool {
 	return cfg.SourceAlwaysFirst && strings.EqualFold(strings.TrimSpace(cfg.SourcePreference), "usenet")
 }
 
+func (m *Manager) playbackAccountAvailable(r core.Release) bool {
+	check, ok := m.deps.Resolver.(interface{ PlaybackAccountAvailable(core.Release) bool })
+	return !ok || check.PlaybackAccountAvailable(r)
+}
+
 // Cached resolutions and backups can outlive a routing change. Native local
 // files remain eligible through the resolver's local-file path.
 func (m *Manager) sourceAllowedByAlwaysUsenet(release core.Release) bool {
-	return release.Protocol == core.ProtocolUsenet || release.GrantedLocalFile() || !m.alwaysUsenet()
+	return m.cachedSourceError(release) == nil
+}
+
+func (m *Manager) cachedSourceError(release core.Release) error {
+	if !m.playbackAccountAvailable(release) {
+		return core.ErrNotAvailable
+	}
+	if release.Protocol != core.ProtocolUsenet && !release.GrantedLocalFile() && m.alwaysUsenet() {
+		return fmt.Errorf("%w: Always Usenet only uses Usenet", core.ErrNotAvailable)
+	}
+	return nil
 }
 
 // A remembered release must not bypass an owner's explicit source choice.
 // Resolve again when it belongs to the other source: the resolver still applies
 // quality policy, pins and availability, and can fall back when needed.
 func (m *Manager) resumeSourceAllowed(release core.Release) bool {
+	if !m.playbackAccountAvailable(release) {
+		return false
+	}
 	if release.OwnLocalFile() {
 		return true // the owner's own file is no source to choose among
 	}

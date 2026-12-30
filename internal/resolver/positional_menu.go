@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
@@ -507,7 +508,8 @@ func (s *Service) positionalPoolKey(key core.RatingKey, revision uint64, req cor
 		Pin      string
 		Local    []string
 		Higher   bool
-	}{key, revision, searchCacheKey(s.titleSearchRequest(t)), titleOriginalLanguage(t), t.Runtime, req.Client, user, profile, langs, pinID, local, higher})
+		Accounts debrid.PlaybackAccounts
+	}{key, revision, searchCacheKey(s.titleSearchRequest(t)), titleOriginalLanguage(t), t.Runtime, req.Client, user, profile, langs, pinID, local, higher, s.playbackAccounts()})
 	if err != nil {
 		return [32]byte{}, false
 	}
@@ -529,7 +531,7 @@ func (s *Service) positionalMenuPool(ctx context.Context, req core.ResolveReques
 	members, revision, hasMembers := s.releaseSetFor(ctx, t.Key)
 	pinID := ""
 	var pinRel core.Release
-	if pin, ok := s.PinFor(t.Key); ok && !req.Client.Download {
+	if pin, ok := s.playbackPin(ctx, t.Key); ok && !req.Client.Download {
 		pinID, pinRel = pin.Release.ID, pin.Release
 	}
 	known := hasMembers || searchWarm || len(live) > 0

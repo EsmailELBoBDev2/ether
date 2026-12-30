@@ -346,6 +346,9 @@ func (c *KindCatalog) takeCacheKey(pluginID, key string) {
 		if other != pluginID && keys[key] {
 			delete(keys, key)
 			delete(c.quotas, other+"\x00"+key)
+			if c.blobs != nil {
+				c.blobs.UnbindPluginLibrary(other, key)
+			}
 			lost = append(lost, other)
 		}
 	}

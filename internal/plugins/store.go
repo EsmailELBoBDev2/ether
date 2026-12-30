@@ -807,7 +807,12 @@ func (s *storage) saveGrants(ctx context.Context, r Record, g *Grants, previous 
 			return 0, err
 		}
 		if preserve {
+			// The copy line this update's review added is an answer of its own.
+			accepted := g.CopyReleases
 			*g = old
+			if accepted != "" {
+				g.CopyReleases = accepted
+			}
 		} else {
 			g.keepOmitted(old)
 		}

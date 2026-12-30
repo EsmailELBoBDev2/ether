@@ -681,6 +681,13 @@ func (c *Cache) OpenPluginBlobForStat(ctx context.Context, pluginID, blobRef str
 	return nil, ErrNotFound
 }
 
+// UnbindPluginLibrary takes a library's files away from a plugin.
+func (c *Cache) UnbindPluginLibrary(pluginID, libraryKey string) {
+	c.mu.Lock()
+	delete(c.pluginLibs[pluginID], libraryKey)
+	c.mu.Unlock()
+}
+
 // NamespaceForPluginBlob returns the plugin-owned Namespace that holds blobRef,
 // or nil when no namespace owned by pluginID contains it.
 func (c *Cache) NamespaceForPluginBlob(pluginID, blobRef string) *Namespace {

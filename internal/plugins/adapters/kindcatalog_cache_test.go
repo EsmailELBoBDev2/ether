@@ -166,5 +166,16 @@ func TestCacheKeyHasOneHolder(t *testing.T) {
 		if (err == nil) == withLibrary {
 			t.Fatalf("library=%v: the holder's file: %v", withLibrary, err)
 		}
+		if withLibrary {
+			// Nor does it reach what the library's plugin saves there.
+			theirs, err := put(t.Context(), other, key, "theirs.json", strings.NewReader("the library's own"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f, err := open(t.Context(), holder, theirs); err == nil {
+				_ = f.Close()
+				t.Fatal("the former holder still opens the library's files")
+			}
+		}
 	}
 }

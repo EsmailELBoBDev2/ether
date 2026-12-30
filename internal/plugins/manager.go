@@ -562,7 +562,11 @@ func (m *Manager) SetGrants(ctx context.Context, id string, g Grants) error {
 		g.LiveTVSources = normalizeGrantIDs(g.LiveTVSources)
 	}
 	switch g.CopyReleases {
-	case "", CopyReleasesAllowed, CopyReleasesDeclined, CopyReleasesWanted:
+	case CopyReleasesWanted:
+		// Only the plugin's own try opens the question: a page that still shows
+		// it must not undo an answer given since.
+		g.CopyReleases = ""
+	case "", CopyReleasesAllowed, CopyReleasesDeclined:
 	default:
 		return &ValidationError{Fields: []FieldError{{Field: "copyReleases", Message: "The request was not understood."}}}
 	}

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 var liveTagURI = regexp.MustCompile(`URI="([^"]+)"`)
 
 type sessionLive struct {
+	worker  bool
 	service *livetv.Service
 	app     *App
 	cached  func(context.Context, core.RatingKey) (*core.Title, error)
@@ -48,7 +50,7 @@ func (l sessionLive) allowed(ctx context.Context, viewer *core.Viewer, id string
 	return l.service.AllowedChannelCached(ctx, viewer, id, l.cached)
 }
 func (l sessionLive) AllowedSession(ctx context.Context, viewer *core.Viewer, id, sessionID string) error {
-	if l.app.liveSessionRemote(sessionID) {
+	if !l.worker && l.app.livePublic(sessionID) {
 		// A broker checks access before each media request. Once a play
 		// is established, the entry can recheck the current channel and
 		// programme locally even when the worker has stopped answering.
@@ -167,7 +169,7 @@ func (l sessionLive) TuneMedia(ctx context.Context, viewer *core.Viewer, id stri
 	return info.ID, info.MediaInfo, err
 }
 func (l sessionLive) LiveVideoEncoded(id string) (bool, error) {
-	if l.app.liveSessionRemote(id) {
+	if !l.worker && l.app.livePublic(id) {
 		return callLiveTVWorker[bool](context.Background(), l.app, "encoded", liveTVWorkRequest{ID: id})
 	}
 	return l.service.LiveVideoEncoded(id)
@@ -185,15 +187,15 @@ func (l sessionLive) OpenFilm(ctx context.Context, viewer *core.Viewer, caps cor
 // Running reports a channel that hasn't ended. One that nobody can be asked about counts as
 // running: serving it says more.
 func (l sessionLive) Running(id string) bool {
-	if l.app.liveSessionRemote(id) {
+	if !l.worker && l.app.livePublic(id) {
 		running, err := callLiveTVWorker[bool](context.Background(), l.app, "running", liveTVWorkRequest{ID: id})
-		return err != nil || running
+		return err != nil && !errors.Is(err, core.ErrNotFound) || running
 	}
 	return l.service.Running(id)
 }
 
 func (l sessionLive) Stop(ctx context.Context, viewer *core.Viewer, id string) error {
-	if l.app.liveSessionRemote(id) {
+	if !l.worker && l.app.livePublic(id) {
 		in := liveTVWorkFor(ctx, viewer)
 		in.ID = id
 		_, err := callLiveTVWorker[any](ctx, l.app, "stop", in)
@@ -213,7 +215,7 @@ func normalizeLiveTail(tail string) string {
 }
 
 func (l sessionLive) Serve(w http.ResponseWriter, r *http.Request, viewer *core.Viewer, id, tail, base string) {
-	if l.app.liveSessionRemote(id) {
+	if !l.worker && l.app.livePublic(id) {
 		in := liveTVMediaRequest{ID: id, Tail: tail, Base: base, Surface: core.LiveApp(r.Context())}
 		if err := l.app.relayLiveTVMedia(w, r, "broker", viewer, in); err != nil {
 			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
@@ -279,6 +281,7 @@ func (l sessionLive) Serve(w http.ResponseWriter, r *http.Request, viewer *core.
 }
 
 type livePlaylistWriter struct {
+	holder string
 	http.ResponseWriter
 	from, to          []byte
 	flatSegments      bool
@@ -391,7 +394,7 @@ func liveTVClientCaps(caps core.ClientCaps) core.ClientCaps {
 }
 
 func (l sessionLive) LiveWindow(ctx context.Context, id string) (frontend.LiveWindow, error) {
-	if l.app.liveSessionRemote(id) {
+	if !l.worker && l.app.livePublic(id) {
 		return callLiveTVWorker[frontend.LiveWindow](ctx, l.app, "window", liveTVWorkRequest{ID: id})
 	}
 	window, err := l.service.LiveWindow(ctx, id)
@@ -402,7 +405,7 @@ func (l sessionLive) LiveWindow(ctx context.Context, id string) (frontend.LiveWi
 }
 
 func (l sessionLive) TouchLiveSession(ctx context.Context, viewer *core.Viewer, id string) error {
-	if l.app.liveSessionRemote(id) {
+	if !l.worker && l.app.livePublic(id) {
 		in := liveTVWorkFor(ctx, viewer)
 		in.ID = id
 		_, err := callLiveTVWorker[any](ctx, l.app, "touch", in)

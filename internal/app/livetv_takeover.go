@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/livetv"
@@ -19,7 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/sockerr"
 )
 
-// Only the server that admitted the viewer can replay that tune. The public
+// Only the current coordinator can replay a tune. The public
 // address remains valid even when the replacement has a different worker ID.
 type routedPlay struct {
 	tune         liveTVWorkRequest
@@ -27,17 +29,23 @@ type routedPlay struct {
 	subscription int64
 	format       liveFormat
 
-	mu          sync.Mutex
-	current     string
-	started     time.Time
-	grant       string // session-scoped media grant on the original playlist
-	position    livetv.Continuation
-	last        *livePlaylist
-	replayUntil time.Time
-	opening     chan struct{}
-	cancel      context.CancelFunc
-	expire      *time.Timer
-	stopped     bool
+	mu                   sync.Mutex
+	current              string
+	started              time.Time
+	grant                string // session-scoped media grant on the original playlist
+	position             livetv.Continuation
+	last                 *livePlaylist
+	replayUntil          time.Time
+	opening              chan struct{}
+	cancel               context.CancelFunc
+	expire               *time.Timer
+	stopped              bool
+	record               playstate.PlayRecord
+	worker, boot, holder string
+	broker               json.RawMessage
+	offset, edge         float64
+	saved                livetv.Continuation
+	savedAt              time.Time
 }
 
 type liveFormat struct {
@@ -89,8 +97,15 @@ func (a *App) publicPlay(id string) *routedPlay {
 }
 
 func (a *App) rememberTune(in liveTVWorkRequest, info frontend.LiveTVSessionInfo) {
+	a.keepTune(newRoutedPlay(in, info))
+}
+
+func newRoutedPlay(in liveTVWorkRequest, info frontend.LiveTVSessionInfo) *routedPlay {
 	in.target, in.viewer = nil, nil
-	p := &routedPlay{tune: in, id: info.ID, current: info.ID, started: info.StartedAt, subscription: info.SubscriptionID, format: outputFormat(info.MediaInfo)}
+	return &routedPlay{tune: in, id: info.ID, current: info.ID, started: info.StartedAt, subscription: info.SubscriptionID, format: outputFormat(info.MediaInfo)}
+}
+
+func (a *App) keepTune(p *routedPlay) {
 	p.expire = time.AfterFunc(core.PausedSessionRetention, func() { a.forgetTune(p) })
 	a.livePlays.Store(p.id, p)
 }
@@ -100,7 +115,9 @@ func (a *App) forgetTune(p *routedPlay) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.stopped = true
-	p.expire.Stop()
+	if p.expire != nil {
+		p.expire.Stop()
+	}
 	if p.cancel != nil {
 		p.cancel()
 	}
@@ -121,9 +138,9 @@ func (a *App) routedPlay(id string) (*routedPlay, string) {
 // Keep only the last media list, in the address space of the player. Its
 // scoped links must never be replayed on a different surface or grant path.
 type livePlaylist struct {
-	action, surface, base string
-	body                  string
-	sequence, start       string
+	Action, Surface, Base string
+	Body                  string
+	Sequence, Start       string
 }
 
 func (p *routedPlay) matchesViewer(id int64, delegated bool) bool {
@@ -167,22 +184,44 @@ func (p *routedPlay) playlist(id, action string, in liveTVMediaRequest, pw *live
 			if liveIndex(action, in) {
 				p.replayUntil = time.Time{}
 				p.last = &livePlaylist{
-					action: action, surface: in.Surface, base: in.Base, body: list,
-					sequence: pw.Header().Get("X-Ether-Live-Media-Sequence"),
-					start:    pw.Header().Get("X-Ether-Live-Window-Start"),
+					Action: action, Surface: in.Surface, Base: in.Base, Body: list,
+					Sequence: pw.Header().Get("X-Ether-Live-Media-Sequence"),
+					Start:    pw.Header().Get("X-Ether-Live-Window-Start"),
 				}
 			}
 			p.position = livetv.Continuation{Next: next, Disc: disc}
+			if liveIndex(action, in) {
+				start, _ := strconv.ParseFloat(p.last.Start, 64)
+				if p.offset != 0 && p.last.Start != "" {
+					start += p.offset
+					p.last.Start = strconv.FormatFloat(start, 'f', 9, 64)
+					pw.Header().Set("X-Ether-Live-Window-Start", p.last.Start)
+				}
+				for _, line := range strings.Split(list, "#EXTINF:")[1:] {
+					value, _, _ := strings.Cut(line, ",")
+					seconds, _ := strconv.ParseFloat(value, 64)
+					start += seconds
+				}
+				p.edge = max(p.edge, start)
+			}
 		}
 	}
 }
 
 // A failed request is only suspicion. Ask about this exact session on a
 // fresh connection. Never turn a successful "stopped" answer into a new tune.
-func (a *App) lostLiveWorker(ctx context.Context, id string) bool {
+func (a *App) lostLiveWorker(ctx context.Context, p *routedPlay, id string) bool {
 	ctx, done := context.WithTimeout(ctx, 3*time.Second)
 	defer done()
-	var previousRefusal bool
+	p.mu.Lock()
+	worker, boot, holder := p.worker, p.boot, p.holder
+	p.mu.Unlock()
+	retire := func() {
+		if holder != "" && a.playStore().Current(ctx, p.snapshotRecord()) {
+			_ = a.livetv.RetireViewerLogin(ctx, worker, holder)
+		}
+	}
+	var previousRefusal, closed bool
 	for ctx.Err() == nil {
 		check, cancel := context.WithTimeout(ctx, time.Second)
 		running, err := sendLiveTVWorker[bool](check, a, "running", liveTVWorkRequest{ID: id})
@@ -194,6 +233,10 @@ func (a *App) lostLiveWorker(ctx context.Context, id string) bool {
 			return false
 		}
 		refused := errors.Is(err, outbound.ErrEndpointUnavailable) || sockerr.IsConnReset(err)
+		if closed && errors.Is(err, outbound.ErrConnectionRefused) {
+			retire()
+		}
+		closed = errors.Is(err, outbound.ErrConnectionRefused)
 		if refused && previousRefusal {
 			return true
 		}
@@ -201,6 +244,10 @@ func (a *App) lostLiveWorker(ctx context.Context, id string) bool {
 		if nodes, e := a.cluster.Nodes(ctx); e == nil {
 			found := false
 			for _, n := range nodes {
+				if n.Live && worker != "" && n.ID == worker && n.Incarnation != "" && n.Incarnation != boot {
+					retire()
+					return true
+				}
 				if n.Live && liveRoute(n) == livetv.SessionRoute(id) {
 					found = true
 					break
@@ -259,7 +306,10 @@ func (a *App) recoverLive(ctx context.Context, p *routedPlay, id string, deadlin
 				p.opening, p.cancel = nil, nil
 				p.mu.Unlock()
 			}()
-			if a.lostLiveWorker(job, id) {
+			if rec := p.snapshotRecord(); rec.ID != "" && !a.playStore().Current(job, rec) {
+				return
+			}
+			if a.lostLiveWorker(job, p, id) {
 				p.workerLost(time.Now())
 				a.reopenLive(job, p, id)
 			}
@@ -298,6 +348,11 @@ func (a *App) reopenLive(ctx context.Context, p *routedPlay, id string) {
 	ctx = context.WithValue(ctx, liveRetryKey{}, retry)
 	ctx = livetv.WithContinuation(ctx, retry.position)
 	for ctx.Err() == nil {
+		if rec := p.snapshotRecord(); rec.ID != "" {
+			if !a.playStore().Current(ctx, rec) || a.liveOrder(ctx, p, false) != nil {
+				return
+			}
+		}
 		// A switch through another entry may have outlived the worker
 		// and its expiry notice. Only a newer tune can displace this one.
 		if a.playback != nil && in.Caps.ClientID != "" {
@@ -326,6 +381,11 @@ func (a *App) reopenLive(ctx context.Context, p *routedPlay, id string) {
 			stopped := p.stopped || outputFormat(info.MediaInfo) != p.format
 			if !stopped {
 				p.current, p.started = info.ID, info.StartedAt
+				if p.record.ID != "" {
+					p.workerNode(a)
+					p.offset = p.edge
+					stopped = p.save(ctx, a.playStore()) != nil
+				}
 			}
 			a.retireLiveWorker(id, in.ViewerID)
 			p.mu.Unlock()
@@ -419,12 +479,21 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, in live
 	if method == "allowed-session" {
 		id = in.Session
 	}
-	p, current := a.routedPlay(id)
-	if p == nil || in.target != nil {
+	if in.target != nil {
+		return sendLiveTVWorker[T](ctx, a, method, in)
+	}
+	p, current, err := a.findLive(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	if p == nil {
 		return sendLiveTVWorker[T](ctx, a, method, in)
 	}
 	stop := method == "owner-stop" || method == "stop" && in.ViewerID == p.tune.ViewerID
 	if stop {
+		if err := a.stopLiveRecord(ctx, p.snapshotRecord()); err != nil {
+			return out, err
+		}
 		p.mu.Lock()
 		opening := p.opening != nil && p.current == current
 		if opening {
@@ -505,7 +574,7 @@ func (p *routedPlay) pendingReply(w http.ResponseWriter, r *http.Request, action
 	}
 	h := w.Header()
 	if liveIndex(action, in) {
-		if last == nil || last.action != action || last.surface != in.Surface || last.base != in.Base {
+		if last == nil || last.Action != action || last.Surface != in.Surface || last.Base != in.Base {
 			return false
 		}
 		if !allowed() {
@@ -514,14 +583,14 @@ func (p *routedPlay) pendingReply(w http.ResponseWriter, r *http.Request, action
 		}
 		h.Set("Content-Type", "application/vnd.apple.mpegurl")
 		h.Set("Cache-Control", "no-store")
-		if last.sequence != "" {
-			h.Set("X-Ether-Live-Media-Sequence", last.sequence)
-			h.Set("X-Ether-Live-Window-Start", last.start)
+		if last.Sequence != "" {
+			h.Set("X-Ether-Live-Media-Sequence", last.Sequence)
+			h.Set("X-Ether-Live-Window-Start", last.Start)
 			h.Add("Access-Control-Expose-Headers", "X-Ether-Live-Media-Sequence, X-Ether-Live-Window-Start")
 		}
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
-			_, _ = io.WriteString(w, last.body)
+			_, _ = io.WriteString(w, last.Body)
 		}
 		return true
 	}
@@ -576,6 +645,9 @@ func (a *App) serveRoutedPlay(w http.ResponseWriter, r *http.Request, action str
 	pw := &livePlaylistWriter{ResponseWriter: w, from: []byte("/livetv/sessions/" + id + "/"), to: []byte("/livetv/sessions/" + p.id + "/")}
 	if !a.liveSessionRemote(id) {
 		a.serveRelayedLiveTV(pw, r, action, in)
+		if liveIndex(action, in) && p.snapshotRecord().ID != "" {
+			pw.holder = a.livetv.ViewerLogin(id)
+		}
 	} else if err := a.relayRoutedMedia(pw, r, action, in, p); err != nil {
 		if p.pendingReply(w, r, action, in, func() bool {
 			ctx := core.WithLiveApp(r.Context(), in.Surface)
@@ -603,6 +675,15 @@ func (a *App) serveRoutedPlay(w http.ResponseWriter, r *http.Request, action str
 	}
 	if pw.playlist && (pw.status == 0 || pw.status == http.StatusOK) && p.matchesViewer(in.ViewerID, in.Delegated) {
 		p.playlist(id, action, in, pw)
+		if liveIndex(action, in) {
+			if e := a.checkpointPlaylist(r.Context(), p, id, pw.holder); e != nil {
+				if _, err := a.playStore().Lookup(r.Context(), "live", p.id); errors.Is(err, core.ErrNotFound) {
+					http.NotFound(w, r)
+					return nil
+				}
+				return e
+			}
+		}
 	}
 	pw.finish()
 	return nil

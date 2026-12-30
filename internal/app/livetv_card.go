@@ -42,14 +42,14 @@ func (a *App) liveSessionRemote(id string) bool {
 		return true
 	}
 	tag := livetv.SessionRoute(id)
-	return tag != "" && a.autoLiveRelay() && tag != liveRoute(a.cluster.Self())
+	return tag != "" && a != nil && (a.playStore() != nil || a.autoLiveRelay()) && tag != liveRoute(a.cluster.Self())
 }
 
 // New work chooses a node. Every later request follows the session even
 // when the worker fills, starts draining or loses hardware acceleration.
 func (a *App) viewerTransport(ctx context.Context, id string, target *cluster.Node, existing bool) (*url.URL, *outbound.Transport, error) {
 	tag := livetv.SessionRoute(id)
-	if target == nil && (tag == "" || !a.autoLiveRelay()) {
+	if target == nil && (tag == "" || a.playStore() == nil && !a.autoLiveRelay()) {
 		return a.liveTVTransport(ctx, existing)
 	}
 	guard := a.deployment.getGuard()
@@ -154,7 +154,7 @@ func (a *App) admitCardTune(ctx context.Context, in liveTVWorkRequest) bool {
 // Choose before opening a provider line. Probing and recovery can turn an
 // apparent copy into a conversion, and a steady broadcast has its own encoder.
 // Keep the whole tune on one worker so that its line and timeline stay together.
-func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, direct *frontend.DirectLiveTarget, caps core.ClientCaps, session string) (context.Context, frontend.LiveTVSessionInfo, error, bool) {
+func (a *App) selectLiveTune(ctx context.Context, viewer *core.User, id string, direct *frontend.DirectLiveTarget, caps core.ClientCaps, session string) (context.Context, frontend.LiveTVSessionInfo, error, bool) {
 	var empty frontend.LiveTVSessionInfo
 	if !a.autoLiveRelay() || viewer == nil || !a.liveTVWorkAllowed() {
 		return ctx, empty, nil, false
@@ -284,7 +284,7 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 		if errors.Is(err, errLiveDeclined) || errors.Is(err, frontend.ErrTranscodeCapacity) {
 			continue
 		}
-		if err == nil && !reopening {
+		if err == nil && !reopening && !a.playStore().Enabled() {
 			if !in.Handover {
 				a.forgetPrevious(in.ViewerID, in.Caps, in.Choices.Pressed)
 			}

@@ -60,7 +60,7 @@ func TestRefusedDialIsEndpointUnavailable(t *testing.T) {
 	if response != nil {
 		response.Body.Close()
 	}
-	if !errors.Is(err, ErrEndpointUnavailable) {
+	if !errors.Is(err, ErrEndpointUnavailable) || !errors.Is(err, ErrConnectionRefused) {
 		t.Fatalf("refused dial: %v", err)
 	}
 }

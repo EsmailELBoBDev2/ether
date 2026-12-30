@@ -1,0 +1,74 @@
+package app
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/livetv"
+)
+
+// No video card is involved. A channel opened on the first server must
+// be addressable and stoppable through the second server too.
+func TestLiveChannelAcrossDoors(t *testing.T) {
+	pair := newServerPair(t)
+	ctx := t.Context()
+	a, b := pair.apps[0], pair.apps[1]
+	for _, server := range pair.apps {
+		defer server.startLiveTVPlacement(ctx)()
+	}
+	for deadline := time.Now().Add(20 * time.Second); !a.liveTVWorkAllowed() || !b.liveTVWorkAllowed(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("live placement did not start")
+		}
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".ts") {
+			fmt.Fprint(w, "channel piece")
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:17\n#EXTINF:4,\n/a.ts\n#EXTINF:4,\n/b.ts\n")
+	}))
+	defer up.Close()
+	ch, err := a.livetv.SaveChannel(ctx, livetv.Channel{ID: "across", Name: "Across", Number: "1", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/index.m3u8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.livetv.LineupWritten(ctx)
+	viewer, err := a.users.Owner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := surfaceLiveTV{app: a, surface: "plex"}, surfaceLiveTV{app: b, surface: "plex"}
+	info, err := first.TuneWithSession(ctx, viewer, ch.ID, core.ClientCaps{ClientID: "screen"}, "tv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Stop(ctx, info.ID, viewer)
+	read := func(s surfaceLiveTV, want int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.ServePlaylist(w, httptest.NewRequestWithContext(ctx, "GET", "/live/index.m3u8", nil), info.ID, viewer)
+		if w.Code != want || want == 200 && !strings.Contains(w.Body.String(), "#EXTINF:") {
+			t.Fatalf("playlist on %s: got %d, want %d: %.180s", s.app.cluster.Self().ID, w.Code, want, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	read(first, 200)
+	start := time.Now()
+	read(second, 200)
+	t.Logf("same worker through second door in %v", time.Since(start))
+	if !a.livetv.Running(info.ID) || b.livetv.Running(info.ID) {
+		t.Fatal("reading through the second door displaced the working input")
+	}
+	if err := second.Stop(ctx, info.ID, viewer); err != nil {
+		t.Fatal(err)
+	}
+	read(first, 404)
+	read(second, 404)
+}

@@ -1,0 +1,351 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/livetv"
+)
+
+// The play store seals this record, including the scoped grants. No media,
+// login PIN, in-process handles or worker selection hints are needed to resume.
+type liveBinding struct {
+	Tune                           liveTVWorkRequest
+	Current, Worker, Boot, Holder  string
+	Subscription                   int64
+	Started                        time.Time
+	Container, Video, Audio, Grant string
+	Position                       livetv.Continuation
+	Last                           *livePlaylist
+	ReplayUntil                    time.Time
+	Offset, Edge                   float64
+	Broker                         json.RawMessage
+}
+
+func (a *App) livePublic(id string) bool {
+	return a.liveSessionRemote(id) || a != nil && a.playStore() != nil && livetv.SessionRoute(id) != ""
+}
+
+func (p *routedPlay) workerNode(a *App) {
+	p.worker, p.boot, p.holder = "", "", ""
+	tag := livetv.SessionRoute(p.current)
+	self := a.cluster.Self()
+	if liveRoute(self) == tag {
+		p.worker, p.boot = self.ID, self.Incarnation
+		return
+	}
+	if kept := a.members.Load(); kept != nil {
+		for _, n := range kept.nodes {
+			if liveRoute(n) == tag {
+				p.worker, p.boot = n.ID, n.Incarnation
+				return
+			}
+		}
+	}
+}
+
+// Caller holds p.mu through publication. A Stop or a new epoch invalidates
+// the write before the playlist can advertise the new sequence numbers.
+func (p *routedPlay) save(ctx context.Context, store *playstate.PlayStore) error {
+	if p.record.ID == "" {
+		return nil
+	}
+	if p.stopped {
+		return core.ErrNotFound
+	}
+	in := p.tune
+	in.PIN = core.LivePIN{}
+	in.ShareOnly, in.RecordingOnly, in.WaitForInput = false, false, false
+	in.Continue = livetv.Continuation{}
+	snapshot := liveBinding{
+		Tune: in, Current: p.current, Worker: p.worker, Boot: p.boot, Holder: p.holder,
+		Subscription: p.subscription, Started: p.started, Container: p.format.container, Video: p.format.video, Audio: p.format.audio,
+		Grant: p.grant, Position: p.position, Last: p.last, ReplayUntil: p.replayUntil, Offset: p.offset, Edge: p.edge, Broker: p.broker,
+	}
+	rec := p.record
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	rec.Payload = raw
+	rec, err = store.Save(ctx, rec)
+	if err == nil {
+		rec.Payload = nil
+		p.record = rec
+		p.saved = p.position
+		p.savedAt = time.Now()
+	}
+	return err
+}
+
+func (l sessionLive) BindLive(ctx context.Context, id, alias string, binding json.RawMessage) error {
+	if l.app == nil || l.app.playStore() == nil {
+		return nil
+	}
+	p, _ := l.app.routedPlay(id)
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.record.ID == "" {
+		return nil
+	}
+	p.record.Alias, p.broker = alias, binding
+	return p.save(ctx, l.app.playStore())
+}
+
+func decodeLive(rec playstate.PlayRecord) (*routedPlay, error) {
+	var b liveBinding
+	if json.Unmarshal(rec.Payload, &b) != nil || rec.Viewer != b.Tune.ViewerID || b.Tune.Choices == nil || livetv.SessionRoute(b.Current) == "" {
+		return nil, core.ErrNotFound
+	}
+	rec.Payload = nil
+	b.Tune.restoreTune(context.Background())
+	return &routedPlay{tune: b.Tune, id: rec.ID, current: b.Current, started: b.Started, subscription: b.Subscription,
+		format: liveFormat{b.Container, b.Video, b.Audio}, record: rec, worker: b.Worker, boot: b.Boot, holder: b.Holder,
+		grant: b.Grant, position: b.Position, last: b.Last, replayUntil: b.ReplayUntil, offset: b.Offset, edge: b.Edge, broker: b.Broker, saved: b.Position}, nil
+}
+
+// Only the coordinator caches a play. Other doors use this read to locate
+// the current worker, even when the original public ID points at a dead boot.
+func (a *App) findLive(ctx context.Context, id string) (*routedPlay, string, error) {
+	p, current := a.routedPlay(id)
+	if a == nil || a.playStore() == nil || livetv.SessionRoute(id) == "" {
+		return p, current, nil
+	}
+	if p != nil {
+		p.mu.Lock()
+		rec := p.record
+		p.mu.Unlock()
+		if rec.ID == "" || a.playStore().Current(ctx, rec) {
+			return p, current, nil
+		}
+	}
+	rec, err := a.playStore().Lookup(ctx, "live", id)
+	if err != nil {
+		return nil, id, err
+	}
+	if !rec.Pending {
+		rec, err = a.playStore().Claim(ctx, rec)
+		if err != nil {
+			if !errors.Is(err, playstate.ErrPending) && !errors.Is(err, playstate.ErrDenied) {
+				return nil, id, err
+			}
+			rec, err = a.playStore().Lookup(ctx, "live", id)
+			if err != nil {
+				return nil, id, err
+			}
+		}
+	}
+	return a.installLive(rec)
+}
+
+func (a *App) installLive(rec playstate.PlayRecord) (*routedPlay, string, error) {
+	p, err := decodeLive(rec)
+	if err != nil {
+		return nil, rec.ID, err
+	}
+	if !a.playStore().Owns(rec) {
+		return p, p.current, nil
+	}
+	for {
+		p.mu.Lock()
+		p.expire = time.AfterFunc(core.PausedSessionRetention, func() { a.forgetTune(p) })
+		prev, loaded := a.livePlays.LoadOrStore(p.id, p)
+		p.mu.Unlock()
+		if !loaded {
+			return p, p.current, nil
+		}
+		p.expire.Stop()
+		old := prev.(*routedPlay)
+		old.mu.Lock()
+		valid := old.record.Epoch >= rec.Epoch && !old.stopped
+		current := old.current
+		old.mu.Unlock()
+		if valid {
+			return old, current, nil
+		}
+		a.forgetTune(old)
+	}
+}
+
+// A newer press wins even when the worker died before sending its expiry
+// notification. A retune uses the original press, never the recovery time.
+func (a *App) liveOrder(ctx context.Context, p *routedPlay, replace bool) error {
+	in := p.tune
+	if in.Caps.ClientID == "" || in.Handover {
+		return nil
+	}
+	store := a.playStore()
+	records, err := store.List(ctx, "live", in.ViewerID, in.Caps.ClientID)
+	if err != nil {
+		return err
+	}
+	for _, rec := range records {
+		if rec.ID == p.id {
+			continue
+		}
+		other, err := decodeLive(rec)
+		if err != nil {
+			return err
+		}
+		next := other.tune
+		if livetv.ReplacesViewer(in.ViewerID, in.Caps, in.Choices.Pressed, next.ViewerID, next.Caps, next.Choices.Pressed) {
+			return core.ErrNotFound
+		}
+		if replace && livetv.ReplacesViewer(next.ViewerID, next.Caps, next.Choices.Pressed, in.ViewerID, in.Caps, in.Choices.Pressed) {
+			if err := a.stopLiveRecord(ctx, rec); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (a *App) stopLiveRecord(ctx context.Context, rec playstate.PlayRecord) error {
+	if rec.ID == "" {
+		return nil
+	}
+	store := a.playStore()
+	for {
+		err := store.Stop(ctx, rec)
+		if !errors.Is(err, playstate.ErrDenied) {
+			return err
+		}
+		rec, err = store.Lookup(ctx, "live", rec.ID)
+		if errors.Is(err, core.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, direct *frontend.DirectLiveTarget, caps core.ClientCaps, session string) (context.Context, frontend.LiveTVSessionInfo, error, bool) {
+	_, retry := ctx.Value(liveRetryKey{}).(liveRetry)
+	if a == nil || !a.playStore().Enabled() || retry || viewer == nil || !a.liveTVWorkAllowed() {
+		return a.selectLiveTune(ctx, viewer, id, direct, caps, session)
+	}
+	in := liveTVWorkFor(ctx, viewer)
+	in.ID, in.Direct, in.Caps, in.Session = id, direct, liveTVClientCaps(caps), session
+	in.DeferPlaylist = caps.DeferLivePlaylist
+	in.prepareTune(ctx, a)
+	ctx = core.WithPressed(ctx, in.Choices.Pressed)
+	local, info, err, handled := a.selectLiveTune(ctx, viewer, id, direct, caps, session)
+	if !handled {
+		local = livetv.WithViewerRoute(local, liveRoute(a.cluster.Self()), false, a.endPreviousLive)
+		if direct != nil {
+			info.ID, info.MediaInfo, err = (sessionLive{app: a, service: a.livetv}).tuneDirectHere(local, viewer, direct, caps, session)
+		} else {
+			info, err = a.livetv.Frontend().TuneWithSession(local, viewer, id, in.Caps, session)
+		}
+	}
+	if err != nil {
+		return ctx, info, err, true
+	}
+	p := newRoutedPlay(in, info)
+	p.record = playstate.PlayRecord{ID: info.ID, Kind: "live", Viewer: in.ViewerID, Device: in.Caps.ClientID}
+	p.workerNode(a)
+	if err = p.save(ctx, a.playStore()); err == nil {
+		err = a.liveOrder(ctx, p, true)
+	}
+	if err != nil {
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if p.record.Epoch > 0 {
+			_ = a.stopLiveRecord(c, p.record)
+		}
+		if a.liveSessionRemote(info.ID) {
+			_, _ = sendLiveTVWorker[any](c, a, "stop", liveTVWorkRequest{ID: info.ID, ViewerID: in.ViewerID})
+		} else {
+			_ = a.livetv.Stop(c, info.ID, viewer)
+		}
+		return ctx, frontend.LiveTVSessionInfo{}, err, true
+	}
+	a.keepTune(p)
+	return ctx, info, nil, true
+}
+
+func (p *routedPlay) snapshotRecord() playstate.PlayRecord {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.record
+}
+
+// Deliver through the coordinator while it is up. A failure before headers
+// leaves the response untouched so the same request can wait for the epoch.
+func (a *App) serveLiveDoor(w http.ResponseWriter, r *http.Request, action string, in liveTVMediaRequest, p *routedPlay, current string) error {
+	rec := p.snapshotRecord()
+	if !p.matchesViewer(in.ViewerID, in.Delegated) {
+		http.NotFound(w, r)
+		return nil
+	}
+	if rec.Pending && liveIndex(action, in) {
+		if in.Coordinate {
+			return core.ErrNotAvailable
+		}
+		ctx := r.Context()
+		if peer, endpoint, ok := a.fullServerPeer(ctx, rec.Node); ok && peer.Boot == rec.Boot {
+			call := in
+			call.Coordinate = true
+			call.target = &cluster.Node{ID: rec.Node, Incarnation: rec.Boot, InternalAddress: endpoint}
+			if err := a.relayLiveTV(w, r, liveTVWorkerPath+"media/"+action, "", &call); err == nil {
+				return nil
+			}
+		}
+		store := a.playStore()
+		for ctx.Err() == nil {
+			next, err := store.Wait(ctx, rec)
+			if err == nil && !next.Pending {
+				next, err = store.Claim(ctx, next)
+				if err == nil {
+					p, current, err = a.installLive(next)
+					if err != nil {
+						return err
+					}
+					break
+				}
+			}
+			rec, err = store.Lookup(ctx, "live", rec.ID)
+			if err != nil {
+				if errors.Is(err, core.ErrNotFound) {
+					http.NotFound(w, r)
+					return nil
+				}
+				return err
+			}
+			if rec.Pending {
+				// The live owner renewed, or another door won the claim.
+				// Serve the running worker without opening another input.
+				p, current, err = a.installLive(rec)
+				if err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
+	return a.serveRoutedPlay(w, r, action, in, p, current)
+}
+
+func (a *App) checkpointPlaylist(ctx context.Context, p *routedPlay, id string, holder string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.record.ID == "" || p.record.Pending || p.current != id {
+		return nil
+	}
+	if p.saved == p.position && p.holder == holder && time.Since(p.savedAt) < 30*time.Second {
+		return nil
+	}
+	p.holder = holder
+	return p.save(ctx, a.playStore())
+}

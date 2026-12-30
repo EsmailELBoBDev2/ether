@@ -915,7 +915,7 @@ func (s surfaceLiveTV) ServeXMLTV(w http.ResponseWriter, r *http.Request, u *fro
 	}
 }
 func (s surfaceLiveTV) Stop(ctx context.Context, id string, u *frontend.User) error {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		in := liveTVWorkFor(s.withApp(ctx), u)
 		in.ID = id
 		_, err := callLiveTVWorker[any](ctx, s.app, "stop", in)
@@ -928,7 +928,7 @@ func (s surfaceLiveTV) Stop(ctx context.Context, id string, u *frontend.User) er
 	return h.Stop(ctx, id, u)
 }
 func (s surfaceLiveTV) ServeDASHPart(w http.ResponseWriter, r *http.Request, id string, u *frontend.User, rep, n int, init bool) {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		if err := s.app.relayLiveTVMedia(w, r, "dash-part", u, liveTVMediaRequest{ID: id, Surface: s.surface, Rep: rep, Number: n, Init: init}); err != nil {
 			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
 		}
@@ -939,7 +939,7 @@ func (s surfaceLiveTV) ServeDASHPart(w http.ResponseWriter, r *http.Request, id 
 	}
 }
 func (s surfaceLiveTV) ServePlaylist(w http.ResponseWriter, r *http.Request, id string, u *frontend.User) {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		if err := s.app.relayLiveTVMedia(w, r, "playlist", u, liveTVMediaRequest{ID: id, Surface: s.surface}); err != nil {
 			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
 		}
@@ -950,7 +950,7 @@ func (s surfaceLiveTV) ServePlaylist(w http.ResponseWriter, r *http.Request, id 
 	}
 }
 func (s surfaceLiveTV) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id string, n int, u *frontend.User) {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		if err := s.app.relayLiveTVMedia(w, r, "segment", u, liveTVMediaRequest{ID: id, Surface: s.surface, Number: n}); err != nil {
 			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
 		}
@@ -961,7 +961,7 @@ func (s surfaceLiveTV) ServeRelaySegment(w http.ResponseWriter, r *http.Request,
 	}
 }
 func (s surfaceLiveTV) ServeResource(w http.ResponseWriter, r *http.Request, id, resource string, u *frontend.User) {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		if err := s.app.relayLiveTVMedia(w, r, "resource", u, liveTVMediaRequest{ID: id, Surface: s.surface, Tail: resource}); err != nil {
 			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
 		}
@@ -1126,7 +1126,7 @@ func (s surfaceLiveTV) Sessions(ctx context.Context, u *frontend.User) []fronten
 	return nil
 }
 func (s surfaceLiveTV) Session(ctx context.Context, id string, u *frontend.User) (frontend.LiveTVSessionInfo, error) {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		in := liveTVWorkFor(s.withApp(ctx), u)
 		in.ID = id
 		return callLiveTVWorker[frontend.LiveTVSessionInfo](ctx, s.app, "session", in)
@@ -1140,7 +1140,7 @@ func (s surfaceLiveTV) Session(ctx context.Context, id string, u *frontend.User)
 
 // SessionWithQuality implements frontend.LiveTVQualityNegotiator.
 func (s surfaceLiveTV) SessionWithQuality(ctx context.Context, id string, u *frontend.User, quality frontend.LiveTVPlaybackQuality) (frontend.LiveTVSessionInfo, error) {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		in := liveTVWorkFor(s.withApp(ctx), u)
 		in.ID, in.Quality = id, quality
 		return callLiveTVWorker[frontend.LiveTVSessionInfo](ctx, s.app, "session", in)
@@ -1155,7 +1155,7 @@ func (s surfaceLiveTV) SessionWithQuality(ctx context.Context, id string, u *fro
 	return h.Session(ctx, id, u)
 }
 func (s surfaceLiveTV) ServeDASH(w http.ResponseWriter, r *http.Request, id string, u *frontend.User) error {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		return s.app.relayLiveTVMedia(w, r, "dash", u, liveTVMediaRequest{ID: id, Surface: s.surface})
 	}
 	h := s.host()
@@ -1165,7 +1165,7 @@ func (s surfaceLiveTV) ServeDASH(w http.ResponseWriter, r *http.Request, id stri
 	return h.ServeDASH(w, r, id, u)
 }
 func (s surfaceLiveTV) ServeHTTP(w http.ResponseWriter, r *http.Request, id string, u *frontend.User) error {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		return s.app.relayLiveTVMedia(w, r, "http", u, liveTVMediaRequest{ID: id, Surface: s.surface})
 	}
 	h := s.host()
@@ -1222,7 +1222,7 @@ func (s surfaceLiveTV) NoteClientActivity() {
 }
 func (s surfaceLiveTV) AuthenticateMediaGrant(r *http.Request, active func(context.Context, int64) *frontend.User) (*frontend.User, bool) {
 	id, _ := livetv.MediaCredential(r)
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		return s.app.authenticateLiveTVWorkerGrant(r, active)
 	}
 	if h := s.host(); h != nil {
@@ -1335,7 +1335,7 @@ func (s surfaceLiveTV) SeekCatchUp(ctx context.Context, v *frontend.User, id str
 }
 
 func (s surfaceLiveTV) TouchLiveSession(ctx context.Context, v *frontend.User, id string) error {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		in := liveTVWorkFor(s.withApp(ctx), v)
 		in.ID = id
 		_, err := callLiveTVWorker[any](ctx, s.app, "touch", in)
@@ -1352,7 +1352,7 @@ func (s surfaceLiveTV) TouchLiveSession(ctx context.Context, v *frontend.User, i
 }
 
 func (s surfaceLiveTV) CatchUpLiveWindow(ctx context.Context, id string) (frontend.LiveWindow, error) {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		in := liveTVWorkFor(s.withApp(ctx), nil)
 		in.ID = id
 		return callLiveTVWorker[frontend.LiveWindow](ctx, s.app, "window", in)
@@ -1393,7 +1393,7 @@ func (s surfaceLiveTV) LiveCatchUpMaxDays(ctx context.Context, v *frontend.Viewe
 }
 
 func (s surfaceLiveTV) LiveTimeshiftMinutes(ctx context.Context, id string) int {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		window, err := s.CatchUpLiveWindow(ctx, id)
 		if err == nil {
 			return window.TimeshiftMinutes
@@ -1408,7 +1408,7 @@ func (s surfaceLiveTV) LiveTimeshiftMinutes(ctx context.Context, id string) int 
 
 // ServeLiveSessionMedia keeps a start-over handoff on the scoped Vela media route.
 func (s surfaceLiveTV) ServeLiveSessionMedia(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, id, tail string) {
-	if s.appsOffered() && s.app.liveSessionRemote(id) {
+	if s.appsOffered() && s.app.livePublic(id) {
 		if err := s.app.relayLiveTVMedia(w, r, "broker", v, liveTVMediaRequest{ID: id, Surface: s.surface, Tail: tail}); err != nil {
 			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
 		}

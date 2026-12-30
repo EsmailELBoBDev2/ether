@@ -65,6 +65,8 @@ type LiveChannel struct {
 	Favorite                             bool
 	LastPlayed                           time.Time
 	Images                               []Image
+	// Failing is "recently" or "for_a_day" while no input of the channel works, else "".
+	Failing string
 }
 type LiveProgramme struct {
 	GuideGap                        bool `json:"guideGap,omitempty"`

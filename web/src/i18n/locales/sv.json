@@ -13013,7 +13013,10 @@
   "m_197f9f965cc0d7": "Streamar torrents som Torrin redan har.",
   "m_197fa1b5e8b47d": "Inga bevis ännu.",
   "m_197fef09772e0d": "Länk",
+  "m_06140ed3b66c69": "Misslyckades nyligen",
+  "m_0dab0531b0f46e": "Fortfarande nere",
   "m_0edf27e8fe240a": "Innan en klusternod installerar en uppdatering startar Ether inga nya uppspelningar på den och väntar tills nodens egna är klara. Om någon fortfarande tittar när gränsen nås tar noden emot tittare igen och försöker senare. En fristående server ignorerar detta och väntar tills inget spelas upp.",
+  "m_1771b3f0efd984": "Nere i över ett dygn",
   "m_1982dc436baac0": "Webbplatsinställningar",
   "m_1983a5473350ed": "På den här kanalen",
   "m_1983b9b0ef1f2a": {

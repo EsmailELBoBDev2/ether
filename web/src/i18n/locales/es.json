@@ -13297,7 +13297,10 @@
   "m_197f9f965cc0d7": "Reproduce los torrents que Torrin ya tiene.",
   "m_197fa1b5e8b47d": "Aún no hay evidencia.",
   "m_197fef09772e0d": "Enlace",
+  "m_06140ed3b66c69": "Falló hace poco",
+  "m_0dab0531b0f46e": "Sigue caído",
   "m_0edf27e8fe240a": "Antes de que un nodo del clúster instale una actualización, Ether no permite nuevas reproducciones en él y espera a que terminen las que están en curso. Si alguien sigue viendo algo al llegar al límite, el nodo vuelve a dar servicio y lo intenta más tarde. Un servidor independiente ignora este ajuste y espera a que no haya reproducciones.",
+  "m_1771b3f0efd984": "Caído hace más de un día",
   "m_1982dc436baac0": "Ajustes del sitio",
   "m_1983a5473350ed": "En este canal",
   "m_1983b9b0ef1f2a": {

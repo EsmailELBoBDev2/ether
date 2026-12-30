@@ -28,6 +28,7 @@ import { getLocale, t, tn } from "../../i18n";
 import { unit } from "../../lib/format";
 import { useMediaQuery } from "../../lib/hooks";
 import type { ChannelSelection } from "./ChannelBulkBar";
+import { ChannelFailing } from "./ChannelFailing";
 import { ChannelLogo } from "./ChannelLogo";
 import {
   MINUTE,
@@ -816,28 +817,36 @@ export function GuideGrid({
                       aria-label={t("Channel {number} {name}", { number: c.number, name: c.name })}
                     >
                       {compactChannelCol ? (
-                        <>
-                          <ChannelLogo
-                            name={c.name}
-                            logo={c.logo}
-                            seed={c.id}
-                            channelId={c.id}
-                            size={24}
-                          />
-                          <span className="min-w-0 flex-1">
-                            <span className="flex items-center gap-1">
-                              <span className="font-mono text-[10px] tabular-nums text-fg-subtle">
-                                {c.number}
+                        // The mark takes the whole column: beside the logo it spills over.
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <ChannelLogo
+                              name={c.name}
+                              logo={c.logo}
+                              seed={c.id}
+                              channelId={c.id}
+                              size={24}
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center gap-1">
+                                <span className="font-mono text-[10px] tabular-nums text-fg-subtle">
+                                  {c.number}
+                                </span>
+                                {c.favorite ? (
+                                  <Star size={9} className="shrink-0 fill-warning text-warning" />
+                                ) : null}
                               </span>
-                              {c.favorite ? (
-                                <Star size={9} className="shrink-0 fill-warning text-warning" />
-                              ) : null}
-                            </span>
-                            <span className="block truncate text-xs font-medium text-fg">
-                              {c.name}
+                              <span className="block truncate text-xs font-medium text-fg">
+                                {c.name}
+                              </span>
                             </span>
                           </span>
-                        </>
+                          {c.enabled && c.health !== "unavailable" ? (
+                            <span className="mt-1 flex">
+                              <ChannelFailing value={c.failing} short />
+                            </span>
+                          ) : null}
+                        </span>
                       ) : (
                         <>
                           <span className="w-7 shrink-0 text-right font-mono text-[11px] tabular-nums text-fg-subtle">
@@ -859,19 +868,25 @@ export function GuideGrid({
                                 <Star size={10} className="shrink-0 fill-warning text-warning" />
                               ) : null}
                             </span>
-                            <span className="block truncate text-[11px] text-fg-subtle">
-                              {live
-                                ? t("{time} left", {
-                                    time: unit(
-                                      Math.max(
-                                        1,
-                                        Math.round((Date.parse(live.end) - now) / MINUTE),
+                            {c.enabled && c.failing && c.health !== "unavailable" ? (
+                              <span className="mt-1 flex">
+                                <ChannelFailing value={c.failing} short />
+                              </span>
+                            ) : (
+                              <span className="block truncate text-[11px] text-fg-subtle">
+                                {live
+                                  ? t("{time} left", {
+                                      time: unit(
+                                        Math.max(
+                                          1,
+                                          Math.round((Date.parse(live.end) - now) / MINUTE),
+                                        ),
+                                        "minute",
                                       ),
-                                      "minute",
-                                    ),
-                                  })
-                                : c.group || (c.kind === "virtual" ? t("Virtual") : t("Live"))}
-                            </span>
+                                    })
+                                  : c.group || (c.kind === "virtual" ? t("Virtual") : t("Live"))}
+                              </span>
+                            )}
                           </span>
                         </>
                       )}
@@ -1162,7 +1177,11 @@ function LineupCell({
               />
             ) : null}
           </span>
-          {live ? (
+          {c.enabled && c.failing && c.health !== "unavailable" ? (
+            <span className="mt-1 flex">
+              <ChannelFailing value={c.failing} />
+            </span>
+          ) : live ? (
             <span className="block">
               <span className="block truncate text-xs text-fg-muted">{live.item.title}</span>
               <span className="mt-1 block h-0.5 overflow-hidden rounded-full bg-border">

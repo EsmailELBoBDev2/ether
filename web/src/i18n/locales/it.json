@@ -13301,7 +13301,10 @@
   "m_197f9f965cc0d7": "Riproduce in streaming i torrent che Torrin ha già.",
   "m_197fa1b5e8b47d": "Ancora nessuna prova.",
   "m_197fef09772e0d": "Link",
+  "m_06140ed3b66c69": "Guasto recente",
+  "m_0dab0531b0f46e": "Ancora fermo",
   "m_0edf27e8fe240a": "Prima che un nodo del cluster installi un aggiornamento, Ether non vi avvia nuove riproduzioni e attende la fine di quelle in corso. Se allo scadere del limite qualcuno sta ancora guardando, il nodo torna in servizio e riprova più tardi. Un server singolo ignora questa impostazione e attende che non ci siano riproduzioni.",
+  "m_1771b3f0efd984": "Fermo da oltre un giorno",
   "m_1982dc436baac0": "Impostazioni del sito",
   "m_1983a5473350ed": "Su questo canale",
   "m_1983b9b0ef1f2a": {

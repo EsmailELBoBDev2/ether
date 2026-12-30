@@ -14,8 +14,8 @@ import (
 )
 
 // A channel is unavailable once the provider told somebody who tuned in that
-// each of its streams is removed, until one opens again. Nobody else asks the
-// provider: a running service opens no channel by itself.
+// each of its streams is removed, until one opens again. A channel nobody has
+// tried or starred is opened by nobody else (channel_probe_test.go).
 func TestChannelHealthComesFromUse(t *testing.T) {
 	ctx := t.Context()
 	var requests atomic.Int32

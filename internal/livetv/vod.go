@@ -1102,6 +1102,9 @@ func (s *Service) reserveVODForViewer(ctx context.Context, id string, limit int,
 	if pressOf(ctx) == nil {
 		press = context.WithValue(ctx, deviceSwitchKey{}, &deviceSwitch{s: s}) // it ends one at most
 	}
+	if !background && limit <= 0 {
+		s.inputRelay.taps.endBorrowed(ctx, id)
+	}
 	release, err := s.reserveVODProvider(ctx, id, limit, background)
 	for !background && errors.Is(err, ErrProviderBusy) && s.makeRoom(press, need{account: id}) {
 		release, err = s.reserveVODProvider(ctx, id, limit, background)
@@ -1123,19 +1126,8 @@ func (s *Service) reserveVODProvider(ctx context.Context, id string, limit int, 
 		return nil, err
 	}
 	if entry.pool != nil && (entry.pool.LoginPool || len(entry.pool.Logins) > 0) {
-		if background {
-			s.loginPool.mu.Lock()
-			playing := false
-			for _, l := range s.loginPool.live {
-				if l.source == id && !strings.HasPrefix(l.raw, "vod:") {
-					playing = true
-					break
-				}
-			}
-			s.loginPool.mu.Unlock()
-			if playing {
-				return nil, ErrProviderBusy
-			}
+		if background && s.loginPool.playing(id) {
+			return nil, ErrProviderBusy
 		}
 		// VOD URLs belong to the primary login; a second live account must
 		// never increase the primary account's VOD connection allowance.

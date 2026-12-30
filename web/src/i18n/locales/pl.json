@@ -13592,7 +13592,10 @@
   "m_197f9f965cc0d7": "Strumieniuje torrenty, które Torrin już ma.",
   "m_197fa1b5e8b47d": "Brak dowodów.",
   "m_197fef09772e0d": "Link",
+  "m_06140ed3b66c69": "Niedawna awaria",
+  "m_0dab0531b0f46e": "Nadal nie działa",
   "m_0edf27e8fe240a": "Zanim węzeł klastra zainstaluje aktualizację, Ether nie uruchamia na nim nowych odtworzeń i czeka na zakończenie trwających. Jeśli po upływie limitu ktoś nadal ogląda, węzeł wraca do pracy i próbuje ponownie później. Samodzielny serwer ignoruje to ustawienie i czeka, aż nic nie będzie odtwarzane.",
+  "m_1771b3f0efd984": "Nie działa ponad dobę",
   "m_1982dc436baac0": "Ustawienia serwisu",
   "m_1983a5473350ed": "Na tym kanale",
   "m_1983b9b0ef1f2a": {

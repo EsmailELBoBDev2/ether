@@ -13013,7 +13013,10 @@
   "m_197f9f965cc0d7": "Streamt Torrents, die Torrin schon hat.",
   "m_197fa1b5e8b47d": "Noch keine Belege.",
   "m_197fef09772e0d": "Link",
+  "m_06140ed3b66c69": "Kürzlich ausgefallen",
+  "m_0dab0531b0f46e": "Weiter aus",
   "m_0edf27e8fe240a": "Vor einem Update lässt ein Cluster-Knoten keine neuen Wiedergaben mehr zu und wartet auf das Ende seiner laufenden Wiedergaben. Schaut bei Ablauf des Limits noch jemand zu, nimmt der Knoten wieder Zuschauer an und versucht es später erneut. Ein alleinstehender Server ignoriert diese Wartezeit und aktualisiert erst, wenn nichts mehr läuft.",
+  "m_1771b3f0efd984": "Seit über einem Tag aus",
   "m_1982dc436baac0": "Seiteneinstellungen",
   "m_1983a5473350ed": "Auf diesem Kanal",
   "m_1983b9b0ef1f2a": {

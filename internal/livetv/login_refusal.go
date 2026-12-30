@@ -475,6 +475,18 @@ func (p *loginPool) loginOrder(source string, logins []ProviderLogin, now time.T
 	return order
 }
 
+// playing reports a channel that plays on a sign-in of source.
+func (p *loginPool) playing(source string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, l := range p.live {
+		if l.source == source && !strings.HasPrefix(l.raw, "vod:") {
+			return true
+		}
+	}
+	return false
+}
+
 // resting reports a sign-in without room, for every stream or for this one.
 func (p *loginPool) resting(account, key string, now time.Time) bool {
 	p.mu.Lock()

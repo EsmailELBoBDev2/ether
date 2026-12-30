@@ -53,6 +53,7 @@ type ChannelSummary struct {
 	MergedInto      string       `json:"mergedInto,omitempty"`
 	ArchiveDays     int          `json:"archiveDays,omitempty"`
 	Health          string       `json:"health,omitempty"`
+	Failing         string       `json:"failing,omitempty"`
 	OwnerGroupIDs   []string     `json:"ownerGroupIds,omitempty"`
 
 	rawHiddenApps []string
@@ -117,6 +118,7 @@ func (s *Service) ChannelSummaries(ctx context.Context) ([]ChannelSummary, error
 	for _, c := range all {
 		if c.MergedInto == "" {
 			c.Health = s.channelHealth(Channel{ID: c.ID, Kind: c.Kind, inputsKey: c.inputsKey})
+			c.Failing = s.channelFailing(Channel{ID: c.ID, inputsKey: c.inputsKey})
 			out = append(out, c)
 		}
 	}
@@ -584,7 +586,7 @@ func (s *Service) ChannelPage(ctx context.Context, q ChannelPageQuery) (ChannelP
 			v = channelFromSummary(c)
 		}
 		v.HiddenApps = groupIdx.effectiveHiddenApps(v)
-		v.Health = s.channelHealth(v)
+		v.Health, v.Failing = s.channelHealth(v), s.channelFailing(v)
 		page.Channels = append(page.Channels, v)
 	}
 	return page, nil

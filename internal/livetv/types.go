@@ -180,11 +180,13 @@ type Channel struct {
 	inputsKey     string
 	numberMissing bool
 	playlistFresh bool
-	Health        string       `json:"health,omitempty"`
-	Transcode     bool         `json:"transcode"`              // IPTV: normalize codecs through the transcoder
-	PlaybackMode  PlaybackMode `json:"playbackMode,omitempty"` // empty inherits the source setting
-	Stability     string       `json:"stability,omitempty"`    // fastest, balanced, rocksolid; "" inherits the server preset
-	ID            string       `json:"id"`
+	Health        string `json:"health,omitempty"`
+	// Failing marks a channel none of whose inputs works (channel_marks.go).
+	Failing      string       `json:"failing,omitempty"`
+	Transcode    bool         `json:"transcode"`              // IPTV: normalize codecs through the transcoder
+	PlaybackMode PlaybackMode `json:"playbackMode,omitempty"` // empty inherits the source setting
+	Stability    string       `json:"stability,omitempty"`    // fastest, balanced, rocksolid; "" inherits the server preset
+	ID           string       `json:"id"`
 	// Private channels are hidden from every viewer whose policy does not
 	// grant them: a restricted viewer needs it in Channels, an unrestricted
 	// one in Granted. Owners always see them.
@@ -502,6 +504,9 @@ type Policy struct {
 	blockedGenres []string
 }
 type Options struct {
+	// Busy reports that somebody waits for a page. Ether tests channels by itself
+	// (channel_probe.go) only where it can tell.
+	Busy func() bool
 	// AwayStreams, when set, knows what a viewer's app for lists plays on other servers.
 	AwayStreams AwayStreams
 	// Offers, when set, remembers who was offered Live TV across restarts.

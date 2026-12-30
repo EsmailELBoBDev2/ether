@@ -47,6 +47,9 @@ func (s *Service) acquireProviderInput(ctx context.Context, source, key string, 
 	}
 	r := &s.inputRelay.taps
 	if ctx.Value(spareKey{}) == nil {
+		if limit <= 0 {
+			r.endBorrowed(ctx, source)
+		}
 		release, err := s.takeProviderInput(ctx, source, key, limit)
 		for errors.Is(err, ErrProviderBusy) && r.endSpares(ctx, source) {
 			release, err = s.takeProviderInput(ctx, source, key, limit)

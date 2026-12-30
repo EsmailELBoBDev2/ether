@@ -116,6 +116,8 @@ export type Channel = {
   screens?: { offAir?: ScreenStyle; noSignal?: ScreenStyle };
   clock?: ClockSlot[];
   health?: "unchecked" | "available" | "unavailable";
+  /** While neither the channel nor a backup of it works. */
+  failing?: "recently" | "for_a_day";
   id: string;
   number: string;
   name: string;

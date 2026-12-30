@@ -16239,7 +16239,6 @@
     "other": "{count} sjablonen"
   },
   "m_00c2b6854f2e01": "Instellingen kopiëren van…",
-  "m_00ff236fcb8842": "Doorverwijzen stuurt spelers ook langs een regel voor een uitgaande proxy voor {service} heen.",
   "m_01322ddc496f85": {
     "one": "Toegang hervatten voor {count} kijker?",
     "other": "Toegang hervatten voor {count} kijkers?"
@@ -16255,14 +16254,15 @@
   "m_0678762f2d86a4": "{name} accepteert de sleutel of het account niet dat Ether daar gebruikt. Ether vraagt het af en toe opnieuw, en meteen als je de sleutel of het adres wijzigt of op “Testen” drukt.",
   "m_0737016037d34a": "Zoeken en downloaden bij deze indexer gestopt",
   "m_0781756c944ced": "Account geweigerd",
+  "m_08fab0ed27dece": "Het kan een account blokkeren dat vanaf meerdere adressen tegelijk wordt gebruikt.",
   "m_0a79cb141e272a": "Bij Auto of doorverwijzen ziet {service} het adres van de kijker.",
   "m_0bde5c9b3c7db1": "{done} van {total}",
   "m_0c7fc768d5a4db": "Ze kunnen zich weer aanmelden en kijken.",
-  "m_0d99b9eeeab675": "‘Zoals de server’ speelt {service}-bestanden via Ether af.",
   "m_0edbdfa46e5225": "Geldt voor elk {service}-account.",
   "m_0f9d0940b816d0": "Opnamen (bezig of bijna begonnen) en werk voor andere servers: {count}",
-  "m_11b0a79fe32dec": "Deze instelling geldt voor alle afspeelapps. Auto stuurt geschikte directe weergaven rechtstreeks naar de bron wanneer dit upload bespaart of het afspelen sneller laat starten. De bandbreedtestatistieken van Ether bevatten geen rechtstreeks geleverde bytes. Dit geldt voor bestanden van add-ons en Debridge. Voor Real-Debrid, AllDebrid en Premiumize kies je dit bij het debrid-account; bestanden van andere debrid-diensten lopen altijd via Ether.",
+  "m_14c333ee542332": "Deze instelling geldt voor alle afspeelapps. Auto stuurt geschikte directe weergaven rechtstreeks naar de bron wanneer dit upload bespaart of het afspelen sneller laat starten. De bandbreedtestatistieken van Ether bevatten geen rechtstreeks geleverde bytes. Dit geldt voor bestanden van add-ons en Debridge. Voor Real-Debrid, AllDebrid en Premiumize kies je dit bij het debrid-account; bestanden van TorBox en andere debrid-diensten lopen via Ether.",
   "m_1592fdc08b191f": "Geselecteerde kijkers",
+  "m_15ac13b3d77aff": "Hoe de bestanden van één debrid-dienst bij de speler komen.",
   "m_16031223458925": "Hiermee worden ze op alle apps en apparaten afgemeld. Ze kunnen zich opnieuw aanmelden.",
   "m_165262f20f51ed": "Als dit aanstaat, installeert Ether nieuwe versies zelf binnen het onderhoudsvenster, zodra niemand op deze server kijkt of luistert en er niets wordt opgenomen. Een clusterknooppunt neemt tijdens het wachten geen nieuwe streams aan, tot de limiet hieronder.",
   "m_168157e0b803f6": {
@@ -16279,14 +16279,14 @@
   },
   "m_1820961113fcab": "Alle kijkers in deze lijst selecteren",
   "m_1978b9090738eb": "De server herstart om een update af te ronden. Dat doet hij nooit vanzelf terwijl iemand kijkt, luistert of heeft gepauzeerd, of terwijl hij opneemt.",
+  "m_1a56686fa7e902": "‘Doorsturen via Ether’ stuurt de bestanden door deze server. ‘Auto’ en ‘Doorverwijzen naar de bron’ laten apps ze bij de debrid-dienst ophalen. Doorverwijzen stuurt spelers ook langs een regel voor een uitgaande proxy voor die dienst heen.",
+  "m_1a75f28e5d689a": "Via Ether doorsturen stuurt elk direct afgespeeld bestand via de server. Auto laat een app rechtstreeks van de bron ophalen voor externe kijkers en bij een lokale start vanaf een eerder betrouwbare bron. Omleiden naar de bron doet dit waar mogelijk. Ether valt terug op doorsturen als de link geen gewoon openbaar HTTPS-adres is, aanmeldgegevens kan bevatten of de bronhost onlangs uitviel. Dit geldt voor bestanden van add-ons en Debridge. Voor Real-Debrid, AllDebrid en Premiumize kies je dit bij het debrid-account of met ETHER_MEDIA_DELIVERY_PROVIDERS; bestanden van TorBox en andere debrid-diensten lopen via Ether.",
   "m_1b4d3842dafd86": "Zoals de server",
   "m_1b5030263e4709": "{failed} van {total} kijkers zijn niet gewijzigd",
-  "m_1bb409d7510220": "Via Ether doorsturen stuurt elk direct afgespeeld bestand via de server. Auto laat een app rechtstreeks van de bron ophalen voor externe kijkers en bij een lokale start vanaf een eerder betrouwbare bron. Omleiden naar de bron doet dit waar mogelijk. Ether valt terug op doorsturen als de link geen gewoon openbaar HTTPS-adres is, aanmeldgegevens kan bevatten of de bronhost onlangs uitviel. Dit geldt voor bestanden van add-ons en Debridge. Voor Real-Debrid, AllDebrid en Premiumize kies je dit bij het debrid-account of met ETHER_MEDIA_DELIVERY_PROVIDERS; bestanden van andere debrid-diensten lopen altijd via Ether.",
   "m_1c339c52d695cc": "Hun streamlimiet, leeftijdsgrens, bibliotheken, ouderlijk toezicht, audio- en ondertitelkeuzes en Live TV-toegang worden vervangen door die van {source}.",
   "m_1d8618610cd529": "Ze behouden hun geschiedenis, startpagina en instellingen, maar kunnen niet kijken totdat je de toegang hervat.",
   "m_1dff69b0a6ae72": {
     "one": "Kies een kijker als sjabloon. De streamlimiet, leeftijdsgrens, toegestane bibliotheken, ouderlijk toezicht, audio- en ondertitelkeuzes en Live TV-toegang worden gekopieerd naar de {count} geselecteerde kijker. Aanmelden, kijkgeschiedenis en smaak blijven ongewijzigd.",
     "other": "Kies een kijker als sjabloon. De streamlimiet, leeftijdsgrens, toegestane bibliotheken, ouderlijk toezicht, audio- en ondertitelkeuzes en Live TV-toegang worden gekopieerd naar de {count} geselecteerde kijkers. Aanmelden, kijkgeschiedenis en smaak blijven ongewijzigd."
-  },
-  "m_1fb98594e898fd": "Real-Debrid kan een account blokkeren dat vanaf meerdere adressen tegelijk wordt gebruikt."
+  }
 }

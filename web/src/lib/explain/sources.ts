@@ -25,6 +25,17 @@ export const entries: Record<string, Explain> = {
     default: msg("On."),
     related: ["removeUncached"],
   },
+  mediaDeliveryProviders: {
+    label: msg("Media delivery"),
+    summary: msg("How one debrid service's files reach the player."),
+    tier: "more",
+    aliases: ["direct play", "relay", "redirect", "real-debrid", "alldebrid", "premiumize"],
+    config: "server.mediaDeliveryProviders",
+    what: msg(
+      "Relay through Ether sends the files through this server. Auto and Redirect to the source let apps fetch them from the debrid service. Redirect also sends players past an outbound proxy rule for that service.",
+    ),
+    related: ["mediaDelivery"],
+  },
   removeUncached: {
     label: msg("Remove uncached torrents"),
     summary: msg(

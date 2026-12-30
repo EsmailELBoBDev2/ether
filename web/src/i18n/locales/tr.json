@@ -16227,7 +16227,6 @@
     "other": "{count} şablon"
   },
   "m_00c2b6854f2e01": "Ayarları şuradan kopyala…",
-  "m_00ff236fcb8842": "Yönlendirme, oynatıcıları {service} için tanımlı giden proxy kuralının dışından da gönderir.",
   "m_01322ddc496f85": {
     "one": "{count} izleyicinin erişimi sürdürülsün mü?",
     "other": "{count} izleyicinin erişimi sürdürülsün mü?"
@@ -16243,14 +16242,15 @@
   "m_0678762f2d86a4": "{name}, Ether'in orada kullandığı anahtarı veya hesabı kabul etmiyor. Ether arada bir yeniden sorar; anahtarı veya adresi değiştirdiğinizde ya da “Test et” düğmesine bastığınızda hemen sorar.",
   "m_0737016037d34a": "Bu dizinleyicide arama ve indirme durduruldu",
   "m_0781756c944ced": "Hesap reddedildi",
+  "m_08fab0ed27dece": "Aynı anda birkaç adresten kullanılan bir hesabı engelleyebilir.",
   "m_0a79cb141e272a": "Otomatik veya yönlendirme seçildiğinde {service} izleyicinin adresini görür.",
   "m_0bde5c9b3c7db1": "{done}/{total}",
   "m_0c7fc768d5a4db": "Yeniden oturum açıp izleyebilirler.",
-  "m_0d99b9eeeab675": "“Sunucu gibi” seçeneği {service} dosyalarını Ether üzerinden oynatır.",
   "m_0edbdfa46e5225": "Tüm {service} hesapları için geçerlidir.",
   "m_0f9d0940b816d0": "Kayıtlar (süren veya başlamak üzere olan) ve diğer sunucular için yapılan işler: {count}",
-  "m_11b0a79fe32dec": "Bu ayar tüm oynatma uygulamaları için geçerlidir. Otomatik, yükleme bant genişliğinden tasarruf sağladığında veya oynatmanın daha hızlı başlamasına yardımcı olduğunda uygun doğrudan oynatmaları doğrudan kaynağa yönlendirir. Ether’in bant genişliği istatistikleri doğrudan iletilen baytları içermez. Eklenti ve Debridge dosyalarını kapsar. Real-Debrid, AllDebrid ve Premiumize için seçim debrid hesabında yapılır; diğer debrid hizmetlerinin dosyaları her zaman Ether üzerinden oynatılır.",
+  "m_14c333ee542332": "Bu ayar tüm oynatma uygulamaları için geçerlidir. Otomatik, yükleme bant genişliğinden tasarruf sağladığında veya oynatmanın daha hızlı başlamasına yardımcı olduğunda uygun doğrudan oynatmaları doğrudan kaynağa yönlendirir. Ether’in bant genişliği istatistikleri doğrudan iletilen baytları içermez. Eklenti ve Debridge dosyalarını kapsar. Real-Debrid, AllDebrid ve Premiumize için seçim debrid hesabında yapılır; TorBox ve diğer debrid hizmetlerinin dosyaları Ether üzerinden oynatılır.",
   "m_1592fdc08b191f": "Seçili izleyiciler",
+  "m_15ac13b3d77aff": "Bir debrid hizmetinin dosyalarının oynatıcıya nasıl ulaştığı.",
   "m_16031223458925": "Bu işlem tüm uygulama ve cihazlardaki oturumlarını kapatır. Yeniden oturum açabilirler.",
   "m_165262f20f51ed": "Açıkken Ether, bu sunucuda kimse izlemediğinde veya dinlemediğinde ve hiçbir şey kaydedilmediğinde yeni sürümleri bakım aralığında kendisi yükler. Küme düğümü beklerken, aşağıdaki sınıra kadar yeni yayın kabul etmez.",
   "m_168157e0b803f6": {
@@ -16267,14 +16267,14 @@
   },
   "m_1820961113fcab": "Bu listedeki tüm izleyicileri seç",
   "m_1978b9090738eb": "Güncellemeyi tamamlamak için sunucu yeniden başlatılır. Biri izlerken, dinlerken veya duraklatmışken ya da kayıt sürerken bunu asla kendiliğinden yapmaz.",
+  "m_1a56686fa7e902": "“Ether üzerinden aktar” dosyaları bu sunucudan geçirir. “Otomatik” ve “Kaynağa yönlendir” uygulamaların dosyaları debrid hizmetinden almasını sağlar. Yönlendirme, oynatıcıları o hizmet için tanımlı giden proxy kuralının dışından da gönderir.",
+  "m_1a75f28e5d689a": "Ether üzerinden aktarma tüm doğrudan oynatma dosyalarını sunucudan geçirir. Otomatik seçenek, uzaktaki izleyicilerin ve önceden iyi çalışan kaynakları ağ içinden başlatanların dosyayı doğrudan kaynaktan almasına izin verir. Kaynağa yönlendirme mümkün olduğunda uygulamayı kaynağa gönderir. Bağlantı normal bir genel HTTPS adresi değilse, giriş bilgileri içerebiliyorsa veya kaynak yakın zamanda başarısız olduysa Ether aktarımı kendi üzerinden yapar. Eklenti ve Debridge dosyalarını kapsar. Real-Debrid, AllDebrid ve Premiumize için seçim debrid hesabında veya ETHER_MEDIA_DELIVERY_PROVIDERS ile yapılır; TorBox ve diğer debrid hizmetlerinin dosyaları Ether üzerinden oynatılır.",
   "m_1b4d3842dafd86": "Sunucu gibi",
   "m_1b5030263e4709": "{total} izleyiciden {failed} tanesi değiştirilmedi",
-  "m_1bb409d7510220": "Ether üzerinden aktarma tüm doğrudan oynatma dosyalarını sunucudan geçirir. Otomatik seçenek, uzaktaki izleyicilerin ve önceden iyi çalışan kaynakları ağ içinden başlatanların dosyayı doğrudan kaynaktan almasına izin verir. Kaynağa yönlendirme mümkün olduğunda uygulamayı kaynağa gönderir. Bağlantı normal bir genel HTTPS adresi değilse, giriş bilgileri içerebiliyorsa veya kaynak yakın zamanda başarısız olduysa Ether aktarımı kendi üzerinden yapar. Eklenti ve Debridge dosyalarını kapsar. Real-Debrid, AllDebrid ve Premiumize için seçim debrid hesabında veya ETHER_MEDIA_DELIVERY_PROVIDERS ile yapılır; diğer debrid hizmetlerinin dosyaları her zaman Ether üzerinden oynatılır.",
   "m_1c339c52d695cc": "Yayın sınırları, yaş derecelendirme sınırları, kitaplıkları, ebeveyn denetimleri, ses ve altyazı tercihleri ile Canlı TV erişimleri {source} kullanıcısınınkilerle değiştirilir.",
   "m_1d8618610cd529": "Geçmişleri, Ana Sayfaları ve ayarları korunur, ancak siz erişimi sürdürene kadar izleyemezler.",
   "m_1dff69b0a6ae72": {
     "one": "Şablon olarak kullanılacak bir izleyici seçin. Yayın sınırı, yaş derecelendirme sınırı, izin verilen kitaplıklar, ebeveyn denetimleri, ses ve altyazı tercihleri ile Canlı TV erişimi seçili {count} izleyiciye kopyalanır. Oturum açma, izleme geçmişi ve zevkler olduğu gibi kalır.",
     "other": "Şablon olarak kullanılacak bir izleyici seçin. Yayın sınırı, yaş derecelendirme sınırı, izin verilen kitaplıklar, ebeveyn denetimleri, ses ve altyazı tercihleri ile Canlı TV erişimi seçili {count} izleyiciye kopyalanır. Oturum açma, izleme geçmişi ve zevkler olduğu gibi kalır."
-  },
-  "m_1fb98594e898fd": "Real-Debrid, aynı anda birkaç adresten kullanılan bir hesabı engelleyebilir."
+  }
 }

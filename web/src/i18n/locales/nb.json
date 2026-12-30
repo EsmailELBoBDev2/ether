@@ -16239,7 +16239,6 @@
     "other": "{count} maler"
   },
   "m_00c2b6854f2e01": "Kopier innstillinger fra…",
-  "m_00ff236fcb8842": "Videresending sender også avspillere utenom en regel for utgående proxy for {service}.",
   "m_01322ddc496f85": {
     "one": "Gjenoppta tilgangen for {count} seer?",
     "other": "Gjenoppta tilgangen for {count} seere?"
@@ -16255,14 +16254,15 @@
   "m_0678762f2d86a4": "{name} godtar ikke nøkkelen eller kontoen Ether bruker der. Ether spør igjen av og til, og med en gang når du endrer nøkkelen eller adressen eller trykker på «Test».",
   "m_0737016037d34a": "Stoppet søk og nedlasting fra denne indekseren",
   "m_0781756c944ced": "Konto avvist",
+  "m_08fab0ed27dece": "Den kan blokkere en konto som brukes fra flere adresser samtidig.",
   "m_0a79cb141e272a": "Med Auto eller videresending ser {service} seerens adresse.",
   "m_0bde5c9b3c7db1": "{done} av {total}",
   "m_0c7fc768d5a4db": "De kan logge inn og se igjen.",
-  "m_0d99b9eeeab675": "«Som serveren» spiller {service}-filer gjennom Ether.",
   "m_0edbdfa46e5225": "Gjelder alle {service}-kontoer.",
   "m_0f9d0940b816d0": "Opptak (pågår eller starter straks) og arbeid for andre servere: {count}",
-  "m_11b0a79fe32dec": "Denne innstillingen gjelder for alle avspillingsapper. Auto sender kvalifiserte direkteavspillinger rett til kilden når det sparer opplasting eller får avspillingen til å starte raskere. Ethers båndbreddestatistikk utelater byte som leveres direkte. Den gjelder filer fra tillegg og Debridge. Real-Debrid, AllDebrid og Premiumize velges på debrid-kontoen; filer fra andre debrid-tjenester spilles alltid gjennom Ether.",
+  "m_14c333ee542332": "Denne innstillingen gjelder for alle avspillingsapper. Auto sender kvalifiserte direkteavspillinger rett til kilden når det sparer opplasting eller får avspillingen til å starte raskere. Ethers båndbreddestatistikk utelater byte som leveres direkte. Den gjelder filer fra tillegg og Debridge. Real-Debrid, AllDebrid og Premiumize velges på debrid-kontoen; filer fra TorBox og andre debrid-tjenester spilles gjennom Ether.",
   "m_1592fdc08b191f": "Valgte seere",
+  "m_15ac13b3d77aff": "Hvordan filene fra en debrid-tjeneste når avspilleren.",
   "m_16031223458925": "Dette logger dem ut av alle apper og enheter. De kan logge inn igjen.",
   "m_165262f20f51ed": "Når dette er på, installerer Ether nye versjoner selv i vedlikeholdsvinduet, når ingen ser eller lytter på denne serveren og ingenting tas opp. En klyngenode tar ikke imot nye strømmer mens den venter, opp til grensen nedenfor.",
   "m_168157e0b803f6": {
@@ -16279,14 +16279,14 @@
   },
   "m_1820961113fcab": "Velg alle seere i denne listen",
   "m_1978b9090738eb": "Serveren starter på nytt for å fullføre en oppdatering. Det gjør den aldri av seg selv mens noen ser, lytter eller har satt på pause, eller mens den tar opp.",
+  "m_1a56686fa7e902": "«Videresend via Ether» sender filene gjennom denne serveren. «Auto» og «Videresend til kilden» lar apper hente dem fra debrid-tjenesten. Videresending sender også avspillere utenom en regel for utgående proxy for tjenesten.",
+  "m_1a75f28e5d689a": "Videresend gjennom Ether sender alle filer som spilles direkte, via serveren. Auto lar appen hente direkte fra kilden for eksterne seere og ved lokal start fra en kilde som har fungert godt før. Omdiriger til kilden sender appene dit når det går. Ether videresender via serveren hvis lenken ikke er en vanlig offentlig HTTPS-adresse, kan inneholde innloggingsopplysninger eller verten nylig feilet. Den gjelder filer fra tillegg og Debridge. Real-Debrid, AllDebrid og Premiumize velges på debrid-kontoen eller med ETHER_MEDIA_DELIVERY_PROVIDERS; filer fra TorBox og andre debrid-tjenester spilles gjennom Ether.",
   "m_1b4d3842dafd86": "Som serveren",
   "m_1b5030263e4709": "{failed} av {total} seere ble ikke endret",
-  "m_1bb409d7510220": "Videresend gjennom Ether sender alle filer som spilles direkte, via serveren. Auto lar appen hente direkte fra kilden for eksterne seere og ved lokal start fra en kilde som har fungert godt før. Omdiriger til kilden sender appene dit når det går. Ether videresender via serveren hvis lenken ikke er en vanlig offentlig HTTPS-adresse, kan inneholde innloggingsopplysninger eller verten nylig feilet. Den gjelder filer fra tillegg og Debridge. Real-Debrid, AllDebrid og Premiumize velges på debrid-kontoen eller med ETHER_MEDIA_DELIVERY_PROVIDERS; filer fra andre debrid-tjenester spilles alltid gjennom Ether.",
   "m_1c339c52d695cc": "Strømmegrensen, aldersgrensen, bibliotekene, foreldrekontrollen, lyd- og undertekstvalgene og tilgangen til direkte-TV erstattes med innstillingene fra {source}.",
   "m_1d8618610cd529": "De beholder historikken, startsiden og innstillingene sine, men kan ikke se noe før du gjenopptar tilgangen.",
   "m_1dff69b0a6ae72": {
     "one": "Velg en seer som mal. Strømmegrense, aldersgrense, tillatte biblioteker, foreldrekontroll, lyd- og undertekstvalg samt tilgang til direkte-TV kopieres til den {count} valgte seeren. Innlogging, seerhistorikk og smak forblir uendret.",
     "other": "Velg en seer som mal. Strømmegrense, aldersgrense, tillatte biblioteker, foreldrekontroll, lyd- og undertekstvalg samt tilgang til direkte-TV kopieres til de {count} valgte seerne. Innlogging, seerhistorikk og smak forblir uendret."
-  },
-  "m_1fb98594e898fd": "Real-Debrid kan blokkere en konto som brukes fra flere adresser samtidig."
+  }
 }

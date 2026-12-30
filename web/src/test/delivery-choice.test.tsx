@@ -13,10 +13,13 @@ describe("delivery for one debrid service", () => {
     const { fake } = renderApp("/sources/debrid?provider=0");
     const drawer = await screen.findByRole("dialog", { name: "Real-Debrid" }, WAIT);
     const choice = await within(drawer).findByRole("button", { name: "Media delivery" }, WAIT);
-    expect(choice).toHaveTextContent("Like the server");
+    // Nothing saved is Relay: the server's setting does not cover Real-Debrid.
+    expect(choice).toHaveTextContent("Relay through Ether");
+    expect(within(drawer).getByRole("button", { name: "About Media delivery" })).toBeVisible();
     // Saved elsewhere after the drawer opened: the choice must not undo it.
     fake.state.config.server.mediaDeliveryProviders = { premiumize: "relay" };
     fireEvent.click(choice);
+    expect(screen.queryByRole("option", { name: "Like the server" })).toBeNull();
     fireEvent.click(await screen.findByRole("option", { name: "Redirect to the source" }));
     await waitFor(() =>
       expect(
@@ -25,10 +28,32 @@ describe("delivery for one debrid service", () => {
     );
   });
 
-  it("offers no choice for a service whose files always play through Ether", async () => {
-    renderApp("/sources/debrid?provider=1", {}, (fake) => {
-      fake.state.config.debrid!.providers![1]!.kind = "offcloud";
+  it("deletes the entry when Relay is chosen", async () => {
+    const { fake } = renderApp("/sources/debrid?provider=0", {}, (fake) => {
+      fake.state.config.server.mediaDeliveryProviders = { realdebrid: "auto" };
     });
+    const drawer = await screen.findByRole("dialog", { name: "Real-Debrid" }, WAIT);
+    const choice = await within(drawer).findByRole("button", { name: "Media delivery" }, WAIT);
+    fireEvent.click(choice);
+    fireEvent.click(await screen.findByRole("option", { name: "Relay through Ether" }));
+    await waitFor(() => expect(choice).toHaveTextContent("Relay through Ether"));
+    expect(
+      fake.state.calls.find((c) => c.method === "PUT" && c.path === "/config/server")?.body,
+    ).toMatchObject({ mediaDeliveryProviders: {} });
+    expect(fake.state.config.server.mediaDeliveryProviders).toEqual({});
+  });
+
+  it("keeps Like the server for Debridge, which the server's setting covers", async () => {
+    renderApp("/sources/debrid?provider=1", {}, (fake) => {
+      fake.state.config.debrid!.providers![1]!.kind = "debridge";
+    });
+    const drawer = await screen.findByRole("dialog", { name: "TorBox backup" }, WAIT);
+    const choice = await within(drawer).findByRole("button", { name: "Media delivery" }, WAIT);
+    expect(choice).toHaveTextContent("Like the server");
+  });
+
+  it("offers no choice for TorBox", async () => {
+    renderApp("/sources/debrid?provider=1");
     const drawer = await screen.findByRole("dialog", { name: "TorBox backup" }, WAIT);
     await within(drawer).findByRole("button", { name: "Service" }, WAIT);
     expect(within(drawer).queryByRole("button", { name: "Media delivery" })).toBeNull();

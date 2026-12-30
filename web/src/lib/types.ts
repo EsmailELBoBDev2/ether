@@ -284,7 +284,7 @@ export interface DebridKindInfo {
     cacheVerdicts?: boolean;
     cachedPlaybackOnly?: boolean;
     /** Its download link may go to a player, so delivery can be chosen. */
-    directLinks?: boolean;
+    deliveryChoice?: boolean;
   };
   /** The service runs against an owner-chosen endpoint (see baseUrl). */
   needsBaseUrl?: boolean;

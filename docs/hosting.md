@@ -412,13 +412,15 @@ service that is not listed behaves as it did without the variable: the server's
 setting covers Debridge, and the other services' files play through Ether. An
 unknown name is ignored with a warning; an unknown mode stops the start.
 
-Only Real-Debrid, AllDebrid, Premiumize, Debridge and TorBox links can go to a
-player, and never a link that carries the account's key or, outside Debridge, a
-token or key parameter. TorBox needs `torbox=redirect`; its links contain the
-account's key today, so its files still play through Ether. Debrider puts the
-key in the link too, an Offcloud link also opens the other files of the same
-download, and Ether cannot yet tell that a Torrin, Debrid-Link or EasyDebrid
-link opens only one file.
+Only Real-Debrid, AllDebrid, Premiumize and Debridge files can go to a player
+from the console's choices. TorBox files play through Ether, as do those of the
+other services: TorBox's links contain the account's key today, and only
+`torbox=redirect` in the variable sends a TorBox link without one to the player.
+A link that carries the account's key never goes to a player. Outside Debridge,
+neither does one with a user name or a token, key or password parameter.
+Debrider puts the key in the link, an Offcloud link also opens the other files
+of the same download, and Ether cannot yet tell that a Torrin, Debrid-Link or
+EasyDebrid link opens only one file.
 
 With `auto` or `redirect`, the debrid service sees the viewer's address.
 `redirect` chosen for a service also counts over an outbound proxy rule for its
@@ -433,7 +435,8 @@ A locked `ETHER_MEDIA_DELIVERY`, or an operator policy lock on
 set or locked themselves.
 
 The variable locks the choice for every service in the console. Without it, the
-choice is on each debrid account under **Media delivery**.
+choice is on each Real-Debrid, AllDebrid, Premiumize and Debridge account under
+**Media delivery**. TorBox accounts show none.
 
 ### Provider declarations in the environment
 

@@ -16582,7 +16582,6 @@
     "other": "{count} modèles"
   },
   "m_00c2b6854f2e01": "Copier les paramètres depuis…",
-  "m_00ff236fcb8842": "La redirection envoie aussi les lecteurs sans passer par une règle de proxy sortant pour {service}.",
   "m_01322ddc496f85": {
     "one": "Rétablir l'accès de {count} spectateur ?",
     "many": "Rétablir l'accès de {count} spectateurs ?",
@@ -16600,14 +16599,15 @@
   "m_0678762f2d86a4": "{name} n'accepte pas la clé ou le compte utilisé par Ether. Ether réessaie de temps en temps, et aussitôt que vous changez sa clé ou son adresse ou que vous appuyez sur « Tester ».",
   "m_0737016037d34a": "Recherches et téléchargements arrêtés sur cet indexeur",
   "m_0781756c944ced": "Compte refusé",
+  "m_08fab0ed27dece": "Il peut bloquer un compte utilisé depuis plusieurs adresses à la fois.",
   "m_0a79cb141e272a": "Avec Auto ou la redirection, {service} voit l'adresse du spectateur.",
   "m_0bde5c9b3c7db1": "{done} sur {total}",
   "m_0c7fc768d5a4db": "Ils peuvent de nouveau se connecter et regarder.",
-  "m_0d99b9eeeab675": "« Comme le serveur » fait passer les fichiers {service} par Ether.",
   "m_0edbdfa46e5225": "S'applique à tous les comptes {service}.",
   "m_0f9d0940b816d0": "Enregistrements (en cours ou sur le point de commencer) et travail pour d'autres serveurs : {count}",
-  "m_11b0a79fe32dec": "Ce réglage s’applique à toutes les applications de lecture. Auto envoie les lectures directes éligibles directement vers la source lorsque cela économise la bande passante montante ou accélère le démarrage. Les statistiques de bande passante d’Ether excluent les octets livrés directement. Il concerne les fichiers des modules et de Debridge. Pour Real-Debrid, AllDebrid et Premiumize, le choix se fait sur le compte debrid ; les fichiers des autres services debrid passent toujours par Ether.",
+  "m_14c333ee542332": "Ce réglage s’applique à toutes les applications de lecture. Auto envoie les lectures directes éligibles directement vers la source lorsque cela économise la bande passante montante ou accélère le démarrage. Les statistiques de bande passante d’Ether excluent les octets livrés directement. Il concerne les fichiers des modules et de Debridge. Pour Real-Debrid, AllDebrid et Premiumize, le choix se fait sur le compte debrid ; les fichiers de TorBox et des autres services debrid passent par Ether.",
   "m_1592fdc08b191f": "Spectateurs sélectionnés",
+  "m_15ac13b3d77aff": "Comment les fichiers d’un service debrid parviennent au lecteur.",
   "m_16031223458925": "Cela les déconnecte de toutes les applications et de tous les appareils. Ils peuvent se reconnecter.",
   "m_165262f20f51ed": "Quand cette option est activée, Ether installe lui-même les nouvelles versions pendant la plage de maintenance, dès que personne ne regarde ni n'écoute sur ce serveur et que rien n'est enregistré. Un nœud de cluster n'accepte aucune nouvelle lecture pendant l'attente, dans la limite fixée ci-dessous.",
   "m_168157e0b803f6": {
@@ -16627,15 +16627,15 @@
   },
   "m_1820961113fcab": "Sélectionner tous les spectateurs de cette liste",
   "m_1978b9090738eb": "Le serveur redémarre pour terminer la mise à jour. Il ne le fait jamais de lui-même quand quelqu'un regarde, écoute ou a mis en pause, ni pendant un enregistrement.",
+  "m_1a56686fa7e902": "« Relayer via Ether » fait passer les fichiers par ce serveur. « Auto » et « Rediriger vers la source » permettent aux applications de les récupérer auprès du service debrid. La redirection envoie aussi les lecteurs sans passer par une règle de proxy sortant pour ce service.",
+  "m_1a75f28e5d689a": "Relayer via Ether fait passer tous les fichiers lus directement par le serveur. Auto autorise les connexions directes à la source pour les spectateurs distants et pour les lectures locales dont la source a déjà bien fonctionné. Rediriger vers la source privilégie la connexion directe quand c’est possible. Ether relaie le flux si le lien n’est pas une adresse HTTPS publique ordinaire, s’il peut contenir des identifiants ou si la source a récemment échoué. Il concerne les fichiers des modules et de Debridge. Pour Real-Debrid, AllDebrid et Premiumize, le choix se fait sur le compte debrid ou avec ETHER_MEDIA_DELIVERY_PROVIDERS ; les fichiers de TorBox et des autres services debrid passent par Ether.",
   "m_1b4d3842dafd86": "Comme le serveur",
   "m_1b5030263e4709": "{failed} spectateurs sur {total} n'ont pas été modifiés",
-  "m_1bb409d7510220": "Relayer via Ether fait passer tous les fichiers lus directement par le serveur. Auto autorise les connexions directes à la source pour les spectateurs distants et pour les lectures locales dont la source a déjà bien fonctionné. Rediriger vers la source privilégie la connexion directe quand c’est possible. Ether relaie le flux si le lien n’est pas une adresse HTTPS publique ordinaire, s’il peut contenir des identifiants ou si la source a récemment échoué. Il concerne les fichiers des modules et de Debridge. Pour Real-Debrid, AllDebrid et Premiumize, le choix se fait sur le compte debrid ou avec ETHER_MEDIA_DELIVERY_PROVIDERS ; les fichiers des autres services debrid passent toujours par Ether.",
   "m_1c339c52d695cc": "Leur limite de flux, leur limite de classification, leurs bibliothèques, leur contrôle parental, leurs choix audio et de sous-titres et leur accès à la TV en direct sont remplacés par ceux de {source}.",
   "m_1d8618610cd529": "Ils conservent leur historique, leur accueil et leurs paramètres, mais ne peuvent rien regarder tant que vous n'avez pas rétabli l'accès.",
   "m_1dff69b0a6ae72": {
     "one": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers le {count} spectateur sélectionné. La connexion, l’historique de lecture et les goûts restent inchangés.",
     "many": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers les {count} spectateurs sélectionnés. La connexion, l’historique de lecture et les goûts restent inchangés.",
     "other": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers les {count} spectateurs sélectionnés. La connexion, l’historique de lecture et les goûts restent inchangés."
-  },
-  "m_1fb98594e898fd": "Real-Debrid peut bloquer un compte utilisé depuis plusieurs adresses à la fois."
+  }
 }

@@ -13,17 +13,9 @@ const SERVER = "server";
 function deliveryHelp(kind: string, service: string): string {
   const help = [
     t("Applies to every {service} account.", { service }),
-    // The server's own setting covers add-ons and Debridge only.
-    kind === "debridge" ? "" : t("Like the server plays {service} files through Ether.", { service }),
-    kind === "torbox"
-      ? t(
-          "Only Redirect can send a TorBox file straight to the player. A link that contains your account's key, as TorBox's links do today, always plays through Ether.",
-        )
-      : "",
     t("With Auto or Redirect, {service} sees the viewer's address.", { service }),
-    t("Redirect also sends players past an outbound proxy rule for {service}.", { service }),
     kind === "realdebrid"
-      ? t("Real-Debrid can block an account that is used from several addresses at once.")
+      ? t("It can block an account used from several addresses at once.")
       : "",
   ];
   return help.filter(Boolean).join(" ");
@@ -36,6 +28,9 @@ export function DeliveryChoice({ kind, service }: { kind: string; service: strin
   const [saving, setSaving] = useState(false);
   const server: EtherConfig["server"] | undefined = config.data?.server;
   if (!server) return null;
+  // The server's own setting covers add-ons and Debridge. Every other service
+  // relays until it is chosen here, so for those nothing saved is Relay.
+  const unset = kind === "debridge" ? SERVER : "relay";
 
   async function choose(value: string) {
     setSaving(true);
@@ -44,7 +39,7 @@ export function DeliveryChoice({ kind, service }: { kind: string; service: strin
       // The section is saved whole, so start from what is saved now.
       const { server } = await api.getConfig();
       const modes = { ...server.mediaDeliveryProviders };
-      if (value === SERVER) delete modes[kind];
+      if (value === unset) delete modes[kind];
       else modes[kind] = value as MediaDelivery;
       await api.putSection("server", { ...server, mediaDeliveryProviders: modes });
       toast.success(t("Settings saved"));
@@ -65,13 +60,13 @@ export function DeliveryChoice({ kind, service }: { kind: string; service: strin
           kind: "select",
           help: deliveryHelp(kind, service),
           options: [
-            { value: SERVER, label: t("Like the server") },
+            ...(unset === SERVER ? [{ value: SERVER, label: t("Like the server") }] : []),
             { value: "relay", label: t("Relay through Ether") },
             { value: "auto", label: t("Auto") },
             { value: "redirect", label: t("Redirect to the source") },
           ],
         }}
-        value={server.mediaDeliveryProviders?.[kind] ?? SERVER}
+        value={server.mediaDeliveryProviders?.[kind] ?? unset}
         path="server.mediaDeliveryProviders"
         disabled={saving}
         onChange={(value) => void choose(String(value))}

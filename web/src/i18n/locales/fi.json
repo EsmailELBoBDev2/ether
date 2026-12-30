@@ -16239,7 +16239,6 @@
     "other": "{count} mallia"
   },
   "m_00c2b6854f2e01": "Kopioi asetukset käyttäjältä…",
-  "m_00ff236fcb8842": "Ohjaus lähettää soittimet myös ohi lähtevän välityspalvelinsäännön, joka koskee palvelua {service}.",
   "m_01322ddc496f85": {
     "one": "Jatketaanko {count} katselijan käyttöä?",
     "other": "Jatketaanko {count} katselijan käyttöä?"
@@ -16255,14 +16254,15 @@
   "m_0678762f2d86a4": "{name} ei hyväksy avainta tai tiliä, jota Ether siellä käyttää. Ether kysyy uudelleen silloin tällöin ja heti, kun muutat avainta tai osoitetta tai painat ”Testaa”.",
   "m_0737016037d34a": "Haut ja lataukset tästä indeksoijasta lopetettu",
   "m_0781756c944ced": "Tili hylätty",
+  "m_08fab0ed27dece": "Se voi estää tilin, jota käytetään useasta osoitteesta yhtä aikaa.",
   "m_0a79cb141e272a": "Auto- tai ohjausvalinnalla {service} näkee katsojan osoitteen.",
   "m_0bde5c9b3c7db1": "{done}/{total}",
   "m_0c7fc768d5a4db": "He voivat taas kirjautua sisään ja katsella.",
-  "m_0d99b9eeeab675": "”Kuten palvelin” toistaa {service}-tiedostot Etherin kautta.",
   "m_0edbdfa46e5225": "Koskee kaikkia {service}-tilejä.",
   "m_0f9d0940b816d0": "Tallennukset (käynnissä tai pian alkavat) ja työ muille palvelimille: {count}",
-  "m_11b0a79fe32dec": "Tämä asetus koskee kaikkia toistosovelluksia. Auto ohjaa soveltuvat suoratoistot suoraan lähteeseen, kun se säästää lähetyskaistaa tai nopeuttaa toiston alkamista. Etherin kaistanleveystilastot eivät sisällä suoraan toimitettuja tavuja. Se koskee lisäosien ja Debridgen tiedostoja. Real-Debridin, AllDebridin ja Premiumizen kohdalla valinta tehdään debrid-tilillä; muiden debrid-palvelujen tiedostot toistetaan aina Etherin kautta.",
+  "m_14c333ee542332": "Tämä asetus koskee kaikkia toistosovelluksia. Auto ohjaa soveltuvat suoratoistot suoraan lähteeseen, kun se säästää lähetyskaistaa tai nopeuttaa toiston alkamista. Etherin kaistanleveystilastot eivät sisällä suoraan toimitettuja tavuja. Se koskee lisäosien ja Debridgen tiedostoja. Real-Debridin, AllDebridin ja Premiumizen kohdalla valinta tehdään debrid-tilillä; TorBoxin ja muiden debrid-palvelujen tiedostot toistetaan Etherin kautta.",
   "m_1592fdc08b191f": "Valitut katselijat",
+  "m_15ac13b3d77aff": "Miten yhden debrid-palvelun tiedostot päätyvät soittimeen.",
   "m_16031223458925": "Tämä kirjaa heidät ulos kaikista sovelluksista ja laitteista. He voivat kirjautua uudelleen.",
   "m_165262f20f51ed": "Kun asetus on käytössä, Ether asentaa uudet versiot itse huoltoikkunan aikana, kun kukaan ei katsele tai kuuntele tällä palvelimella eikä mitään tallenneta. Klusterisolmu ei ota odottaessaan uusia suoratoistoja, enintään alla asetetun ajan.",
   "m_168157e0b803f6": {
@@ -16279,14 +16279,14 @@
   },
   "m_1820961113fcab": "Valitse kaikki tämän luettelon katselijat",
   "m_1978b9090738eb": "Palvelin käynnistyy uudelleen päivityksen viimeistelemiseksi. Se ei koskaan tee sitä itsestään, kun joku katselee, kuuntelee tai on keskeyttänyt toiston tai kun se tallentaa.",
+  "m_1a56686fa7e902": "”Välitä Etherin kautta” lähettää tiedostot tämän palvelimen läpi. ”Auto” ja ”Ohjaa lähteeseen” antavat sovellusten hakea ne debrid-palvelusta. Ohjaus lähettää soittimet myös ohi palvelua koskevan lähtevän välityspalvelinsäännön.",
+  "m_1a75f28e5d689a": "Välitä Etherin kautta lähettää kaikki suoraan toistettavat tiedostot palvelimen kautta. Auto antaa sovelluksen hakea tiedoston lähteestä etäkäytössä ja paikallisessa aloituksessa, kun lähde on toiminut aiemmin. Ohjaa lähteeseen lähettää sovellukset mahdollisuuksien mukaan lähteeseen. Ether käyttää välitystä varalla, kun linkki ei ole tavallinen julkinen HTTPS-osoite, voi sisältää tunnuksia tai lähdepalvelin on epäonnistunut hiljattain. Se koskee lisäosien ja Debridgen tiedostoja. Real-Debridin, AllDebridin ja Premiumizen kohdalla valinta tehdään debrid-tilillä tai muuttujalla ETHER_MEDIA_DELIVERY_PROVIDERS; TorBoxin ja muiden debrid-palvelujen tiedostot toistetaan Etherin kautta.",
   "m_1b4d3842dafd86": "Kuten palvelin",
   "m_1b5030263e4709": "{failed}/{total} katselijaa jäi muuttamatta",
-  "m_1bb409d7510220": "Välitä Etherin kautta lähettää kaikki suoraan toistettavat tiedostot palvelimen kautta. Auto antaa sovelluksen hakea tiedoston lähteestä etäkäytössä ja paikallisessa aloituksessa, kun lähde on toiminut aiemmin. Ohjaa lähteeseen lähettää sovellukset mahdollisuuksien mukaan lähteeseen. Ether käyttää välitystä varalla, kun linkki ei ole tavallinen julkinen HTTPS-osoite, voi sisältää tunnuksia tai lähdepalvelin on epäonnistunut hiljattain. Se koskee lisäosien ja Debridgen tiedostoja. Real-Debridin, AllDebridin ja Premiumizen kohdalla valinta tehdään debrid-tilillä tai muuttujalla ETHER_MEDIA_DELIVERY_PROVIDERS; muiden debrid-palvelujen tiedostot toistetaan aina Etherin kautta.",
   "m_1c339c52d695cc": "Heidän suoratoistorajansa, ikärajansa, kirjastonsa, lapsilukkonsa, ääni- ja tekstitysvalintansa sekä suoran TV:n käyttöoikeutensa korvataan käyttäjän {source} asetuksilla.",
   "m_1d8618610cd529": "Heidän historiansa, aloitusnäkymänsä ja asetuksensa säilyvät, mutta he eivät voi katsoa mitään ennen kuin sallit käytön uudelleen.",
   "m_1dff69b0a6ae72": {
     "one": "Valitse katselija malliksi. Hänen suoratoistorajansa, ikärajansa, sallitut kirjastonsa, lapsilukkonsa, ääni- ja tekstitysvalintansa sekä suoran TV:n käyttöoikeutensa kopioidaan {count} valitulle katselijalle. Kirjautuminen, katseluhistoria ja maku pysyvät ennallaan.",
     "other": "Valitse katselija malliksi. Hänen suoratoistorajansa, ikärajansa, sallitut kirjastonsa, lapsilukkonsa, ääni- ja tekstitysvalintansa sekä suoran TV:n käyttöoikeutensa kopioidaan {count} valitulle katselijalle. Kirjautuminen, katseluhistoria ja maku pysyvät ennallaan."
-  },
-  "m_1fb98594e898fd": "Real-Debrid voi estää tilin, jota käytetään useasta osoitteesta yhtä aikaa."
+  }
 }

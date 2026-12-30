@@ -132,11 +132,6 @@ func TestHTTPSourceDirectURL(t *testing.T) {
 			pl:   Payload{Kind: config.DebridDebrider, Provider: providerID, URL: signedURL, Expires: fresh},
 		},
 		{
-			// The harness account is "torbox-0"; its key is testKey.
-			name: "link carries the account key",
-			pl:   Payload{Kind: config.DebridPremiumize, Provider: providerID, URL: signedURL + "&k=" + url.QueryEscape(testKey), Expires: fresh},
-		},
-		{
 			// A direct HTTP stream is read through a safefetch guard with the
 			// addon's own request headers.
 			name: "addon HTTP stream",
@@ -211,6 +206,65 @@ func TestHTTPSourceDirectURL(t *testing.T) {
 			if got != want {
 				t.Errorf("DirectURL() = %+v, want %+v", got, want)
 			}
+		})
+	}
+}
+
+// A link that could open more than its one file never leaves Ether, for any of
+// the services whose links may, and the reason is told.
+func TestDirectURLKeepsACredentialLinkOnTheServer(t *testing.T) {
+	const file = "https://cdn.example/dl/opaque/Movie.mkv"
+	withheld := map[string]string{
+		"key in the path":          "https://cdn.example/dl/" + testKey + "/Movie.mkv",
+		"key in a parameter":       file + "?r=" + testKey,
+		"key percent-encoded":      file + "?r=%74est-key-123",
+		"key encoded twice":        "https://cdn.example/dl/%2574est-key-123/Movie.mkv",
+		"key in the fragment":      file + "#" + testKey,
+		"user before the host":     "https://user:secret@cdn.example/dl/opaque/Movie.mkv",
+		"name after a semicolon":   file + "?r=2;token=x",
+		"name percent-encoded":     file + "?%74oken=x",
+		"token":                    file + "?token=x",
+		"access_token":             file + "?access_token=x",
+		"auth":                     file + "?Auth=x",
+		"key":                      file + "?key=x",
+		"apikey":                   file + "?apiKey=x",
+		"api_key":                  file + "?API_KEY=x",
+		"password":                 file + "?password=x",
+		"pass":                     file + "?pass=x",
+		"pin":                      file + "?PIN=x",
+		"customer_id":              file + "?customer_id=x",
+		"name without a value":     file + "?token",
+		"name that cannot be read": file + "?%zz=1",
+	}
+	for _, kind := range []string{config.DebridTorBox, config.DebridRealDebrid, config.DebridAllDebrid, config.DebridPremiumize} {
+		t.Run(kind, func(t *testing.T) {
+			h := newHarness(t, 1<<20, kind)
+			h.svc.mu.Lock()
+			h.svc.cfg.Providers[0].APIKey = testKey
+			h.svc.mu.Unlock()
+			eng := NewEngine(h.svc, EngineOptions{Inner: &fakeInner{}, Cache: newMemCache(), HedgeDelay: 0, BlockSize: testBlock, Logger: h.svc.log})
+			t.Cleanup(func() { eng.Close() })
+			source := func(account, link string) *httpSource {
+				pl := Payload{Kind: kind, Provider: account, URL: link, Expires: time.Now().Add(time.Hour)}
+				return &httpSource{f: &remoteFile{e: eng, pl: pl, expiredGen: -1}}
+			}
+			account := kind + "-0"
+			if _, ok := source(account, file+"?sig=a%2Bb").DirectURL(); !ok {
+				t.Fatal("a signed per-file link should reach the player")
+			}
+			refused := func(name, account, link string) {
+				s := source(account, link)
+				if _, ok := s.DirectURL(); ok {
+					t.Errorf("%s: the link left Ether", name)
+				}
+				if s.MediaRelayReason() == "" {
+					t.Errorf("%s: no reason given", name)
+				}
+			}
+			for name, link := range withheld {
+				refused(name, account, link)
+			}
+			refused("account no longer set up", "removed", file)
 		})
 	}
 }

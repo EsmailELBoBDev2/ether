@@ -17,11 +17,11 @@ func (s *httpSource) MediaRelayReason() string {
 	s.f.mu.Unlock()
 	switch p.Kind {
 	case config.DebridTorBox:
-		if linkCarriesCredential(p) {
+		if s.f.e.svc.linkCarriesCredential(p) {
 			return "This TorBox link contains the account's key, so it plays through Ether."
 		}
 	case config.DebridRealDebrid, config.DebridAllDebrid, config.DebridPremiumize:
-		if linkCarriesCredential(p) {
+		if s.f.e.svc.linkCarriesCredential(p) {
 			label, _ := kindLabel(p.Kind)
 			return "This " + label + " link carries a key or token, so it plays through Ether."
 		}
@@ -36,27 +36,35 @@ func (s *httpSource) MediaRelayReason() string {
 	return ""
 }
 
-// linkCarriesCredential reports a link with a token or key parameter, whatever
-// its value: it may open more than this one file. TorBoxTokenHost marks a link
-// whose token Ether took out and puts back on its own requests.
-func linkCarriesCredential(p Payload) bool {
+// credentialParameters are the parameter names a link uses for a token or key.
+var credentialParameters = []string{"token", "access_token", "auth", "key", "apikey", "api_key", "password", "pass", "pin", "customer_id"}
+
+// linkCarriesCredential reports a link that may open more than this one file:
+// it names a user before the host, has a parameter named like a token or key,
+// whatever its value, or holds the account's own key anywhere. A link Ether
+// cannot judge counts as one that does. TorBoxTokenHost marks a link whose
+// token Ether took out and puts back on its own requests.
+func (s *Service) linkCarriesCredential(p Payload) bool {
 	if p.TorBoxTokenHost != "" {
 		return true
 	}
 	u, err := url.Parse(p.URL)
-	if err != nil {
+	if err != nil || u.User != nil {
 		return true
 	}
-	for field := range strings.SplitSeq(u.RawQuery, "&") {
+	for _, field := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
 		name, _, _ := strings.Cut(field, "=")
 		name, err := url.QueryUnescape(name)
-		if err != nil || slices.ContainsFunc([]string{"token", "apikey", "api_key"}, func(key string) bool {
-			return strings.EqualFold(name, key)
-		}) {
+		if err != nil || slices.Contains(credentialParameters, strings.ToLower(name)) {
 			return true
 		}
 	}
-	return false
+	for _, account := range s.Config().Providers {
+		if account.ID == p.Provider {
+			return providerCredentialEcho(account.APIKey, p.URL)
+		}
+	}
+	return true
 }
 
 // DirectURL implements core.DirectURLSource. The link is the file's current
@@ -68,7 +76,7 @@ func (s *httpSource) DirectURL() (core.DirectSourceLink, bool) {
 	f.mu.Lock()
 	p, unavailable := f.pl, f.closed || f.expiredGen == f.gen
 	f.mu.Unlock()
-	if unavailable || !directKind(p) || (!p.IsDirect() && p.Provider == "") || p.OnReplayEdge || p.Zip != nil || !f.e.svc.fresh(p) {
+	if unavailable || !f.e.svc.directKind(p) || (!p.IsDirect() && p.Provider == "") || p.OnReplayEdge || p.Zip != nil || !f.e.svc.fresh(p) {
 		return core.DirectSourceLink{}, false
 	}
 	if p.directUnresolved || p.DirectRedirectUnsafe || !f.e.svc.safeProviderPayloadLinks(p) {
@@ -101,12 +109,12 @@ func (s *httpSource) DirectURL() (core.DirectSourceLink, bool) {
 
 // directKind reports whether the provider vouches that a player can fetch the
 // link unaided.
-func directKind(p Payload) bool {
+func (s *Service) directKind(p Payload) bool {
 	switch p.Kind {
 	case KindHTTP:
 		return p.PlainAddonStream && !p.MediaLink && !p.PluginStream && p.StreamProvider == "" && len(p.Headers) == 0
 	case config.DebridDebridge:
 		return p.Redirectable
 	}
-	return slices.Contains(config.DebridDirectLinkKinds, p.Kind) && !linkCarriesCredential(p)
+	return slices.Contains(config.DebridDirectLinkKinds, p.Kind) && !s.linkCarriesCredential(p)
 }

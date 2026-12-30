@@ -16939,7 +16939,6 @@
     "other": "{count} szablonów"
   },
   "m_00c2b6854f2e01": "Skopiuj ustawienia od…",
-  "m_00ff236fcb8842": "Przekierowanie kieruje też odtwarzacze z pominięciem reguły wychodzącego proxy dla {service}.",
   "m_01322ddc496f85": {
     "one": "Wznowić dostęp {count} widzowi?",
     "few": "Wznowić dostęp {count} widzom?",
@@ -16959,14 +16958,15 @@
   "m_0678762f2d86a4": "{name} nie akceptuje klucza lub konta, którego używa tam Ether. Ether co jakiś czas pyta ponownie, a od razu, gdy zmienisz klucz lub adres albo naciśniesz „Testuj”.",
   "m_0737016037d34a": "Zatrzymano wyszukiwanie i pobieranie z tego indeksera",
   "m_0781756c944ced": "Konto odrzucone",
+  "m_08fab0ed27dece": "Może zablokować konto używane jednocześnie z kilku adresów.",
   "m_0a79cb141e272a": "Przy ustawieniu Auto lub przekierowaniu {service} widzi adres widza.",
   "m_0bde5c9b3c7db1": "{done} z {total}",
   "m_0c7fc768d5a4db": "Będą mogli ponownie się zalogować i oglądać.",
-  "m_0d99b9eeeab675": "„Jak serwer” odtwarza pliki {service} przez Ether.",
   "m_0edbdfa46e5225": "Dotyczy wszystkich kont {service}.",
   "m_0f9d0940b816d0": "Nagrania (trwające lub zaraz się zaczynające) i praca dla innych serwerów: {count}",
-  "m_11b0a79fe32dec": "To ustawienie dotyczy wszystkich aplikacji do odtwarzania. Auto kieruje kwalifikujące się odtwarzania bezpośrednie prosto do źródła, gdy oszczędza to wysyłanie lub przyspiesza start odtwarzania. Statystyki przepustowości Ether nie obejmują bajtów dostarczonych bezpośrednio. Dotyczy plików z dodatków i Debridge. Dla Real-Debrid, AllDebrid i Premiumize wybiera się to na koncie debrid; pliki z innych usług debrid są zawsze odtwarzane przez Ether.",
+  "m_14c333ee542332": "To ustawienie dotyczy wszystkich aplikacji do odtwarzania. Auto kieruje kwalifikujące się odtwarzania bezpośrednie prosto do źródła, gdy oszczędza to wysyłanie lub przyspiesza start odtwarzania. Statystyki przepustowości Ether nie obejmują bajtów dostarczonych bezpośrednio. Dotyczy plików z dodatków i Debridge. Dla Real-Debrid, AllDebrid i Premiumize wybiera się to na koncie debrid; pliki z TorBoxa i innych usług debrid są odtwarzane przez Ether.",
   "m_1592fdc08b191f": "Wybrani widzowie",
+  "m_15ac13b3d77aff": "Jak pliki jednej usługi debrid trafiają do odtwarzacza.",
   "m_16031223458925": "Spowoduje to wylogowanie ze wszystkich aplikacji i urządzeń. Będą mogli zalogować się ponownie.",
   "m_165262f20f51ed": "Gdy ta opcja jest włączona, Ether sam instaluje nowe wydania w oknie konserwacji, kiedy nikt nie ogląda ani nie słucha na tym serwerze i nic się nie nagrywa. Węzeł klastra podczas czekania nie przyjmuje nowych strumieni, najdłużej do limitu ustawionego poniżej.",
   "m_168157e0b803f6": {
@@ -16989,9 +16989,10 @@
   },
   "m_1820961113fcab": "Zaznacz wszystkich widzów na tej liście",
   "m_1978b9090738eb": "Serwer uruchamia się ponownie, aby zakończyć aktualizację. Nigdy nie robi tego sam, gdy ktoś ogląda, słucha lub wstrzymał odtwarzanie, ani podczas nagrywania.",
+  "m_1a56686fa7e902": "„Przesyłaj przez Ether” wysyła pliki przez ten serwer. „Auto” i „Przekieruj do źródła” pozwalają aplikacjom pobierać je z usługi debrid. Przekierowanie kieruje też odtwarzacze z pominięciem reguły wychodzącego proxy dla tej usługi.",
+  "m_1a75f28e5d689a": "Przekazywanie przez Ether przesyła wszystkie pliki odtwarzane bez konwersji przez serwer. Tryb „Auto” pozwala aplikacji pobrać plik ze źródła przy oglądaniu zdalnym lub przy lokalnym starcie ze sprawdzonego źródła. Przekierowanie do źródła wysyła aplikacje do źródła, kiedy się da. Ether pośredniczy, jeśli adres nie jest zwykłym publicznym adresem HTTPS, może zawierać dane dostępu lub host źródłowy niedawno zawiódł. Dotyczy plików z dodatków i Debridge. Dla Real-Debrid, AllDebrid i Premiumize wybiera się to na koncie debrid lub za pomocą ETHER_MEDIA_DELIVERY_PROVIDERS; pliki z TorBoxa i innych usług debrid są odtwarzane przez Ether.",
   "m_1b4d3842dafd86": "Jak serwer",
   "m_1b5030263e4709": "Nie zmieniono widzów: {failed} z {total}",
-  "m_1bb409d7510220": "Przekazywanie przez Ether przesyła wszystkie pliki odtwarzane bez konwersji przez serwer. Tryb „Auto” pozwala aplikacji pobrać plik ze źródła przy oglądaniu zdalnym lub przy lokalnym starcie ze sprawdzonego źródła. Przekierowanie do źródła wysyła aplikacje do źródła, kiedy się da. Ether pośredniczy, jeśli adres nie jest zwykłym publicznym adresem HTTPS, może zawierać dane dostępu lub host źródłowy niedawno zawiódł. Dotyczy plików z dodatków i Debridge. Dla Real-Debrid, AllDebrid i Premiumize wybiera się to na koncie debrid lub za pomocą ETHER_MEDIA_DELIVERY_PROVIDERS; pliki z innych usług debrid są zawsze odtwarzane przez Ether.",
   "m_1c339c52d695cc": "Limit strumieni, ograniczenie wiekowe, biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną zastąpione ustawieniami użytkownika {source}.",
   "m_1d8618610cd529": "Zachowają historię, ekran główny i ustawienia, ale nie będą mogli oglądać, dopóki nie wznowisz dostępu.",
   "m_1dff69b0a6ae72": {
@@ -16999,6 +17000,5 @@
     "few": "Wybierz widza jako szablon. Jego limit strumieni, ograniczenie wiekowe, dozwolone biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną skopiowane do wybranych widzów ({count}). Logowanie, historia oglądania i gust pozostaną bez zmian.",
     "many": "Wybierz widza jako szablon. Jego limit strumieni, ograniczenie wiekowe, dozwolone biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną skopiowane do wybranych widzów ({count}). Logowanie, historia oglądania i gust pozostaną bez zmian.",
     "other": "Wybierz widza jako szablon. Jego limit strumieni, ograniczenie wiekowe, dozwolone biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną skopiowane do wybranych widzów ({count}). Logowanie, historia oglądania i gust pozostaną bez zmian."
-  },
-  "m_1fb98594e898fd": "Real-Debrid może zablokować konto używane jednocześnie z kilku adresów."
+  }
 }

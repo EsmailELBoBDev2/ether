@@ -16586,7 +16586,6 @@
     "other": "{count} modelos"
   },
   "m_00c2b6854f2e01": "Copiar configurações de…",
-  "m_00ff236fcb8842": "O redirecionamento também envia os players sem passar por uma regra de proxy de saída para o {service}.",
   "m_01322ddc496f85": {
     "one": "Retomar o acesso de {count} espectador?",
     "many": "Retomar o acesso de {count} espectadores?",
@@ -16604,14 +16603,15 @@
   "m_0678762f2d86a4": "{name} não aceita a chave ou a conta que o Ether usa lá. O Ether tenta de novo de vez em quando, e na hora quando você muda a chave ou o endereço ou clica em “Testar”.",
   "m_0737016037d34a": "Buscas e downloads neste indexador interrompidos",
   "m_0781756c944ced": "Conta recusada",
+  "m_08fab0ed27dece": "Ele pode bloquear uma conta usada em vários endereços ao mesmo tempo.",
   "m_0a79cb141e272a": "Com Auto ou redirecionamento, o {service} vê o endereço do espectador.",
   "m_0bde5c9b3c7db1": "{done} de {total}",
   "m_0c7fc768d5a4db": "Eles podem entrar e assistir novamente.",
-  "m_0d99b9eeeab675": "“Como o servidor” reproduz arquivos do {service} pelo Ether.",
   "m_0edbdfa46e5225": "Vale para todas as contas {service}.",
   "m_0f9d0940b816d0": "Gravações (em andamento ou prestes a começar) e trabalho para outros servidores: {count}",
-  "m_11b0a79fe32dec": "Esta configuração se aplica a todos os apps de reprodução. Auto envia reproduções diretas elegíveis diretamente para a fonte quando economiza upload ou ajuda a reprodução a começar mais rápido. As estatísticas de largura de banda do Ether excluem os bytes entregues diretamente. Vale para arquivos de complementos e do Debridge. Real-Debrid, AllDebrid e Premiumize são escolhidos na conta debrid; arquivos de outros serviços debrid sempre passam pelo Ether.",
+  "m_14c333ee542332": "Esta configuração se aplica a todos os apps de reprodução. Auto envia reproduções diretas elegíveis diretamente para a fonte quando economiza upload ou ajuda a reprodução a começar mais rápido. As estatísticas de largura de banda do Ether excluem os bytes entregues diretamente. Vale para arquivos de complementos e do Debridge. Real-Debrid, AllDebrid e Premiumize são escolhidos na conta debrid; arquivos do TorBox e de outros serviços debrid passam pelo Ether.",
   "m_1592fdc08b191f": "Espectadores selecionados",
+  "m_15ac13b3d77aff": "Como os arquivos de um serviço debrid chegam ao player.",
   "m_16031223458925": "Isso os desconecta de todos os apps e dispositivos. Eles podem entrar novamente.",
   "m_165262f20f51ed": "Quando ativado, o Ether instala sozinho as novas versões na janela de manutenção, quando ninguém assiste nem ouve neste servidor e nada está sendo gravado. Um nó do cluster não aceita novas reproduções enquanto espera, até o limite definido abaixo.",
   "m_168157e0b803f6": {
@@ -16631,15 +16631,15 @@
   },
   "m_1820961113fcab": "Selecionar todos os espectadores desta lista",
   "m_1978b9090738eb": "O servidor reinicia para concluir a atualização. Ele nunca faz isso sozinho enquanto alguém assiste, ouve ou pausou, nem enquanto grava.",
+  "m_1a56686fa7e902": "“Retransmitir pelo Ether” envia os arquivos por este servidor. “Auto” e “Redirecionar para a fonte” permitem que os apps os busquem no serviço debrid. O redirecionamento também envia os players sem passar por uma regra de proxy de saída para esse serviço.",
+  "m_1a75f28e5d689a": "Passar pelo Ether encaminha todos os arquivos de reprodução direta pelo servidor. Automático permite acesso direto à fonte para espectadores remotos e partidas locais em fontes já testadas. Redirecionar para a fonte usa o acesso direto sempre que possível. O Ether volta a encaminhar quando o link não é HTTPS público, pode ter credenciais ou o servidor da fonte falhou recentemente. Vale para arquivos de complementos e do Debridge. Real-Debrid, AllDebrid e Premiumize são escolhidos na conta debrid ou com ETHER_MEDIA_DELIVERY_PROVIDERS; arquivos do TorBox e de outros serviços debrid passam pelo Ether.",
   "m_1b4d3842dafd86": "Como o servidor",
   "m_1b5030263e4709": "{failed} de {total} espectadores não foram alterados",
-  "m_1bb409d7510220": "Passar pelo Ether encaminha todos os arquivos de reprodução direta pelo servidor. Automático permite acesso direto à fonte para espectadores remotos e partidas locais em fontes já testadas. Redirecionar para a fonte usa o acesso direto sempre que possível. O Ether volta a encaminhar quando o link não é HTTPS público, pode ter credenciais ou o servidor da fonte falhou recentemente. Vale para arquivos de complementos e do Debridge. Real-Debrid, AllDebrid e Premiumize são escolhidos na conta debrid ou com ETHER_MEDIA_DELIVERY_PROVIDERS; arquivos de outros serviços debrid sempre passam pelo Ether.",
   "m_1c339c52d695cc": "O limite de transmissões, o limite de classificação, as bibliotecas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são substituídos pelos de {source}.",
   "m_1d8618610cd529": "Eles mantêm o histórico, o Início e as configurações, mas não podem assistir até você retomar o acesso.",
   "m_1dff69b0a6ae72": {
     "one": "Escolha um espectador para usar como modelo. O limite de transmissões, o limite de classificação, as bibliotecas permitidas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são copiados para o {count} espectador selecionado. Login, histórico de reprodução e gostos permanecem como estão.",
     "many": "Escolha um espectador para usar como modelo. O limite de transmissões, o limite de classificação, as bibliotecas permitidas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são copiados para os {count} espectadores selecionados. Login, histórico de reprodução e gostos permanecem como estão.",
     "other": "Escolha um espectador para usar como modelo. O limite de transmissões, o limite de classificação, as bibliotecas permitidas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são copiados para os {count} espectadores selecionados. Login, histórico de reprodução e gostos permanecem como estão."
-  },
-  "m_1fb98594e898fd": "O Real-Debrid pode bloquear uma conta usada em vários endereços ao mesmo tempo."
+  }
 }

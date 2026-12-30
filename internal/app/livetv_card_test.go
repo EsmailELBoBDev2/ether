@@ -144,13 +144,26 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 	}
 	worker := servers[1]
 	var calls atomic.Int32
-	var hung atomic.Bool
+	var hung, dropPiece, slowPiece atomic.Bool
 	remote := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		r, peer, err := privateRequest(worker.deployment.guard, r)
 		if err != nil {
 			http.Error(w, err.Error(), 403)
 			return
+		}
+		if r.URL.Path == liveTVWorkerPath+"media/segment" {
+			if dropPiece.Swap(false) {
+				panic(http.ErrAbortHandler)
+			}
+			if slowPiece.Swap(false) {
+				// The fixture delays the first bytes. Assert the media, never wall time.
+				select {
+				case <-time.After(1500 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
 		}
 		if hung.Load() {
 			io.Copy(io.Discard, r.Body)
@@ -294,8 +307,46 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 	if err != nil || joined.ID == id {
 		t.Fatalf("another viewer on A: %q %v", joined.ID, err)
 	}
-	if err := first.Stop(ctx, other, joined.ID); err != nil {
-		t.Fatal(err)
+	getPiece := func(session string, who *core.User) bool {
+		w := httptest.NewRecorder()
+		third.ServeRelaySegment(w, httptest.NewRequest("GET", "/", nil), session, 0, who)
+		return w.Code == 200 && w.Body.String() == "segment"
+	}
+	if !getPiece(joined.ID, other) {
+		t.Fatal("no initial piece for second viewer")
+	}
+	dropPiece.Store(true)
+	if getPiece(id, viewer) {
+		t.Fatal("aborted piece delivered")
+	}
+	if !getPiece(joined.ID, other) {
+		t.Error("a dropped request froze another viewer")
+	}
+	if !getPiece(id, viewer) {
+		t.Error("a dropped request blocked the next piece")
+	}
+	if !servers[2].livePortReady(nodes[1]) {
+		t.Error("media failure withdrew admission")
+	}
+	servers[2].deployment.workerPorts = nodewire.WorkerPorts{}
+	slowPiece.Store(true)
+	if !getPiece(id, viewer) {
+		t.Error("cold server timed out on a slow piece")
+	}
+	if !getPiece(joined.ID, other) {
+		t.Error("slow piece blocked another viewer")
+	}
+	servers[2].deployment.workerPorts.Failed(nodes[1].ID, nodes[1].Incarnation, nodes[1].InternalAddress)
+	if !getPiece(joined.ID, other) {
+		t.Error("failed admission blocked a running session")
+	}
+	if err := third.Stop(ctx, joined.ID, other); err != nil {
+		t.Errorf("failed admission blocked stop: %v", err)
+		first.Stop(ctx, other, joined.ID)
+	}
+	probe(servers[2])
+	if worker.livetv.Running(joined.ID) {
+		t.Fatal("viewer still running after stop")
 	}
 	// A viewer actually reading a segment cannot be mistaken for a
 	// player that left without sending stop.
@@ -407,11 +458,12 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 		}
 		// A previous admission failed, but the card is still reachable while draining.
 		servers[0].deployment.workerPorts.Failed(working.ID, working.Incarnation, working.InternalAddress)
-		servers[0].probeAutoPrivatePeers(ctx, map[string]time.Time{})
+		key := working.ID + "|" + working.Incarnation + "|" + working.InternalAddress
+		servers[0].probeAutoPrivatePeers(ctx, map[string]time.Time{key: time.Now()})
 		if !servers[0].livePortReady(nodes[1]) {
 			t.Error("reachable draining server never rechecked")
 		}
-		servers[0].deployment.workerPorts = nodewire.WorkerPorts{}
+		servers[0].deployment.workerPorts.Failed(working.ID, working.Incarnation, working.InternalAddress)
 		switched, e := public.TuneWithSession(ctx, viewer, channels[1].ID, caps, "client")
 		if e != nil {
 			t.Errorf("same device change to B while draining: %v, original A still running=%v held=%d", e, worker.livetv.Running(id), held())
@@ -487,6 +539,7 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 			nodes[1] = working
 			refresh()
 		}()
+		public.deployment.workerPorts.Failed(working.ID, working.Incarnation, working.InternalAddress)
 		before := calls.Load()
 		if _, err := first.Tune(ctx, viewer, "missing", caps, "client"); err == nil || !base.livetv.Running(old.ID) {
 			t.Fatal("failed press ended previous channel")
@@ -514,6 +567,7 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 			}
 		}
 	})
+	probe(servers[0])
 	// An unexpired claim after a hard stop remains fenced. A refused
 	// press still carries the provider's explanation through the relay.
 	if _, err := base.db.ExecContext(ctx, `INSERT INTO livetv_login_slots(source_id,login_id,slot,holder,until_ms,claimed_ms) VALUES('single',?,0,'lost',?,?)`, login, time.Now().Add(livetv.LoginPlaceFor).UnixMilli(), time.Now().UnixMilli()); err != nil {

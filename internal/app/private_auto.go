@@ -846,7 +846,7 @@ func (a *App) probeAutoPrivatePeers(ctx context.Context, lastProbed map[string]t
 			continue
 		}
 		key := n.ID + "|" + n.Incarnation + "|" + n.InternalAddress
-		if prev, ok := lastProbed[key]; ok && now.Sub(prev) < peerReachabilityReprobe {
+		if prev, ok := lastProbed[key]; ok && now.Sub(prev) < peerReachabilityReprobe && a.deployment.workerPorts.CanContact(n.ID, n.Incarnation, n.InternalAddress) {
 			continue
 		}
 		lastProbed[key] = now

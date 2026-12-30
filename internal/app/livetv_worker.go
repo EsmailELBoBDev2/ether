@@ -175,7 +175,7 @@ func (a *App) privateTransport(ctx context.Context, guard *nodewire.Guard, node 
 		tc.VerifyConnection = func(state tls.ConnectionState) error { return check(ctx, state) }
 	}
 	timeout := 5 * time.Second
-	if node.Caps.LiveTVRelay && node.Caps.Roles.FullServer() {
+	if !running && node.Caps.LiveTVRelay && node.Caps.Roles.FullServer() {
 		timeout = time.Second
 	}
 	tr, err := outbound.New(node.InternalAddress, tc, timeout, check)
@@ -334,16 +334,23 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 		// hang between the TLS handshake and reading the request body.
 		sending, cancel := context.WithCancel(ctx)
 		defer cancel()
-		admission = time.AfterFunc(2*time.Second, cancel)
+		budget := 2 * time.Second
+		if method == "release-line" || method == "replaced" {
+			budget = time.Second
+		}
+		admission = time.AfterFunc(budget, cancel)
+		if existing {
+			defer admission.Stop()
+		}
 		tr.ResponseHeaderTimeout(time.Second)
 		req = req.WithContext(httptrace.WithClientTrace(sending, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
 	}
 	resp, err := tr.RoundTrip(req)
-	if admission != nil {
+	if admission != nil && !existing {
 		admission.Stop()
 	}
 	if err != nil {
-		if n := input.target; n != nil && ctx.Err() == nil {
+		if n := input.target; n != nil && !existing && ctx.Err() == nil {
 			a.deployment.workerPorts.Failed(n.ID, n.Incarnation, n.InternalAddress)
 		}
 		if input.target != nil && !connected.Load() {

@@ -39,9 +39,9 @@ func (p *WorkerPorts) Ready(node, boot, address string) bool {
 	return check.answered && check.boot == boot && check.address == address && time.Since(check.at) < 2*time.Minute
 }
 
-// Existing sessions have exactly one owner. Permit a call to an unknown
-// owner, including after restart or expiry of a successful probe. A failed
-// endpoint still has to pass a new background check.
+// CanContact filters the session list fan-out. Unknown owners can answer
+// lookups. Only an actual failure suppresses them until the next check.
+// Direct requests for a running session never consult this state.
 func (p *WorkerPorts) CanContact(node, boot, address string) bool {
 	p.mu.Lock()
 	check, ok := p.peers[node]

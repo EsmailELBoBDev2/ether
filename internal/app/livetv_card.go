@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -46,34 +45,19 @@ func (a *App) liveSessionRemote(id string) bool {
 	return tag != "" && a.autoLiveRelay() && tag != liveRoute(a.cluster.Self())
 }
 
-type viewerConnection struct {
-	*outbound.Transport
-	failed func()
-}
-
-func (c *viewerConnection) RoundTrip(r *http.Request) (*http.Response, error) {
-	resp, err := c.Transport.RoundTrip(r)
-	if err != nil && c.failed != nil && r.Context().Err() == nil {
-		c.failed()
-	}
-	return resp, err
-}
-
 // New work chooses a node. Every later request follows the session even
 // when the worker fills, starts draining or loses hardware acceleration.
-func (a *App) viewerTransport(ctx context.Context, id string, target *cluster.Node, existing bool) (*url.URL, *viewerConnection, error) {
+func (a *App) viewerTransport(ctx context.Context, id string, target *cluster.Node, existing bool) (*url.URL, *outbound.Transport, error) {
 	tag := livetv.SessionRoute(id)
 	if target == nil && (tag == "" || !a.autoLiveRelay()) {
-		ep, tr, err := a.liveTVTransport(ctx, existing)
-		return ep, &viewerConnection{Transport: tr}, err
+		return a.liveTVTransport(ctx, existing)
 	}
 	guard := a.deployment.getGuard()
 	if guard == nil {
 		return nil, nil, core.ErrNotAvailable
 	}
 	if target != nil {
-		ep, tr, err := a.privateTransport(ctx, guard, *target, false)
-		return ep, &viewerConnection{Transport: tr}, err
+		return a.privateTransport(ctx, guard, *target, false)
 	}
 	piece := mediacheck.Marked(ctx)
 	if piece {
@@ -95,17 +79,10 @@ func (a *App) viewerTransport(ctx context.Context, id string, target *cluster.No
 		}
 		worker = selectWorker(nodes)
 	}
-	if worker == nil || !a.canContactLiveOwner(*worker) {
+	if worker == nil {
 		return nil, nil, core.ErrNotAvailable
 	}
-	ep, tr, err := a.privateTransport(ctx, guard, *worker, piece)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !a.livePortReady(*worker) {
-		tr.ResponseHeaderTimeout(time.Second)
-	}
-	return ep, &viewerConnection{Transport: tr, failed: func() { a.deployment.workerPorts.Failed(worker.ID, worker.Incarnation, worker.InternalAddress) }}, nil
+	return a.privateTransport(ctx, guard, *worker, piece)
 }
 
 // Only viewer calls can be made against a full server. Administrative,
@@ -195,11 +172,11 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 		account = a.livetv.SingleLineHint(ctx, id)
 	}
 	for _, n := range nodes {
-		if !liveRelayMember(n) || n.LastSeenAge(time.Now()) >= 10*time.Second {
+		if !liveRelayMember(n) || !n.Draining && n.LastSeenAge(time.Now()) >= 10*time.Second {
 			continue
 		}
 		if n.Draining {
-			if n.ID != self.ID && a.canContactLiveOwner(n) && account != "" && slices.Contains(n.Caps.LiveTVInputs, account) {
+			if n.ID != self.ID && account != "" && slices.Contains(n.Caps.LiveTVInputs, account) {
 				draining = append(draining, n)
 			}
 			continue
@@ -311,7 +288,7 @@ func (a *App) endPreviousLive(ctx context.Context, user int64, caps core.ClientC
 			continue
 		}
 		for _, n := range kept.nodes {
-			if n.ID == old.Node && liveRelayMember(n) && a.canContactLiveOwner(n) && n.LastSeenAge(time.Now()) < 10*time.Second {
+			if n.ID == old.Node && liveRelayMember(n) {
 				_, _ = callLiveTVWorker[any](ctx, a, "replaced", liveTVWorkRequest{ID: old.ID, ViewerID: user, Caps: caps, Choices: &liveTuneOptions{Pressed: pressed}, target: &n})
 				break
 			}

@@ -900,7 +900,10 @@ func TestAutoPrivateSwitchOffPromise(t *testing.T) {
 	// Production frontends bind the delivery callback through the broker
 	// (autoDistributedHLS.BindDelivery); activation requires it to be Ready.
 	a.deployment.setDeliveryCallback(func(http.ResponseWriter, *http.Request, string) {})
-	stop := a.startAutoPrivateSupervisor(ctx)
+	stop, err := a.startPrivateRuntime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer stop()
 
 	// Switch OFF across cluster: no CA row, no bound listener, protocol=0, no guard/playback.

@@ -121,7 +121,7 @@ func (a *App) buildClusterPlayback(ctx context.Context, _ config.Config) error {
 	p := a.deployment
 	if p == nil || p.autoManaged {
 		// Auto-managed full servers construct their playback runtime lazily
-		// inside startAutoPrivateSupervisor only when offload is active.
+		// inside startAutoFullServerPrivateSupervisor only when offload is active.
 		return nil
 	}
 	verifier := clusterplayback.NewVerifier()

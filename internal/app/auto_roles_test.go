@@ -121,6 +121,16 @@ func TestClusterWantsAutoPrivateSwitchOffAndSpecialistActivation(t *testing.T) {
 		t.Fatalf("dormant full cluster got (active=%v, known=%v), want (false, true)", active, known)
 	}
 
+	// Setting a Live TV node needs the private listener before the peer appears.
+	for _, id := range []string{"tv-node", ""} {
+		if err := cfgStore.Update(func(c *config.Config) error { c.LiveTV.NodeID = id; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if active, known := a.clusterWantsAutoPrivate(ctx); !known || active != (id != "") {
+			t.Fatalf("Live TV node %q: active=%v, known=%v", id, active, known)
+		}
+	}
+
 	// A draining or offline specialist peer must not wake a dormant full server.
 	fm.set(
 		cluster.Node{ID: "self", Live: true},

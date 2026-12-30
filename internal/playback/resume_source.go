@@ -2,7 +2,6 @@ package playback
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -19,20 +18,13 @@ func (m *Manager) playbackAccountAvailable(r core.Release) bool {
 	return !ok || check.PlaybackAccountAvailable(r)
 }
 
-// Cached resolutions and backups can outlive a routing change. Native local
-// files remain eligible through the resolver's local-file path.
 func (m *Manager) sourceAllowedByAlwaysUsenet(release core.Release) bool {
-	return m.cachedSourceError(release) == nil
+	return release.Protocol == core.ProtocolUsenet || release.GrantedLocalFile() || !m.alwaysUsenet()
 }
 
-func (m *Manager) cachedSourceError(release core.Release) error {
-	if !m.playbackAccountAvailable(release) {
-		return core.ErrNotAvailable
-	}
-	if release.Protocol != core.ProtocolUsenet && !release.GrantedLocalFile() && m.alwaysUsenet() {
-		return fmt.Errorf("%w: Always Usenet only uses Usenet", core.ErrNotAvailable)
-	}
-	return nil
+// Cached resolutions and backups need a new open, unlike a running stream.
+func (m *Manager) cachedSourceAllowed(release core.Release) bool {
+	return m.playbackAccountAvailable(release) && m.sourceAllowedByAlwaysUsenet(release)
 }
 
 // A remembered release must not bypass an owner's explicit source choice.

@@ -187,7 +187,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	}
 	// An eligible preferred release the session has not tried is resolved
 	// before a warm or remembered source.
-	if res != nil && (!m.sourceAllowedByAlwaysUsenet(res.Release) || !m.ownerPinAllows(s, res.Release.ID) || !m.preferenceAllows(s, res.Release.ID, nil) || slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(ctx, s, res.Release) || m.releaseRejected(ctx, s, res.Release)) {
+	if res != nil && (!m.cachedSourceAllowed(res.Release) || !m.ownerPinAllows(s, res.Release.ID) || !m.preferenceAllows(s, res.Release.ID, nil) || slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(ctx, s, res.Release) || m.releaseRejected(ctx, s, res.Release)) {
 		return nil, nil, false, nil
 	}
 	offer := core.PlaybackVersionOffer(ctx, prefer)
@@ -2027,8 +2027,11 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	if s != nil && (s.user.ID != 0 || s.user.IsOwner || len(s.user.AllowedLibraries) > 0) {
 		ctx = core.WithCatalogViewer(ctx, &s.user)
 	}
-	if err := m.cachedSourceError(res.Release); err != nil {
-		return nil, err
+	if !m.playbackAccountAvailable(res.Release) {
+		return nil, core.ErrNotAvailable
+	}
+	if !m.sourceAllowedByAlwaysUsenet(res.Release) {
+		return nil, fmt.Errorf("%w: Always Usenet only uses Usenet", core.ErrNotAvailable)
 	}
 	if !m.ownerPinAllows(s, res.Release.ID) {
 		return nil, fmt.Errorf("%w: owner pinned a different release", core.ErrNotAvailable)

@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/nodewire/outbound"
 	"github.com/braedonsaunders/ether/internal/sessions"
+	"github.com/braedonsaunders/ether/internal/streamgrant"
 )
 
 const liveTVWorkerPath = "/private/live-tv/"
@@ -859,6 +860,27 @@ func (a *App) authenticateLiveTVWorkerGrant(r *http.Request, active func(context
 		return nil, false
 	}
 	session, _ := livetv.MediaCredential(r)
+	p, current := a.routedPlay(session)
+	if p != nil {
+		// A piece listed before worker loss still presents the old media
+		// capability. Only this session's media paths may use it. The
+		// current worker checks access again when serving the piece.
+		p.mu.Lock()
+		binding := streamgrant.GrantBinding{Token: p.grant, ViewerID: p.tune.ViewerID, Started: !p.stopped}
+		p.mu.Unlock()
+		if u, ok := streamgrant.AuthenticateGrant(r.Context(), r.Method, r.URL.Query().Get(frontend.StreamGrantParam), binding, active); ok {
+			return u, true
+		}
+	}
+	if p != nil && current != session {
+		r = r.Clone(r.Context())
+		r.URL.Path = strings.Replace(r.URL.Path, "/sessions/"+session+"/", "/sessions/"+current+"/", 1)
+		r.URL.RawPath = ""
+		if !a.liveSessionRemote(current) {
+			return a.livetv.AuthenticateMediaGrant(r, active)
+		}
+		session = current
+	}
 	endpoint, tr, err := a.viewerTransport(r.Context(), session, nil, true)
 	if err != nil {
 		return nil, false
@@ -970,6 +992,13 @@ func (a *App) liveTVSessionExpired(id string) {
 }
 
 func (a *App) cleanupLiveTVSession(id string) {
+	if p, current := a.routedPlay(id); p != nil && current != id {
+		return
+	}
+	if p := a.publicPlay(id); p != nil {
+		a.forgetTune(p)
+		id = p.id
+	}
 	if a.frontends == nil || a.frontends.broker == nil {
 		return
 	}

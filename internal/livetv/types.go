@@ -554,7 +554,7 @@ type Options struct {
 	VODSourceChanged  func(providerID string, refreshIfStale bool)                // one Xtream source's VOD index or state changed
 	UHDWorks          func()                                                      // a 4K channel plays, so an earlier pause is over
 	SessionsChanged   func()                                                      // viewer live sessions started, stopped or expired
-	SessionExpired    func(string)                                                // called with the live session ID after idle expiration
+	SessionExpired    func(string)                                                // idle expiration or explicit Stop of a routed viewer
 	VelaPlaybackEvent func(context.Context, string, *core.PlaySession)            // direct Vela tunes without broker events
 	ObserveSession    func(session *core.PlaySession, ended bool, problem string) // called on media delivery, stop/expiry and tune failure
 	SourcesChanged    func()                                                      // IPTV source health or lineup changed

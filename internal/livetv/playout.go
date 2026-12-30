@@ -1451,6 +1451,11 @@ func (s *Service) stop(id string, u *core.User, clientStopped bool) error {
 	delete(s.sessions, id)
 	s.mu.Unlock()
 	ss.closeWithReason(s, false, clientStopped)
+	// A Stop can enter on a different server from the original tune.
+	// Retire the public address there just as on idle expiry.
+	if clientStopped && SessionRoute(id) != "" && s.o.SessionExpired != nil {
+		s.o.SessionExpired(id)
+	}
 	s.notifySessionsChanged()
 	return nil
 }
@@ -2052,6 +2057,12 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 	fmp4 := broadcastUsesFMP4(ss.caps)
 	lease := ss.owned
 	shift := ss.paused.shift
+	// A replacement has none of the pieces advertised by the old worker.
+	if n >= 0 && int64(n) < ss.delivery.minimum {
+		ss.mu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
 	number, resumed := ss.numberResumedPiece(int64(n))
 	archive := ss.catchUp
 	if n >= 0 {

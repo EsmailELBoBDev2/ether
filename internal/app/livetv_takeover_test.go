@@ -1,12 +1,14 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/livetv"
 )
 
@@ -27,10 +30,25 @@ func TestLiveCardTakeover(t *testing.T) {
 	if err := base.users.RefreshViewers(ctx); err != nil {
 		t.Fatal(err)
 	}
+	var hold atomic.Bool
+	started, release := make(chan struct{}, 1), make(chan struct{}, 1)
+	var opens atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, ".ts") {
 			io.WriteString(w, "copied")
 			return
+		}
+		if hold.Load() && strings.Contains(r.URL.Path, "block") {
+
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-release:
+			}
 		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n/a.ts\n#EXTINF:4,\n/b.ts\n")
@@ -59,44 +77,77 @@ func TestLiveCardTakeover(t *testing.T) {
 	}
 	worker := servers[1]
 	worker.transcoder = newTestTranscodeManagerForNodeControl(t, true)
-	for _, encode := range []bool{false, true} {
-		name := "copy"
-		if encode {
-			name = "convert"
-		}
+	for index, name := range []string{"copy", "convert", "two", "block-switch", "block-stop", "block-overlap", "format", "expire", "hang", "owner"} {
+		encode := name == "convert"
 		t.Run(name, func(t *testing.T) {
 			for _, a := range servers {
 				tc := &liveTestTranscoder{probed: &core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{
 					{Index: 0, Type: "video", Codec: "h264", Width: 1280, Height: 720, FrameRate: 30},
 					{Index: 1, Type: "audio", Codec: "aac", Channels: 2, SampleRate: 48000},
 				}}, recoveryStarts: make(chan core.Decision, 8)}
-				s, err := livetv.New(livetv.Options{DB: base.db, Sealer: base.cfg, Node: a.cluster.Self().ID, Clustered: func() bool { return true }, Transcoder: tc})
+				s, err := livetv.New(livetv.Options{DB: base.db, Sealer: base.cfg, Node: a.cluster.Self().ID, Clustered: func() bool { return true }, Transcoder: tc, SessionExpired: a.cleanupLiveTVSession, ConfirmAdmission: func(_ context.Context, u *core.User, _ bool, _ time.Time) (*core.User, error) {
+					opens.Add(1)
+					return u, nil
+				}})
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer s.Close()
 				a.livetv = s
 			}
-			ch, err := worker.livetv.SaveChannel(ctx, livetv.Channel{ID: name, Name: name, Number: map[bool]string{false: "1", true: "2"}[encode], Kind: "iptv", Enabled: true, StreamURL: up.URL + "/" + name + ".m3u8"})
+			ch, err := worker.livetv.SaveChannel(ctx, livetv.Channel{ID: name, Name: name, Number: strconv.Itoa(index + 1), Kind: "iptv", Enabled: true, StreamURL: up.URL + "/" + name + ".m3u8"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			remote := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				r, peer, e := privateRequest(worker.deployment.guard, r)
-				if e != nil {
-					http.Error(w, e.Error(), 403)
-					return
+			if name == "two" {
+				if _, err := worker.livetv.ImportSource(ctx, livetv.Source{ID: "limited", Name: "Limited", Playlist: "#EXTM3U\n#EXTINF:-1 tvg-id=\"x\",X\n" + up.URL + "/limited.m3u8\n", LoginPool: true, MaxConnections: 1, TuneGapSeconds: -1}); err != nil {
+					t.Fatal(err)
 				}
-				if r.URL.Path == privatePortCheck {
-					w.WriteHeader(204)
-					return
+				list, err := worker.livetv.Channels(ctx)
+				if err != nil {
+					t.Fatal(err)
 				}
-				worker.receiveLiveTVWorker(w, r, peer)
-			}))
-			remote.TLS = worker.deployment.guard.ServerTLS()
-			remote.StartTLS()
+				for _, c := range list {
+					if c.Name == "X" {
+						ch = c
+					}
+				}
+				if ch.Name != "X" {
+					t.Fatal("no limited channel")
+				}
+			}
+			var hung atomic.Bool
+			listen := func(worker *App) *httptest.Server {
+				remote := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					r, peer, e := privateRequest(worker.deployment.guard, r)
+					if e != nil {
+						http.Error(w, e.Error(), 403)
+						return
+					}
+					if r.URL.Path == privatePortCheck {
+						w.WriteHeader(204)
+						return
+					}
+					if hung.Load() {
+						io.Copy(io.Discard, r.Body)
+						<-r.Context().Done()
+						return
+					}
+					worker.receiveLiveTVWorker(w, r, peer)
+				}))
+				remote.TLS = worker.deployment.guard.ServerTLS()
+				remote.StartTLS()
+				return remote
+			}
+			remote := listen(worker)
 			defer remote.Close()
 			nodes[1].InternalAddress = remote.URL
+			if name == "two" {
+				front := listen(servers[0])
+				defer front.Close()
+				nodes[0].InternalAddress = front.URL
+				defer func() { nodes[0].Caps.LiveTVInputs = nil; nodes[0].InternalAddress = "https://127.0.0.1:1" }()
+			}
 			for _, a := range servers {
 				a.livetv.LineupWritten(ctx)
 				a.noteMembers(members(), time.Now(), true)
@@ -113,7 +164,9 @@ func TestLiveCardTakeover(t *testing.T) {
 			read := func(tail string) string {
 				t.Helper()
 				w := httptest.NewRecorder()
-				l.Serve(w, httptest.NewRequest("GET", "/player/"+tail, nil), u, id, tail, "./")
+				bounded, cancel := context.WithTimeout(ctx, 12*time.Second)
+				defer cancel()
+				l.Serve(w, httptest.NewRequest("GET", "/player/"+tail, nil).WithContext(bounded), u, id, tail, "./")
 				if w.Code != 200 {
 					t.Fatalf("%s got %d %s", tail, w.Code, w.Body.String())
 				}
@@ -131,7 +184,7 @@ func TestLiveCardTakeover(t *testing.T) {
 				}
 				return n, count, body
 			}
-			n, count, _ := playlist()
+			n, count, original := playlist()
 			piece := func(n int) {
 				t.Helper()
 				body := read(fmt.Sprintf("relay/%d.ts", n))
@@ -143,7 +196,122 @@ func TestLiveCardTakeover(t *testing.T) {
 			if got, err := l.LiveVideoEncoded(id); err != nil || got != encode {
 				t.Fatalf("before loss encoded %v: %v", got, err)
 			}
-			remote.Close() // Membership still reports this boot as live.
+			var otherID string
+			other := &core.User{ID: 3, Username: "second"}
+			third := surfaceLiveTV{app: servers[2]}
+			if name == "two" {
+				servers[2].probeAutoPrivatePeers(ctx, map[string]time.Time{})
+				joined, e := third.TuneWithSession(ctx, other, ch.ID, core.ClientCaps{ClientID: "other"}, "two")
+				if e != nil || !worker.livetv.Running(joined.ID) {
+					t.Fatal("second tune", e)
+				}
+				otherID = joined.ID
+				w := httptest.NewRecorder()
+				third.ServePlaylist(w, httptest.NewRequest("GET", "/", nil), otherID, other)
+				if w.Code != 200 {
+					t.Fatal(w.Code)
+				}
+				// Simulate the old claim expiring without waiting for the clock.
+				for _, old := range []string{id, otherID} {
+					if e := worker.livetv.Stop(ctx, old, &core.User{IsOwner: true}); e != nil {
+						t.Fatal(e)
+					}
+				}
+			}
+			if name == "expire" {
+				a.cleanupLiveTVSession(id)
+				if p, _ := a.routedPlay(id); p != nil {
+					t.Error("expired mapping")
+				}
+				return
+			}
+			if name == "hang" {
+				hung.Store(true)
+			} else {
+				remote.Close()
+			} // Membership still reports this boot as live.
+			if strings.HasPrefix(name, "block") {
+				opens.Store(0)
+				hold.Store(true)
+				defer hold.Store(false)
+				out := make(chan int, 2)
+				ask := func() {
+					w := httptest.NewRecorder()
+					l.Serve(w, httptest.NewRequest("GET", "/", nil), u, id, "index.m3u8", "./")
+					out <- w.Code
+				}
+				go ask()
+				select {
+				case <-started:
+				case c := <-out:
+					t.Fatal("opening failed", c)
+				}
+				p, _ := a.routedPlay(id)
+				p.mu.Lock()
+				done := p.opening
+				p.mu.Unlock()
+				switch name {
+				case "block-overlap":
+					if c := <-out; c != 503 {
+						t.Fatalf("pending returned %d", c)
+					}
+					go ask()
+				case "block-switch":
+					b, e := a.livetv.SaveChannel(ctx, livetv.Channel{ID: "replacement", Name: "replacement", Number: "90", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/replacement.m3u8"})
+					if e != nil {
+						t.Error(e)
+					}
+					nodes[1].Live = false
+					a.noteMembers(members(), time.Now(), true)
+					defer func() { nodes[1].Live = true }()
+					next, e := l.Tune(ctx, u, b.ID, caps, "new")
+					if e != nil {
+						t.Error(e)
+					}
+					defer l.Stop(ctx, u, next)
+				case "block-stop":
+					_ = l.Stop(ctx, u, id)
+				}
+				hold.Store(false)
+				release <- struct{}{}
+				<-done
+				code := <-out
+				select {
+				case <-release:
+				default:
+				}
+				select {
+				case <-started:
+				default:
+				}
+				if name == "block-overlap" {
+					if opens.Load() != 1 || code != 200 {
+						t.Errorf("opens %d, status %d", opens.Load(), code)
+					}
+					_ = l.Stop(ctx, u, id)
+				} else {
+					if p, _ := a.routedPlay(id); p != nil {
+						t.Error("mapping survived switch or stop")
+					}
+					for _, s := range a.livetv.ViewingSessions() {
+						if s.LiveChannel.ID == ch.ID {
+							t.Error("old channel resumed")
+						}
+					}
+				}
+				return
+			}
+			if name == "format" {
+				if _, e := a.livetv.SaveChannel(ctx, livetv.Channel{ID: ch.ID, Name: name, Number: ch.Number, Kind: "iptv", Enabled: true, Transcode: true, StreamURL: up.URL + "/changed.m3u8"}); e != nil {
+					t.Fatal(e)
+				}
+				w := httptest.NewRecorder()
+				l.Serve(w, httptest.NewRequest("GET", "/", nil), u, id, "index.m3u8", "./")
+				if w.Code != http.StatusGone || len(a.livetv.ViewingSessions()) > 0 {
+					t.Errorf("continued across changed format, status %d", w.Code)
+				}
+				return
+			}
 			if encode {
 				if err := l.AllowedSession(ctx, u, ch.ID, id); err != nil {
 					t.Errorf("broker access after loss: %v", err)
@@ -154,6 +322,47 @@ func TestLiveCardTakeover(t *testing.T) {
 				t.Errorf("restarted list after %d + %d: %s", n, count, body)
 			}
 			piece(next)
+			w := httptest.NewRecorder()
+			l.Serve(w, httptest.NewRequest("GET", "/", nil), u, id, fmt.Sprintf("relay/%d.ts", n+count-1), "./")
+			if w.Code != 404 {
+				t.Errorf("old piece returned %d", w.Code)
+			}
+			if name == "two" {
+				nodes[0].Caps.LiveTVInputs = a.livetv.LiveInputHints()
+				servers[2].noteMembers(members(), time.Now(), true)
+				w := httptest.NewRecorder()
+				third.ServePlaylist(w, httptest.NewRequest("GET", "/", nil), otherID, other)
+				if w.Code != 200 || len(a.livetv.ViewingSessions()) != 2 {
+					t.Errorf("second viewer got %d, viewers on first = %d", w.Code, len(a.livetv.ViewingSessions()))
+				}
+				if err := third.Stop(ctx, otherID, other); err != nil {
+					t.Error(err)
+				}
+				piece(next)
+			}
+			if name == "copy" {
+				list := (surfaceLiveTV{app: a}).Sessions(ctx, u)
+				if len(list) != 1 || list[0].ID != id {
+					t.Error("Plex lookup lost public session")
+				}
+				for _, manifest := range []string{original, body} {
+					var uri string
+					for _, line := range strings.Split(manifest, "\n") {
+						if strings.Contains(line, frontend.StreamGrantParam+"=") {
+							uri = strings.TrimPrefix(line, "./")
+							break
+						}
+					}
+					req := httptest.NewRequest("GET", "/livetv/sessions/"+id+"/0/"+uri, nil)
+					if _, ok := (surfaceLiveTV{app: a}).AuthenticateMediaGrant(req, func(context.Context, int64) *core.User { return u }); !ok {
+						t.Error("listed grant rejected")
+					}
+					req.URL.RawQuery = frontend.StreamGrantParam + "=wrong"
+					if _, ok := (surfaceLiveTV{app: a}).AuthenticateMediaGrant(req, func(context.Context, int64) *core.User { return u }); ok {
+						t.Error("wrong grant accepted")
+					}
+				}
+			}
 			if err := l.TouchLiveSession(ctx, u, id); err != nil {
 				t.Errorf("touch: %v", err)
 			}
@@ -163,9 +372,29 @@ func TestLiveCardTakeover(t *testing.T) {
 			if got, err := l.LiveVideoEncoded(id); err != nil || got != encode {
 				t.Errorf("after loss encoded %v: %v", got, err)
 			}
-			if err := l.Stop(ctx, u, id); err != nil || len(a.livetv.ViewingSessions()) != 0 {
+			if name == "owner" {
+				current := a.livetv.ViewingSessions()[0].ID
+				if e := a.stopOwnerSession(current); e != nil {
+					t.Fatal(e)
+				}
+			} else if err := l.Stop(ctx, u, id); err != nil || len(a.livetv.ViewingSessions()) != 0 {
 				t.Fatalf("stop after takeover: %v", err)
 			}
+			if p, _ := a.routedPlay(id); p != nil {
+				t.Error("mapping survived stop")
+			}
 		})
+	}
+}
+
+func TestLiveTakeoverRequiresMatchingFormat(t *testing.T) {
+	makeFormat := func(container, video, audio string) liveFormat {
+		return outputFormat(&core.MediaInfo{Container: container, Streams: []core.StreamInfo{{Type: "video", Codec: video}, {Type: "audio", Codec: audio}}})
+	}
+	first := makeFormat("mpegts", "h264", "aac")
+	for _, other := range []liveFormat{makeFormat("fmp4", "h264", "aac"), makeFormat("mpegts", "hevc", "aac"), makeFormat("mpegts", "h264", "ac3")} {
+		if other == first {
+			t.Errorf("allowed change to %+v", other)
+		}
 	}
 }

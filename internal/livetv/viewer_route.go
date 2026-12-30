@@ -170,12 +170,18 @@ func (s *Service) SingleLineHint(ctx context.Context, id string) string {
 	return ""
 }
 
+// ReplacesViewer applies the same switch rules on the ingress and on
+// the server that owns the provider line.
+func ReplacesViewer(oldUser int64, old core.ClientCaps, before time.Time, user int64, caps core.ClientCaps, pressed time.Time) bool {
+	return !caps.GuidePreview && caps.ClientID != "" && !lookAlike(caps) && before.Before(pressed) && switchConflicts(oldUser, old, user, caps)
+}
+
 // EndPrevious checks the exact session again on its own server. A stale
 // registry row must never stop another device, a recording or a newer tune.
 func (s *Service) EndPrevious(id string, user int64, caps core.ClientCaps, pressed time.Time) {
 	s.mu.Lock()
 	ss := s.sessions[id]
-	if ss == nil || ss.recorder != nil || caps.GuidePreview || caps.ClientID == "" || lookAlike(caps) || !ss.pressed.Before(pressed) || !switchConflicts(ss.info.UserID, ss.caps, user, caps) {
+	if ss == nil || ss.recorder != nil || !ReplacesViewer(ss.info.UserID, ss.caps, ss.pressed, user, caps, pressed) {
 		s.mu.Unlock()
 		return
 	}

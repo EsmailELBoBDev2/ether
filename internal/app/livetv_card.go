@@ -160,6 +160,16 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 		return ctx, empty, nil, false
 	}
 	retry, reopening := ctx.Value(liveRetryKey{}).(liveRetry)
+	// A second press can arrive after the last card has left membership.
+	// Keep the local admission callback until the previous play is gone.
+	if !reopening {
+		a.livePlays.Range(func(_, _ any) bool {
+			ctx = livetv.WithViewerRoute(ctx, "", false, func(_ context.Context, user int64, c core.ClientCaps, pressed time.Time) {
+				a.forgetPrevious(user, c, pressed)
+			})
+			return false
+		})
+	}
 	kept := a.members.Load()
 	if kept == nil || len(kept.nodes) < 2 || !reopening && !slices.ContainsFunc(kept.nodes, liveCard) {
 		return ctx, empty, nil, false
@@ -283,6 +293,9 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 			continue
 		}
 		if err == nil && !reopening {
+			if !in.Handover {
+				a.forgetPrevious(in.ViewerID, in.Caps, in.Choices.Pressed)
+			}
 			a.rememberTune(in, info)
 		}
 		return ctx, info, err, true
@@ -296,6 +309,16 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 // Numeric Plex subscriptions are looked up in the authenticated viewer's
 // session list. Include routed viewers before the next heartbeat counts them.
 func (a *App) routedLiveSessions(ctx context.Context, u *core.User, local []frontend.LiveTVSessionInfo) []frontend.LiveTVSessionInfo {
+	list := a.workerLiveSessions(ctx, u, local)
+	for i := range list {
+		if p := a.publicPlay(list[i].ID); p != nil {
+			list[i].ID, list[i].SubscriptionID = p.id, p.subscription
+		}
+	}
+	return list
+}
+
+func (a *App) workerLiveSessions(ctx context.Context, u *core.User, local []frontend.LiveTVSessionInfo) []frontend.LiveTVSessionInfo {
 	if !a.autoLiveRelay() || a.deployment.getGuard() == nil || u == nil {
 		return local
 	}
@@ -323,6 +346,7 @@ func (a *App) routedLiveSessions(ctx context.Context, u *core.User, local []fron
 // Called after local admission commits, including on a newly returned card.
 // The previous tune may predate the private listener and have an ordinary UUID.
 func (a *App) endPreviousLive(ctx context.Context, user int64, caps core.ClientCaps, pressed time.Time) {
+	a.forgetPrevious(user, caps, pressed)
 	kept := a.members.Load()
 	if a.playback == nil || kept == nil {
 		return

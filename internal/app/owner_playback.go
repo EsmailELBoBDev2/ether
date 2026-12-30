@@ -267,11 +267,20 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 	if ps, ok := (ownerPlayback{Playback: a.playback, app: a}).Session(ctx, id); ok && ps != nil {
 		viewerID, node, live = ps.UserID, ps.Node, ps.LiveChannel != nil
 	}
+	// The broker keeps the original ID through takeover. Activity on
+	// the replacement reports the new source. Stop both by their own ID.
+	public := id
+	routed, current := a.routedPlay(id)
+	if routed != nil {
+		id = current
+	} else if routed = a.publicPlay(id); routed != nil {
+		public = routed.id
+	}
 	var brokerStopped bool
 	if a.frontends != nil {
-		a.frontends.noteOwnerStop(id, message)
+		a.frontends.noteOwnerStop(public, message)
 		if a.frontends.broker != nil {
-			brokerStopped = a.frontends.broker.StopPlayback(ctx, id)
+			brokerStopped = a.frontends.broker.StopPlayback(ctx, public)
 		}
 	}
 	var stopErr error
@@ -333,6 +342,9 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 		// Broker retirement can leave the source on the owner list. The named
 		// session still has to stop.
 		a.stopLocalSource(id)
+	}
+	if routed != nil && stopErr == nil {
+		a.forgetTune(routed)
 	}
 	a.publishEvent(
 		events.EventPlaybackSessionTerminated,

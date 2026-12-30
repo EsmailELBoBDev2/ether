@@ -1056,7 +1056,7 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 	}
 }
 
-var addressRe = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
+var addressRe = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"<>]+`)
 
 // RedactAddresses cuts every address in an error's text to its scheme and
 // host. A link's path and query can carry a signature or a key, sometimes

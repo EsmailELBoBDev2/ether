@@ -39,8 +39,11 @@ export function PluginSetup({
   onDetail,
   onChanged,
   onError,
+  saveGrants,
 }: {
   detail: PluginDetail;
+  /** Apply one change to the plugin's current access and save it. */
+  saveGrants: (change: (grants: PluginGrants) => PluginGrants) => Promise<void>;
   drawerFooter?: DrawerSaveFooter;
   /** Reload the plugin after a change made here. */
   onDetail: () => Promise<void>;
@@ -136,16 +139,13 @@ export function PluginSetup({
     }
   };
 
-  // One at a time: the next switch then builds on what this one saved.
+  // A control stays off until the page shows what its last save left.
   const [savingAccess, setSavingAccess] = useState(false);
-  const updateGrants = async (next: PluginGrants) => {
+  const updateGrants = async (change: (grants: PluginGrants) => PluginGrants) => {
     onError(null);
     setSavingAccess(true);
     try {
-      await apiFetch(`/plugins/${encodeURIComponent(id)}/grants`, {
-        method: "PUT",
-        body: JSON.stringify(next),
-      });
+      await saveGrants(change);
       setOptions(await loadPluginStaticOptions(id, schema, locale));
       await onDetail();
       toast.success(t("Access updated"));
@@ -178,8 +178,6 @@ export function PluginSetup({
       {saving ? t("Saving…") : t("Save settings")}
     </Button>
   );
-  // Saving other access leaves the copy answer out, so a page that has not
-  // reloaded yet can't undo it.
   const { copyReleases, ...grants } = detail.permissions.grants ?? {};
   const revoked = new Set(grants.revoked ?? []);
   const grantItems = buildGrantItems(detail).filter((g) => g.revocable);
@@ -277,22 +275,22 @@ export function PluginSetup({
           {detail.permissions.needsViewers ? (
             <ViewerGrantsPicker
               value={grants.viewers ?? []}
-              onChange={(v) => void updateGrants({ ...grants, viewers: v })}
+              onChange={(v) => void updateGrants((cur) => ({ ...cur, viewers: v }))}
             />
           ) : null}
           {detail.permissions.needsFolders ? (
             <FolderGrantsPicker
               value={grants.folders ?? []}
-              onChange={(f) => void updateGrants({ ...grants, folders: f })}
+              onChange={(f) => void updateGrants((cur) => ({ ...cur, folders: f }))}
             />
           ) : null}
           {detail.permissions.needsLiveTVSources ? (
             <LiveTVSourceGrantsPicker
               value={grants.livetvSources ?? []}
-              onChange={(livetvSources) => void updateGrants({ ...grants, livetvSources })}
+              onChange={(livetvSources) => void updateGrants((cur) => ({ ...cur, livetvSources }))}
               includeAdult={Boolean(grants.livetvIncludeAdult)}
               onChangeIncludeAdult={(livetvIncludeAdult) =>
-                void updateGrants({ ...grants, livetvIncludeAdult })
+                void updateGrants((cur) => ({ ...cur, livetvIncludeAdult }))
               }
             />
           ) : null}
@@ -305,14 +303,14 @@ export function PluginSetup({
               value={grants.operatorHosts ?? []}
               pending={detail.pendingOperatorHosts ?? []}
               revokeOnly={!detail.permissions.needsOperatorHosts}
-              onChange={(operatorHosts) => void updateGrants({ ...grants, operatorHosts })}
+              onChange={(operatorHosts) => void updateGrants((cur) => ({ ...cur, operatorHosts }))}
             />
           ) : null}
           {canReachLocalHosts ? (
             <LocalHostGrantsPicker
               value={grants.localHosts ?? []}
               blocked={detail.blockedLocalHosts ?? []}
-              onChange={(localHosts) => void updateGrants({ ...grants, localHosts })}
+              onChange={(localHosts) => void updateGrants((cur) => ({ ...cur, localHosts }))}
             />
           ) : null}
         </div>
@@ -368,13 +366,16 @@ export function PluginSetup({
                         onChange={(e) => {
                           if (copy) {
                             const answer = e.currentTarget.checked ? "allowed" : "declined";
-                            void updateGrants({ ...grants, copyReleases: answer });
+                            void updateGrants((cur) => ({ ...cur, copyReleases: answer }));
                             return;
                           }
-                          const next = new Set(revoked);
-                          if (e.currentTarget.checked) next.delete(g.key);
-                          else next.add(g.key);
-                          void updateGrants({ ...grants, revoked: [...next] });
+                          const on = e.currentTarget.checked;
+                          void updateGrants((cur) => {
+                            const next = new Set(cur.revoked ?? []);
+                            if (on) next.delete(g.key);
+                            else next.add(g.key);
+                            return { ...cur, revoked: [...next] };
+                          });
                         }}
                       />
                     }

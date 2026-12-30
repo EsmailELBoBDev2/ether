@@ -306,6 +306,44 @@ describe("Server › Plugins (WS10a)", () => {
     expect(saved.at(-1)?.copyReleases).toBe("allowed");
   });
 
+  it("keeps a permission taken away when the copy question is answered during that save", async () => {
+    let grants: { revoked?: string[]; copyReleases?: string } = { copyReleases: "wanted" };
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const saved: (typeof grants)[] = [];
+    customIntercept = async (url, init) => {
+      const base = "/ether/api/plugins/community.plutotv.ether";
+      if (url.pathname === base && (!init?.method || init.method === "GET")) {
+        const response = await fakeServer.fetch(url.toString(), init);
+        const detail = await response.json();
+        detail.permissions.grants = grants;
+        return Response.json(detail);
+      }
+      if (url.pathname === `${base}/grants` && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body ?? "{}")) as typeof grants;
+        saved.push(body);
+        if (saved.length === 1) await held;
+        grants = { copyReleases: grants.copyReleases, ...body };
+        return Response.json({ status: "saved", grants });
+      }
+      return null;
+    };
+
+    renderPlugins("/plugins");
+    fireEvent.click(await screen.findByText("Pluto TV"));
+    const tabs = await screen.findByRole("tablist", { name: "Plugin sections" });
+    fireEvent.click(within(tabs).getByRole("tab", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More options" }));
+    fireEvent.click(screen.getAllByRole("switch", { name: /^Allow: / })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(saved.length).toBe(1));
+    release();
+    await waitFor(() => expect(saved.length).toBe(2));
+    expect(saved[1]!.copyReleases).toBe("allowed");
+    expect(saved[1]!.revoked).toEqual(saved[0]!.revoked);
+    expect(saved[1]!.revoked?.length).toBe(1);
+  });
+
   it("saves access one switch at a time", async () => {
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));

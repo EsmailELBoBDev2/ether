@@ -288,4 +288,8 @@ func TestHostErrorsNameNoSignedAddress(t *testing.T) {
 	if got := RedactAddresses("dial https://api.example.test: refused"); got != "dial https://api.example.test: refused" {
 		t.Fatalf("a bare host changed: %s", got)
 	}
+	// An apostrophe is part of a file's name, not the end of the address.
+	if got := RedactAddresses(`Get "https://cdn.example.test/O'Brien.mp4?sig=secret": reset`); got != `Get "https://cdn.example.test/…": reset` {
+		t.Fatalf("error = %s", got)
+	}
 }

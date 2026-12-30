@@ -148,7 +148,6 @@ type SessionLivenessInput struct {
 	Closed           bool
 	PreparedOnly     bool
 	StoppedBySurface bool
-	BackgroundHeld   bool
 	StopAt           time.Time
 	StartedAt        time.Time
 	OpenedAt         time.Time
@@ -221,7 +220,7 @@ func EvaluateSessionLiveness(in SessionLivenessInput, now time.Time) SessionLive
 	}
 	if in.StoppedBySurface {
 		expired := false
-		if !in.BackgroundHeld && in.ActiveReads <= 0 {
+		if in.ActiveReads <= 0 {
 			ref := latestTime(in.LastActive, in.LastMediaAt, in.LastProgressAt, in.StartedAt)
 			expired = !ref.IsZero() && now.Sub(ref) > abandonedAfter
 		}
@@ -240,7 +239,7 @@ func EvaluateSessionLiveness(in SessionLivenessInput, now time.Time) SessionLive
 		if ref.IsZero() {
 			ref = latestTime(in.LastProgressAt, in.StartedAt)
 		}
-		expired := !in.BackgroundHeld && in.ActiveReads <= 0 && PausedPastRetention(ref, now, pauseRetention)
+		expired := in.ActiveReads <= 0 && PausedPastRetention(ref, now, pauseRetention)
 		state := SessionLivenessPaused
 		if !ref.IsZero() && now.Sub(ref) >= AwaySessionThreshold {
 			state = SessionLivenessAway
@@ -256,7 +255,7 @@ func EvaluateSessionLiveness(in SessionLivenessInput, now time.Time) SessionLive
 	// reservation and expire after abandonedAfter unless background-held.
 	if in.PreparedOnly {
 		ref := latestTime(in.LastMediaAt, in.LastProgressAt, in.OpenedAt, in.StartedAt, in.LastPreroll)
-		expired := !in.BackgroundHeld && in.ActiveReads <= 0 && !ref.IsZero() && now.Sub(ref) > abandonedAfter
+		expired := in.ActiveReads <= 0 && !ref.IsZero() && now.Sub(ref) > abandonedAfter
 		if start := latestTime(in.OpenedAt, in.StartedAt); !expired && !start.IsZero() && now.Sub(start) <= startupGrace {
 			return SessionLiveness{State: SessionLivenessStarting, PlayingWindow: playingWindow}
 		}
@@ -284,7 +283,7 @@ func EvaluateSessionLiveness(in SessionLivenessInput, now time.Time) SessionLive
 	// never shown as playing, expires after abandonedAfter (~2m).
 	if !hasStarted {
 		ref := latestTime(in.StartedAt, in.LastPreroll)
-		expired := !in.BackgroundHeld && !ref.IsZero() && now.Sub(ref) > abandonedAfter
+		expired := !ref.IsZero() && now.Sub(ref) > abandonedAfter
 		if !expired {
 			startRef := latestTime(in.OpenedAt, in.StartedAt)
 			if !startRef.IsZero() && now.Sub(startRef) <= startupGrace {
@@ -300,7 +299,7 @@ func EvaluateSessionLiveness(in SessionLivenessInput, now time.Time) SessionLive
 	if !hasMedia {
 		ref = latestTime(ref, in.LastPreroll)
 	}
-	expired := !in.BackgroundHeld && !ref.IsZero() && now.Sub(ref) > idleTimeout
+	expired := !ref.IsZero() && now.Sub(ref) > idleTimeout
 	return SessionLiveness{State: SessionLivenessIdle, Expired: expired, PlayingWindow: playingWindow}
 }
 

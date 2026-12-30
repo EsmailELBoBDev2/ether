@@ -1034,17 +1034,6 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			defer releaseRange()
 		}
 	}
-	g.sess.mu.Lock()
-	analysis := background && g.sess.preparedOnly && g.sess.analysisSource
-	active := g.sess.backgroundHold.active(m.now())
-	g.sess.mu.Unlock()
-	if analysis && !active {
-		g.release()
-		if retired != nil {
-			retired()
-		}
-		return 0, core.ErrNotAvailable, nil
-	}
 	pool := &m.bufs
 	depth := m.opts.ReadAhead
 	singleRead, _ := ctx.Value(singleReadKey{}).(bool)
@@ -1055,13 +1044,6 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		// One bounded HTTP range becomes one source read. Usenet can
 		// fetch its articles together while this response is waiting.
 		pool = &m.analysisBufs
-	}
-	if analysis {
-		if core.IsUnattendedMedia(g.ctx) {
-			ctx = core.WithUnattendedMedia(ctx)
-		}
-		pool = &m.analysisBufs
-		depth = min(max(depth, 1), 2)
 	}
 	ch := make(chan chunk, depth)
 	go func() {
@@ -1137,8 +1119,6 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			if background {
 				if core.IsWarmExtras(ctx) {
 					n, err = warmMetadataSource{MediaSource: g.src, ctx: ctx, gen: g}.ReadMetadataAtContext(ctx, (*bp)[:want], pos)
-				} else if cr, ok := g.src.(core.AnalysisReaderAt); ok && analysis {
-					n, err = cr.ReadAtAnalysisContext(ctx, (*bp)[:want], pos)
 				} else if cr, ok := g.src.(core.PrefetchReaderAt); ok {
 					n, err = cr.ReadAtPrefetchContext(ctx, (*bp)[:want], pos)
 				} else if cr, ok := g.src.(core.ContextReaderAt); ok {
@@ -1197,9 +1177,6 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			}
 			if int64(n) == want && errors.Is(err, io.EOF) {
 				err = nil
-			}
-			if background && err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
-				g.backgroundReadErrors.Add(1)
 			}
 			if err == nil && n == 0 {
 				err = io.ErrNoProgress
@@ -1452,14 +1429,7 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			readCtx = ctx
 		}
 	}
-	if background {
-		g.backgroundRequests.Add(1)
-		defer g.backgroundRequests.Add(-1)
-	}
 	count := func(n int) {
-		if background {
-			g.backgroundReadBytes.Add(int64(n))
-		}
 		if registered && !background {
 			s.bytes.Add(int64(n))
 		}

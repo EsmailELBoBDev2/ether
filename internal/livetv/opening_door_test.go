@@ -450,7 +450,9 @@ func TestAPressWaitsUntilItsInputMayBeAsked(t *testing.T) {
 		{"soon", openingRest - 2700*time.Millisecond, false, 1, "", []string{"first"}, "first", 1, 2 * time.Second},
 		{"a link app, soon", openingRest - 2700*time.Millisecond, false, 1, "xtream", []string{"first"}, "first", 1, 2 * time.Second},
 		{"a link app, later", openingRest - 9*time.Second, false, 1, "xtream", []string{"first"}, "", 0, 0},
-		{"just opened", 0, false, 1, "", []string{"first"}, "first", 1, openingRest - time.Second},
+		// Not 0: a clock that moves in steps can end this rest exactly where the
+		// press stops waiting, and that press is told at once.
+		{"just opened", 100 * time.Millisecond, false, 1, "", []string{"first"}, "first", 1, openingRest - time.Second},
 		{"two people", openingRest - 3*time.Second, false, 2, "", []string{"first"}, "first", 2, // a list is read by each
 			2 * time.Second},
 		{"still away", openingRest - 3*time.Second, true, 3, "", []string{"first"}, "", 1, 2 * time.Second},

@@ -206,6 +206,7 @@ type liveTVWorkFailure struct {
 	Retry       time.Duration
 	Archive     *frontend.CatchUpError
 	Message     string
+	Lines       *core.ProviderConnectionCapError // without its cause
 }
 
 func liveTVFailure(err error) *liveTVWorkFailure {
@@ -227,6 +228,12 @@ func liveTVFailure(err error) *liveTVWorkFailure {
 	var tune *livetv.TuneError
 	if errors.As(err, &tune) && (tune.UpstreamStatus != 0 || tune.Code == "no_current_programme" || tune.Code == "programme_could_not_start") {
 		return &liveTVWorkFailure{Code: tune.Code, Stage: tune.Stage, Status: tune.UpstreamStatus, Retry: tune.RetryAfter}
+	}
+	var lines *core.ProviderConnectionCapError
+	if errors.As(err, &lines) {
+		said := *lines
+		said.Cause = nil
+		return &liveTVWorkFailure{Code: "provider-busy", Lines: &said}
 	}
 	for code, sentinel := range liveTVWorkErrors {
 		if errors.Is(err, sentinel) {
@@ -250,6 +257,11 @@ func (f *liveTVWorkFailure) err() error {
 	}
 	if f.Archive != nil {
 		return f.Archive
+	}
+	if f.Lines != nil {
+		said := *f.Lines
+		said.Cause = livetv.ErrProviderBusy
+		return &said
 	}
 	switch f.Code {
 	case "live_tv_worker_unavailable":

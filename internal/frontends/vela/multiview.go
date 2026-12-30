@@ -70,7 +70,7 @@ func (i *instance) multiviewAvailable() bool {
 func sendProviderConnectionCap(w http.ResponseWriter, err error, languages ...string) {
 	message := frontend.RecordingHoldsMessage(err, languages...)
 	if message == "" {
-		message = frontend.LiveTVPlaybackMessage(frontend.ProviderBusyCode, "", languages...)
+		message = frontend.ProviderBusyMessage(err, languages...)
 	}
 	send(w, http.StatusConflict, object{"error": object{
 		"class": "capacity", "code": frontend.PlaybackCapacityCode,

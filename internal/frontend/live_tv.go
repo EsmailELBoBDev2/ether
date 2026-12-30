@@ -436,6 +436,8 @@ func DiagnoseLiveTV(stage string, err error, languages ...string) LiveTVTuneDiag
 		detail := diagnoseLiveTVFunc(stage, err)
 		if detail.Code == "plugin_network_denied" {
 			detail.Message = LiveTVNetworkDeniedMessage(detail.BlockedHost, languages...)
+		} else if detail.Code == ProviderBusyCode {
+			detail.Message = ProviderBusyMessage(err, languages...)
 		} else if message := LiveTVPlaybackMessage(detail.Code, detail.Stage, languages...); message != "" {
 			detail.Message = message
 		}

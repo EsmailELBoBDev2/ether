@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // A provider answers 401 or 403 for many reasons: the sign-in is full, this one
@@ -526,7 +528,7 @@ func (s *Service) refusalAnswer(ctx context.Context, source string, refused []st
 		asked, r := p.asked[key], p.refused[key]
 		p.mu.Unlock()
 		if a := p.newest(key, nil); time.Now().Before(r.full) && a != nil && a.MaxConnections > 0 && p.streamsOn(source, account) >= a.MaxConnections {
-			return ErrProviderBusy
+			return &linesSaid{taken: core.LinesRefused}
 		}
 		if asked != nil {
 			select {
@@ -545,7 +547,7 @@ func (s *Service) refusalAnswer(ctx context.Context, source string, refused []st
 		if accountUsableAt(a, s.o.Now()) {
 			ended = false
 			if a.MaxConnections > 0 && a.ActiveConnections >= a.MaxConnections && !a.CheckedAt.Before(r.at) {
-				return ErrProviderBusy
+				return &linesSaid{taken: core.LinesProvider, inUse: a.ActiveConnections, most: a.MaxConnections}
 			}
 		}
 	}

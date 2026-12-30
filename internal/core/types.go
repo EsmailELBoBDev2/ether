@@ -618,10 +618,26 @@ func (e *RequiredAudioLanguageError) Unwrap() error { return ErrNotAvailable }
 // concurrent connection limit has been reached.
 type ProviderConnectionCapError struct {
 	Provider string
-	Max      int
+	Max      int // for LinesProvider the provider's own figures, where it gave them
 	InUse    int
 	Cause    error
+	// Taken says who says that no connection is free. The verdict is the same for
+	// all of them; what people are told is not.
+	Taken LinesTaken
+	// Watching names who watches what on every connection, as far as the viewer
+	// who is told may know it; empty otherwise.
+	Watching []string
 }
+
+// LinesTaken is who says that a live provider has no connection free.
+type LinesTaken int
+
+const (
+	LinesUnsaid   LinesTaken = iota // nothing more is known
+	LinesHere                       // this server's own streams take them all
+	LinesProvider                   // the provider says so
+	LinesRefused                    // it refused while another stream ran or had just ended: perhaps a limit
+)
 
 func (e *ProviderConnectionCapError) Error() string {
 	if e == nil {
@@ -630,6 +646,12 @@ func (e *ProviderConnectionCapError) Error() string {
 	name := strings.TrimSpace(e.Provider)
 	if name == "" {
 		name = "Your provider"
+	}
+	switch e.Taken {
+	case LinesProvider:
+		return fmt.Sprintf("%s says all its connections are in use", name)
+	case LinesRefused:
+		return fmt.Sprintf("%s refused the channel while another stream was running or had just ended", name)
 	}
 	if e.Max == 1 {
 		return fmt.Sprintf("%s allows 1 connection", name)

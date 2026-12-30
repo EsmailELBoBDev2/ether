@@ -592,7 +592,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			log.Info("live tune failed", append(attrs, Diagnose("tune", resultErr).LogAttrs()...)...)
 			if u != nil {
 				resultErr = s.recordingHolds(channelAccounts(tunedCh), u.ID, resultErr)
-				if full, account := s.likelyFull(requestCtx, tunedCh, resultErr); full != nil && recorderOf(requestCtx) == nil {
+				if full, account := s.likelyFull(requestCtx, u, tunedCh, resultErr); full != nil && recorderOf(requestCtx) == nil {
 					told = s.recordingHolds([]string{account}, u.ID, full) // the history keeps what the provider said
 				}
 			}
@@ -856,7 +856,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		}
 		if err != nil {
 			s.stop(ss.info.ID, u, false)
-			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, c.SourceID, err)
+			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, u, c.SourceID, err)
 		}
 	} else {
 		err = s.startWithEncoder(ctx, func() error {
@@ -864,7 +864,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		})
 		if err != nil {
 			s.stop(ss.info.ID, u, false)
-			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, c.SourceID, err)
+			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, u, c.SourceID, err)
 		}
 	}
 	ss.mu.Lock()
@@ -2241,39 +2241,29 @@ func (s *Service) sourceConnectionsInUse(sourceID string) int {
 	return s.inputRelay.taps.inUse(sourceID)
 }
 
-func (s *Service) providerConnectionCapError(sourceID string, maxConns, inUse int, cause error) error {
-	if cause == nil {
-		cause = ErrProviderBusy
-	}
-	name := ""
-	if sourceID != "" {
-		if e, err := s.sourceEntry(s.serviceContext(), sourceID); err == nil {
-			name = strings.TrimSpace(e.name)
-			if maxConns <= 0 {
-				maxConns = e.limit
-			}
-		}
-	}
-	if maxConns > 0 && inUse < maxConns {
-		inUse = maxConns
-	}
-	return &core.ProviderConnectionCapError{
-		Provider: name,
-		Max:      maxConns,
-		InUse:    inUse,
-		Cause:    cause,
-	}
-}
-
-func (s *Service) wrapProviderConnectionCap(ctx context.Context, sourceID string, err error) error {
+// wrapProviderConnectionCap says of a start without a free line who says so, for u.
+func (s *Service) wrapProviderConnectionCap(ctx context.Context, u *core.User, sourceID string, err error) error {
 	if err == nil || !errors.Is(err, ErrProviderBusy) {
 		return err
 	}
-	var existing *core.ProviderConnectionCapError
-	if errors.As(err, &existing) {
+	if errors.As(err, new(*core.ProviderConnectionCapError)) {
 		return err
 	}
-	maxConns := s.sourceConnectionLimit(ctx, sourceID)
-	inUse := s.sourceConnectionsInUse(sourceID)
-	return s.providerConnectionCapError(sourceID, maxConns, inUse, err)
+	lines := &core.ProviderConnectionCapError{Cause: err, Max: s.sourceConnectionLimit(ctx, sourceID), InUse: s.sourceConnectionsInUse(sourceID)}
+	if sourceID != "" {
+		if e, err := s.sourceEntry(s.serviceContext(), sourceID); err == nil {
+			lines.Provider = strings.TrimSpace(e.name)
+		}
+	}
+	var said *linesSaid
+	errors.As(err, &said)
+	switch {
+	case said != nil && said.taken == core.LinesProvider:
+		lines.Taken, lines.Max, lines.InUse = said.taken, said.most, said.inUse
+	case lines.Max > 0 && lines.InUse >= lines.Max:
+		lines.Taken, lines.Watching = core.LinesHere, s.lineWatchers(u, sourceID, lines.Max)
+	case said != nil:
+		lines.Taken = said.taken
+	}
+	return lines
 }

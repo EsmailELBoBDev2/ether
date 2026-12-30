@@ -145,7 +145,7 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	case errors.As(err, new(*core.RecordingHoldsError)):
 		return ProviderBusyCode, http.StatusServiceUnavailable, RecordingHoldsMessage(err, languages...)
 	case errors.As(err, &lines):
-		return ProviderBusyCode, http.StatusServiceUnavailable, LiveTVPlaybackMessage(ProviderBusyCode, "", languages...)
+		return ProviderBusyCode, http.StatusServiceUnavailable, ProviderBusyMessage(err, languages...)
 	case errors.As(err, &plugin) && plugin.Message != "":
 		return "not_available", http.StatusNotFound, plugin.Message
 	case errors.As(err, &recording):

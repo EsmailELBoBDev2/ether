@@ -1009,7 +1009,11 @@ func TestAFullLineSaysSo(t *testing.T) {
 				}
 				w := httptest.NewRecorder()
 				said := frontend.WritePlaybackSourceProblem(w, err, "de")
-				if said != tc.said || said && (w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "belegt")) {
+				word := "belegt"
+				if tc.status == http.StatusForbidden {
+					word = "abgelehnt" // a bare 403 is told as a refusal, not as a limit
+				}
+				if said != tc.said || said && (w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), word)) {
 					t.Errorf("%v: %d %v %s", err, w.Code, w.Header(), w.Body)
 				}
 				if _, ended := p.count("/8.ts"); ended != 0 {

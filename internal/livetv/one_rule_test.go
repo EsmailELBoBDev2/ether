@@ -566,9 +566,10 @@ func TestTheWordsOfAFirstRefusal(t *testing.T) {
 	for _, protocol := range []core.Protocol{"m3u", "xtream"} {
 		for in, text := range map[string]string{
 			"another program": "This channel is unavailable right now.",
-			"a viewer":        "All connections of this TV source are in use. Try again when one is free.",
-			"a recording":     "A recording is using the last connection. You can watch this channel when the recording ends or is stopped.",
-			"elsewhere":       "This channel is unavailable right now.", // a recording of another provider, whose input is switched off
+			// A bare 403 beside a running stream is no proof of a limit, and says so.
+			"a viewer":    "The TV provider refused this channel while another stream was running or had just ended. It may allow only so many at once. Try again in a moment.",
+			"a recording": "A recording is using the last connection. You can watch this channel when the recording ends or is stopped.",
+			"elsewhere":   "This channel is unavailable right now.", // a recording of another provider, whose input is switched off
 		} {
 			t.Run(string(protocol)+"/"+in, func(t *testing.T) {
 				t.Parallel()

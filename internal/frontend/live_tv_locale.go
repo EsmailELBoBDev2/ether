@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"golang.org/x/text/language"
@@ -63,6 +64,57 @@ var liveTVPlaybackText = [...]struct{ startTimeout, missing, inUse string }{
 	{"Det tog for lang tid at starte denne kanal. Prøv igen.", "Udbyderen kunne ikke finde denne kanal.", "Alle forbindelser til denne tv-kilde er i brug. Prøv igen, når en er ledig."},
 	{"Tämän kanavan käynnistyminen kesti liian kauan. Yritä uudelleen.", "Palveluntarjoaja ei löytänyt tätä kanavaa.", "Kaikki tämän TV-lähteen yhteydet ovat käytössä. Yritä uudelleen, kun jokin vapautuu."},
 	{"Spuštění tohoto kanálu trvalo příliš dlouho. Zkuste to znovu.", "Poskytovatel tento kanál nenašel.", "Všechna připojení tohoto zdroje TV jsou obsazená. Zkuste to znovu, až se některé uvolní."},
+}
+
+// ProviderBusyMessage says why no connection is free: this server's own streams, with
+// who watches what where the viewer may know it, the provider's word, or only that it
+// refused beside another stream. Without any of these it says what ProviderBusyCode does.
+func ProviderBusyMessage(err error, languages ...string) string {
+	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
+	var lines *core.ProviderConnectionCapError
+	if errors.As(err, &lines) {
+		text := providerLinesText[locale]
+		switch lines.Taken {
+		case core.LinesHere:
+			if len(lines.Watching) > 0 {
+				return fmt.Sprintf(text.watched, strings.Join(lines.Watching, ", "))
+			}
+			return fmt.Sprintf(text.here, lines.Max)
+		case core.LinesProvider:
+			counted := ""
+			if lines.Max > 0 {
+				counted = fmt.Sprintf(" (%d/%d)", lines.InUse, lines.Max)
+			}
+			return fmt.Sprintf(text.provider, counted)
+		case core.LinesRefused:
+			return text.refused
+		}
+	}
+	return liveTVPlaybackText[locale].inUse
+}
+
+// In playbackErrorLocaleMatcher order.
+var providerLinesText = [...]struct{ here, watched, provider, refused string }{
+	{"This server is using every connection of this TV source (%d). Try again when one is free.", "All connections of this TV source are in use: %s. Try again when one is free.", "The TV provider says all its connections are in use%s. Try again when one is free.", "The TV provider refused this channel while another stream was running or had just ended. It may allow only so many at once. Try again in a moment."},
+	{"Dieser Server belegt alle Verbindungen dieser TV-Quelle (%d). Versuche es erneut, sobald eine frei ist.", "Alle Verbindungen dieser TV-Quelle sind belegt: %s. Versuche es erneut, sobald eine frei ist.", "Der TV-Anbieter meldet, dass alle seine Verbindungen belegt sind%s. Versuche es erneut, sobald eine frei ist.", "Der TV-Anbieter hat diesen Sender abgelehnt, während ein anderer Stream lief oder gerade beendet war. Vielleicht erlaubt er nur eine begrenzte Anzahl gleichzeitig. Versuche es gleich noch einmal."},
+	{"Este servidor está usando todas las conexiones de esta fuente de TV (%d). Inténtalo de nuevo cuando haya una libre.", "Todas las conexiones de esta fuente de TV están en uso: %s. Inténtalo de nuevo cuando haya una libre.", "El proveedor de TV indica que todas sus conexiones están en uso%s. Inténtalo de nuevo cuando haya una libre.", "El proveedor de TV rechazó este canal mientras había otra reproducción en curso o recién terminada. Puede que solo permita un número limitado a la vez. Inténtalo de nuevo en un momento."},
+	{"Ce serveur utilise toutes les connexions de cette source TV (%d). Réessayez quand l’une d’elles sera libre.", "Toutes les connexions de cette source TV sont utilisées : %s. Réessayez quand l’une d’elles sera libre.", "Le fournisseur TV indique que toutes ses connexions sont utilisées%s. Réessayez quand l’une d’elles sera libre.", "Le fournisseur TV a refusé cette chaîne alors qu’une autre lecture était en cours ou venait de se terminer. Il n’en autorise peut-être qu’un nombre limité à la fois. Réessayez dans un instant."},
+	{"Questo server sta usando tutte le connessioni di questa sorgente TV (%d). Riprova quando se ne libera una.", "Tutte le connessioni di questa sorgente TV sono in uso: %s. Riprova quando se ne libera una.", "Il provider TV segnala che tutte le sue connessioni sono in uso%s. Riprova quando se ne libera una.", "Il provider TV ha rifiutato questo canale mentre un altro streaming era in corso o appena terminato. Forse ne consente solo un numero limitato alla volta. Riprova tra un momento."},
+	{"このサーバーがこのTVソースの接続をすべて使用しています（%d）。空いてからもう一度お試しください。", "このTVソースの接続はすべて使用中です: %s。空いてからもう一度お試しください。", "TV配信元によると接続はすべて使用中です%s。空いてからもう一度お試しください。", "ほかの配信が再生中か終了直後に、TV配信元がこのチャンネルを拒否しました。同時に再生できる数が限られている可能性があります。少し待ってからもう一度お試しください。"},
+	{"이 서버가 이 TV 소스의 모든 연결을 사용 중입니다(%d). 연결이 비면 다시 시도하세요.", "이 TV 소스의 모든 연결이 사용 중입니다: %s. 연결이 비면 다시 시도하세요.", "TV 제공업체에 따르면 모든 연결이 사용 중입니다%s. 연결이 비면 다시 시도하세요.", "다른 스트림이 재생 중이거나 막 끝난 상태에서 TV 제공업체가 이 채널을 거부했습니다. 동시에 재생할 수 있는 수가 제한되어 있을 수 있습니다. 잠시 후 다시 시도하세요."},
+	{"Deze server gebruikt alle verbindingen van deze tv-bron (%d). Probeer het opnieuw zodra er een vrij is.", "Alle verbindingen van deze tv-bron zijn in gebruik: %s. Probeer het opnieuw zodra er een vrij is.", "De tv-aanbieder meldt dat al zijn verbindingen in gebruik zijn%s. Probeer het opnieuw zodra er een vrij is.", "De tv-aanbieder weigerde dit kanaal terwijl een andere stream liep of net was gestopt. Mogelijk zijn er maar een beperkt aantal tegelijk toegestaan. Probeer het zo opnieuw."},
+	{"Denne serveren bruker alle tilkoblingene til denne TV-kilden (%d). Prøv igjen når en er ledig.", "Alle tilkoblingene til denne TV-kilden er i bruk: %s. Prøv igjen når en er ledig.", "TV-leverandøren sier at alle tilkoblingene er i bruk%s. Prøv igjen når en er ledig.", "TV-leverandøren avviste denne kanalen mens en annen strøm gikk eller nettopp var avsluttet. Kanskje tillates bare et visst antall samtidig. Prøv igjen om et øyeblikk."},
+	{"Ten serwer zajmuje wszystkie połączenia tego źródła TV (%d). Spróbuj ponownie, gdy któreś się zwolni.", "Wszystkie połączenia tego źródła TV są zajęte: %s. Spróbuj ponownie, gdy któreś się zwolni.", "Dostawca TV informuje, że wszystkie jego połączenia są zajęte%s. Spróbuj ponownie, gdy któreś się zwolni.", "Dostawca TV odrzucił ten kanał, gdy inne odtwarzanie trwało lub właśnie się zakończyło. Być może pozwala tylko na ograniczoną liczbę jednocześnie. Spróbuj ponownie za chwilę."},
+	{"Este servidor está usando todas as conexões desta fonte de TV (%d). Tente novamente quando uma estiver livre.", "Todas as conexões desta fonte de TV estão em uso: %s. Tente novamente quando uma estiver livre.", "O provedor de TV informa que todas as conexões estão em uso%s. Tente novamente quando uma estiver livre.", "O provedor de TV recusou este canal enquanto outra transmissão estava em andamento ou tinha acabado de terminar. Talvez ele permita apenas um número limitado ao mesmo tempo. Tente novamente em instantes."},
+	{"Этот сервер занимает все подключения этого ТВ-источника (%d). Попробуйте снова, когда одно освободится.", "Все подключения этого ТВ-источника заняты: %s. Попробуйте снова, когда одно освободится.", "ТВ-провайдер сообщает, что все его подключения заняты%s. Попробуйте снова, когда одно освободится.", "ТВ-провайдер отклонил этот канал, пока шёл или только что завершился другой просмотр. Возможно, одновременно разрешено лишь ограниченное число. Попробуйте ещё раз чуть позже."},
+	{"Den här servern använder alla anslutningar för den här tv-källan (%d). Försök igen när en är ledig.", "Alla anslutningar för den här tv-källan används: %s. Försök igen när en är ledig.", "Tv-leverantören uppger att alla anslutningar används%s. Försök igen när en är ledig.", "Tv-leverantören nekade den här kanalen medan en annan ström pågick eller nyss hade avslutats. Kanske tillåts bara ett begränsat antal samtidigt. Försök igen om en stund."},
+	{"Bu sunucu, bu TV kaynağının tüm bağlantılarını kullanıyor (%d). Biri boşaldığında tekrar deneyin.", "Bu TV kaynağının tüm bağlantıları kullanımda: %s. Biri boşaldığında tekrar deneyin.", "TV sağlayıcısı tüm bağlantılarının kullanımda olduğunu bildiriyor%s. Biri boşaldığında tekrar deneyin.", "TV sağlayıcısı, başka bir yayın sürerken veya yeni bitmişken bu kanalı reddetti. Aynı anda yalnızca sınırlı sayıda yayına izin veriyor olabilir. Birazdan tekrar deneyin."},
+	{"Цей сервер використовує всі підключення цього ТВ-джерела (%d). Спробуйте ще раз, коли одне звільниться.", "Усі підключення цього ТВ-джерела зайняті: %s. Спробуйте ще раз, коли одне звільниться.", "ТВ-провайдер повідомляє, що всі його підключення зайняті%s. Спробуйте ще раз, коли одне звільниться.", "ТВ-провайдер відхилив цей канал, поки тривав або щойно завершився інший перегляд. Можливо, одночасно дозволено лише обмежену кількість. Спробуйте ще раз за мить."},
+	{"此服务器正在使用此电视来源的所有连接（%d）。请在有空闲连接时重试。", "此电视来源的所有连接都在使用中：%s。请在有空闲连接时重试。", "电视提供商表示其所有连接都在使用中%s。请在有空闲连接时重试。", "在另一个播放正在进行或刚结束时，电视提供商拒绝了此频道。它可能只允许有限数量的同时播放。请稍后重试。"},
+	{"此伺服器正在使用此電視來源的所有連線（%d）。請在有空閒連線時再試一次。", "此電視來源的所有連線都在使用中：%s。請在有空閒連線時再試一次。", "電視供應商表示其所有連線都在使用中%s。請在有空閒連線時再試一次。", "在另一個播放正在進行或剛結束時，電視供應商拒絕了此頻道。它可能只允許有限數量的同時播放。請稍後再試。"},
+	{"Denne server bruger alle forbindelser til denne tv-kilde (%d). Prøv igen, når en er ledig.", "Alle forbindelser til denne tv-kilde er i brug: %s. Prøv igen, når en er ledig.", "Tv-udbyderen oplyser, at alle forbindelser er i brug%s. Prøv igen, når en er ledig.", "Tv-udbyderen afviste denne kanal, mens en anden stream kørte eller lige var stoppet. Måske er kun et begrænset antal tilladt ad gangen. Prøv igen om lidt."},
+	{"Tämä palvelin käyttää kaikkia tämän TV-lähteen yhteyksiä (%d). Yritä uudelleen, kun jokin vapautuu.", "Kaikki tämän TV-lähteen yhteydet ovat käytössä: %s. Yritä uudelleen, kun jokin vapautuu.", "TV-palveluntarjoajan mukaan kaikki yhteydet ovat käytössä%s. Yritä uudelleen, kun jokin vapautuu.", "TV-palveluntarjoaja hylkäsi tämän kanavan, kun toinen suoratoisto oli käynnissä tai juuri päättynyt. Se saattaa sallia vain rajallisen määrän kerrallaan. Yritä hetken kuluttua uudelleen."},
+	{"Tento server využívá všechna připojení tohoto zdroje TV (%d). Zkuste to znovu, až se některé uvolní.", "Všechna připojení tohoto zdroje TV jsou obsazená: %s. Zkuste to znovu, až se některé uvolní.", "Poskytovatel TV uvádí, že všechna jeho připojení jsou obsazená%s. Zkuste to znovu, až se některé uvolní.", "Poskytovatel TV tento kanál odmítl, zatímco běželo nebo právě skončilo jiné přehrávání. Možná jich povoluje jen omezený počet najednou. Zkuste to za chvíli znovu."},
 }
 
 // In playbackErrorLocaleMatcher order.

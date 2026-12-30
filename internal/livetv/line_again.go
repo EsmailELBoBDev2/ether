@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -436,6 +437,53 @@ func (s *Service) askLineAgain(ctx context.Context, asks *lineAsks, c Channel, s
 	return true, !turn.since.IsZero() && s.inputRelay.door.beforeClose(c.ID, src.ID, turn.since.Add(lineNoticed))
 }
 
+// linesSaid is ErrProviderBusy with who says that no line is free. Everything decides by
+// the first; only what people are told goes by the second.
+type linesSaid struct {
+	taken       core.LinesTaken
+	inUse, most int // the provider's own figures, where it gave them
+}
+
+func (*linesSaid) Error() string { return ErrProviderBusy.Error() }
+func (*linesSaid) Unwrap() error { return ErrProviderBusy }
+
+// lineWatchers names who watches what on account, for a viewer who may know it: the owner
+// everybody, anybody else only themself. It is empty unless that accounts for every line.
+func (s *Service) lineWatchers(u *core.User, account string, lines int) (watching []string) {
+	if u == nil {
+		return nil
+	}
+	channels := map[string]bool{}
+	s.mu.Lock()
+	sessions := slices.Collect(maps.Values(s.sessions))
+	s.mu.Unlock()
+	slices.SortFunc(sessions, func(a, b *session) int { return a.info.StartedAt.Compare(b.info.StartedAt) })
+	for _, ss := range sessions {
+		ss.mu.Lock()
+		on := ss.ready && !ss.closed && ss.recorder == nil && ss.holdsAccountLocked(account)
+		user, who, channel := ss.info.UserID, ss.view.Username, ss.info.Channel
+		ss.mu.Unlock()
+		if !on || user != u.ID && !u.IsOwner {
+			continue
+		}
+		name := channel.Name
+		if user != u.ID {
+			if who == "" {
+				continue
+			}
+			name = who + ": " + name
+		}
+		if !channels[channel.ID] {
+			channels[channel.ID] = true
+			watching = append(watching, name)
+		}
+	}
+	if len(channels) < lines {
+		return nil
+	}
+	return watching
+}
+
 // lineInUse words the last refusal of a start as what it is where Ether knows: every line of
 // the account is taken by a stream of its own, or by one that has just ended. Where nobody
 // told how many lines there are, the provider has to say so itself, or the channel has to
@@ -446,7 +494,9 @@ func (s *Service) lineInUse(ctx context.Context, c Channel, src StreamSource, er
 	if account == "" || !noPlace(err) || errors.Is(err, ErrProviderBusy) {
 		return err
 	}
+	taken := core.LinesProvider
 	if !saidFull(err) && !errors.As(err, new(*othersRefusal)) {
+		taken = core.LinesRefused
 		taps, limit := &s.inputRelay.taps, s.sourceConnectionLimit(ctx, account)
 		held := taps.inUse(account) > 0 || time.Since(taps.closed(account)) < heldAfterClose
 		if !held || (limit <= 0 || !taps.mayBeFull(account, limit)) && !s.playedBefore(c, src, err) {
@@ -454,14 +504,14 @@ func (s *Service) lineInUse(ctx context.Context, c Channel, src StreamSource, er
 		}
 	}
 	last := Diagnose("source_start", err) // a channel that rests is asked for when it may be (startWhenOpen)
-	return &TuneError{Code: frontend.ProviderBusyCode, Stage: "source_start", RetryAfter: 5 * time.Second, early: last.early, askAt: last.askAt, cause: ErrProviderBusy, ownerCause: err}
+	return &TuneError{Code: frontend.ProviderBusyCode, Stage: "source_start", RetryAfter: 5 * time.Second, early: last.early, askAt: last.askAt, cause: &linesSaid{taken: taken}, ownerCause: err}
 }
 
 // likelyFull words the refusal a viewer is told: nobody stated how many lines there are, the
 // provider refuses a channel that has never played, and Ether has a stream of that account
 // open. Most likely it is full. That is a guess: it is for the person alone, and nothing may
 // decide by it. account is the one that refused.
-func (s *Service) likelyFull(ctx context.Context, c Channel, err error) (told error, account string) {
+func (s *Service) likelyFull(ctx context.Context, u *core.User, c Channel, err error) (told error, account string) {
 	var tune *TuneError
 	if errors.Is(err, ErrProviderBusy) || !errors.As(err, &tune) || !refusedStatus(tune.UpstreamStatus) {
 		return nil, ""
@@ -474,7 +524,7 @@ func (s *Service) likelyFull(ctx context.Context, c Channel, err error) (told er
 		refused := slices.ContainsFunc(tune.Inputs, func(in TuneInputFailure) bool { return in.Input == src.ID && refusedStatus(in.UpstreamStatus) })
 		refused = refused || len(tune.Inputs) == 0 && len(accounts) == 1
 		if account = providerSourceID(c, src); refused && slices.Contains(accounts, account) && s.sourceConnectionLimit(ctx, account) <= 0 && s.inputRelay.taps.inUse(account) > 0 {
-			return s.wrapProviderConnectionCap(ctx, account, &TuneError{Code: frontend.ProviderBusyCode, Stage: "source_start", RetryAfter: 5 * time.Second, cause: ErrProviderBusy, ownerCause: err}), account
+			return s.wrapProviderConnectionCap(ctx, u, account, &TuneError{Code: frontend.ProviderBusyCode, Stage: "source_start", RetryAfter: 5 * time.Second, cause: &linesSaid{taken: core.LinesRefused}, ownerCause: err}), account
 		}
 	}
 	return nil, ""

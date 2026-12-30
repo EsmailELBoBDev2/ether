@@ -1033,6 +1033,7 @@ func (t *ownedTimeline) appendLocked(seg *ownedSegment, at time.Time) {
 	if t.heldPicture == nil {
 		t.rebaseLocked(seg)
 	}
+	t.logProducerChangeLocked(seg)
 	pdt := t.lastPDT
 	if len(t.window) > 0 {
 		last := t.window[len(t.window)-1]
@@ -1051,6 +1052,40 @@ func (t *ownedTimeline) appendLocked(seg *ownedSegment, at time.Time) {
 		seg.disk = t.dvr.Save(seg.seq, seg.data)
 	}
 	t.trimWindowLocked()
+}
+
+// logProducerChangeLocked puts the two pieces on either side of a change of producer in
+// the log, with the first picture time each carries itself.
+func (t *ownedTimeline) logProducerChangeLocked(next *ownedSegment) {
+	if next.slate || !t.log.Enabled(context.Background(), slog.LevelDebug) {
+		return
+	}
+	for i := len(t.window) - 1; i >= 0; i-- {
+		last := t.window[i]
+		if last.slate {
+			continue
+		}
+		if last.origin != next.origin {
+			t.log.Debug("owned live timeline changes producer",
+				"last_origin", last.origin, "last_seq", last.seq, "last_first_picture", t.firstPictureLocked(last), "last_duration", last.dur,
+				"origin", next.origin, "seq", next.seq, "first_picture", t.firstPictureLocked(next))
+		}
+		return
+	}
+}
+
+// firstPictureLocked is the earliest time a piece says it carries; -1 where it can't be read.
+func (t *ownedTimeline) firstPictureLocked(seg *ownedSegment) time.Duration {
+	if seg.ext == "ts" {
+		if pts, ok := tsSegmentFirstPTS(seg.data); ok {
+			return time.Duration(pts) * time.Second / tsClockHz
+		}
+	} else if init, ok := t.resources[seg.mapRes]; ok {
+		if at, ok := mp4SegmentStartSeconds(init.data, seg.data); ok {
+			return time.Duration(at * float64(time.Second))
+		}
+	}
+	return -1
 }
 
 func (t *ownedTimeline) liveSegmentCountLocked() int {

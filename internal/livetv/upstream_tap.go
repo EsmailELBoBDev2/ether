@@ -937,6 +937,7 @@ func (t *upstreamTap) joinLocked(g *inputGrant, join string) (off int64) {
 			if p := t.paces[g]; p != nil {
 				p.anchored = false // the copy has used up what may be read ahead
 			}
+			at.used.Store(true)
 			return at.entry
 		}
 	}

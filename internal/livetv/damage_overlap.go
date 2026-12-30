@@ -17,7 +17,14 @@ const (
 	// overlapProof is how much the encoder must have made: two pieces, so that its
 	// speed can be told.
 	overlapProof = 4 * time.Second
-	// overlapBehind is how far it may still be behind the copy, about its own start.
+	// overlapLevel is how far behind the copy it may be and still have listed everything
+	// the copy has: the two do not cut to the millisecond. Until then the change waits, or
+	// the list would stand still while the encoder makes what was skipped.
+	overlapLevel = 200 * time.Millisecond
+	// overlapPatience is how long an encoder that keeps pace is given to draw level.
+	// Then the smallest distance it has shown is as good as it gets.
+	overlapPatience = 10 * time.Second
+	// overlapBehind is the most that distance may be, about the encoder's own start.
 	overlapBehind = 4 * time.Second
 	// overlapPace is the least share of the channel's speed it must make pieces at.
 	overlapPace = 0.9
@@ -34,6 +41,10 @@ type damageOverlap struct {
 	// when (run loop only).
 	firstMade time.Duration
 	firstAt   time.Time
+	// provedAt is when it had first made enough and kept pace, least the smallest
+	// distance behind the copy since (run loop only).
+	provedAt time.Time
+	least    time.Duration
 	// made is the media the encoder has listed; failed, that its list can't be had.
 	made   atomic.Int64
 	failed atomic.Bool
@@ -176,8 +187,20 @@ func (p *relayProducer) lookAtTrial(o *damageOverlap) bool {
 	// out already.
 	keeps := !o.firstAt.IsZero() && (made >= behind ||
 		float64(made-o.firstMade) >= overlapPace*float64(time.Since(o.firstAt)))
+	ready := !o.failed.Load() && keeps && made >= overlapProof
+	gap := behind - made
+	if ready {
+		if o.provedAt.IsZero() {
+			o.provedAt, o.least = time.Now(), gap
+		}
+		o.least = min(o.least, gap)
+	}
+	// An encoder that never draws level changes at its smallest distance, and at the
+	// latest when its time is up.
+	nearest := gap <= overlapBehind && (time.Since(o.since) >= overlapLimit ||
+		!o.provedAt.IsZero() && time.Since(o.provedAt) >= overlapPatience && gap <= o.least+overlapLevel)
 	switch {
-	case !o.failed.Load() && keeps && made >= overlapProof && behind-made <= overlapBehind:
+	case ready && (gap <= overlapLevel || nearest):
 	case o.failed.Load() || time.Since(o.since) >= overlapLimit:
 		p.log.Warn("owned relay stays a copy: the re-encode did not keep up", "made", made, "copied", behind, "failed", o.failed.Load())
 		p.dropTrial()
@@ -196,7 +219,7 @@ func (p *relayProducer) lookAtTrial(o *damageOverlap) bool {
 	info := p.info
 	p.mu.Unlock()
 	o.stop()
-	p.log.Warn("owned relay switching producer to re-encode", "reason", "input damage: the re-encode has caught up", "made", made, "copied", behind)
+	p.log.Warn("owned relay switching producer to re-encode", "reason", "input damage: the re-encode has caught up", "made", made, "copied", behind, "began_there", o.from.used.Load())
 	if err := p.adoptLaunch(o.relayLaunch, info, o.dec, p.s.latencyPolicy().SegmentDuration(), false); err != nil {
 		o.from.leave()
 		o.close()

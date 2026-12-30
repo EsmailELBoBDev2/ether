@@ -1,6 +1,9 @@
 package livetv
 
-import "time"
+import (
+	"sync/atomic"
+	"time"
+)
 
 // pieceStart is the place in the provider's stream where the first piece begins that a
 // copy has not handed out yet.
@@ -9,6 +12,7 @@ type pieceStart struct {
 	tap   *upstreamTap
 	entry int64
 	gap   time.Duration // the longest time without a full picture from there on
+	used  atomic.Bool   // a reader of the input has begun there
 }
 
 // pieceStartSlack is how far the count of a copy's pieces and the clock of its input may

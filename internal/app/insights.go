@@ -28,7 +28,7 @@ func (a *App) buildInsights() {
 			return false, core.ErrNotAvailable
 		}
 		return a.frontends.broker.HasRemotePlaybackOwner(ctx, user, client, key, protocol)
-	}, SessionExists: func(id string) bool { _, ok := ownerSession(id); return ok }, Providers: a.fetcher.Stats, Indexers: a.indexers.Remaining, Logger: a.log.With("component", "stats"), StopSession: a.stopOwnerSession, MessageSession: a.consoleMessageSession, MetadataType: func(key core.RatingKey) int {
+	}, SessionExists: a.ownerStopTarget, Providers: a.fetcher.Stats, Indexers: a.indexers.Remaining, Logger: a.log.With("component", "stats"), StopSession: a.stopOwnerSession, MessageSession: a.consoleMessageSession, MetadataType: func(key core.RatingKey) int {
 		if a.catalog == nil {
 			return 0
 		}

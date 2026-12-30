@@ -52,6 +52,23 @@ func viewerSessionID(ctx context.Context) string {
 	return id
 }
 
+// RoutedViewerIDs is the local share of the cluster stream count.
+// A parked viewer or DVR job does not add a viewing session.
+func (s *Service) RoutedViewerIDs() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids map[string]bool
+	for id, ss := range s.sessions {
+		if SessionRoute(id) != "" && ss.recorder == nil && !ss.parked() {
+			if ids == nil {
+				ids = map[string]bool{}
+			}
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
 func (s *Service) HasRoutedViewer() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

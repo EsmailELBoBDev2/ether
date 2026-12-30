@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"database/sql"
+	"os"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -88,7 +89,7 @@ func (d *dvrRuntime) deferUntilLocked(id string, until time.Time, retry time.Dur
 
 // A first tune can join a peer immediately. Once the file has media,
 // give the original recorder time to recover on its own volume first.
-func (r *dvrRecorder) tryHandoff(ctx context.Context, rec dvr.Recording, prog dvrProgress, blockedSince time.Time) error {
+func (r *dvrRecorder) tryHandoff(ctx context.Context, file *os.File, rec dvr.Recording, prog dvrProgress, blockedSince time.Time) error {
 	o := &r.d.s.o
 	if o.RecordingTarget == nil || o.WakeRecording == nil || r.databaseAway() {
 		return nil
@@ -105,6 +106,15 @@ func (r *dvrRecorder) tryHandoff(ctx context.Context, rec dvr.Recording, prog dv
 		return nil
 	}
 
+	// The new holder checks the file size as soon as it sees the wake.
+	// Flush shared storage before publishing a checkpoint. Keep the file
+	// open so a refused wake can resume locally on the same descriptor.
+	if prog.bytes > 0 {
+		if err := file.Sync(); err != nil {
+			r.d.s.logger().Warn("dvr handoff sync failed", "dvrJob", r.job.ID, "error", err)
+			return nil
+		}
+	}
 	// PostgreSQL delivers the wake only once the checkpoint, reason and
 	// release are visible together. A rejected wake rolls everything back.
 	var refused bool

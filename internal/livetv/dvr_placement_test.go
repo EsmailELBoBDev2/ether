@@ -458,7 +458,7 @@ func TestDVRPersistentRetuneFailure(t *testing.T) {
 	}
 	r := &dvrRecorder{d: d, job: job}
 	release := claimDVRFixture(t, r)
-	_, f, err := r.open(ctx)
+	partial, f, err := r.open(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,6 +468,10 @@ func TestDVRPersistentRetuneFailure(t *testing.T) {
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
+	}
+	// A failed flush cannot publish a checkpoint or release ownership.
+	if err := r.tryHandoff(ctx, f, partial, dvrProgress{bytes: int64(len(media))}, now().Add(-time.Minute)); err != nil || r.handedOff || d.store.WithLease(ctx, r.lease, 0, nil) != nil {
+		t.Fatalf("handoff after failed sync: %v", err)
 	}
 	release()
 	attempts := 0

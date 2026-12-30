@@ -245,13 +245,28 @@ func (a *App) nodeLoad() int {
 		sessions, _ := a.livetv.ActiveWork()
 		return sessions
 	}
+	var plays []*core.PlaySession
 	if a.brokerPlayback != nil {
-		return len(a.brokerPlayback.Sessions())
+		plays = a.brokerPlayback.Sessions()
+	} else if a.playback != nil {
+		plays = a.playback.Sessions()
 	}
-	if a.playback == nil {
-		return 0
+	if a.livetv == nil {
+		return len(plays)
 	}
-	return len(a.playback.Sessions())
+	live := a.livetv.RoutedViewerIDs()
+	if len(live) == 0 {
+		return len(plays)
+	}
+	// The worker owns the viewers. Neither its programme inputs nor a
+	// source belonging to the same viewing group add another stream.
+	count := len(live)
+	for _, ps := range plays {
+		if ps != nil && !live[ps.ID] && !live[ps.PlaybackGroup] && !liveProgrammeSource(ps) {
+			count++
+		}
+	}
+	return count
 }
 
 // somebodyWatches is the question of background work that makes way for a

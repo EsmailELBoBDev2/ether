@@ -1,11 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -20,10 +22,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/sessions"
+	"github.com/braedonsaunders/ether/internal/stats"
 )
 
 func cardMember(t *testing.T, id string, working bool) cluster.Node {
@@ -144,7 +149,7 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 	}
 	worker := servers[1]
 	var calls atomic.Int32
-	var hung, dropPiece, slowPiece atomic.Bool
+	var hung, dropPiece, slowPiece, loseStopReply, dropStop atomic.Bool
 	remote := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		r, peer, err := privateRequest(worker.deployment.guard, r)
@@ -173,6 +178,15 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 		if r.URL.Path == privatePortCheck {
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		if r.URL.Path == liveTVWorkerPath+"control/owner-stop" {
+			if dropStop.Swap(false) {
+				panic(http.ErrAbortHandler)
+			}
+			if loseStopReply.Swap(false) {
+				worker.receiveLiveTVWorker(httptest.NewRecorder(), r, peer)
+				panic(http.ErrAbortHandler)
+			}
 		}
 		worker.receiveLiveTVWorker(w, r, peer)
 	}))
@@ -328,6 +342,18 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 	if !servers[2].livePortReady(nodes[1]) {
 		t.Error("media failure withdrew admission")
 	}
+	t.Run("overview streams", func(t *testing.T) {
+		if n := worker.nodeLoad(); n != 2 || servers[0].nodeLoad() != 0 || servers[2].nodeLoad() != 0 {
+			t.Errorf("two routed viewers should count only on the card, got %d", n)
+		}
+		worker.brokerPlayback = &activityPlayback{entries: map[string]*core.PlaySession{
+			"film": {ID: "film"}, "source": {ID: "source", PlaybackGroup: id}, "input": {ID: "input", ClientID: core.ChannelInputClientID("airing", 1)},
+		}}
+		defer func() { worker.brokerPlayback = nil }()
+		if n := worker.nodeLoad(); n != 3 {
+			t.Errorf("two viewers plus a film, got %d", n)
+		}
+	})
 	servers[2].deployment.workerPorts = nodewire.WorkerPorts{}
 	slowPiece.Store(true)
 	if !getPiece(id, viewer) {
@@ -347,6 +373,9 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 	probe(servers[2])
 	if worker.livetv.Running(joined.ID) {
 		t.Fatal("viewer still running after stop")
+	}
+	if load := worker.nodeLoad(); load != 1 {
+		t.Errorf("remaining live viewer load %d", load)
 	}
 	// A viewer actually reading a segment cannot be mistaken for a
 	// player that left without sending stop.
@@ -504,6 +533,76 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 		}
 		if err := public.stopOwnerSession(old); err != nil || base.livetv.Running(old) || held() != 0 {
 			t.Errorf("owner stop did not release viewer: %v", err)
+		}
+	})
+	t.Run("activity stop response", func(t *testing.T) {
+		var logs bytes.Buffer
+		svc := stats.New(base.db, stats.Options{Playback: public.playback, StopSession: public.stopOwnerSession,
+			Logger:        slog.New(slog.NewTextHandler(&logs, nil)),
+			SessionExists: public.ownerStopTarget,
+		})
+		defer svc.Close(ctx)
+		post := func(id string, want int) {
+			t.Helper()
+			w := httptest.NewRecorder()
+			svc.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/sessions/"+id+"/stop", strings.NewReader("{}")))
+			if w.Code != want {
+				t.Errorf("owner stop %d %s, want %d", w.Code, w.Body.String(), want)
+			}
+		}
+		old, err := tune(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.Stop(ctx, viewer, old)
+		mirror(t, old)
+		dropStop.Store(true)
+		post(old, 500)
+		if !worker.livetv.Running(old) || !strings.Contains(logs.String(), old) || !strings.Contains(logs.String(), "session still running") {
+			t.Error("a failed stop must report the session and reason")
+		}
+		loseStopReply.Store(true)
+		post(old, 200)
+		if worker.livetv.Running(old) || held() != 0 {
+			t.Fatal("lost response did not stop the session")
+		}
+		post(old, 200) // stale Activity snapshot
+		if _, err := base.db.ExecContext(ctx, "DELETE FROM playback_live_sessions WHERE grp=?", old); err != nil {
+			t.Fatal(err)
+		}
+		post(old, 200) // after Activity catches up
+
+		active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
+		events := sessions.NewEventBus(nil, active)
+		defer events.Close()
+		broker, err := sessions.NewBroker(sessions.BrokerDeps{SurfacePolicy: sessionPolicy, Live: first, Playback: public.playback,
+			Lookup: func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error) {
+				return nil, core.ErrNotFound
+			},
+			Transcoder: activityTranscoder{}, Progress: activityProgress{}, ActiveViewer: active, CanPlay: func(*core.Viewer, bool, time.Time) bool { return true },
+			BitrateLimit: func(*core.Viewer) int { return 0 }, OnTimeline: func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {}, Events: events})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer broker.Close(ctx)
+		public.frontends = &frontendRuntime{broker: broker}
+		defer func() { public.frontends = nil }()
+		device := core.Device{ID: caps.ClientID}
+		plan, err := broker.Plan(ctx, frontend.PlanRequest{Viewer: viewer, Device: device, Protocol: "jellyfin", Channel: channels[0].ID, Caps: caps})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := broker.Open(ctx, frontend.OpenRequest{Viewer: viewer, Device: device, Protocol: "jellyfin", PlanID: plan.ID}); err != nil {
+			t.Fatal(err)
+		}
+		rows := worker.livetv.ViewingSessions()
+		if len(rows) != 1 {
+			t.Fatalf("broker opened %d viewers", len(rows))
+		}
+		mirror(t, rows[0].ID)
+		post(rows[0].ID, 200)
+		if worker.livetv.Running(rows[0].ID) || held() != 0 || worker.nodeLoad() != 0 {
+			t.Error("broker stop did not release viewer")
 		}
 	})
 	t.Run("switch after card returns", func(t *testing.T) {

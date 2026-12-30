@@ -766,7 +766,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 						if blockedSince.IsZero() {
 							blockedSince = s.o.Now()
 						}
-						if err := r.tryHandoff(ctx, *rec, *prog, blockedSince); err != nil || r.handedOff {
+						if err := r.tryHandoff(ctx, f, *rec, *prog, blockedSince); err != nil || r.handedOff {
 							return err
 						}
 						if err := r.waitForTuner(bg, held); err != nil {

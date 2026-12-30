@@ -294,9 +294,12 @@ func (f *liveTVWorkFailure) err() error {
 
 func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input liveTVWorkRequest) (out T, err error) {
 	existing := method != "tune" && method != "tune-direct" && method != "tune-preview" && method != "catch-up" && method != "allowed-channel"
-	unavailable := func() error {
+	unavailable := func(cause error) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if method == "owner-stop" {
+			return fmt.Errorf("%w: %v", livetv.WorkerUnavailable(), cause)
 		}
 		return livetv.WorkerUnavailable()
 	}
@@ -315,17 +318,17 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 		if input.target != nil {
 			return out, errLiveDeclined
 		}
-		return out, unavailable()
+		return out, unavailable(err)
 	}
 	defer tr.CloseIdleConnections()
 	body, err := json.Marshal(input)
 	if err != nil {
-		return out, unavailable()
+		return out, unavailable(err)
 	}
 	endpoint.Path = liveTVWorkerPath + "control/" + method
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
-		return out, unavailable()
+		return out, unavailable(err)
 	}
 	// A failed connection can go elsewhere. After dispatch a lost reply
 	// is ambiguous, so never start a competing provider request.
@@ -358,14 +361,14 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 		if input.target != nil && !connected.Load() {
 			return out, errLiveDeclined
 		}
-		return out, unavailable()
+		return out, unavailable(err)
 	}
 	defer resp.Body.Close()
 	if input.target != nil && resp.StatusCode == http.StatusServiceUnavailable {
 		return out, errLiveDeclined
 	}
 	if resp.StatusCode != http.StatusOK {
-		return out, unavailable()
+		return out, unavailable(fmt.Errorf("worker returned HTTP %d", resp.StatusCode))
 	}
 	var result struct {
 		Value    T
@@ -373,7 +376,7 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 		Observed bool
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return out, unavailable()
+		return out, unavailable(err)
 	}
 	observed = result.Observed
 	return result.Value, result.Error.err()

@@ -49,6 +49,7 @@ func (s *Service) Handler() http.Handler {
 		}
 		if s.opts.StopSession != nil {
 			if err := s.opts.StopSession(r.PathValue("id")); err != nil {
+				s.opts.Logger.Warn("could not stop session", "session", r.PathValue("id"), "error", err)
 				fail(w, 500, "Could not stop session")
 				return
 			}

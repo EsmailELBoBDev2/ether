@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
@@ -229,6 +232,16 @@ func (p ownerPlayback) Session(ctx context.Context, id string) (*core.PlaySessio
 
 const ownerStopMessage = "The server owner has ended this stream."
 
+// A routed session can be addressed directly even after its registry
+// row disappears. The worker decides whether anything remains to stop.
+func (a *App) ownerStopTarget(id string) bool {
+	if livetv.SessionRoute(id) != "" && a.autoLiveRelay() {
+		return true
+	}
+	_, ok := (ownerPlayback{Playback: a.playback, app: a}).Session(context.Background(), id)
+	return ok
+}
+
 func (a *App) stopOwnerSession(id string) error {
 	return a.terminateSession(context.Background(), id, "owner", "owner_stopped", ownerStopMessage)
 }
@@ -261,7 +274,29 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 	var stopErr error
 	stoppedLive := false
 	if !a.liveTVRemote() && a.liveSessionRemote(id) {
-		_, stopErr = callLiveTVWorker[any](ctx, a, "owner-stop", liveTVWorkRequest{ID: id})
+		in := liveTVWorkRequest{ID: id}
+		_, stopErr = callLiveTVWorker[any](ctx, a, "owner-stop", in)
+		// The broker above can already have retired this exact source.
+		// If the answer was lost, verify on its owner. A failed check
+		// cannot establish that the viewer is gone.
+		if errors.Is(stopErr, core.ErrNotFound) {
+			if viewerID == 0 {
+				return nil
+			}
+			stopErr = nil
+		} else if errors.Is(stopErr, core.ErrNotAvailable) {
+			check, cancel := context.WithTimeout(ctx, 2*time.Second)
+			running, err := callLiveTVWorker[bool](check, a, "running", in)
+			cancel()
+			switch {
+			case err != nil:
+				stopErr = fmt.Errorf("%w (could not confirm stop: %v)", stopErr, err)
+			case running:
+				stopErr = fmt.Errorf("%w (session still running)", stopErr)
+			default:
+				stopErr = nil
+			}
+		}
 		stoppedLive = true
 	} else if a.liveTVRemote() {
 		for _, s := range a.placedViewingSessions() {

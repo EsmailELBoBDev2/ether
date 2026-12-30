@@ -31,7 +31,9 @@ type Recording struct {
 	Programme  Programme        `json:"programme"`
 	Capture    *CaptureProgress `json:"capture,omitempty"`
 	// Gaps counts interruptions during capture.
-	Gaps        int             `json:"gaps,omitempty"`
+	Gaps int `json:"gaps,omitempty"`
+	// Part numbers the files of one recording that several servers made.
+	Part        int             `json:"part,omitempty"`
 	ClockRepair *RecordingClock `json:"clockRepair,omitempty"`
 	// MediaPrefix identifies the first bytes committed to this file across
 	// mounts where filesystem device and inode numbers may differ.

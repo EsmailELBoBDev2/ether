@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -329,19 +330,44 @@ func (d *dvrRuntime) cancel(ctx context.Context, id string) (dvr.Job, error) {
 	if !errors.Is(err, dvr.ErrRunning) {
 		return j, err
 	}
-	// A local scheduler registers before claiming. Only the live lease
-	// distinguishes the writer from a competing attempt.
-	lease, err := d.store.ActiveLease(ctx, id)
-	if err == nil {
-		if lease.Holder == d.holder {
+	for range 3 {
+		// A local scheduler registers before claiming. Only the live lease
+		// distinguishes the writer from a competing attempt.
+		lease, err := d.store.ActiveLease(ctx, id)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			if j, err := d.cancelAbandoned(ctx, id); !errors.Is(err, dvr.ErrLeaseLost) {
+				return j, err
+			}
+			continue // another server took it over just now
+		case err != nil:
+		case lease.Holder == d.holder:
 			if d.s.StopHeldRecording(id, lease.Generation) {
 				return j, nil
 			}
-		} else if stop := d.s.o.StopRecording; stop != nil {
-			return j, stop(ctx, ViewerRoute("recorder", lease.Holder), id, lease.Generation)
+		case d.s.o.StopRecording != nil:
+			return j, d.s.o.StopRecording(ctx, ViewerRoute("recorder", lease.Holder), id, lease.Generation)
 		}
+		break
 	}
 	return j, ErrDVRRecordingElsewhere
+}
+
+// cancelAbandoned ends a recording whose server died before another one
+// has taken it over. It takes the lease itself, so nobody records the rest.
+func (d *dvrRuntime) cancelAbandoned(ctx context.Context, id string) (dvr.Job, error) {
+	job, _, end, lease, err := d.leaseJob(ctx, id)
+	if err != nil {
+		return dvr.Job{}, err
+	}
+	ctx = context.WithoutCancel(ctx)
+	r := &dvrRecorder{d: d, job: job, lease: lease, end: end, userID: job.UserID}
+	r.requestStop()
+	if job.Status.Pending() || job.Status == dvr.JobRecording {
+		r.cancelBeforeStart(ctx)
+	}
+	_ = dvrDatabaseAttempt(ctx, func(ctx context.Context) error { return d.store.ReleaseClaim(ctx, lease) })
+	return d.store.Job(ctx, id)
 }
 
 // StopHeldRecording only stops the attempt the sending server observed.

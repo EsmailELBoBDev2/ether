@@ -426,6 +426,12 @@ func (r *dvrRecorder) openChecked(ctx context.Context, preflight func() error) (
 		rec = dvr.Recording{ID: id, UserID: r.job.UserID, JobID: r.job.ID, RuleID: r.job.RuleID, MatchKey: r.job.MatchKey, Path: filepath.Join(dir, name), Programme: r.job.Programme, Status: dvr.JobRecording}
 		if earlier.ID != "" {
 			rec.Gaps = 1
+			earlier.Part = max(1, earlier.Part)
+			rec.Part = earlier.Part + 1
+			if earlier.Capture != nil {
+				// A playlist with rewind also has what the first part holds.
+				rec.Capture = &dvr.CaptureProgress{End: earlier.Capture.End}
+			}
 			// RecordingForJob sorts by creation time, including across clocks.
 			rec.Created = r.d.s.o.Now().UTC()
 			if rec.Created.UnixMilli() <= earlier.Created.UnixMilli() {
@@ -887,7 +893,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				to = r.job.Programme.End
 			}
 			next.capture.Coverage += max(0, to.Sub(from))
-			if (sameSpan && seg.n > lastSeq+1) || (!watermark.IsZero() && seg.start.Sub(watermark) > dvrClockPrecision) {
+			if (sameSpan && seg.n > lastSeq+1) || (prog.bytes > 0 && !watermark.IsZero() && seg.start.Sub(watermark) > dvrClockPrecision) {
 				next.gaps++
 			}
 			// Fetch both objects before taking the lease. Checkpoint the

@@ -689,6 +689,13 @@ func dvrShowID(p dvr.Programme) (id, title string) {
 	return "show-" + dvrHash(identity), title
 }
 
+func dvrPartTitle(title string, part int) string {
+	if part == 0 {
+		return title
+	}
+	return fmt.Sprintf("%s (Part %d)", title, part)
+}
+
 // dvrLibraryItems maps finished recordings to library items: parents first,
 // then their children, as the item store requires.
 func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
@@ -709,7 +716,7 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 			if title == "" {
 				title = "Recording"
 			}
-			movies = append(movies, core.KindItem{ID: "rec-" + r.ID, Level: "movie", Title: title, Summary: p.Summary, Year: name.Year, Released: released, Playable: playable, Art: dvrArt("poster", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating, p.Genres), Hints: hints})
+			movies = append(movies, core.KindItem{ID: "rec-" + r.ID, Level: "movie", Title: dvrPartTitle(title, r.Part), Summary: p.Summary, Year: name.Year, Released: released, Playable: playable, Art: dvrArt("poster", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating, p.Genres), Hints: hints})
 			continue
 		}
 		showID, show := dvrShowID(p)
@@ -723,7 +730,7 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 			seenSeason[seasonID] = true
 			seasons = append(seasons, core.KindItem{ID: seasonID, Level: "season", ParentID: showID, Index: name.Season, Title: fmt.Sprintf("Season %d", name.Season), Fields: parentFields})
 		}
-		episodes = append(episodes, core.KindItem{ID: "rec-" + r.ID, Level: "episode", ParentID: seasonID, Index: name.Episode, Title: name.DisplayEpisode(), Summary: p.Summary, Year: name.Year, Released: released, Playable: playable, Art: dvrArt("thumb", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating, p.Genres), Hints: hints})
+		episodes = append(episodes, core.KindItem{ID: "rec-" + r.ID, Level: "episode", ParentID: seasonID, Index: name.Episode, Title: dvrPartTitle(name.DisplayEpisode(), r.Part), Summary: p.Summary, Year: name.Year, Released: released, Playable: playable, Art: dvrArt("thumb", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating, p.Genres), Hints: hints})
 	}
 	tv = append(append(shows, seasons...), episodes...)
 	return tv, movies

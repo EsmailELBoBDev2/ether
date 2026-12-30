@@ -1200,7 +1200,24 @@ export const entries: Record<string, Explain> = {
     get default() {
       return t("Empty (yt-dlp default).");
     },
-    related: ["resolverCommand"],
+    related: ["resolverCommand", "youtubeClients"],
+  },
+  youtubeClients: {
+    get label() {
+      return t("YouTube clients");
+    },
+    aliases: ["yt-dlp", "player client", "not a bot", "sign in to confirm"],
+    config: "extras.youtubeClients",
+    get summary() {
+      return t("Which YouTube apps yt-dlp asks as when it fetches a YouTube video.");
+    },
+    tier: "expert",
+    get what() {
+      return t(
+        'Used for YouTube trailers, theme music and videos you import by link. Fill it in when YouTube refuses with "Sign in to confirm you\'re not a bot". Not used when Arguments is filled in.',
+      );
+    },
+    related: ["resolverArgs"],
   },
   resolverTimeout: {
     get label() {

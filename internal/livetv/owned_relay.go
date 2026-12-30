@@ -140,6 +140,9 @@ type relayProducer struct {
 	// openingBusy lets the tune deadline report local encoder admission.
 	openingBusy    atomic.Bool
 	retriedEncoder bool // one early restart until a picture arrives (run loop)
+	// web is a relay a web page watches (webPlayer), from its start to its end: it gets
+	// no damaged segment. Its viewers are all of that sort (relayOutputKey).
+	web bool
 	// damaged is set when copy segments failed their decode check: the
 	// source is delivering damage copy passes straight to the player.
 	damaged atomic.Bool
@@ -311,8 +314,8 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 			tl.startHoldEnd = began.Add(startPairLimit)
 		}
 	}
-	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst, created: time.Now()}
-	tl.admit(caps)
+	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst, created: time.Now(), web: webPlayer(caps)}
+	tl.leavesStill.Store(leavesStillPlaylist(caps))
 	p.updateOutputDeadline(info, dec)
 	p.bind(ss)
 	tl.producing = p.producing.Load
@@ -591,6 +594,11 @@ func (p *relayProducer) adoptLaunch(launch relayLaunch, info core.MediaInfo, dec
 	p.hls, p.cancel, p.info, p.dec, p.cut = hls, cancel, info, dec, cut
 	p.reformat = nil
 	p.openedMedia, p.droppedSkewed = false, 0
+	if p.web {
+		// Another producer, perhaps another programme: it is judged afresh.
+		p.damaged.Store(false)
+		p.badSegments, p.badMedia, p.description = 0, 0, nil
+	}
 	p.startedAt = time.Now()
 	p.inputFrom = launch.inputFrom
 	p.tl.producerStarted(p.startedAt)
@@ -863,8 +871,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	p.mu.Unlock()
 	// A web page's player gets no damaged segment of a copy (webPlayer). Once the
 	// copy is to end, nothing more of it is listed: it isn't looked at any more.
-	web := p.tl != nil && p.tl.webViewer.Load()
-	if web && copyMode && !p.copyFirst && p.damaged.Load() {
+	if p.web && copyMode && !p.copyFirst && p.damaged.Load() {
 		return false
 	}
 	var piece [][]byte
@@ -897,7 +904,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 		var damaged bool
 		var detail string
 		if piece != nil {
-			damaged, detail = p.s.segmentDamaged(damageCheckWait(web, seg.dur), piece...)
+			damaged, detail = p.s.segmentDamaged(damageCheckWait(p.web, seg.dur), piece...)
 		}
 		// ffmpeg leaves a picture out that misses packets, so the piece looks sound to the
 		// decoder. The input counted them. That runs ahead of the pieces, so it says nothing
@@ -926,6 +933,9 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			if p.log != nil {
 				p.log.Warn("owned relay copy segment carries input damage", "duration", seg.dur, "in_a_row", p.badSegments, "detail", detail)
 			}
+			if p.web {
+				p.description = nil // the page never gets what this segment brought
+			}
 			// A player gets over a damaged segment. Leaving copy costs it
 			// more: a new picture format, and the decoder of some TV boxes
 			// stops at that for good. Only a picture that stays broken goes
@@ -935,13 +945,13 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// A web page stands still for every segment it does not get, and the watchdog
 			// does not see that: on a running channel two in a row end its copy, however short.
 			after := brokenAfterSegments
-			if web && p.tl.started() {
+			if p.web && p.tl.started() {
 				after = 2
 			}
 			p.mu.Lock()
 			rests := time.Now().Before(p.damageRetryAt)
 			p.mu.Unlock()
-			if late || p.badSegments >= after && (web || !p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
+			if late || p.badSegments >= after && (p.web || !p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
 				if rests {
 					p.badSegments, p.badMedia = 0, 0
 				} else {
@@ -952,9 +962,9 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 				}
 			}
 			// A web page's player stops for good at such a segment, so it goes without: the
-			// copy goes on behind it. Where no encoder can take over, the damaged picture is
-			// all there is.
-			if web && !rests {
+			// copy goes on behind it. That holds, too, while no encoder can take over: a
+			// picture that stands comes back, a stopped decoder does not.
+			if p.web {
 				p.mu.Lock()
 				p.progress = time.Now() // the producer works, this is no hang
 				p.mu.Unlock()
@@ -2017,6 +2027,9 @@ func (p *relayProducer) escalate(ctx context.Context, why string) {
 	p.dropHedge()
 	next, ok := p.reencodeDecision()
 	if !ok {
+		if p.web && p.damaged.Load() {
+			p.staysCopied() // and goes on being looked at, for the page's sake
+		}
 		return
 	}
 	p.log.Warn("owned relay switching producer to re-encode", "reason", why)

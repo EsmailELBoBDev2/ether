@@ -20,6 +20,7 @@ type relayOutputKey struct {
 	height, bitrate   int
 	copyOnly, hdr, dv bool
 	copyFirst         bool
+	web               bool // see webPlayer: what a web page gets, no TV shares
 	cut               time.Duration
 	viewer            int64 // personal channels are private to a viewer
 }
@@ -38,7 +39,7 @@ func outputKey(ss *session, caps core.ClientCaps, dec core.Decision, cut time.Du
 	encoded, _ := json.Marshal(decision)
 	ss.mu.Lock()
 	key := relayOutputKey{
-		channel: ss.info.Channel.ID, decision: string(encoded), cut: cut, copyFirst: ss.copyFirst,
+		channel: ss.info.Channel.ID, decision: string(encoded), cut: cut, copyFirst: ss.copyFirst, web: webPlayer(caps),
 		audioShaping: strings.Join(liveAudioFilters(caps, 2), ","),
 		video:        strings.Join(caps.VideoCodecs, ","), audio: strings.Join(caps.AudioCodecs, ","),
 		height: caps.MaxHeight, bitrate: caps.MaxBitrateKbps,
@@ -150,7 +151,9 @@ func (s *Service) joinRecoveringRelay(ss *session, src StreamSource, headers htt
 		if !joined {
 			continue
 		}
-		p.tl.admit(caps)
+		if leavesStillPlaylist(caps) {
+			p.tl.leavesStill.Store(true)
+		}
 		ss.inputSource, ss.inputURL, ss.inputHeaders = src, src.URL, headers.Clone()
 		ss.owned = s.sharedRelayLease(key, sh)
 		ss.info.MediaInfo, ss.relayInfo, ss.info.ActiveSourceID = &info, &out, src.ID
@@ -205,7 +208,9 @@ func (s *Service) acquireOwnedRelay(ctx context.Context, ss *session, info core.
 		}
 		if sh.p != nil && sh.stopping == nil {
 			sh.refs++
-			sh.p.tl.admit(caps)
+			if leavesStillPlaylist(caps) {
+				sh.p.tl.leavesStill.Store(true)
+			}
 			state.mu.Unlock()
 			s.revokeInput(ss) // discard the joiner's probe grant
 			return s.sharedRelayLease(key, sh), nil

@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -470,6 +471,37 @@ func TestAnotherSizeWithoutAnEncoderSharesTheLine(t *testing.T) {
 		if code := firstPlaylist(t, s, info.ID, u); code != http.StatusOK {
 			t.Fatalf("height %d got %d", height, code)
 		}
+	}
+	if lines.Load() != 1 {
+		t.Fatalf("%d lines opened", lines.Load())
+	}
+}
+
+// A web page gets no damaged piece of a copy and leaves it sooner than a TV (webPlayer), so
+// the two never share an output. They share the provider's line below it.
+func TestAWebPageAndATVShareTheLineNotTheOutput(t *testing.T) {
+	s, c, _, lines := oneLineChannel(t, "libx264", 1, false)
+	page := tvBox
+	page.Product = "Jellyfin Web"
+	for i, caps := range []core.ClientCaps{tvBox, page} {
+		u := &core.User{ID: int64(i + 2)}
+		caps.ClientID = fmt.Sprint("viewer-", i)
+		info, err := s.Tune(t.Context(), u, c.ID, caps)
+		if err != nil {
+			t.Fatalf("viewer %d: %v", i, err)
+		}
+		if code := firstPlaylist(t, s, info.ID, u); code != http.StatusOK {
+			t.Fatalf("viewer %d got %d", i, code)
+		}
+	}
+	web := map[bool]int{}
+	s.direct.mu.Lock()
+	for _, sh := range s.direct.relays {
+		web[sh.p.web] += sh.refs
+	}
+	s.direct.mu.Unlock()
+	if web[false] != 1 || web[true] != 1 {
+		t.Fatalf("viewers per sort of output: %v", web)
 	}
 	if lines.Load() != 1 {
 		t.Fatalf("%d lines opened", lines.Load())

@@ -163,7 +163,9 @@ func (s *Service) acquirePassthrough(ctx context.Context, ss *session) *ownedLea
 		default:
 		}
 	}
-	sh.tl.admit(ss.caps)
+	if leavesStillPlaylist(ss.caps) {
+		sh.tl.leavesStill.Store(true)
+	}
 	sh.refs++
 	if sh.sessions == nil {
 		sh.sessions = map[*session]struct{}{}

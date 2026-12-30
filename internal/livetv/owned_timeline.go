@@ -56,7 +56,6 @@ type ownedTimeline struct {
 	changingProducer   bool
 	copyOutputDeadline bool
 	leavesStill        atomic.Bool   // see leavesStillPlaylist
-	webViewer          atomic.Bool   // see webPlayer
 	holdCopyCut        bool          // pace holds while an exact fMP4 copy cut is carried into the encoder
 	target             time.Duration // fixed at the first publication
 	movedAt            time.Time     // when a late segment last let the playlist move without one
@@ -278,17 +277,6 @@ func (t *ownedTimeline) run(ctx context.Context) {
 func (t *ownedTimeline) wakeLocked() {
 	close(t.notify)
 	t.notify = make(chan struct{})
-}
-
-// admit notes what a player who watches this timeline cannot do. It stays noted: the
-// others share what that player needs.
-func (t *ownedTimeline) admit(caps core.ClientCaps) {
-	if leavesStillPlaylist(caps) {
-		t.leavesStill.Store(true)
-	}
-	if webPlayer(caps) {
-		t.webViewer.Store(true)
-	}
 }
 
 // producerStarted notes when the producer feeding the first playlist

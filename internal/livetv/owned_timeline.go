@@ -116,11 +116,12 @@ type ownedTimeline struct {
 	// published fMP4 segment's decode times so its media time is its place
 	// on the session clock (seg.start, the plan's windowStartSeconds): a
 	// relay whose opening cut was dropped, or a producer or slate spliced
-	// in later, starts its media where the playlist says. Clear TS joins
-	// use the last published clock even on a passthrough. The opening
-	// span, encrypted media and the source buffers stay untouched.
+	// in later, starts its media where the playlist says. Passthrough
+	// keeps the first clear span intact and carries its clock across
+	// later joins. Encrypted media and source buffers stay untouched.
 	rebaseMedia  bool
 	spanShift    map[uint32]int64 // the current span's per-track tfdt delta
+	passOrigin   *float64         // first clear passthrough decode time relative to the session
 	spanMeasured bool             // spanShift was measured for the current span
 
 	firstAt      time.Time // first ingest, bounds the startup wait
@@ -1140,36 +1141,44 @@ func (seg ownedSegment) bytes() ([]byte, error) {
 	return io.ReadAll(file)
 }
 
-// rebaseLocked puts a segment's media on the session clock (rebaseMedia).
-// A span's first segment sets the shift: its earliest decode time moves to
-// seg.start, every track by the same time, so A/V offsets are kept. The rest
-// of the span moves with it, keeping its media continuous. A span that
-// cannot be measured, or a segment that cannot be moved, goes out as cut.
+// rebaseLocked moves each clear fMP4 span by one offset, preserving the
+// tracks' relative timing. Relays use the session clock. A passthrough
+// keeps its opening clock. Anchor later spans to it, since individual
+// cuts may start with audio earlier than the corresponding video.
 func (t *ownedTimeline) rebaseLocked(seg *ownedSegment) {
-	if !t.rebaseMedia && !seg.rebase {
-		return
-	}
 	if seg.disc || len(t.window) == 0 && len(t.history) == 0 {
 		t.spanShift, t.spanMeasured = nil, false
 	}
 	if seg.ext != "m4s" || seg.mapRes == "" || seg.key.method != "" {
-		t.spanMeasured = true
+		t.spanShift, t.spanMeasured, t.passOrigin = nil, true, nil
 		return
 	}
 	if !t.spanMeasured {
 		t.spanMeasured = true
 		init, ok := t.resources[seg.mapRes]
 		if !ok {
+			t.passOrigin = nil
 			return
 		}
 		scales := mp4Timescales(init.data)
 		origin, ok := mp4SegmentStartSeconds(init.data, seg.data)
 		if !ok || len(scales) == 0 {
+			t.passOrigin = nil
+			return
+		}
+		target := seg.start.Seconds()
+		// A passthrough can hand off to a relay for overlong cuts.
+		// That relay must follow the same origin as the opening media.
+		if t.passOrigin != nil {
+			target += *t.passOrigin
+		} else if !t.rebaseMedia && !seg.rebase {
+			offset := origin - target
+			t.passOrigin = &offset
 			return
 		}
 		shift := map[uint32]int64{}
 		for id, scale := range scales {
-			if d := int64(math.Round(origin*float64(scale))) - int64(math.Round(float64(seg.start)*float64(scale)/float64(time.Second))); d != 0 {
+			if d := int64(math.Round(origin*float64(scale))) - int64(math.Round(target*float64(scale))); d != 0 {
 				shift[id] = d
 			}
 		}
@@ -1177,7 +1186,7 @@ func (t *ownedTimeline) rebaseLocked(seg *ownedSegment) {
 			return
 		}
 		t.spanShift = shift
-		t.log.Info("owned live timeline moved a span's media onto the session clock", "seq", seg.seq, "media_start", time.Duration(origin*float64(time.Second)).Round(time.Millisecond), "session_start", seg.start, "origin", seg.origin)
+		t.log.Info("owned live timeline aligned a media span", "seq", seg.seq, "media_start", time.Duration(origin*float64(time.Second)).Round(time.Millisecond), "target_start", time.Duration(target*float64(time.Second)), "origin", seg.origin)
 	}
 	if t.spanShift == nil {
 		return

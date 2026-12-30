@@ -482,6 +482,7 @@ type App struct {
 	overlays          *overlays.Service
 	discoveryPersonal *personalize.Discovery
 	discoveryFeatures *discovery.Features
+	wideArt           *wideArt
 	stats             *stats.Service
 	hostResources     *hoststat.Resources
 	notifications     *notify.Service

@@ -47,14 +47,18 @@ type Source struct {
 	LiveTV               interface {
 		PermittedChannels(context.Context, *core.User, []string) (map[string]livetv.Channel, error)
 	}
-	Discovery          *frontend.DiscoveryFeatures
-	Images             frontend.ArtworkImageCache
-	ImageURL           core.ImageURLFunc
-	Palettes           *PaletteCache
-	Now                func() time.Time
-	DefaultLanguage    func() string
-	Variants           func(*core.Title, string) (*frontend.ArtworkImages, bool)
-	CachedVariants     func(*core.Title, string) (*frontend.ArtworkImages, bool)
+	Discovery       *frontend.DiscoveryFeatures
+	Images          frontend.ArtworkImageCache
+	ImageURL        core.ImageURLFunc
+	Palettes        *PaletteCache
+	Now             func() time.Time
+	DefaultLanguage func() string
+	Variants        func(*core.Title, string) (*frontend.ArtworkImages, bool)
+	CachedVariants  func(*core.Title, string) (*frontend.ArtworkImages, bool)
+	// WideArt, when set, is the wide pictures with the title on them that are
+	// asked for only when a card is drawn: what has been answered, and whether
+	// an answer is still to come.
+	WideArt            func(context.Context, *core.Title) ([]core.ArtworkImageFile, bool)
 	PrepareTitlePolicy func(context.Context, *core.User, []core.Title) context.Context
 	Metadata           func(context.Context, frontend.ArtworkRequest, frontend.Image) frontend.Image
 	meta               *MetadataQueue
@@ -438,6 +442,7 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 		}
 		if kind == frontend.ImageBackdrop {
 			entry.image.WideVersion = selected.WideCardVersion
+			entry.image.ArtVersion = selected.WideArtVersion
 		}
 		entry.virtualSeason = virtualSeason
 		entries = append(entries, entry)

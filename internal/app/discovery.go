@@ -213,7 +213,8 @@ func (a *App) buildDiscovery() {
 	}
 	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerArtworkVersion: a.studioOwnerArtworkVersion, OwnerArtwork: a.studioOwnerArtwork, MediuxAttribution: a.studioMediuxAttribution, SkipTitleLayers: a.studioSkipTitleLayers, CollectionSubject: a.studioCollectionSubject, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, Highlights: a.overlayHighlights, SashEvidence: a.overlaySashEvidence, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PickerVariants: a.posterPickerVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: a.personalize.TasteTags})
 	a.closers = append(a.closers, a.ratings.CacheSettings(a.clusterNode()), a.overlays.CacheSettings(a.clusterNode()), a.overlays.Close)
-	a.discoveryFeatures = &discovery.Features{Watchlist: a.watchlist, Ratings: a.ratings, Overlays: a.overlays, Personal: a.discoveryPersonal, LLM: a.llm, Localize: a.localizedMetadata}
+	a.wideArt = newWideArt(a)
+	a.discoveryFeatures = &discovery.Features{WideArt: a.wideArt.version, Watchlist: a.watchlist, Ratings: a.ratings, Overlays: a.overlays, Personal: a.discoveryPersonal, LLM: a.llm, Localize: a.localizedMetadata}
 	a.lang = langfeat.New(langfeat.Options{
 		Dir:           filepath.Join(a.localCacheRoot(), "langfeat"),
 		Gates:         a.languageGates,

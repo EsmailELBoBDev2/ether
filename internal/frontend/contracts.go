@@ -763,6 +763,9 @@ type Image struct {
 	// WideVersion, on a backdrop, is the version of the owner's design of the
 	// title's wide card. WideCardArtwork carries it to the image request.
 	WideVersion string
+	// ArtVersion, on a backdrop, names the pictures the title's wide card may be
+	// drawn from that arrive after it is first listed.
+	ArtVersion string
 }
 
 // SameImage compares stable authorization identity, excluding optional metadata.

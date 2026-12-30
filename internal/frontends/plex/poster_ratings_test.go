@@ -249,7 +249,7 @@ func TestPosterAwardsSubmitAllTheSentDesigns(t *testing.T) {
 			continue // painted and dropped before sending
 		}
 		if i%2 == 0 {
-			thumb = appendWideCardParam(thumb, "wide-v1")
+			thumb = appendWideCardParam(thumb, "wide-v1", "")
 		}
 		items = append(items, model.Metadata{RatingKey: key, Thumb: thumb, WideCardVersion: "wide-v1"})
 		want = append(want, title.Key)

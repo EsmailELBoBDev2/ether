@@ -7,6 +7,9 @@ const (
 	// wideDesignPrefix and a version up to the next colon mark a card drawn by
 	// the owner's design.
 	wideDesignPrefix = "design-"
+	// wideArtPrefix and a version up to the next colon say which pictures had
+	// arrived when the card was listed.
+	wideArtPrefix = "art-"
 )
 
 // WideCardArtwork wraps an authorized backdrop or landscape thumb descriptor
@@ -22,6 +25,9 @@ func WideCardArtwork(img Image) Image {
 	if img.WideVersion != "" {
 		prefix += wideDesignPrefix + img.WideVersion + ":"
 	}
+	if img.ArtVersion != "" {
+		prefix += wideArtPrefix + img.ArtVersion + ":"
+	}
 	img.Path = prefix + img.Path
 	img.Tag = prefix + img.Tag
 	img.BlurHash, img.ThumbHash = "", ""
@@ -30,7 +36,7 @@ func WideCardArtwork(img Image) Image {
 
 // UnwrapWideCardArtwork removes the wide-card presentation prefix and rejects
 // malformed or nested variants so callers always authorize the base descriptor.
-// The version of the owner's design is no part of what is authorized.
+// The versions in the address are no part of what is authorized.
 func UnwrapWideCardArtwork(img Image) (Image, bool, error) {
 	if !strings.HasPrefix(img.Path, wideCardArtworkPrefix) {
 		return img, false, nil
@@ -40,7 +46,7 @@ func UnwrapWideCardArtwork(img Image) (Image, bool, error) {
 	}
 	prefix := wideCardArtworkPrefix
 	rawPath := strings.TrimPrefix(img.Path, prefix)
-	img.WideVersion = ""
+	img.WideVersion, img.ArtVersion = "", ""
 	if design, ok := strings.CutPrefix(rawPath, wideDesignPrefix); ok {
 		version, base, found := strings.Cut(design, ":")
 		if !found || version == "" {
@@ -48,6 +54,14 @@ func UnwrapWideCardArtwork(img Image) (Image, bool, error) {
 		}
 		img.WideVersion, rawPath = version, base
 		prefix += wideDesignPrefix + version + ":"
+	}
+	if art, ok := strings.CutPrefix(rawPath, wideArtPrefix); ok {
+		version, base, found := strings.Cut(art, ":")
+		if !found || version == "" {
+			return Image{}, false, ErrUnauthorized
+		}
+		rawPath = base
+		prefix += wideArtPrefix + version + ":"
 	}
 	if rawPath == "" ||
 		strings.HasPrefix(rawPath, wideCardArtworkPrefix) ||

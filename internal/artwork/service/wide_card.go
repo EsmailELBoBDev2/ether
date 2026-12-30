@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/artwork/selection"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -71,7 +72,15 @@ func (a Source) readWideCard(
 		}
 		if title != nil && !a.hasCustomBackdrop(ctx, req, *matched, title) {
 			viewerLocale := selection.EffectiveLocale(viewerLang, a.defaultLanguage())
-			if titledPath := a.titledLandscapePath(ctx, title, viewerLocale); titledPath != "" {
+			var thumbs []core.ArtworkImageFile
+			if a.WideArt != nil {
+				var pending bool
+				if thumbs, pending = a.WideArt(ctx, title); pending {
+					// The answer may change this card; nothing may keep it.
+					kitimages.MarkNoStore(ctx)
+				}
+			}
+			if titledPath := a.titledLandscapePath(ctx, title, viewerLocale, thumbs); titledPath != "" {
 				if data, ct, rerr := a.remote(ctx, titledPath, fetchWidth); rerr == nil && len(data) > 0 && len(data) <= MaxImageBytes {
 					return a.transform(ctx, img.Path, data, ct, transform)
 				}
@@ -150,20 +159,32 @@ func (a Source) hasCustomBackdrop(ctx context.Context, req frontend.ArtworkReque
 	return false
 }
 
-func (a Source) titledLandscapePath(ctx context.Context, title *core.Title, viewerLocale string) string {
+// titledLandscapePath picks the wide picture with the title on it: TMDB's and
+// connected providers' variants together with thumbs, else what the catalogue
+// has stored, else one of thumbs alone.
+func (a Source) titledLandscapePath(ctx context.Context, title *core.Title, viewerLocale string, thumbs []core.ArtworkImageFile) string {
 	if title == nil || viewerLocale == "" {
 		return ""
 	}
+	pick := func(variants *frontend.ArtworkImages) string {
+		var all frontend.ArtworkImages
+		if variants != nil {
+			all = *variants
+		}
+		all.Thumbs = append(slices.Clip(all.Thumbs), thumbs...)
+		path, _ := selection.PickTitledLandscape(viewerLocale, &all, validRemoteArtwork)
+		return path
+	}
 	if a.CachedVariants != nil {
 		if variants, ready := a.CachedVariants(title, viewerLocale); ready && variants != nil {
-			if path, _ := selection.PickTitledLandscape(viewerLocale, variants, validRemoteArtwork); path != "" {
+			if path := pick(variants); path != "" {
 				return path
 			}
 		}
 	}
 	if a.Variants != nil {
 		if variants, ready := a.Variants(title, viewerLocale); ready && variants != nil {
-			if path, _ := selection.PickTitledLandscape(viewerLocale, variants, validRemoteArtwork); path != "" {
+			if path := pick(variants); path != "" {
 				return path
 			}
 		}
@@ -176,5 +197,5 @@ func (a Source) titledLandscapePath(ctx context.Context, title *core.Title, view
 			return path
 		}
 	}
-	return ""
+	return pick(nil)
 }

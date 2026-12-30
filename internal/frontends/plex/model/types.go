@@ -203,6 +203,9 @@ type Metadata struct {
 	// WideCardVersion stands for the owner's design of the title's card in a
 	// wide row. Only the addresses of such a row carry it.
 	WideCardVersion string `plex:"-"`
+	// WideArtVersion names the pictures of a wide card that arrive after the
+	// title is first listed.
+	WideArtVersion string `plex:"-"`
 
 	// On Deck items lead with their sync flag and section (PMS).
 	AllowSync             *bool    `plex:"allowSync"`

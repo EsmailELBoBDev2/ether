@@ -73,6 +73,7 @@ type generation struct {
 	preview              previewSpans
 	hevcCopyMu           sync.Mutex
 	hevcCopy             *hevcCopyView
+	keepTracks           map[string]*hevcCopyView // by kept track list; nil serves the file as it is
 	zeroSeekCluster      int64
 	observation          core.PlaybackSourceObservation
 	reads                pendingSourceReads

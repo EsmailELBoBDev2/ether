@@ -2769,6 +2769,14 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	if sreq.Type == core.TypeMovie {
 		movieLangs, movieOrig = movieTargetLanguages(profile, wanted, t)
 	}
+	// Only a dubbed release needs the other episodes' titles: they are listed
+	// when the first one is seen.
+	var episodeLangs []string
+	var otherEpisodeTitles func() []string
+	if sreq.Type == core.TypeEpisode && sreq.Season > 0 {
+		episodeLangs = episodeTitleLanguages(env.lang, t)
+		otherEpisodeTitles = sync.OnceValue(func() []string { return identity.otherEpisodeTitles(t) })
+	}
 
 	if sreq.Type == core.TypeEpisode && len(t.Countries) == 0 && slices.ContainsFunc(results, func(r core.Release) bool {
 		_, _, marked := releaseparse.CountryMark(r.Info.Title)
@@ -2810,6 +2818,13 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if sreq.Type == core.TypeMovie && rel.Target != nil {
 			rel.Target.WantedLanguages = movieLangs
 			rel.Target.OriginalLanguage = movieOrig
+		}
+		if rel.Target != nil && len(episodeLangs) > 0 && localizedEpisodeTitle(rel.Info, t, env.lang) {
+			if others := otherEpisodeTitles(); others != nil {
+				target := *rel.Target
+				target.TitleLanguages, target.OtherEpisodeTitles = episodeLangs, others
+				rel.Target = &target
+			}
 		}
 		in := rankInput{rel: rel, request: candReq, seasonEvidence: season != proofNone}
 		if s.ExecutableRelease(rel) {

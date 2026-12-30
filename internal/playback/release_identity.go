@@ -98,6 +98,7 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 		fullInfo.Seasons = folderSeasons
 	}
 	matchesEpisode := func(info core.ReleaseInfo) bool {
+		absolute := comparedNumber(p.Target, info, season, episode, absolute)
 		req := broadcastSearchRequest(title)
 		if match, targeted := releaseparse.BroadcastFileMatch(info, p.Target); targeted {
 			return match && p.Target.AirDate == req.Released.UTC().Format(time.DateOnly)
@@ -145,6 +146,17 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 			p.Target != nil && slices.ContainsFunc(p.Target.Aliases, func(n core.EpisodeNumber) bool { return slices.Contains(baseInfo.Seasons, n.Season) })
 	}
 	return true
+}
+
+// comparedNumber is what a bare number of info is compared with. A season-local
+// target counts from its season's start, but only for a name that states no
+// season or that one: a file of another season stays another episode.
+func comparedNumber(target *core.ReleaseTarget, info core.ReleaseInfo, season, episode, absolute int) int {
+	if target != nil && target.SeasonLocal && episode > 0 &&
+		(len(info.Seasons) == 0 || len(info.Seasons) == 1 && info.Seasons[0] == season) {
+		return episode
+	}
+	return absolute
 }
 
 const playbackIdentityFailureTTL = 5 * time.Minute
@@ -341,6 +353,7 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	if len(info.Episodes) == 0 && !info.FullSeason && info.AirDate == "" {
 		info = releaseparse.Parse(rel.Name)
 	}
+	absolute = comparedNumber(rel.Target, info, season, episode, absolute)
 	if stalePackTarget(&rel, &info) {
 		return "torrent_target_identity"
 	}

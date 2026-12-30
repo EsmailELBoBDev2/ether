@@ -1557,7 +1557,7 @@ var heldTargetFields = map[string]string{
 	"CanonicalEpisode": heldVerified, "PackID": heldVerified, "Cour": heldVerified, "CourEpisode": heldVerified,
 	"Anime": heldVerified, "BroadcastDate": heldVerified, "CrosswalkPack": heldVerified, "EpisodeTitle": heldVerified,
 	"ExpectedIDs": heldVerified, "ReportedIDs": heldVerified, "ShowTitles": heldVerified, "ShowYear": heldVerified,
-	"SpecialTitles": heldVerified,
+	"SpecialTitles": heldVerified, "TitleLanguages": heldVerified, "OtherEpisodeTitles": heldVerified,
 	// Read by the one-file ChooseFile inside chosenFileMatchesTarget when
 	// the target names an episode. Without an episode AirDate and
 	// AbsoluteEpisode select nothing in ChooseFile either; a special's
@@ -1573,7 +1573,7 @@ var heldTargetFields = map[string]string{
 	// Of a pack that holds several shows; no stored target has it.
 	"PackTitles": heldContract,
 	// The proof behind Season/Episode, and a password.
-	"SeasonSplit": heldNone, "EpisodeOrder": heldNone, "ArchivePassword": heldNone,
+	"SeasonSplit": heldNone, "EpisodeOrder": heldNone, "SeasonLocal": heldNone, "ArchivePassword": heldNone,
 }
 
 // Every field of a release target is classified, so a new one cannot slip
@@ -1634,6 +1634,8 @@ func TestHeldFileFitsReadsEachVerifiedField(t *testing.T) {
 		{"AbsoluteEpisode", "Show/Show - 13.mkv", core.ReleaseTarget{Season: 1, Episode: 1, AbsoluteEpisode: 13}, true},
 		{"AddonSpecialEpisode", "Show/Show.S00E09.mkv", core.ReleaseTarget{Episode: 5, AddonSpecialEpisode: 9}, true},
 		{"AirDate", "Show/Show.2024.01.15.mkv", core.ReleaseTarget{Season: 1, Episode: 1, BroadcastDate: "2024-01-15", AirDate: "2024-01-15"}, true},
+		{"TitleLanguages", "Show.S01E01.L.engramma.iTALiAN.1080p.WEB-DL.mkv", core.ReleaseTarget{Season: 1, Episode: 1, EpisodeTitle: "The Engram", TitleLanguages: []string{"en"}, OtherEpisodeTitles: []string{"Encoding"}}, true},
+		{"OtherEpisodeTitles", "Show.S01E01.Encoding.iTALiAN.1080p.WEB-DL.mkv", core.ReleaseTarget{Season: 1, Episode: 1, EpisodeTitle: "The Engram", TitleLanguages: []string{"en"}, OtherEpisodeTitles: []string{"Encoding"}}, false},
 	}
 	covered := map[string]bool{}
 	for _, row := range rows {

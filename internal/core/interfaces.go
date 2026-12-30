@@ -1467,7 +1467,27 @@ func (c Chapter) OnTimeline(duration time.Duration) (Chapter, bool) {
 // scan and rotation facts, duration provenance, and format start_time.
 // Persisted probes from an older generation are cache misses. Version 14
 // excludes best-effort probes whose stream list may be incomplete.
-const ProbeFactsVersion = 14
+// Version 15 refreshes the Matroska track DURATION playable end.
+const ProbeFactsVersion = 15
+
+// probeFactsVersionOtherContainers is the oldest version whose facts still hold
+// for a file that isn't Matroska: 15 changed only what a Matroska probe reads.
+// A version that changes what other containers yield raises this to itself.
+const probeFactsVersionOtherContainers = 14
+
+// ProbeFactsCurrent reports whether facts stored with version by an earlier
+// probe of info's file still hold.
+func ProbeFactsCurrent(version int, info MediaInfo) bool {
+	if version == ProbeFactsVersion {
+		return true
+	}
+	// Only a container known not to be Matroska: an unnamed one may be.
+	switch info.Container {
+	case "", "mkv", "webm":
+		return false
+	}
+	return version >= probeFactsVersionOtherContainers && version < ProbeFactsVersion
+}
 
 // MediaByteSpan identifies the portion of the original containing startup media.
 type MediaByteSpan struct {

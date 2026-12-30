@@ -1581,6 +1581,21 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			return view.writeRange(w, start, length, rawBody)
 		}
 	}
+	if keep := r.URL.Query().Get(transcode.MP4KeepTracksInputQuery); keep != "" && preview == nil && !background &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		// Any doubt about the file serves it as it is: this only saves time.
+		view, err := m.mp4KeepTracksInput(readCtx, g, keep)
+		if err != nil {
+			m.log.Debug("MP4 track view unavailable", "session", s.id, "err", err)
+		}
+		if view != nil {
+			rawBody := rep.body
+			rep.etag = strings.TrimSuffix(rep.etag, `"`) + `-tracks` + keep + `"`
+			rep.body = func(w io.Writer, start, length int64) error {
+				return view.writeRange(w, start, length, rawBody)
+			}
+		}
+	}
 	if err := serveRepresentation(w, r, rep); err != nil && r.Context().Err() == nil {
 		m.log.Debug("loopback response ended early", "session", s.id, "err", err)
 	}

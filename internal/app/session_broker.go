@@ -71,7 +71,7 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 	if a.cache != nil {
 		discCacheDir = filepath.Join(a.cache.Directory(), "disc-menus")
 	}
-	return sessions.NewBroker(sessions.BrokerDeps{SurfacePolicy: sessionPolicy,
+	return sessions.NewBroker(sessions.BrokerDeps{Plays: a.playStore(), SurfacePolicy: sessionPolicy,
 		// The answer to a Play doesn't need the number, and a new one is a write.
 		// It waits beside the answer when something holds the database.
 		PublishDeviceID: func(_ context.Context, deviceID string) {

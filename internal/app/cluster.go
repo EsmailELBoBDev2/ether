@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
+	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
@@ -68,6 +69,11 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 	pg, err := cluster.NewPostgres(cluster.Options{
 		ClockSkew: clockBound, ClockBoundKnown: clockKnown,
 		DB: a.db, Local: local, Logger: log,
+		ObserveMembers: func(nodes []cluster.Node) {
+			if a.plays != nil {
+				a.plays.SetEnabled(slices.ContainsFunc(nodes, func(n cluster.Node) bool { return n.ID != id.NodeID && n.Live && !n.Draining && n.Caps.PlayTakeover }))
+			}
+		},
 		IdentityPath: filepath.Join(a.opts.DataDir, cluster.NodeFile),
 		// A clone of this node (copied node.json) is running: stop serving.
 		OnFatal: func(err error) {
@@ -81,6 +87,11 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 		return err
 	}
 	a.cluster = a.installCluster(pg)
+	if server.NodeRoles.FullServer() {
+		self := pg.Self()
+		a.plays = playstate.New(a.db, a.cfg, self.ID, self.Incarnation)
+		a.closers = append(a.closers, a.plays.Close)
+	}
 	// Registered after the database closer, so it runs first: leave the
 	// cluster (drop the heartbeat row, release leadership) while the
 	// database is still open.
@@ -193,6 +204,7 @@ func (a *App) nodeCaps() cluster.Caps {
 	cfg := a.cfg.Get()
 	legacy, direct, routes := a.egress.snapshot()
 	caps := cluster.Caps{
+		PlayTakeover:           a.plays != nil,
 		LiveTVPlacement:        true,
 		Weight:                 cfg.Server.ClusterWeight,
 		EgressIP:               legacy,
@@ -559,3 +571,5 @@ func (a *App) clusterLoginLock(ctx context.Context, key string) (func(), error) 
 	}
 	return unlock, nil
 }
+
+func (a *App) playStore() *playstate.PlayStore { return a.plays }

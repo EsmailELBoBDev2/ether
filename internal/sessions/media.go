@@ -284,6 +284,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		// plan said; say so even if an encoder ran for this session before.
 		ps, _ := b.deps.Playback.Session(s.playID)
 		b.recordPlaybackDecision(ctx, s.playID, core.Decision{Kind: core.DecisionDirectPlay, VideoCopy: ps == nil || !ps.Info.AudioOnly(), AudioCopy: true, AudioStream: s.decision.AudioStream}, req.VelaFileOpening)
+		if err := b.saveFilm(ctx, id, ps, core.HLSRequest{}, nil); err != nil {
+			return "", err
+		}
 		// The file URL is an in-memory grant. ServeMedia rechecks the viewer
 		// and the current policy on every byte. The durable delivery row is
 		// published beside that, not in front of the first byte.
@@ -1203,6 +1206,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		b.transcodeStop(id)
 		return "", err
 	}
+	if err = b.saveFilm(ctx, id, ps, request, hs); err != nil {
+		b.transcodeStop(id)
+		return "", err
+	}
 	if err = b.saveNeutralBinding(ctx, id, true); err != nil {
 		b.transcodeStop(id)
 		return "", err
@@ -1620,7 +1627,7 @@ func (b *Broker) ServeSessionMedia(w http.ResponseWriter, r *http.Request, a fro
 		http.NotFound(w, r)
 		return
 	}
-	if err := b.restoreNeutralBindingMode(r.Context(), sessionID, &a, "", string(a.Protocol), true); err != nil && err != core.ErrNotFound {
+	if err := b.restoreNeutralBindingMode(filmResource(r.Context(), resource), sessionID, &a, "", string(a.Protocol), true); err != nil && err != core.ErrNotFound {
 		http.NotFound(w, r)
 		return
 	}
@@ -1837,7 +1844,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 			return
 		}
 	} else {
-		_ = b.restoreNeutralBindingMode(r.Context(), parts[0], access, parts[1], string(protocol), true)
+		_ = b.restoreNeutralBindingMode(filmResource(r.Context(), r.URL.Path), parts[0], access, parts[1], string(protocol), true)
 	}
 	b.mu.Lock()
 	live, ok := b.sessions[parts[0]]

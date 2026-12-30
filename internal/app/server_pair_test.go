@@ -64,10 +64,6 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 	if p.media, err = os.ReadFile(file); err != nil {
 		t.Fatal(err)
 	}
-	var logs io.Writer = io.Discard
-	if os.Getenv("ETHER_TEST_LOG") != "" {
-		logs = os.Stderr
-	}
 	for n := range p.apps {
 		dir := t.TempDir()
 		if n > 0 {
@@ -79,73 +75,7 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 				t.Fatal(err)
 			}
 		}
-		cfg, err := config.Open(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { cfg.Close() })
-		if err := cfg.Update(func(c *config.Config) error {
-			c.SetupComplete = true
-			if n == 0 {
-				c.Database = config.Database{Driver: config.DatabasePostgres, URL: pgURL}
-			}
-			c.Plex.Token = "test-owner"
-			c.Plex.RemoteAccess = false
-			c.Server.DefaultStreamLimit = 8
-			c.Server.InternalAddress = "https://127.0.0.1"
-			c.Server.PrivatePort = 0
-			c.Transcode.FFmpegPath, c.Transcode.FFprobePath = ffmpeg, ffprobe
-			c.Transcode.HWAccel = "none"
-			c.Transcode.AcceptRemoteTranscodes = o.accept
-			c.Frontends = map[string]config.Frontend{"plex": {Enabled: true}, "jellyfin": {Enabled: true, Settings: map[string]any{"port": float64(0), "discovery": false}}, "emby": {Enabled: true, Settings: map[string]any{"port": float64(0), "discovery": false}}, "vela": {Enabled: true}, "silo": {Enabled: true}}
-			for i := range c.Quality.Profiles {
-				c.Quality.Profiles[i].MinSizeMBPerMin, c.Quality.Profiles[i].MaxSizeMBPerMin = 0, 0
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		logger := slog.New(slog.NewTextHandler(logs, nil)).With("server", n)
-		a, err := New(ctx, Options{
-			DataDir: dir, Logger: logger, FixtureMedia: &operabilityMedia{tmdb: 999, relID: "pair-fixture", body: p.media},
-			plextvHTTP: &http.Client{Transport: fakePlexTVTransport{}},
-			diskUsage:  func() (int64, int64, error) { return 1 << 40, 1 << 39, nil },
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := a.startCluster(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if n == 0 {
-			if err := a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "test-owner"); err != nil {
-				t.Fatal(err)
-			}
-			if err := a.catalog.UpsertTitle(ctx, p.title, true); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := a.db.ExecContext(ctx, "UPDATE catalog_titles SET detail=1,detail_at=? WHERE key=?", time.Now().Unix(), int64(p.title.Key)); err != nil {
-				t.Fatal(err)
-			}
-		} else if err := a.users.RefreshViewers(ctx); err != nil {
-			t.Fatal(err)
-		}
-		stop, err := a.startPrivateRuntime(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		server := httptest.NewServer(a.Handler())
-		a.frontends.start(ctx, server.Listener.Addr())
-		t.Cleanup(func() {
-			server.CloseClientConnections()
-			server.Close()
-			a.frontends.stop()
-			stop()
-			a.stopCluster()
-			a.Close()
-		})
-		a.markPublicReady()
-		p.apps[n], p.urls[n] = a, server.URL
+		p.startMember(t, dir, n, o.accept)
 	}
 	owner, err := p.apps[0].users.Owner(ctx)
 	if err != nil {
@@ -161,6 +91,82 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 		}
 	}
 	return p
+}
+
+func (p *serverPair) startMember(t *testing.T, dir string, n int, accept bool) {
+	t.Helper()
+	ctx := t.Context()
+	cfg, err := config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cfg.Close() })
+	if err := cfg.Update(func(c *config.Config) error {
+		c.SetupComplete = true
+		if n == 0 {
+			c.Database = config.Database{Driver: config.DatabasePostgres, URL: p.database}
+		}
+		c.Plex.Token = "test-owner"
+		c.Plex.RemoteAccess = false
+		c.Server.DefaultStreamLimit = 8
+		c.Server.InternalAddress = "https://127.0.0.1"
+		c.Server.PrivatePort = 0
+		c.Transcode.FFmpegPath, c.Transcode.FFprobePath = p.ffmpeg, p.ffprobe
+		c.Transcode.HWAccel = "none"
+		c.Transcode.AcceptRemoteTranscodes = accept
+		c.Frontends = map[string]config.Frontend{"plex": {Enabled: true}, "jellyfin": {Enabled: true, Settings: map[string]any{"port": float64(0), "discovery": false}}, "emby": {Enabled: true, Settings: map[string]any{"port": float64(0), "discovery": false}}, "vela": {Enabled: true}, "silo": {Enabled: true}}
+		for i := range c.Quality.Profiles {
+			c.Quality.Profiles[i].MinSizeMBPerMin, c.Quality.Profiles[i].MaxSizeMBPerMin = 0, 0
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var logs io.Writer = io.Discard
+	if os.Getenv("ETHER_TEST_LOG") != "" {
+		logs = os.Stderr
+	}
+	logger := slog.New(slog.NewTextHandler(logs, nil)).With("server", n)
+	a, err := New(ctx, Options{
+		DataDir: dir, Logger: logger, FixtureMedia: &operabilityMedia{tmdb: 999, relID: "pair-fixture", body: p.media},
+		plextvHTTP: &http.Client{Transport: fakePlexTVTransport{}},
+		diskUsage:  func() (int64, int64, error) { return 1 << 40, 1 << 39, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.startCluster(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		if err := a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "test-owner"); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.catalog.UpsertTitle(ctx, p.title, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.db.ExecContext(ctx, "UPDATE catalog_titles SET detail=1,detail_at=? WHERE key=?", time.Now().Unix(), int64(p.title.Key)); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := a.users.RefreshViewers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stop, err := a.startPrivateRuntime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(a.Handler())
+	a.frontends.start(ctx, server.Listener.Addr())
+	t.Cleanup(func() {
+		server.CloseClientConnections()
+		server.Close()
+		a.frontends.stop()
+		stop()
+		a.stopCluster()
+		a.Close()
+	})
+	a.markPublicReady()
+	p.apps[n], p.urls[n] = a, server.URL
 }
 
 // balancedApp is one app behind a balancer that sends every request to the next server.

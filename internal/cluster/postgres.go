@@ -34,6 +34,7 @@ const DefaultChannel = "ether_cluster"
 // Options configure the PostgreSQL runtime. Zero durations take the
 // defaults in parentheses.
 type Options struct {
+	ObserveMembers func([]Node)
 	// DB is the node's pool on the shared database (store "ether-pgx").
 	DB    *sql.DB
 	Local Local
@@ -1011,6 +1012,9 @@ COALESCE((SELECT node_id FROM cluster_leader WHERE id=1), '') FROM cluster_nodes
 			n.Leader = !selfLeads && n.Live && n.ID == leaderID && n.ServerEligible()
 		}
 		out = append(out, n)
+	}
+	if rows.Err() == nil && p.o.ObserveMembers != nil {
+		p.o.ObserveMembers(out)
 	}
 	return out, rows.Err()
 }

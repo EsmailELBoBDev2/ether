@@ -54,7 +54,7 @@ func (b *Broker) saveNeutralBinding(ctx context.Context, id string, force bool) 
 		b.mu.Unlock()
 		return nil
 	}
-	snapshot := neutralBinding{Version: 1, Public: s.public, Grant: s.grant, PlayID: s.playID, ClientID: s.clientID, PlaybackID: s.playbackID, Caps: s.caps, Opts: s.opts, Decision: s.decision, AllowTranscoding: s.allowTranscoding, Format: s.format, StreamPosition: s.streamPosition, SegmentDuration: s.segmentDuration, Sequence: s.sequence, HistoryEpoch: s.historyEpoch, HistorySequence: s.historySequence, VersionHandle: s.versionHandle, ExactRelease: s.exactRelease, AutoRelease: s.autoRelease, SourcePinned: s.sourcePinned, RuntimePin: s.runtimePin, SourceETag: s.sourceETag, DeliveryToken: s.deliveryToken, DeliveryGeneration: s.deliveryGeneration, DeliverySession: s.deliverySession}
+	snapshot := s.snapshotBinding()
 	b.mu.Unlock()
 	binding, ok := b.bindings.Get(id)
 	if !ok || !binding.Started {
@@ -83,6 +83,9 @@ func (b *Broker) saveNeutralBinding(ctx context.Context, id string, force bool) 
 	return nil
 }
 func (b *Broker) neutralCurrent(ctx context.Context, s *brokerSession) bool {
+	if s.playRecord.Epoch != 0 {
+		return b.deps.Plays.Current(ctx, s.playRecord)
+	}
 	if !s.distributed {
 		return true
 	}
@@ -96,10 +99,6 @@ func (b *Broker) restoreNeutralBinding(ctx context.Context, id string, access *f
 	return b.restoreNeutralBindingMode(ctx, id, access, grant, protocol, false)
 }
 func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, access *frontend.SessionAccess, grant, protocol string, media bool) error {
-	storage, ok := b.deps.DistributedHLS.(neutralBindingStore)
-	if !ok {
-		return core.ErrNotFound
-	}
 	b.mu.Lock()
 	present := b.sessions[id] != nil
 	closed := b.closed
@@ -109,6 +108,15 @@ func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, acces
 	}
 	if present {
 		return nil
+	}
+	if b.deps.Plays != nil && protocol != "" {
+		if err := b.restoreFilm(ctx, id, access, grant, protocol); err != core.ErrNotFound {
+			return err
+		}
+	}
+	storage, ok := b.deps.DistributedHLS.(neutralBindingStore)
+	if !ok {
+		return core.ErrNotFound
 	}
 	raw, err := storage.LoadNeutralBinding(ctx, id)
 	if err != nil {
@@ -141,7 +149,8 @@ func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, acces
 	if err != nil || viewer == nil || viewer.ID != p.ViewerID {
 		return core.ErrUnauthorized
 	}
-	s := &brokerSession{public: p, grant: snapshot.Grant, playID: snapshot.PlayID, clientID: snapshot.ClientID, playbackID: snapshot.PlaybackID, caps: snapshot.Caps, opts: snapshot.Opts, decision: snapshot.Decision, allowTranscoding: snapshot.AllowTranscoding, format: snapshot.Format, streamPosition: snapshot.StreamPosition, segmentDuration: snapshot.SegmentDuration, sequence: snapshot.Sequence, historyEpoch: snapshot.HistoryEpoch, historySequence: snapshot.HistorySequence, versionHandle: snapshot.VersionHandle, exactRelease: snapshot.ExactRelease, autoRelease: snapshot.AutoRelease, sourcePinned: snapshot.SourcePinned, runtimePin: snapshot.RuntimePin, sourceETag: snapshot.SourceETag, deliveryToken: snapshot.DeliveryToken, deliveryGeneration: snapshot.DeliveryGeneration, deliverySession: snapshot.DeliverySession, distributed: true, restored: true}
+	s := snapshot.session()
+	s.distributed, s.restored = true, true
 	if !b.currentMediaPolicy(ctx, viewer, s) {
 		return core.ErrUnauthorized
 	}
@@ -193,6 +202,22 @@ func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, acces
 	return nil
 }
 func (b *Broker) restoreNeutralScope(ctx context.Context, a frontend.SessionAccess) error {
+	if b.deps.Plays != nil && !a.VisibleOnly && a.Viewer != nil && a.Device.ID != "" && a.Protocol == "jellyfin" {
+		records, err := b.deps.Plays.List(ctx, string(a.Protocol), a.Viewer.ID, a.Device.ID)
+		if err != nil {
+			return err
+		}
+		for _, p := range records {
+			if b.deps.Plays.Owns(p) {
+				continue
+			}
+			if !p.Pending {
+				if err := b.restoreFilm(ctx, p.ID, &a, "", p.Kind); err != nil && err != core.ErrNotFound {
+					return err
+				}
+			}
+		}
+	}
 	storage, ok := b.deps.DistributedHLS.(neutralBindingStore)
 	if !ok || !b.neutralProtocol(a.Protocol) || a.Viewer == nil || a.Device.ID == "" {
 		return nil
@@ -210,6 +235,9 @@ func (b *Broker) restoreNeutralScope(ctx context.Context, a frontend.SessionAcce
 }
 
 func (b *Broker) neutralMediaCurrent(ctx context.Context, s *brokerSession) bool {
+	if s.playRecord.Epoch != 0 {
+		return b.deps.Plays.Current(ctx, s.playRecord)
+	}
 	if !s.distributed {
 		return true
 	}
@@ -217,4 +245,11 @@ func (b *Broker) neutralMediaCurrent(ctx context.Context, s *brokerSession) bool
 		NeutralMediaCurrent(context.Context, string) bool
 	})
 	return ok && storage.NeutralMediaCurrent(ctx, s.public.ID)
+}
+
+func (s *brokerSession) snapshotBinding() neutralBinding {
+	return neutralBinding{Version: 1, Public: s.public, Grant: s.grant, PlayID: s.playID, ClientID: s.clientID, PlaybackID: s.playbackID, Caps: s.caps, Opts: s.opts, Decision: s.decision, AllowTranscoding: s.allowTranscoding, Format: s.format, StreamPosition: s.streamPosition, SegmentDuration: s.segmentDuration, Sequence: s.sequence, HistoryEpoch: s.historyEpoch, HistorySequence: s.historySequence, VersionHandle: s.versionHandle, ExactRelease: s.exactRelease, AutoRelease: s.autoRelease, SourcePinned: s.sourcePinned, RuntimePin: s.runtimePin, SourceETag: s.sourceETag, DeliveryToken: s.deliveryToken, DeliveryGeneration: s.deliveryGeneration, DeliverySession: s.deliverySession}
+}
+func (snapshot neutralBinding) session() *brokerSession {
+	return &brokerSession{public: snapshot.Public, grant: snapshot.Grant, playID: snapshot.PlayID, clientID: snapshot.ClientID, playbackID: snapshot.PlaybackID, caps: snapshot.Caps, opts: snapshot.Opts, decision: snapshot.Decision, allowTranscoding: snapshot.AllowTranscoding, format: snapshot.Format, streamPosition: snapshot.StreamPosition, segmentDuration: snapshot.SegmentDuration, sequence: snapshot.Sequence, historyEpoch: snapshot.HistoryEpoch, historySequence: snapshot.HistorySequence, versionHandle: snapshot.VersionHandle, exactRelease: snapshot.ExactRelease, autoRelease: snapshot.AutoRelease, sourcePinned: snapshot.SourcePinned, runtimePin: snapshot.RuntimePin, sourceETag: snapshot.SourceETag, deliveryToken: snapshot.DeliveryToken, deliveryGeneration: snapshot.DeliveryGeneration, deliverySession: snapshot.DeliverySession}
 }

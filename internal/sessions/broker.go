@@ -19,6 +19,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
+	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/disc"
 	disccache "github.com/braedonsaunders/ether/internal/disc/cache"
@@ -36,6 +37,7 @@ import (
 
 // BrokerDeps are the explicit dependencies shared by all protocol surfaces.
 type BrokerDeps struct {
+	Plays *playstate.PlayStore
 	// PublishDeviceID records the compact device identity used by session lists.
 	PublishDeviceID   func(context.Context, string)
 	VersionIDKey      []byte
@@ -215,6 +217,7 @@ type clientCapPolicy struct {
 	ownerHeight int
 }
 type brokerSession struct {
+	playRecord              playstate.PlayRecord
 	piece                   *mediacheck.Play
 	lazyKeys                []string // the links that read it; see Piece
 	piecePlay               string
@@ -2988,6 +2991,11 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 }
 
 func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retireEncoder bool) error {
+	if s.playRecord.Epoch > 0 {
+		if err := b.deps.Plays.Stop(ctx, s.playRecord); err != nil && !errors.Is(err, playstate.ErrDenied) {
+			return err
+		}
+	}
 	if err := b.retireAudio(ctx, s); err != nil {
 		return err
 	}

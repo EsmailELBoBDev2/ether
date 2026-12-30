@@ -62,6 +62,7 @@ var (
 
 // Caps are a node's capabilities.
 type Caps struct {
+	PlayTakeover bool `json:"playTakeover,omitempty"`
 	// LiveTVRelay means a full server accepts private viewer requests. Old
 	// full servers also report LiveTVWorker but cannot receive those requests.
 	LiveTVRecorder    string   `json:"liveTVRecorder,omitempty"`

@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/cardigann"
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/clusterplayback"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -343,6 +344,7 @@ type App struct {
 	// cluster is Solo on SQLite and Postgres on a shared database; peers
 	// caches the other nodes' URIs for the plex.tv publisher.
 	cluster            cluster.Cluster
+	plays              *clusterplayback.PlayStore
 	peers              *peerSet
 	plexRegistrarEpoch atomic.Int64
 	remoteCheck        singleflight.Group

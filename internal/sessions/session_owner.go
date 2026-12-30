@@ -37,6 +37,16 @@ func (b *Broker) ForwardSession(w http.ResponseWriter, r *http.Request, id strin
 		return false, err
 	}
 	err = b.deps.ForwardSession(w, r, node, id, protocol)
+	if err != nil && b.deps.Plays != nil {
+		for _, kind := range []string{string(asked), "live"} {
+			if p, e := b.deps.Plays.Lookup(r.Context(), kind, id); e == nil {
+				p, e = b.deps.Plays.Wait(r.Context(), p)
+				if e == nil && !p.Pending {
+					return false, nil
+				}
+			}
+		}
+	}
 	if errors.Is(err, core.ErrNoSessionPeer) {
 		b.noPeer.Do(func() {
 			if b.deps.Logger != nil {

@@ -19,3 +19,14 @@ func ReaderLanguage(ctx context.Context) string {
 	preference, _ := ctx.Value(readerLanguageKey{}).(string)
 	return preference
 }
+
+type clientFinishTimeKey struct{}
+
+// WithClientFinishTime marks a detail page that already shows when playback ends.
+func WithClientFinishTime(ctx context.Context) context.Context {
+	return context.WithValue(ctx, clientFinishTimeKey{}, true)
+}
+
+func ClientShowsFinishTime(ctx context.Context) bool {
+	return ctx.Value(clientFinishTimeKey{}) == true
+}

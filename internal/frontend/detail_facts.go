@@ -41,6 +41,11 @@ func WithReaderLanguage(ctx context.Context, preference string) context.Context 
 	return core.WithReaderLanguage(ctx, preference)
 }
 
+// WithClientFinishTime asks for a header without the app's own finish time.
+func WithClientFinishTime(ctx context.Context) context.Context {
+	return core.WithClientFinishTime(ctx)
+}
+
 // TitleDetail is read-only, title-scoped enrichment supplied by an installed
 // plugin. It is requested only while rendering an item detail page; callers
 // supply categories and descriptions as structured client data without

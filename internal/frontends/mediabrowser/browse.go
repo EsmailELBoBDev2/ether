@@ -174,6 +174,9 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 		summary = strings.ReplaceAll(summary, "\n", "\n\n")
 	}
 	kind := mbItemType(t)
+	if state.Duration > 0 && (kind == "Movie" || kind == "Episode") {
+		t.Runtime = state.Duration
+	}
 	if state.Duration <= 0 && state.ViewOffset > 0 && t.Runtime > 0 {
 		// A resume point saved without the media's duration (older watch
 		// state, or a client that reported none) still has a percentage:

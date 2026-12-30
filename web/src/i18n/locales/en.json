@@ -3125,6 +3125,7 @@
   "m_061360097ad57f": "Updated {name}",
   "m_0613c059924280": "Put on {page}",
   "m_06140be48452a4": "Artwork provided by {fanart}.",
+  "m_06140ed3b66c69": "Failed recently",
   "m_061415c868910a": "Timeline zoom",
   "m_06157bee996c1f": "Stop this recording?",
   "m_0615c765d25650": "Design added",
@@ -6936,6 +6937,7 @@
   "m_0da9ebe6d8081c": "swap {size}",
   "m_0daa2bb77772a1": "Any media type",
   "m_0daaf7c178ddf0": "Show all guide sources",
+  "m_0dab0531b0f46e": "Still down",
   "m_0dab4924b0d40f": "Longest gap between keyframes (ms)",
   "m_0dab4bcac73c9f": "Block for this title",
   "m_0dab8eb5183af6": "No damage found · checked {when}",
@@ -11981,6 +11983,7 @@
   "m_17712c79c8ddcd": "{used} of {limit}",
   "m_17716059fc23b8": "NZB downloads per day",
   "m_17719961b86b40": "Remote streaming is off for {viewer}",
+  "m_1771b3f0efd984": "Down over a day",
   "m_1772409f531996": "Chooses where this viewer's catalogue rules come from. Use global rules: the same rules as everyone else. Own rule set: a copy of the household rules that you can edit for this viewer only. Exempt from selected rules: the household rules apply except the ones you tick.",
   "m_177250b84549aa": {
     "one": "Ether logged this error {count} time: {message}",

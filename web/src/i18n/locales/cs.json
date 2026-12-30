@@ -13594,7 +13594,10 @@
   "m_197f9f965cc0d7": "Streamuje torrenty, které už má Torrin.",
   "m_197fa1b5e8b47d": "Zatím žádné důkazy.",
   "m_197fef09772e0d": "Odkaz",
+  "m_06140ed3b66c69": "Nedávno selhal",
+  "m_0dab0531b0f46e": "Stále mimo",
   "m_0edf27e8fe240a": "Než uzel clusteru nainstaluje aktualizaci, Ether na něm nespustí žádné nové přehrávání a počká, až skončí ta běžící. Pokud někdo po uplynutí limitu stále sleduje, uzel znovu slouží divákům a zkusí to později. Samostatný server toto nastavení ignoruje a čeká, až se nic nepřehrává.",
+  "m_1771b3f0efd984": "Mimo provoz přes den",
   "m_1982dc436baac0": "Nastavení webu",
   "m_1983a5473350ed": "Na tomto kanálu",
   "m_1983b9b0ef1f2a": {

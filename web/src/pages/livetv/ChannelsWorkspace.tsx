@@ -36,6 +36,7 @@ import { formatNumber } from "../../lib/format";
 import { useMediaQuery } from "../../lib/hooks";
 import { LIVE_APPS, type LiveApp, liveAppChipLabel, liveAppNote } from "./ChannelApps";
 import { ChannelBulkBar, type ChannelPatch, appStates } from "./ChannelBulkBar";
+import { ChannelFailing } from "./ChannelFailing";
 import { channelMatchesScope, scopeValue, type ChannelScope } from "./guide-filter";
 import { ChannelLogo } from "./ChannelLogo";
 import { MoveChannelDialog } from "./MoveChannelDialog";
@@ -2430,6 +2431,8 @@ const ChannelListRow = memo(function ChannelListRow({
             {!c.enabled ? <Badge>{t("Off air")}</Badge> : null}
             {c.enabled && c.health === "unavailable" ? (
               <Badge variant="secondary">{t("Unavailable")}</Badge>
+            ) : c.enabled ? (
+              <ChannelFailing value={c.failing} />
             ) : null}
           </span>
           <span className="flex items-center gap-x-2 gap-y-1 text-xs text-fg-muted max-md:mt-0.5 max-md:flex-wrap">

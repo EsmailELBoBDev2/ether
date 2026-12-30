@@ -13299,7 +13299,10 @@
   "m_197f9f965cc0d7": "Diffuse les torrents que Torrin possède déjà.",
   "m_197fa1b5e8b47d": "Pas encore de preuve.",
   "m_197fef09772e0d": "Lien",
+  "m_06140ed3b66c69": "Échec récent",
+  "m_0dab0531b0f46e": "Toujours HS",
   "m_0edf27e8fe240a": "Avant la mise à jour d’un nœud du cluster, Ether bloque les nouvelles lectures sur ce nœud et attend la fin des lectures en cours. Si quelqu’un regarde encore à la fin du délai, le nœud reprend son service et réessaie plus tard. Un serveur seul ignore ce réglage et attend l’arrêt de toute lecture.",
+  "m_1771b3f0efd984": "En panne depuis un jour",
   "m_1982dc436baac0": "Paramètres du site",
   "m_1983a5473350ed": "Sur cette chaîne",
   "m_1983b9b0ef1f2a": {

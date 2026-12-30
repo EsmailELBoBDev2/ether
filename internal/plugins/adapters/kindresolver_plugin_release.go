@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/kindstream"
 	"github.com/braedonsaunders/ether/internal/nzb"
@@ -450,7 +451,10 @@ func (r *KindResolver) OpenPluginReleaseFile(ctx context.Context, consumer strin
 // library cache. A blob no library of that plugin holds was evicted or never
 // its own: the release is refused, as a files route's 404 is.
 func (r *KindResolver) openPluginReleaseBlob(ctx context.Context, pluginID, blob string, rel core.Release, mime string) (core.MediaSource, error) {
-	ns := r.blobs.NamespaceForPluginBlob(pluginID, blob)
+	var ns *blobcache.Namespace
+	if r.blobs != nil {
+		ns = r.blobs.NamespaceForPluginBlob(pluginID, blob)
+	}
 	if ns == nil {
 		return nil, fmt.Errorf("plugin %s has no cached file %s: %w: %w", pluginID, blob, core.ErrSourceUnavailable, kindstream.ErrPluginAnswer)
 	}

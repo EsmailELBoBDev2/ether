@@ -1486,7 +1486,11 @@ func (f *Fetcher) each(ctx context.Context, id, kind string, req routeReq, op fu
 		recovery, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		lastBackoff := err
-		for pass := 0; pass < 8 && errors.Is(err, ErrProviderBackoff) && recovery.Err() == nil; pass++ {
+		// A connection returned to the pool wakes every waiting read and one gets it,
+		// so trying for it costs no pass. After any other try the next one waits
+		// before taking a connection that was free then: this read may not be able to use it.
+		seen := map[*pool]<-chan struct{}{}
+		for pass := 0; pass < 8 && errors.Is(err, ErrProviderBackoff) && recovery.Err() == nil; {
 			lastBackoff = err
 			knownMissing := f.misses.get(id)
 			var candidate *pool
@@ -1495,7 +1499,14 @@ func (f *Fetcher) each(ctx context.Context, id, kind string, req routeReq, op fu
 				if (p.cfg.Backfill && unmeteredPrefetch(ctx, kind)) || slices.Contains(knownMissing, p.key) {
 					continue
 				}
-				if delay, ok := p.brk.recoveryDelay(); ok && (candidate == nil || delay < soonest) {
+				delay, ok := p.brk.recoveryDelay()
+				if !ok {
+					continue
+				}
+				if ready, _, _, _, _, _ := p.backoffWait(); ready && p.returnedSince(seen[p]) {
+					delay = 0 // a free signed-in connection serves during a rest
+				}
+				if candidate == nil || delay < soonest {
 					candidate, soonest = p, delay
 				}
 			}
@@ -1515,12 +1526,16 @@ func (f *Fetcher) each(ctx context.Context, id, kind string, req routeReq, op fu
 			if notify != nil {
 				notify(err)
 			}
-			waitErr := candidate.brk.waitReady(recovery)
+			mark, returned, waitErr := candidate.waitReady(recovery, seen[candidate])
 			if notify != nil {
 				notify(nil)
 			}
-			if waitErr != nil {
+			// New settings may have closed this pool: go on over the current ones.
+			if waitErr != nil && !errors.Is(waitErr, ErrPoolClosed) {
 				break
+			}
+			if seen[candidate] = mark; !returned {
+				pass++
 			}
 			err = f.eachOnce(recovery, id, kind, req, op, &swapped)
 		}

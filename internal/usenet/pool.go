@@ -578,6 +578,57 @@ func (p *pool) backoffWait() (ready, disabled, hasTimer bool, wait time.Duration
 	return false, false, hasTimer, wait, brkCh, iCh
 }
 
+// returnedSince reports whether a connection came back after mark was taken; nil is
+// no mark yet.
+func (p *pool) returnedSince(mark <-chan struct{}) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.idleWake != mark
+}
+
+// waitReady waits until this pool may serve: its rest and any trial login end or,
+// where signed-in connections may still be used, one of them comes back. A free one
+// that was already there at seen, the mark of the last wait, does not count: the
+// read could not use it. returned reports a connection that came back since then.
+func (p *pool) waitReady(ctx context.Context, seen <-chan struct{}) (mark <-chan struct{}, returned bool, _ error) {
+	last := seen
+	for {
+		if err := ctxErr(ctx); err != nil {
+			return nil, false, err
+		}
+		p.mu.Lock()
+		closed, free, back := p.closed, len(p.idle) > 0, p.idleWake
+		p.mu.Unlock()
+		if closed {
+			return nil, false, ErrPoolClosed
+		}
+		free = free && back != last
+		ready, disabled, hasTimer, wait, changed := p.brk.backoffWait(free)
+		if ready {
+			return back, free && seen != nil, nil
+		}
+		if disabled {
+			return nil, false, p.brk.authDisabled()
+		}
+		if p.brk.idleAllowed() != nil {
+			back = nil
+		}
+		var due <-chan time.Time
+		if hasTimer {
+			due = time.After(wait)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false, ctxErr(ctx)
+		case <-back:
+			// Whoever takes it first, this was a return.
+			last, seen = back, back
+		case <-changed:
+		case <-due:
+		}
+	}
+}
+
 // takeIdle returns a live idle connection, or (nil, nil) when the caller
 // must dial. The caller already holds a semaphore slot.
 func (p *pool) takeIdle() (*Conn, error) {

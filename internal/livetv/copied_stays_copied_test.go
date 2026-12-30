@@ -208,6 +208,47 @@ func TestARunningCopyStaysCopied(t *testing.T) {
 	}
 }
 
+// While no encoder can take over a damaged copy, a web page gets none of it. The input
+// keeps sending, so only this brings the channel to another one.
+func TestAWebPageLeavesADamagedInputNoEncoderTakesOver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var log lockedBuffer
+		client := &http.Client{Transport: lifecycleTransport(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{Request: r, StatusCode: 404, Header: make(http.Header), Body: http.NoBody}, nil
+		})}
+		s := &Service{ctx: ctx, o: Options{Logger: slog.New(slog.NewTextHandler(&log, nil)), Now: time.Now, HTTPClient: client},
+			inputRelay: inputRelay{host: "unused.test", grants: make(map[[32]byte]*inputGrant), bySess: make(map[*session]*inputGrant)}}
+		s.history.s = s
+		s.setTranscoder(&brokenEncoder{})
+		channel := Channel{ID: directChannelPrefix + "1", Kind: "iptv", OwnerStreamSources: true, StreamSources: []StreamSource{
+			{ID: "0", URL: "http://provider.test/0.ts", Enabled: true}, {ID: "1", URL: "http://provider.test/1.ts", Enabled: true}}}
+		ss := &session{ctx: ctx, ready: true, info: SessionInfo{ID: "damaged", Channel: channel}, inputSource: channel.StreamSources[0]}
+		g := &inputGrant{ctx: ctx, cancel: func() {}, resources: map[string]*relayResource{"0": {name: "input.ts"}}}
+		g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts", Connected: true, LiveSocket: true}})
+		s.inputRelay.health.Store(ss, g)
+		s.inputRelay.bySess[ss] = g
+		info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
+		dec := core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true, AudioCopy: true}
+		p := s.newRelayProducer(ss, info, core.ClientCaps{Product: "Jellyfin Web"}, dec, 2*time.Second)
+		p.tl.slates = func(slateProfile) *slateClip {
+			return &slateClip{ext: "ts", dur: 2 * time.Second, data: slateTS(0)}
+		}
+		p.damageRetryAt = time.Now().Add(steadyRetry)
+		// Five pieces are listed, then none any more.
+		if err := p.adopt("copied", &scriptedCopy{start: time.Now(), cuts: []float64{2, 2, 2, 2, 2}, ext: "ts"}, func() {}, info, dec, 2*time.Second, true); err != nil {
+			t.Fatal(err)
+		}
+		lease := s.runRelay(ss, p)
+		defer lease.release()
+		time.Sleep(10*time.Second + producerHangs + time.Second)
+		if !strings.Contains(log.String(), `reason="input damaged"`) {
+			t.Errorf("the web page was not taken to another input:\n%s", log.String())
+		}
+	})
+}
+
 // workingEncoder starts producers that cut every two seconds, and copies with the
 // given cuts.
 type workingEncoder struct {

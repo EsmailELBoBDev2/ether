@@ -217,8 +217,11 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 		{"all of 4 s", []step{{bad(0), false}}, true, 4 * time.Second, []time.Duration{time.Second}, false, false},
 		// Its decoder stops for good at a damaged picture, so it never gets one. The copy
 		// ends at the second in a row only, and then nothing of it follows, sound or not.
-		{"a web page, one damaged piece", []step{{pieces[0], true}, {bad(4), false}, {pieces[0], true}, {bad(4), false}, {pieces[0], true}}, false, 0, nil, true, false},
+		{"a web page, one damaged piece", []step{{pieces[0], true}, {bad(4), false}, {pieces[4], true}, {bad(4), false}, {pieces[4], true}}, false, 0, nil, true, false},
 		{"a web page, two in a row", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {pieces[0], false}}, true, 0, nil, true, false},
+		// One without its description goes on from what the page did not get: it is damaged.
+		{"a web page, the next relies on the one before", []step{{pieces[0], true}, {bad(4), false}, {pieces[1], false}, {pieces[4], false}}, true, 0, nil, true, false},
+		{"a web page, no headers and no encoder", []step{{pieces[0], true}, {bad(4), false}, {pieces[1], false}, {pieces[2], false}, {pieces[4], true}}, false, 0, nil, true, true},
 		{"a web page, the start", []step{{bad(0), false}, {pieces[4], true}}, false, 0, nil, true, false},
 		// However little they last: the channel is running and nothing of these is listed.
 		{"a web page, two short ones", []step{{pieces[0], true}, {bad(4), false}, {bad(0), false}, {pieces[0], false}}, true, time.Millisecond, nil, true, false},
@@ -253,13 +256,10 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 				if tc.web {
 					from-- // one follows the third, and finds the copy ended
 				}
-				// The next one is judged without the headers of a piece kept from the page.
-				if tc.web && !st.aired && i > 0 && p.description != nil {
-					t.Fatalf("piece %d left its headers behind", i)
-				}
-				// A piece kept from a web page is no producer that hangs.
-				if tc.web && !st.aired && i > 0 && !tc.ends && p.progress.IsZero() {
-					t.Fatalf("piece %d left no sign of the producer", i)
+				// A piece kept from a web page is no producer that hangs. While no encoder can
+				// take over, nothing listed is what it is, and another input gets its turn.
+				if tc.web && !st.aired && i > 0 && !tc.ends && p.progress.IsZero() != tc.rests {
+					t.Fatalf("piece %d left a sign of the producer: %v", i, !p.progress.IsZero())
 				}
 				if ended := p.damaged.Load(); ended != (tc.ends && i >= from) {
 					t.Fatalf("the copy ended with piece %d: %v", i, ended)
@@ -322,6 +322,7 @@ func TestAWebPageGetsTheNextProgramme(t *testing.T) {
 		return &ownedSegment{ext: "ts", dur: time.Second, data: data, format: mediaFormat{known: true, video: "h264", width: 640, height: 360}}
 	}
 	for programme := range 3 {
+		p.escalated = true // the programme before went to an encoder
 		if err := p.adoptLaunch(relayLaunch{id: fmt.Sprint(programme), hls: &fakeHLS{}, cancel: func() {}}, info, copied, 2*time.Second, false); err != nil {
 			t.Fatal(err)
 		}

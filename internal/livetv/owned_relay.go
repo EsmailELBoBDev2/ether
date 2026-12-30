@@ -153,6 +153,8 @@ type relayProducer struct {
 	// their length (run loop only).
 	badSegments int
 	badMedia    time.Duration
+	// missed: a web page did not get the copy segment before this one (run loop only).
+	missed bool
 	// torn is how often packets of the picture had been missing in the input at the last
 	// piece (run loop only).
 	torn int64
@@ -598,6 +600,10 @@ func (p *relayProducer) adoptLaunch(launch relayLaunch, info core.MediaInfo, dec
 		// Another producer, perhaps another programme: it is judged afresh.
 		p.damaged.Store(false)
 		p.badSegments, p.badMedia, p.description = 0, 0, nil
+		p.missed = false
+		if dec.VideoCopy {
+			p.escalated = false // a copy again, with all its checks
+		}
 	}
 	p.startedAt = time.Now()
 	p.inputFrom = launch.inputFrom
@@ -875,11 +881,14 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 		return false
 	}
 	var piece [][]byte
+	goesOn := false // from a segment the page did not get
 	if copyMode && !p.copyFirst && seg.ext == "ts" && !p.damaged.Load() && damageCheckable(seg.format) {
 		if !opened && dropped == 0 || seg.disc {
 			p.description = nil // another stream
 		}
 		piece = p.judged(seg)
+		// Only a segment that brings its own description, judged alone, stands without it.
+		goesOn = p.missed && len(piece) != 1
 	} else {
 		p.description = nil
 	}
@@ -903,7 +912,9 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	if copyMode && !p.copyFirst && !p.damaged.Load() && p.s != nil {
 		var damaged bool
 		var detail string
-		if piece != nil {
+		if goesOn {
+			damaged, detail = true, "it goes on from a segment the page did not get"
+		} else if piece != nil {
 			damaged, detail = p.s.segmentDamaged(damageCheckWait(p.web, seg.dur), piece...)
 		}
 		// ffmpeg leaves a picture out that misses packets, so the piece looks sound to the
@@ -933,9 +944,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			if p.log != nil {
 				p.log.Warn("owned relay copy segment carries input damage", "duration", seg.dur, "in_a_row", p.badSegments, "detail", detail)
 			}
-			if p.web {
-				p.description = nil // the page never gets what this segment brought
-			}
+			p.missed = p.web
 			// A player gets over a damaged segment. Leaving copy costs it
 			// more: a new picture format, and the decoder of some TV boxes
 			// stops at that for good. Only a picture that stays broken goes
@@ -965,9 +974,11 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// copy goes on behind it. That holds, too, while no encoder can take over: a
 			// picture that stands comes back, a stopped decoder does not.
 			if p.web {
-				p.mu.Lock()
-				p.progress = time.Now() // the producer works, this is no hang
-				p.mu.Unlock()
+				if !rests {
+					p.mu.Lock()
+					p.progress = time.Now() // the producer works, this is no hang
+					p.mu.Unlock()
+				}
 				return false
 			}
 		}
@@ -998,6 +1009,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	}
 	p.openedMedia = true
 	p.mu.Unlock()
+	p.missed = false
 	return true
 }
 
@@ -1337,6 +1349,10 @@ func (p *relayProducer) run(ctx context.Context) {
 			// elapsed-time check to distinguish timestamp jumps.
 			p.encodeFrom = next
 			p.escalate(ctx, "a gap between keyframes is too long to copy")
+		case p.web && started && starvedFor > starveLimit && !h.silent() && now.Before(p.damageRetryAt) && p.hasBackup():
+			// A web page got nothing of a damaged copy for that long, and no encoder can
+			// take over. Another input may do better.
+			p.recover(ctx, "input damaged")
 		case started && cold && copyMode && !p.copyFirst && !escalated && !h.silent() &&
 			(ended && starvedFor > copyCutWait || starvedFor > producerHangs):
 			// A copy that was started anew brings nothing either while the

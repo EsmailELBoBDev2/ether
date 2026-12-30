@@ -328,11 +328,24 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 	// A failed connection can go elsewhere. After dispatch a lost reply
 	// is ambiguous, so never start a competing provider request.
 	var connected atomic.Bool
+	var admission *time.Timer
 	if input.target != nil {
-		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
+		// Include writing the request in the admission budget. A worker can
+		// hang between the TLS handshake and reading the request body.
+		sending, cancel := context.WithCancel(ctx)
+		defer cancel()
+		admission = time.AfterFunc(2*time.Second, cancel)
+		tr.ResponseHeaderTimeout(time.Second)
+		req = req.WithContext(httptrace.WithClientTrace(sending, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
 	}
 	resp, err := tr.RoundTrip(req)
+	if admission != nil {
+		admission.Stop()
+	}
 	if err != nil {
+		if n := input.target; n != nil && ctx.Err() == nil {
+			a.deployment.workerPorts.Failed(n.ID, n.Incarnation, n.InternalAddress)
+		}
 		if input.target != nil && !connected.Load() {
 			return out, errLiveDeclined
 		}
@@ -430,6 +443,12 @@ func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer n
 		if !dedicated && (path == "control/tune" || path == "control/tune-direct") {
 			if !a.admitCardTune(r.Context(), input) {
 				http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			// Acknowledge admission before opening any input. Only the
+			// headers are on the short deadline. The provider keeps its own.
+			w.Header().Set("Content-Type", "application/json")
+			if err := http.NewResponseController(w).Flush(); err != nil {
 				return
 			}
 			r = r.WithContext(livetv.WithViewerRoute(r.Context(), liveRoute(a.cluster.Self()), true, a.endPreviousLive))

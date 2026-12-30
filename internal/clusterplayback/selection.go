@@ -66,8 +66,7 @@ func (e *SelectionError) Error() string {
 // definite capacity refusal. Unknown outcomes retain the exact request for
 // reconciliation. A fixed candidate snapshot and node exclusions bound retries;
 // every rescore refreshes capacity, eligibility and request-specific support.
-func (r *Runtime) retryTargetCapacity(ctx context.Context, q core.HLSRequest, source nodewire.Identity, exclude string, target placement.Target, claims []placement.Claim, caps remotetranscode.Capabilities, encoder string, attempt func(placement.Target, []placement.Claim, remotetranscode.Capabilities, string) error) error {
-	excluded := map[string]bool{exclude: true}
+func (r *Runtime) retryTargetCapacity(ctx context.Context, q core.HLSRequest, source nodewire.Identity, excluded map[string]bool, target placement.Target, claims []placement.Claim, caps remotetranscode.Capabilities, encoder string, attempt func(placement.Target, []placement.Claim, remotetranscode.Capabilities, string) error) error {
 	var candidates []placementCandidate
 	for {
 		if err := ctx.Err(); err != nil {

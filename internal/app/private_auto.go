@@ -834,11 +834,9 @@ func (a *App) probeAutoPrivatePeers(ctx context.Context, lastProbed map[string]t
 	if err != nil {
 		return
 	}
-	clusterID := a.cfg.Read().Server.MachineIdentifier
 	now := time.Now()
-	var guard *nodewire.Guard
-	if a.deployment != nil {
-		guard = a.deployment.getGuard()
+	if a.deployment == nil || a.deployment.getGuard() == nil {
+		return
 	}
 	for _, n := range nodes {
 		if ctx.Err() != nil {
@@ -853,15 +851,8 @@ func (a *App) probeAutoPrivatePeers(ctx context.Context, lastProbed map[string]t
 		}
 		lastProbed[key] = now
 
-		u, parseErr := url.Parse(n.InternalAddress)
-		if parseErr != nil || u.Host == "" {
-			continue
-		}
-		reachable := probePrivateTCP(ctx, u.Host, u.Hostname(), guard, nodewire.Identity{
-			Cluster: clusterID,
-			NodeID:  n.ID,
-			Boot:    n.Incarnation,
-		})
+		reachable := a.probePrivatePeer(ctx, n)
+		a.deployment.workerPorts.Probed(n.ID, n.Incarnation, n.InternalAddress, now, reachable)
 		payload, mErr := json.Marshal(privateReachabilityReport{
 			TargetNodeID: n.ID,
 			TargetBoot:   n.Incarnation,
@@ -877,29 +868,33 @@ func (a *App) probeAutoPrivatePeers(ctx context.Context, lastProbed map[string]t
 	}
 }
 
-func probePrivateTCP(ctx context.Context, hostPort, hostName string, guard *nodewire.Guard, peerID nodewire.Identity) bool {
-	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+const privatePortCheck = "/private/port-check"
+
+// An authenticated HTTP response proves that the private listener can
+// answer. Older peers may answer 404 because they lack this route.
+func (a *App) probePrivatePeer(ctx context.Context, n cluster.Node) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	var d net.Dialer
-	conn, err := d.DialContext(dialCtx, "tcp", hostPort)
+	guard := a.deployment.getGuard()
+	if guard == nil {
+		return false
+	}
+	ep, tr, err := a.privateTransport(ctx, guard, n, false)
 	if err != nil {
 		return false
 	}
-	// If we have an active mTLS guard, complete a quick authenticated handshake
-	// before closing so the target's TLS server does not log an unexpected EOF.
-	// Reachability itself is determined by the TCP connect above.
-	if guard != nil && hostName != "" {
-		if tc, tcErr := guard.ClientTLS(peerID, hostName); tcErr == nil {
-			hsCtx, hsCancel := context.WithTimeout(ctx, time.Second)
-			tlsConn := tls.Client(conn, tc)
-			_ = tlsConn.HandshakeContext(hsCtx)
-			hsCancel()
-			_ = tlsConn.Close()
-			return true
-		}
+	defer tr.CloseIdleConnections()
+	ep.Path = privatePortCheck
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, ep.String(), nil)
+	if err != nil {
+		return false
 	}
-	_ = conn.Close()
-	return true
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed
 }
 
 // ---- auto-managed runtime bootstrap & helpers -------------------------------

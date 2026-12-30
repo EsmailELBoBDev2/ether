@@ -1,0 +1,79 @@
+package clusterplayback
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/nodewire"
+	"github.com/braedonsaunders/ether/internal/placement"
+)
+
+func TestFilmCardDoesNotRetryADeadPort(t *testing.T) {
+	db := openFixtureDB(t)
+	ledger, err := placement.New(db, placement.Options{MaxSessions: 16, MaxLease: time.Minute, LockTimeout: fixtureSQLBudget()}, NewVerifier())
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := nodewire.Identity{Cluster: "home", NodeID: "one", Boot: "boot-one"}
+	card := nodewire.Identity{Cluster: "home", NodeID: "two", Boot: "boot-two"}
+	guards := fixtureGuards(t, front, card)
+	allow := func(context.Context, nodewire.Identity, config.NodeRole) error { return nil }
+	var ports nodewire.WorkerPorts
+	endpoint := "https://127.0.0.1:1"
+	rt, err := NewRuntime(Options{WorkerPorts: &ports,
+		SurfacePolicy: testSessionPolicy, Delivery: testDeliveryPolicy(), DB: db, Placement: ledger,
+		Capacity: 16, ClockBoundKnown: true, ClockSkew: time.Millisecond, Eligible: allow, MemberRole: allow,
+		Endpoint: func(context.Context, nodewire.Identity) (string, error) { return endpoint, nil },
+		Self:     front, Guard: guards[0], FullServerOffload: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	ctx := t.Context()
+	if err := ledger.SetPool(ctx, "node:two", config.RoleTranscode, 2); err != nil {
+		t.Fatal(err)
+	}
+	target := placement.Target{NodeID: card.NodeID, Boot: card.Boot}
+	if err := ledger.SetTarget(ctx, target, config.NodeRoles{config.RoleTranscode}, map[config.NodeRole][]string{config.RoleTranscode: {"node:two"}}); err != nil {
+		t.Fatal(err)
+	}
+	var attempts atomic.Int32
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		ConnectStart: func(_, _ string) { attempts.Add(1) },
+	})
+	if _, _, _, _, err := rt.selectTarget(ctx, fullServerVideoTranscodeRequest("unprobed"), front); err == nil || attempts.Load() != 0 {
+		t.Fatal("unprobed worker contacted")
+	}
+	ports.Probed(card.NodeID, card.Boot, "https://127.0.0.1:1", time.Now(), true)
+	for _, id := range []string{"first", "second"} {
+		if _, _, _, _, err := rt.selectTarget(ctx, fullServerVideoTranscodeRequest(id), front); err == nil {
+			t.Fatal("chose an unreachable card")
+		}
+		if n := attempts.Load(); n != 1 {
+			t.Errorf("after %s film made %d connections, want 1 total", id, n)
+		}
+	}
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	srv.TLS = guards[1].ServerTLS()
+	srv.StartTLS()
+	defer srv.Close()
+	endpoint = srv.URL
+	ports.Probed(card.NodeID, card.Boot, endpoint, time.Now(), true)
+	for _, id := range []string{"hung", "skip"} {
+		if _, _, _, _, err := rt.selectTarget(ctx, fullServerVideoTranscodeRequest(id), front); err == nil || attempts.Load() != 2 || ports.Ready(card.NodeID, card.Boot, endpoint) {
+			t.Fatalf("hung admission %q, attempts %d, error %v", id, attempts.Load(), err)
+		}
+	}
+}

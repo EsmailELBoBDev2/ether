@@ -67,6 +67,7 @@ func (a *App) buildClusterPlaybackOptionsWithGuard(p *deploymentRuntime, ledger 
 				o.Encoder = shared
 			}
 			o.FullServerOffload = true
+			o.WorkerPorts = &p.workerPorts
 			o.LocalAccepting = a.localAcceptingRemoteTranscodes
 			o.LocalBusy = a.localVideoEncoderBusy
 		}

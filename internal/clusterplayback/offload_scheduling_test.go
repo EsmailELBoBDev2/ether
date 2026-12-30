@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -273,6 +274,13 @@ func TestFullServerOffloadSchedulingAndSelfExclusion(t *testing.T) {
 	}
 	if target.NodeID != nodeCID.NodeID || enc != "h264_videotoolbox" {
 		t.Fatalf("busy node B overflow picked target=%+v enc=%q; want node-c / h264_videotoolbox", target, enc)
+	}
+
+	// With both cards free a positive answer ends the search.
+	var calls atomic.Int32
+	counted := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{ConnectStart: func(_, _ string) { calls.Add(1) }})
+	if _, _, _, _, err := nodeA.selectTarget(counted, req, nodeAID); err != nil || calls.Load() != 1 {
+		t.Fatalf("two cards: %d connections, %v", calls.Load(), err)
 	}
 
 	// 5. Node B drops out immediately when Eligible returns denied (e.g. switch

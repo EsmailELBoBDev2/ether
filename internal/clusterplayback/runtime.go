@@ -79,6 +79,7 @@ type Options struct {
 	// (remux/copy/audio-only stays local, self-targeting is skipped, and an
 	// accepting node with free local capacity handles its own viewers locally).
 	FullServerOffload      bool
+	WorkerPorts            *nodewire.WorkerPorts
 	LocalAccepting         func() bool
 	LocalBusy              func() bool
 	LocalRecovery          LocalRecovery

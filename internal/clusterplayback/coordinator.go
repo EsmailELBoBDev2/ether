@@ -216,7 +216,8 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	if e == nil {
 		expected = old.Generation
 	}
-	target, claims, capabilities, encoder, e := r.selectTarget(ctx, q, prepared.Owner)
+	excluded := map[string]bool{}
+	target, claims, capabilities, encoder, e := r.selectTargetSkipping(ctx, q, excluded, prepared.Owner)
 	if e != nil {
 		return nil, e
 	}
@@ -229,7 +230,7 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	baseQ := cloneAdmissionRequest(q)
 	request := placement.Request{Session: q.SessionID, Operation: operation, ExpectedGeneration: expected, Controller: placement.Controller{ID: r.o.Self.NodeID, Boot: r.o.Self.Boot}, Target: target, Role: config.RoleTranscode, Claims: claims, Lease: 2 * time.Minute}
 	var rec placement.Record
-	e = r.retryTargetCapacity(ctx, baseQ, prepared.Owner, "", target, claims, capabilities, encoder, func(t placement.Target, c []placement.Claim, caps remotetranscode.Capabilities, chosenEncoder string) error {
+	e = r.retryTargetCapacity(ctx, baseQ, prepared.Owner, excluded, target, claims, capabilities, encoder, func(t placement.Target, c []placement.Claim, caps remotetranscode.Capabilities, chosenEncoder string) error {
 		effectiveQ := cloneAdmissionRequest(baseQ)
 		if r.o.FullServerOffload && chosenEncoder == "cpu" && r.o.AuthorRamp != nil && effectiveQ.Ramp == (core.HLSRamp{}) {
 			ramped := r.o.AuthorRamp(cloneAdmissionRequest(effectiveQ))
@@ -340,11 +341,14 @@ func (r *Runtime) selectTarget(ctx context.Context, q core.HLSRequest, source no
 	return r.selectTargetExcept(ctx, q, "", source)
 }
 func (r *Runtime) selectTargetExcept(ctx context.Context, q core.HLSRequest, exclude string, source nodewire.Identity) (placement.Target, []placement.Claim, remotetranscode.Capabilities, string, error) {
+	return r.selectTargetSkipping(ctx, q, map[string]bool{exclude: true}, source)
+}
+func (r *Runtime) selectTargetSkipping(ctx context.Context, q core.HLSRequest, excluded map[string]bool, source nodewire.Identity) (placement.Target, []placement.Claim, remotetranscode.Capabilities, string, error) {
 	candidates, e := r.placementCandidates(ctx)
 	if e != nil {
 		return placement.Target{}, nil, remotetranscode.Capabilities{}, "", e
 	}
-	return r.selectTargetCandidates(ctx, q, map[string]bool{exclude: true}, source, candidates)
+	return r.selectTargetCandidates(ctx, q, excluded, source, candidates)
 }
 
 type placementCandidate struct {
@@ -429,6 +433,10 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 		if !available {
 			continue
 		}
+		if r.o.FullServerOffload && excluded != nil {
+			// Carry refusals into any capacity retry for the same press.
+			excluded[target.NodeID] = true
+		}
 		caps, hardwareEncoder, e := r.workerCapabilities(ctx, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: target.NodeID, Boot: target.Boot}, q)
 		if e != nil {
 			if errors.Is(e, remotetranscode.ErrUnsupported) {
@@ -449,6 +457,9 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 			continue
 		}
 		score := transcodeTargetScore{hardware: hardwareEncoder != "" && !q.Decision.VideoCopy && q.Info.Video() != nil, spare: spare, local: target.NodeID == source.NodeID && target.Boot == source.Boot, target: target}
+		if r.o.FullServerOffload && score.hardware {
+			return target, claims, caps, hardwareEncoder, nil
+		}
 		if !chosen || score.betterThan(bestScore) {
 			bestTarget, bestClaims, bestCaps, bestScore, chosen = target, claims, caps, score, true
 			bestEncoder = "cpu"

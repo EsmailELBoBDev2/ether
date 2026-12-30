@@ -74,6 +74,7 @@ type deploymentRuntime struct {
 	errors                 chan error
 	closeOnce              sync.Once
 	readinessLoss          atomic.Pointer[privateReadinessSnapshot]
+	workerPorts            nodewire.WorkerPorts
 	probeMu                sync.Mutex
 	peerProbes             map[string]peerProbeEntry
 }
@@ -749,6 +750,10 @@ func (a *App) activateAutoPrivateRuntime(ctx context.Context, p *deploymentRunti
 		r, peer, err := privateRequest(guard, r)
 		if err != nil {
 			http.Error(w, "denied", 403)
+			return
+		}
+		if r.Method == http.MethodHead && r.URL.Path == privatePortCheck {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		if a.answerPlaces(w, r) {

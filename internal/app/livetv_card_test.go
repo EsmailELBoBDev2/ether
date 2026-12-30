@@ -143,11 +143,21 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 	}
 	worker := servers[1]
 	var calls atomic.Int32
+	var hung atomic.Bool
 	remote := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		r, peer, err := privateRequest(worker.deployment.guard, r)
 		if err != nil {
 			http.Error(w, err.Error(), 403)
+			return
+		}
+		if hung.Load() {
+			io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
+		}
+		if r.URL.Path == privatePortCheck {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		worker.receiveLiveTVWorker(w, r, peer)
@@ -162,6 +172,15 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 		}
 	}
 	refresh()
+	probe := func(a *App) {
+		a.probeAutoPrivatePeers(ctx, map[string]time.Time{})
+		if !a.livePortReady(nodes[1]) {
+			t.Fatal("card failed authenticated background check")
+		}
+	}
+	probe(servers[0])
+	probe(servers[2])
+	calls.Store(0)
 	viewer := &core.User{ID: 2, Username: "viewer", StreamLimit: 1}
 	caps := core.ClientCaps{ClientID: "device", ClientIP: "192.0.2.1", Platform: "Fixture", Remote: true, MaxHeight: 720, MaxBitrateKbps: 4000}
 	channels, err := base.livetv.Channels(ctx)
@@ -199,6 +218,16 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 	nodes = nodes[:3]
 	nodes[1] = working
 	refresh()
+	hung.Store(true)
+	if _, _, err, handled := servers[0].routeLiveTune(ctx, viewer, channels[0].ID, nil, caps, "client"); !handled || err == nil || servers[0].livePortReady(nodes[1]) {
+		t.Fatal("unanswered admission was replayed or not withdrawn")
+	}
+	hung.Store(false)
+	before := calls.Load()
+	if _, _, _, handled := servers[0].routeLiveTune(ctx, viewer, channels[0].ID, nil, caps, "client"); handled || calls.Load() != before {
+		t.Fatal("viewer retried failed admission")
+	}
+	probe(servers[0])
 	id, err := tune(ctx)
 	if err != nil || !base.livetv.Running(id) {
 		t.Fatalf("tune on card: %q, %v (%d calls)", id, err, calls.Load())
@@ -309,6 +338,7 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 	// Another card with an unreachable address comes first. The worker
 	// that is still up receives this press without a second client request.
 	nodes[2].Caps.HardwareEncoderWorking = true
+	servers[0].deployment.workerPorts.Probed(nodes[2].ID, nodes[2].Incarnation, nodes[2].InternalAddress, time.Now(), true)
 	refresh()
 	if id, err = tune(ctx); err != nil || !worker.livetv.Running(id) {
 		t.Fatalf("second card: %v", err)

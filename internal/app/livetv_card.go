@@ -29,6 +29,9 @@ func liveRelayMember(n cluster.Node) bool {
 		n.RemoteCompatible(1) && n.InternalAddress != "" && n.Incarnation != ""
 }
 
+func (a *App) livePortReady(n cluster.Node) bool {
+	return a.deployment.workerPorts.Ready(n.ID, n.Incarnation, n.InternalAddress)
+}
 func liveRoute(n cluster.Node) string { return livetv.ViewerRoute(n.ID, n.Incarnation) }
 
 func (a *App) liveSessionRemote(id string) bool {
@@ -166,7 +169,7 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 		account = a.livetv.SingleLineHint(ctx, id)
 	}
 	for _, n := range nodes {
-		if !liveRelayMember(n) || n.LastSeenAge(time.Now()) >= 10*time.Second {
+		if !liveRelayMember(n) || n.ID != self.ID && !a.livePortReady(n) || n.LastSeenAge(time.Now()) >= 10*time.Second {
 			continue
 		}
 		if n.Draining {
@@ -251,7 +254,7 @@ func (a *App) routedLiveSessions(ctx context.Context, u *core.User, local []fron
 	self := a.cluster.Self().ID
 	in := liveTVWorkFor(ctx, u)
 	for _, node := range kept.nodes {
-		if node.ID == self || !liveRelayMember(node) {
+		if node.ID == self || !liveRelayMember(node) || !a.livePortReady(node) {
 			continue
 		}
 		in.target = &node
@@ -279,7 +282,7 @@ func (a *App) endPreviousLive(ctx context.Context, user int64, caps core.ClientC
 			continue
 		}
 		for _, n := range kept.nodes {
-			if n.ID == old.Node && liveRelayMember(n) && n.LastSeenAge(time.Now()) < 10*time.Second {
+			if n.ID == old.Node && liveRelayMember(n) && a.livePortReady(n) && n.LastSeenAge(time.Now()) < 10*time.Second {
 				_, _ = callLiveTVWorker[any](ctx, a, "replaced", liveTVWorkRequest{ID: old.ID, ViewerID: user, Caps: caps, Choices: &liveTuneOptions{Pressed: pressed}, target: &n})
 				break
 			}

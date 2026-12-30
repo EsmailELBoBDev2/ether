@@ -301,13 +301,13 @@ func checkPlacementRetryUncertainty(t *testing.T) {
 		calls++
 		return unknown
 	}
-	err := r.retryTargetCapacity(context.Background(), core.HLSRequest{}, nodewire.Identity{}, "", placement.Target{NodeID: "gpu", Boot: "boot"}, nil, remotetranscode.Capabilities{}, "cpu", attempt)
+	err := r.retryTargetCapacity(context.Background(), core.HLSRequest{}, nodewire.Identity{}, map[string]bool{}, placement.Target{NodeID: "gpu", Boot: "boot"}, nil, remotetranscode.Capabilities{}, "cpu", attempt)
 	if err != unknown || calls != 1 {
 		t.Fatalf("unknown outcome: calls=%d err=%v", calls, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err = r.retryTargetCapacity(ctx, core.HLSRequest{}, nodewire.Identity{}, "", placement.Target{}, nil, remotetranscode.Capabilities{}, "cpu", attempt)
+	err = r.retryTargetCapacity(ctx, core.HLSRequest{}, nodewire.Identity{}, map[string]bool{}, placement.Target{}, nil, remotetranscode.Capabilities{}, "cpu", attempt)
 	if !errors.Is(err, context.Canceled) || calls != 1 {
 		t.Fatalf("deadline: calls=%d err=%v", calls, err)
 	}

@@ -69,6 +69,28 @@ describe("Cluster › Transcode offload controls and remote encodes", () => {
     ).toBeNull();
   });
 
+  it("explains why the private port is unavailable without a sharing switch", async () => {
+    renderApp("/cluster?tab=nodes", { cluster: true }, (fake) => {
+      const baseFetch = fake.fetch;
+      fake.fetch = async (input, init) => {
+        const response = await baseFetch(input, init);
+        const path = new URL(String(input), "http://localhost").pathname;
+        if (!path.endsWith("/cluster/nodes/n-den/control")) return response;
+        const control = (await response.json()) as ClusterControl;
+        control.capabilities = control.capabilities.map((cap) =>
+          cap.key === "acceptRemoteTranscodes"
+            ? { ...cap, reason: "private_port_unreachable" }
+            : cap,
+        );
+        return Response.json(control);
+      };
+    });
+    const drawer = within(await openNodeDrawer("den"));
+    await drawer.findByText("Other nodes can't reach this node's private cluster port.", {}, WAIT);
+    expect(drawer.queryByText("Accepting transcodes")).toBeNull();
+    expect(drawer.queryByRole("switch", { name: "Accept transcodes from other nodes" })).toBeNull();
+  });
+
   it("displays active remote encodes served for other nodes inside NodeDrawer", async () => {
     const consolePayload: ClusterConsole = {
       sampledAt: new Date().toISOString(),

@@ -78,7 +78,16 @@ func (r *Runtime) workerCapabilities(ctx context.Context, id nodewire.Identity, 
 	if e != nil {
 		return remotetranscode.Capabilities{}, "", e
 	}
-	transport, e := outbound.New(ep, tc, 5*time.Second, check)
+	dial, answer := 5*time.Second, 5*time.Second
+	ports := r.o.WorkerPorts
+	address := strings.TrimSuffix(ep, CapabilitiesPath)
+	if ports != nil {
+		if !ports.Ready(id.NodeID, id.Boot, address) {
+			return remotetranscode.Capabilities{}, "", ErrDenied
+		}
+		dial, answer = time.Second, 2*time.Second
+	}
+	transport, e := outbound.New(ep, tc, dial, check)
 	if e != nil {
 		return remotetranscode.Capabilities{}, "", e
 	}
@@ -93,9 +102,12 @@ func (r *Runtime) workerCapabilities(ctx context.Context, id nodewire.Identity, 
 		return remotetranscode.Capabilities{}, "", e
 	}
 	request.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: transport, Timeout: answer, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, e := client.Do(request)
 	if e != nil {
+		if ports != nil && ctx.Err() == nil {
+			ports.Failed(id.NodeID, id.Boot, address)
+		}
 		return remotetranscode.Capabilities{}, "", e
 	}
 	defer response.Body.Close()
@@ -107,6 +119,9 @@ func (r *Runtime) workerCapabilities(ctx context.Context, id nodewire.Identity, 
 	}
 	raw, e = io.ReadAll(io.LimitReader(response.Body, remotetranscode.MaxMessage+1))
 	if e != nil || len(raw) > remotetranscode.MaxMessage {
+		if ports != nil && ctx.Err() == nil {
+			ports.Failed(id.NodeID, id.Boot, address)
+		}
 		return remotetranscode.Capabilities{}, "", ErrDenied
 	}
 	var reply capabilityReply

@@ -302,7 +302,7 @@ func (r *Runtime) finishSupersession(ctx context.Context, x *execution) error {
 		return err
 	}
 	binding := admissionBinding(admission, raw)
-	err = r.retryTargetCapacity(ctx, replacement.initial.request, old.Source, old.Fence.Target.NodeID, request.Target, request.Claims, replacement.recoveryCaps, route.Encoder, func(target placement.Target, claims []placement.Claim, caps remotetranscode.Capabilities, chosenEncoder string) error {
+	err = r.retryTargetCapacity(ctx, replacement.initial.request, old.Source, map[string]bool{old.Fence.Target.NodeID: true}, request.Target, request.Claims, replacement.recoveryCaps, route.Encoder, func(target placement.Target, claims []placement.Claim, caps remotetranscode.Capabilities, chosenEncoder string) error {
 		request.Target, request.Claims = target, claims
 		route.Fence.Target = target
 		route.Encoder = chosenEncoder

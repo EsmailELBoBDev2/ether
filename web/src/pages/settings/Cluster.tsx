@@ -2038,6 +2038,7 @@ function NodeDrawer({
   const drainCap = capOf("draining");
   const rolesCap = capOf("roles");
   const nameCap = capOf("name");
+  const portUnreachable = capOf("acceptRemoteTranscodes")?.reason === "private_port_unreachable";
   const workingHW = c?.observed.hardwareEncoderWorking ?? node.caps.hardwareEncoderWorking ?? false;
 
   const nameEnvLocked = nameCap?.reason === "env_locked";
@@ -2281,17 +2282,26 @@ function NodeDrawer({
           {pending ||
           c?.state === "failed" ||
           (c && !fresh && node.live) ||
-          (node.caps?.acceptRemoteTranscodes && node.caps.hardwareEncoderWorking) ? (
+          (!portUnreachable &&
+            node.caps?.acceptRemoteTranscodes &&
+            node.caps.hardwareEncoderWorking) ? (
             <div className="flex flex-wrap items-center gap-2">
               {c && (!fresh || pending || c.state === "failed") && node.live ? (
                 <Badge variant={!fresh ? "warning" : pending ? "info" : "destructive"}>
                   {!fresh ? t("Stale status") : pending ? t("Pending") : t("Failed")}
                 </Badge>
               ) : null}
-              {node.caps?.acceptRemoteTranscodes && node.caps.hardwareEncoderWorking ? (
+              {!portUnreachable &&
+              node.caps?.acceptRemoteTranscodes &&
+              node.caps.hardwareEncoderWorking ? (
                 <Badge variant="outline">{t("Accepting transcodes")}</Badge>
               ) : null}
             </div>
+          ) : null}
+          {portUnreachable ? (
+            <Alert role="alert">
+              <AlertDescription>{roleBlockReason("private_port_unreachable")}</AlertDescription>
+            </Alert>
           ) : null}
           {error ? <ErrorPanel error={error} /> : null}
           {c?.errorCode ? (

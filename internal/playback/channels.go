@@ -279,7 +279,7 @@ func (m *Manager) beginChannel(u *core.User, caps core.ClientCaps, group, output
 	} else if caps.MultiviewGroup != "" {
 		claimGroup = "multiview-" + caps.MultiviewGroup
 	}
-	claim := unitRow{id: groupID(group), user: u.ID, client: caps.ClientID, grp: claimGroup, kind: unitGroup,
+	claim := unitRow{id: liveUnitID(group, caps), moveLive: caps.LiveAdmissionID != "", user: u.ID, client: caps.ClientID, grp: claimGroup, kind: unitGroup,
 		data: sharedSnapshot((externalGroup{user: *u, caps: caps, started: m.now()}).snapshot(group)), started: m.now().UnixMilli(),
 		app: caps.App, appHere: appN, appLimit: caps.AppLimit}
 	if err := m.reg.admit(ctx, u, id, claim, userN, total, userLimit, serverLimit); err != nil {

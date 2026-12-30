@@ -527,3 +527,36 @@ func TestVelaPlaybackClusterShowsPausedWithoutHoldingCapacity(t *testing.T) {
 		t.Fatalf("pause occupied the cluster stream slot: %v", err)
 	}
 }
+
+func TestClusterLiveUnitFollowsRecovery(t *testing.T) {
+	a, b, _ := twoNodes(t, func(h *harness, o *Options) {
+		h.cfg.Server.MaxStreams = 1
+		h.cfg.Server.DefaultStreamLimit = 1
+		o.SessionHeartbeat = time.Hour
+	})
+	const first, second = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	caps := defaultCaps("iptv")
+	if err := a.m.BeginChannel(friend, caps, first); err != nil {
+		t.Fatal(err)
+	}
+	caps.LiveAdmissionID = first
+	wrong := caps
+	wrong.ClientID = "other"
+	if err := b.m.BeginChannel(friend, wrong, second); !errors.Is(err, core.ErrStreamLimit) {
+		t.Fatalf("another device displaced the viewer: %v", err)
+	}
+	if err := b.m.BeginChannel(friend, caps, second); err != nil {
+		t.Fatal("same viewer could not continue", err)
+	}
+	// A final heartbeat on the former worker cannot move the unit back.
+	for _, h := range []*harness{b, a} {
+		if err := h.m.reg.sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int
+	var node string
+	if err := b.db.QueryRowContext(t.Context(), "SELECT count(*),max(node_id) FROM playback_live_sessions WHERE kind=?", unitGroup).Scan(&count, &node); err != nil || count != 1 || node != "b" {
+		t.Fatalf("after recovery: count %d node %s err %v", count, node, err)
+	}
+}

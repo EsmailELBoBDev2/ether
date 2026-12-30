@@ -879,6 +879,9 @@ func embeddedImageSubtitleFormat(codec string) string {
 }
 
 type ClientCaps struct {
+	// LiveAdmissionID keeps one viewing unit when a coordinator replaces
+	// a failed live worker. Only trusted tune requests provide it.
+	LiveAdmissionID string `json:"-"`
 	// PluginName is the installed app's display name for owner Activity.
 	PluginName string `json:"-"`
 	// RestartSourceID carries an authenticated delivery binding's previous

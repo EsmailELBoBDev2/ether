@@ -243,6 +243,7 @@ func (a *App) selectLiveTune(ctx context.Context, viewer *core.User, id string, 
 	in.ID, in.Direct, in.Caps, in.Session = id, direct, liveTVClientCaps(caps), session
 	in.DeferPlaylist = caps.DeferLivePlaylist
 	in.Continue = retry.position
+	in.AdmissionID = caps.LiveAdmissionID
 	method := "tune"
 	if direct != nil {
 		method = "tune-direct"

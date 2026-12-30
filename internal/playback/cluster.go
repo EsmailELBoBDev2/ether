@@ -126,6 +126,7 @@ type unitRow struct {
 	// Of a claim: its app's name, limit and other players on this node.
 	app               string
 	appLimit, appHere int
+	moveLive          bool
 }
 
 // remoteApp counts the players of an app on the other nodes.
@@ -292,6 +293,13 @@ func clusterClientID(id identity) string {
 
 func groupID(group string) string { return "group/" + group }
 
+func liveUnitID(group string, caps core.ClientCaps) string {
+	if caps.LiveAdmissionID != "" {
+		return groupID(caps.LiveAdmissionID)
+	}
+	return groupID(group)
+}
+
 type sharedPlaybackSnapshot struct {
 	*core.PlaySession
 	VelaLive *core.VelaLivePlayback `json:"velaLive,omitempty"`
@@ -373,7 +381,7 @@ func (r *registry) desired() []unitRow {
 		if ps == nil {
 			ps = e.slot.snapshot(e.group)
 		}
-		rows = append(rows, unitRow{id: groupID(e.group), user: e.slot.user.ID, client: e.slot.caps.ClientID,
+		rows = append(rows, unitRow{id: liveUnitID(e.group, e.slot.caps), user: e.slot.user.ID, client: e.slot.caps.ClientID,
 			grp: func() string {
 				if e.slot.broadcast != "" {
 					return e.slot.broadcast
@@ -470,12 +478,22 @@ func (r *registry) removable(ctx context.Context, staleBefore int64) ([]storedRo
 }
 
 func upsertUnit(ctx context.Context, tx *sql.Tx, node string, u unitRow, now int64) error {
-	_, err := tx.ExecContext(ctx, `
+	// A heartbeat from a former worker must never take the unit back.
+	condition := ""
+	if u.kind == unitGroup {
+		condition = " WHERE playback_live_sessions.node_id=excluded.node_id"
+	}
+	result, err := tx.ExecContext(ctx, `
 INSERT INTO playback_live_sessions(id, node_id, user_id, client_id, grp, kind, data, started_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET node_id=excluded.node_id, user_id=excluded.user_id, client_id=excluded.client_id,
-	grp=excluded.grp, kind=excluded.kind, data=excluded.data, started_at=excluded.started_at, updated_at=excluded.updated_at`,
+	grp=excluded.grp, kind=excluded.kind, data=excluded.data, started_at=excluded.started_at, updated_at=excluded.updated_at`+condition,
 		u.id, node, u.user, u.client, u.grp, u.kind, u.data, u.started, now)
+	if err == nil && u.moveLive {
+		if n, e := result.RowsAffected(); e != nil || n != 1 {
+			return core.ErrStreamLimit
+		}
+	}
 	return err
 }
 
@@ -605,7 +623,7 @@ func remoteUsenetCount(rows []unitRow, id identity) int {
 // claim (row) atomically. localUser/localTotal are this node's counts
 // (excluding the claim itself), already checked against the limits.
 func (r *registry) admit(ctx context.Context, user *core.User, id identity, claim unitRow, localUser, localTotal, userLimit, serverLimit int) error {
-	if userLimit <= 0 && serverLimit <= 0 && claim.appLimit <= 0 && claim.replaces == "" {
+	if !claim.moveLive && userLimit <= 0 && serverLimit <= 0 && claim.appLimit <= 0 && claim.replaces == "" {
 		// Nothing to enforce; still record the claim for status pages.
 		if !id.decisionHead {
 			r.pokeContext(ctx)
@@ -670,6 +688,13 @@ func (r *registry) admit(ctx context.Context, user *core.User, id identity, clai
 		// If the replacement cannot be admitted the old reservation survives.
 		if claim.replaces != "" {
 			if _, err = tx.ExecContext(ctx, `DELETE FROM playback_live_sessions WHERE id=? AND user_id=? AND client_id=? AND node_id<>? AND kind IN ('session','vela-paused')`, claim.replaces, claim.user, claim.client, r.self); err != nil {
+				return err
+			}
+		}
+		if claim.moveLive {
+			// Keep the public slot through worker changes. Retire only a
+			// matching viewing unit inside the normal admission transaction.
+			if _, err := tx.ExecContext(ctx, "DELETE FROM playback_live_sessions WHERE id=? AND kind=? AND user_id=? AND client_id=?", claim.id, unitGroup, claim.user, claim.client); err != nil {
 				return err
 			}
 		}

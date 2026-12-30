@@ -45,6 +45,7 @@ type liveTVWorkRequest struct {
 	recordAdmission bool
 	target          *cluster.Node
 	Continue        livetv.Continuation
+	AdmissionID     string           `json:",omitempty"`
 	WaitForInput    bool             `json:",omitempty"`
 	Generation      string           `json:",omitempty"`
 	RecordingOnly   bool             `json:",omitempty"`
@@ -529,6 +530,7 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 	l := sessionLive{worker: true, service: a.livetv, app: a, cached: a.catalog.CachedGet}
 	h := a.livetv.Frontend()
 	ctx = in.tuneContext(ctx)
+	in.Caps.LiveAdmissionID = in.AdmissionID
 	switch method {
 	case "plugin-import":
 		if a.pluginsRT == nil || a.pluginsRT.mgr == nil {

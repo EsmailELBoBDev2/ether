@@ -338,6 +338,9 @@ type liveRetryKey struct{}
 func (a *App) reopenLive(ctx context.Context, p *routedPlay, id string) {
 	in := p.tune
 	ctx = in.tuneContext(ctx)
+	if p.snapshotRecord().ID != "" {
+		in.Caps.LiveAdmissionID = p.id
+	}
 	p.mu.Lock()
 	retry := liveRetry{livetv.SessionRoute(id), p.position}
 	started := p.started

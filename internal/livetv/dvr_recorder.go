@@ -71,6 +71,7 @@ type dvrRecorder struct {
 	captureUntil atomic.Int64
 	offline      atomic.Bool // a standalone capture has uncheckpointed bytes
 	retryRelease bool
+	handoff      string // worker already serving this input
 	buffer       dvrOutageBuffer
 	leaseSent    time.Time
 	piece        mediacheck.Play
@@ -252,7 +253,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 			return r.saveOfflineProgress(ctx, user, f, &rec, prog)
 		})
 	}
-	if parent.Err() != nil && !r.stopRequested() && !errors.Is(writeErr, ErrDVRNotAllowed) {
+	if (parent.Err() != nil || r.handoff != "") && !r.stopRequested() && !errors.Is(writeErr, ErrDVRNotAllowed) {
 		away := r.databaseAway()
 		if away {
 			// Leave an in-progress job to the next holder, after one chance
@@ -756,6 +757,13 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 					}
 					if errors.Is(err, core.ErrStreamLimit) || errors.Is(err, transcode.ErrTooManyTranscodes) {
 						prog.lastErr = "no tuner became available"
+						// A retry here cannot join another server's input.
+						// Leave the same partial and checkpoint as on drain.
+						if target := s.o.RecordingTarget; target != nil && s.o.WakeRecording != nil && !r.databaseAway() {
+							if r.handoff = target(ctx, r.job.Programme.ChannelID, true); r.handoff != "" {
+								return nil
+							}
+						}
 						if err := r.waitForTuner(bg, held); err != nil {
 							return err
 						}
@@ -770,8 +778,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			r.giveEncoder()
 			r.work.Store(nil)
 			haveLast = false
-			id := info.ID
-			r.session.Store(&id)
+			r.publishSession(info.ID)
 			r.job.Status, r.job.Reason = dvr.JobRecording, ""
 			if err := r.recordDatabase(bg, held, r.updateJob); err != nil {
 				log.Warn("dvr recording state update failed", "error", err)

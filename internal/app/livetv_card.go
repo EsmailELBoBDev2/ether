@@ -143,7 +143,7 @@ func (a *App) admitCardTune(ctx context.Context, in liveTVWorkRequest) bool {
 		return false
 	}
 	if in.RecordingOnly {
-		return a.livetv.RecordingReady(in.ID)
+		return in.WaitForInput || a.livetv.RecordingReady(in.ID)
 	}
 	if in.ShareOnly {
 		return a.livetv.KeepsLiveInput(ctx, in.ID)
@@ -178,8 +178,13 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 		return ctx, empty, busy, true
 	}
 	if a.deployment.getGuard() == nil || a.privateProtocol() == 0 {
-		if reserved && !a.livetv.RecordingReady(id) {
-			return ctx, empty, busy, true
+		if reserved {
+			if recorder != a.livetv.RecorderTag() {
+				return ctx, empty, busy, true
+			}
+			if err := a.livetv.WaitForRecording(ctx, id); err != nil {
+				return ctx, empty, err, true
+			}
 		}
 		return ctx, empty, nil, false
 	}
@@ -251,9 +256,15 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 	// already be recording on this provider's last line.
 	for i, n := range append(sharing, cards...) {
 		in.RecordingOnly = recorder != "" && n.Caps.LiveTVRecorder == recorder
+		in.WaitForInput = in.RecordingOnly && reserved
 		in.ShareOnly = i < len(sharing) && (!liveCard(n) || n.Caps.LiveTVEncoderBusy)
 		if n.ID == self.ID {
 			if a.admitCardTune(ctx, in) {
+				if in.WaitForInput {
+					if err := a.livetv.WaitForRecording(ctx, id); err != nil {
+						return ctx, empty, err, true
+					}
+				}
 				return local, empty, nil, false
 			}
 			continue

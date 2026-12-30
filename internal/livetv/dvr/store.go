@@ -673,14 +673,16 @@ func (s *Store) SetOneOffPadding(ctx context.Context, j Job) error {
 // StartingChannel has a holder only for a committed, unexpired recording lease.
 type StartingChannel struct{ Channel, Holder string }
 
-func (s *Store) StartingChannels(ctx context.Context, cutoff time.Time) ([]StartingChannel, error) {
+func (s *Store) StartingChannels(ctx context.Context, earliest, cutoff time.Time) ([]StartingChannel, error) {
 	now := s.now().UnixMilli()
 	d := store.DialectOf(s.db)
 	pre, post := store.JSONInt(d, "data", "prePad"), store.JSONInt(d, "data", "postPad")
 	rows, err := s.db.QueryContext(ctx, `SELECT j.channel_id,COALESCE(l.holder,'')
-FROM livetv_dvr_jobs j LEFT JOIN livetv_dvr_leases l ON l.job_id=j.id AND l.until_ms>? AND l.generation<>''
+FROM livetv_dvr_jobs j LEFT JOIN livetv_dvr_leases l ON l.job_id=j.id AND l.until_ms>`+store.ClockMillisSQL(d)+` AND l.generation<>''
 WHERE j.status IN ('scheduled','conflict','recording') AND j.start_ms<=?
-AND j.start_ms-COALESCE(`+pre+`,0)/1000000<=? AND j.end_ms+COALESCE(`+post+`,0)/1000000>?`, now, cutoff.Add(maxPad).UnixMilli(), cutoff.UnixMilli(), now)
+AND j.start_ms-COALESCE(`+pre+`,0)/1000000<=? AND j.end_ms+COALESCE(`+post+`,0)/1000000>?
+AND (l.holder IS NOT NULL OR (j.status<>'conflict' AND j.start_ms-COALESCE(`+pre+`,0)/1000000>=?))`,
+		cutoff.Add(maxPad).UnixMilli(), cutoff.UnixMilli(), now, earliest.UnixMilli())
 	if err != nil {
 		return nil, err
 	}

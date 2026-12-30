@@ -50,7 +50,7 @@ type dvrRuntime struct {
 
 	mu       sync.Mutex
 	active   map[string]*dvrRecorder
-	deferred map[string]time.Time // owned by dvrLoop
+	deferred map[string]time.Time
 
 	storageMu        sync.Mutex
 	diskReservations dvrDiskReservations
@@ -216,11 +216,13 @@ func (d *dvrRuntime) startDue(ctx context.Context) time.Duration {
 		d.s.logger().Warn("dvr jobs unavailable", "error", err)
 		return next
 	}
+	d.mu.Lock()
 	for id, until := range d.deferred {
 		if !now.Before(until) && !slices.ContainsFunc(jobs, func(j dvr.Job) bool { return j.ID == id }) {
 			delete(d.deferred, id)
 		}
 	}
+	d.mu.Unlock()
 	for _, j := range jobs {
 		start, _ := j.Window()
 		if !start.After(now.Add(dvrStartEarly)) {
@@ -228,7 +230,6 @@ func (d *dvrRuntime) startDue(ctx context.Context) time.Duration {
 				next = min(next, wait)
 				continue
 			}
-			delete(d.deferred, j.ID)
 			d.startJob(ctx, j.ID)
 		}
 	}
@@ -257,17 +258,18 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 	// Register before claiming so a concurrent local cancellation sees
 	// the recorder while the job is being reloaded.
 	d.mu.Lock()
-	if d.active[id] != nil {
+	if d.active[id] != nil || d.deferred[id].After(d.s.o.Now()) {
 		d.mu.Unlock()
 		return
 	}
+	delete(d.deferred, id)
 	rec := &dvrRecorder{d: d}
 	d.active[id] = rec
 	d.mu.Unlock()
 
 	job, start, end, lease, err := d.leaseJob(ctx, id)
 	done := func() {
-		retry := rec.retryRelease
+		retry := rec.retryRelease || rec.handoff != ""
 		if lease.Generation != "" {
 			release := func(ctx context.Context) error { return d.store.ReleaseClaim(ctx, lease) }
 			var err error
@@ -281,7 +283,15 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 		rec.asked()
 		d.mu.Lock()
 		delete(d.active, id)
+		if rec.handoff != "" {
+			d.deferUntilLocked(id, d.s.o.Now().Add(recorderPreference))
+		}
 		d.mu.Unlock()
+		// DueJobs skips leased jobs, so notify only after ReleaseClaim
+		// has removed our exact generation.
+		if rec.handoff != "" {
+			d.s.o.WakeRecording(ctx, rec.handoff)
+		}
 		if retry {
 			d.Wake()
 		}

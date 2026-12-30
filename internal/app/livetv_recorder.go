@@ -29,7 +29,7 @@ func placeRecordings(nodes []cluster.Node) bool {
 
 // Prefer the actual channel, then its only line, then the same card the
 // next viewer would use. Include viewers newer than the last heartbeat.
-func (a *App) preferredRecorder(ctx context.Context, id string) string {
+func (a *App) preferredRecorder(ctx context.Context, id string, inputOnly bool) string {
 	if !a.autoLiveRelay() {
 		return ""
 	}
@@ -63,7 +63,7 @@ func (a *App) preferredRecorder(ctx context.Context, id string) string {
 			score = 1
 		case account != "" && slices.Contains(n.Caps.LiveTVInputs, account):
 			score = 2
-		case liveCard(n) && !n.Caps.LiveTVEncoderBusy:
+		case !inputOnly && liveCard(n) && !n.Caps.LiveTVEncoderBusy:
 			score = 3
 		default:
 			continue
@@ -75,14 +75,21 @@ func (a *App) preferredRecorder(ctx context.Context, id string) string {
 	return best
 }
 
-func (a *App) deferRecording(ctx context.Context, channel string) bool {
+func (a *App) recordingTarget(ctx context.Context, channel string, inputOnly bool) string {
 	if kept := a.members.Load(); kept == nil || !placeRecordings(kept.nodes) {
-		return false
+		return ""
 	}
-	target := a.preferredRecorder(ctx, channel)
-	if target == "" || target == a.cluster.Self().ID {
-		return false
+	if inputOnly && a.livetv.KeepsLiveInput(ctx, channel) {
+		return ""
 	}
+	target := a.preferredRecorder(ctx, channel, inputOnly)
+	if target == a.cluster.Self().ID {
+		return ""
+	}
+	return target
+}
+
+func (a *App) wakeRecording(ctx context.Context, target string) bool {
 	raw, _ := json.Marshal(liveTVNotice{Kind: "record", NodeID: target})
 	return a.cluster.Publish(ctx, liveTVNoticeTopic, raw) == nil
 }

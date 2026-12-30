@@ -41,6 +41,7 @@ type liveTVWorkRequest struct {
 	viewer          *core.User
 	recordAdmission bool
 	target          *cluster.Node
+	WaitForInput    bool             `json:",omitempty"`
 	RecordingOnly   bool             `json:",omitempty"`
 	ShareOnly       bool             `json:",omitempty"`
 	Choices         *liveTuneOptions `json:",omitempty"`
@@ -581,6 +582,13 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 	case "allowed-session":
 		return nil, l.AllowedSession(ctx, u, in.ID, in.Session)
 	case "tune":
+		// Admission has already been acknowledged. Waiting for the
+		// recorder belongs to startup, outside the private port deadline.
+		if in.WaitForInput {
+			if err := a.livetv.WaitForRecording(ctx, in.ID); err != nil {
+				return nil, err
+			}
+		}
 		in.Caps.DeferLivePlaylist = in.DeferPlaylist
 		return h.TuneWithSession(ctx, u, in.ID, in.Caps, in.Session)
 	case "tune-preview":

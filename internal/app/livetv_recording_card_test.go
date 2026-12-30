@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +21,16 @@ func TestLiveCardRecordingFirst(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
 	dir := t.TempDir()
-	s, err := livetv.New(livetv.Options{DB: base.db, Sealer: base.cfg, Now: clock, Node: "one", Clustered: func() bool { return true }, DVR: func() livetv.DVRSettings { return livetv.DVRSettings{Dir: dir} }})
+	cancelCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var cancelWait atomic.Bool
+	newTimer := func(d time.Duration) *time.Timer {
+		if cancelWait.Swap(false) {
+			cancel()
+		}
+		return time.NewTimer(d)
+	}
+	s, err := livetv.New(livetv.Options{NewTimer: newTimer, DB: base.db, Sealer: base.cfg, Now: clock, Node: "one", Clustered: func() bool { return true }, DVR: func() livetv.DVRSettings { return livetv.DVRSettings{Dir: dir} }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,24 +75,30 @@ func TestLiveCardRecordingFirst(t *testing.T) {
 	}
 
 	channel := channels[0].ID
-	if got := a.preferredRecorder(ctx, channel); got != "one" {
+	if got := a.preferredRecorder(ctx, channel, false); got != "one" {
 		t.Errorf("idle card preference %q", got)
 	}
+	if got := a.preferredRecorder(ctx, channel, true); got != "" {
+		t.Errorf("Record Now waited for an idle card %q", got)
+	}
 	nodes[1].Caps.LiveTVInputs = []string{livetv.ViewerRoute("channel", channel)}
-	if got := a.preferredRecorder(ctx, channel); got != "two" {
+	if got := a.preferredRecorder(ctx, channel, false); got != "two" {
 		t.Errorf("watching peer preference %q", got)
 	}
+	if got := a.recordingTarget(ctx, channel, true); got != "two" {
+		t.Errorf("missing peer with viewer %q", got)
+	}
 	nodes[1].Caps.LiveTVInputs = []string{s.SingleLineHint(ctx, channel)}
-	if got := a.preferredRecorder(ctx, channel); got != "two" {
+	if got := a.preferredRecorder(ctx, channel, false); got != "two" {
 		t.Errorf("one-line peer preference %q", got)
 	}
 	nodes[1].Draining = true
-	if got := a.preferredRecorder(ctx, channel); got != "one" {
+	if got := a.preferredRecorder(ctx, channel, false); got != "one" {
 		t.Errorf("draining peer selected %q", got)
 	}
 	nodes[1].Draining = false
 	nodes[1].Caps.LiveTVRecorder = ""
-	if got := a.preferredRecorder(ctx, channel); got != "" {
+	if got := a.preferredRecorder(ctx, channel, false); got != "" {
 		t.Errorf("placement during rollout %q", got)
 	}
 	if err := press(channels[1].ID); err != nil {
@@ -99,13 +116,51 @@ func TestLiveCardRecordingFirst(t *testing.T) {
 	if tag, reserved := s.RecordingRoute(ctx, channel); tag != nodes[0].Caps.LiveTVRecorder || !reserved {
 		t.Errorf("missing claimed recorder: %q %v", tag, reserved)
 	}
+	if !a.admitCardTune(ctx, liveTVWorkRequest{ID: channel, RecordingOnly: true, WaitForInput: true}) {
+		t.Error("worker declined a viewer before the recording could open its input")
+	}
+	cancelWait.Store(true)
+	_, _, err, handled := a.routeLiveTune(cancelCtx, &core.User{ID: 2}, channel, nil, core.ClientCaps{ClientID: "tv"}, "client")
+	if !handled || !errors.Is(err, context.Canceled) {
+		t.Errorf("same-channel press did not wait for input until canceled: %v", err)
+	}
 	if err := press(channel); !errors.Is(err, livetv.ErrProviderBusy) {
 		t.Errorf("viewer passed a starting recorder: %v", err)
+	}
+	// The padded start passed long ago, but this lease is still live.
+	job.PrePad = 5 * time.Minute
+	if err := st.UpdateJob(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	if tag, reserved := s.RecordingRoute(ctx, channel); tag == "" || !reserved {
+		t.Error("forgot the claimed recording after the start window")
 	}
 	if err := st.ReleaseClaim(ctx, lease); err != nil {
 		t.Fatal(err)
 	}
-	if tag, _ := s.RecordingRoute(ctx, channel); tag != "" {
-		t.Errorf("advertised after release: %s", tag)
+	for _, status := range []dvr.JobStatus{dvr.JobScheduled, dvr.JobRecording, dvr.JobConflict} {
+		job.Status = status
+		if status == dvr.JobConflict {
+			job.PrePad = 0 // even at start, a conflict does not take a line
+		}
+		if err := st.UpdateJob(ctx, &job); err != nil {
+			t.Fatal(err)
+		}
+		if tag, reserved := s.RecordingRoute(ctx, channel); tag != "" || reserved {
+			t.Errorf("%s without a lease held a line: %q %v", status, tag, reserved)
+		}
+		if err := press(channels[1].ID); err != nil {
+			t.Errorf("%s blocked another channel: %v", status, err)
+		}
+	}
+	job.Status, job.PrePad = dvr.JobRecording, time.Minute
+	if err := st.UpdateJob(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimLease(ctx, job.ID, "gone", -time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if tag, reserved := s.RecordingRoute(ctx, channel); tag != "" || reserved {
+		t.Errorf("expired database lease held a line: %q %v", tag, reserved)
 	}
 }

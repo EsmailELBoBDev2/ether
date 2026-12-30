@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 )
 
@@ -20,25 +21,50 @@ func (s *Service) WakeRecorder() {
 	}
 }
 
-// One short preference window per newly due job. A wake does not extend
-// it, and a resumed recording never waits for placement.
+const recorderPreference = 2 * time.Second
+
+// At or after the start (including Record Now), only wait for a peer
+// already serving the channel or its only line. Repeated wakes do not
+// extend the deadline. A failed holder also yields once after release.
 func (d *dvrRuntime) giveRecorderTime(ctx context.Context, job dvr.Job, now time.Time) time.Duration {
-	start, _ := job.Window()
-	if d.s.o.DeferRecording == nil || !job.Status.Pending() || !now.Before(start) {
+	if d.s.o.RecordingTarget == nil || d.s.o.WakeRecording == nil {
 		return 0
 	}
-	if until, ok := d.deferred[job.ID]; ok {
-		return min(until.Sub(now), start.Sub(now))
-	}
-	if !d.s.o.DeferRecording(ctx, job.Programme.ChannelID) {
+	d.mu.Lock()
+	if !job.Status.Pending() {
+		// A peer may have started and then drained during our delay.
+		delete(d.deferred, job.ID)
+		d.mu.Unlock()
 		return 0
 	}
+	until, deferred := d.deferred[job.ID]
+	d.mu.Unlock()
+	if deferred {
+		return until.Sub(now)
+	}
+	start, end := job.Window()
+	if !end.After(now) {
+		return 0
+	}
+	target := d.s.o.RecordingTarget(ctx, job.Programme.ChannelID, !now.Before(start))
+	if target == "" || !d.s.o.WakeRecording(ctx, target) {
+		return 0
+	}
+	until = now.Add(min(recorderPreference, end.Sub(now)))
+	if now.Before(start) && start.Before(until) {
+		until = start
+	}
+	d.mu.Lock()
+	d.deferUntilLocked(job.ID, until)
+	d.mu.Unlock()
+	return until.Sub(now)
+}
+
+func (d *dvrRuntime) deferUntilLocked(id string, until time.Time) {
 	if d.deferred == nil {
 		d.deferred = map[string]time.Time{}
 	}
-	wait := min(2*time.Second, start.Sub(now))
-	d.deferred[job.ID] = now.Add(wait)
-	return wait
+	d.deferred[id] = until
 }
 
 // RecordingRoute looks up the claim itself. A heartbeat cannot tell a
@@ -48,7 +74,10 @@ func (s *Service) RecordingRoute(ctx context.Context, id string) (owner string, 
 	if s.recorder == nil {
 		return "", false
 	}
-	rows, err := s.recorder.store.StartingChannels(ctx, s.o.Now().Add(dvrStartEarly))
+	now := s.o.Now()
+	// A conflict alone reserves nothing. Even a successful first
+	// tune has status conflict while its holder is opening the input.
+	rows, err := s.recorder.store.StartingChannels(ctx, now.Add(-5*time.Second), now.Add(dvrStartEarly))
 	if err != nil || len(rows) == 0 {
 		return "", false
 	}
@@ -68,10 +97,52 @@ func (s *Service) RecordingRoute(ctx context.Context, id string) (owner string, 
 func (s *Service) RecordingReady(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.recordingReadyLocked(id)
+}
+
+func (s *Service) recordingReadyLocked(id string) bool {
 	for _, ss := range s.sessions {
 		if ss.recorder != nil && ss.info.Channel.ID == id && ss.recorder.session.Load() != nil {
 			return true
 		}
 	}
 	return false
+}
+
+func (r *dvrRecorder) publishSession(id string) {
+	s := r.d.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r.session.Store(&id)
+	if s.recordingStarted != nil {
+		close(s.recordingStarted)
+		s.recordingStarted = nil
+	}
+}
+
+// WaitForRecording never asks the provider for the viewer's own line.
+// All channels share one notification, so recheck the requested input
+// after each wake without restarting the timer.
+func (s *Service) WaitForRecording(ctx context.Context, id string) error {
+	timer := s.newTimer(askWaitRecording)
+	defer timer.Stop()
+	for {
+		s.mu.Lock()
+		if s.recordingReadyLocked(id) {
+			s.mu.Unlock()
+			return ctx.Err()
+		}
+		if s.recordingStarted == nil {
+			s.recordingStarted = make(chan struct{})
+		}
+		started := s.recordingStarted
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return &core.RecordingHoldsError{Holds: core.RecordingLine, Cause: ErrProviderBusy}
+		case <-started:
+		}
+	}
 }

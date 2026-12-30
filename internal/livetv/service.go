@@ -173,6 +173,7 @@ type Service struct {
 	latestPersonal        int64
 	onChange              func()
 	sessions              map[string]*session
+	recordingStarted      chan struct{}
 	deviceSwitches        map[string]*deviceSwitch
 	// watched is when each channel was last tuned or playing (guarded by
 	// mu). activeWatched tracks channels with an active viewer right now.

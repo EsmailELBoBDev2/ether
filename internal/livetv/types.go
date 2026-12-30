@@ -523,8 +523,11 @@ type Options struct {
 	WaitingLists core.WaitingLists
 	// WorkAllowed gates the local Live TV worker. Shared lineup reads remain
 	// available on the serving node when media processing is placed elsewhere.
-	WorkAllowed    func() bool
-	DeferRecording func(context.Context, string) bool
+	WorkAllowed func() bool
+	// RecordingTarget returns a different server to wake. After a failed
+	// tune or once the programme starts, only an existing input matters.
+	RecordingTarget func(ctx context.Context, channel string, inputOnly bool) string
+	WakeRecording   func(ctx context.Context, node string) bool
 	// Database is this node's view of whether the database can be reached. While
 	// it can't, every request is refused, and no viewer's silence counts.
 	Database *store.Availability

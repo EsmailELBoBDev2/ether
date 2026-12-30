@@ -1110,14 +1110,16 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var media io.Reader = body
+	if fingerprint != nil {
+		media = io.TeeReader(body, fingerprint)
+	}
+	media = relayPackets(media)
 	for {
-		n, err := body.Read(buf)
+		n, err := media.Read(buf)
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
-			}
-			if fingerprint != nil {
-				_, _ = fingerprint.Write(buf[:n])
 			}
 			_ = rc.Flush()
 		}

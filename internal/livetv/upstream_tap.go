@@ -832,8 +832,9 @@ func (t *upstreamTap) freeRingLocked() {
 	}
 }
 
-// fill copies a non-TS upstream body into the ring until it ends.
+// fill copies a body that could not be indexed into the ring until it ends.
 func (t *upstreamTap) fill(body io.Reader) {
+	body = relayPackets(body)
 	buf := make([]byte, 64<<10)
 	for {
 		n, err := body.Read(buf)
@@ -857,6 +858,7 @@ func (t *upstreamTap) fill(body io.Reader) {
 }
 
 func (t *upstreamTap) fillArchive(body io.Reader, idle *time.Timer) {
+	body = relayPackets(body)
 	buf := make([]byte, 64<<10)
 	for {
 		t.mu.Lock()

@@ -58,6 +58,7 @@ type dvrRuntime struct {
 	diskReservations dvrDiskReservations
 	reserved         map[string]int64
 	watchedCursor    map[string]dvr.Recording
+	removalCursor    dvr.RemovalCursor
 
 	// tune opens the live session a job records; tests replace it.
 	tune func(context.Context, *core.User, string, core.ClientCaps, string) (SessionInfo, error)

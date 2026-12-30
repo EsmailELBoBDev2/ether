@@ -140,12 +140,23 @@ ORDER BY ` + retentionNewestSQL + ` LIMIT 1 OFFSET ?)`
 }
 
 func (s *Store) PendingRecordingRemovals(ctx context.Context) ([]Recording, error) {
-	return s.RemovalsFor(ctx, "")
+	return s.RemovalsFor(ctx, "", nil)
 }
 
-func (s *Store) RemovalsFor(ctx context.Context, node string) ([]Recording, error) {
-	q := `SELECT id,path,size_bytes FROM livetv_dvr_removals WHERE retry_ms<=?`
+// RemovalCursor belongs to one maintenance worker. Skipping a file on
+// another disk must neither defer it for the holder nor block later files.
+type RemovalCursor struct {
+	retryMS int64
+	id      string
+}
+
+func (s *Store) RemovalsFor(ctx context.Context, node string, after *RemovalCursor) ([]Recording, error) {
+	q := `SELECT id,path,size_bytes,retry_ms FROM livetv_dvr_removals WHERE retry_ms<=?`
 	args := []any{s.now().UnixMilli()}
+	if after != nil && after.id != "" {
+		q += " AND (retry_ms,id)>(?,?)"
+		args = append(args, after.retryMS, after.id)
+	}
 	if node != "" {
 		// Do not let a missing server's batch starve another disk.
 		q += ` AND CASE WHEN substr(path,1,1)='{' THEN ` + store.JSONText(store.DialectOf(s.db), "path", "writer") + ` ELSE '' END IN ('',?)`
@@ -157,9 +168,10 @@ func (s *Store) RemovalsFor(ctx context.Context, node string) ([]Recording, erro
 	}
 	defer rows.Close()
 	var pending []Recording
+	var last RemovalCursor
 	for rows.Next() {
 		var rec Recording
-		if err := rows.Scan(&rec.ID, &rec.Path, &rec.SizeBytes); err != nil {
+		if err := rows.Scan(&rec.ID, &rec.Path, &rec.SizeBytes, &last.retryMS); err != nil {
 			return nil, err
 		}
 		if len(rec.Path) > 0 && rec.Path[0] == '{' {
@@ -169,9 +181,19 @@ func (s *Store) RemovalsFor(ctx context.Context, node string) ([]Recording, erro
 			}
 			rec.Path, rec.Writer, rec.MediaPrefix = f.Path, f.Writer, f.Prefix
 		}
+		last.id = rec.ID
 		pending = append(pending, rec)
 	}
-	return pending, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if after != nil {
+		if len(pending) < RetentionBatchSize {
+			last = RemovalCursor{}
+		}
+		*after = last
+	}
+	return pending, nil
 }
 
 // DeferRecordingRemoval gives one maintenance worker the retry window.

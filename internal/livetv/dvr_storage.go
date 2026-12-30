@@ -423,7 +423,7 @@ func removeRecordingFiles(root *os.Root, rel string) error {
 }
 
 func (d *dvrRuntime) retryRecordingRemovals(ctx context.Context, check dvrDeletionCheck) error {
-	pending, err := d.store.RemovalsFor(ctx, d.s.o.Node)
+	pending, err := d.store.RemovalsFor(ctx, d.s.o.Node, &d.removalCursor)
 	if err != nil {
 		return err
 	}

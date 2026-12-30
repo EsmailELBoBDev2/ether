@@ -59,3 +59,51 @@ func TestRecordingMaintenanceSkipsUnrelatedFile(t *testing.T) {
 		})
 	}
 }
+
+func TestDeferredUnlinkPastMissingFiles(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	s := testService(t, Options{Node: "writer", WorkAllowed: func() bool { return false }, DVR: func() DVRSettings { return DVRSettings{Dir: dir, PeerFiles: true} }})
+	st := s.recorder.store
+	for i := 0; i <= dvr.RetentionBatchSize; i++ {
+		id := fmt.Sprintf("job%03d", i)
+		rec := dvr.Recording{ID: id, JobID: id, UserID: 1, Path: filepath.Join(dir, id+".ts"), SizeBytes: 4, MediaPrefix: &dvr.MediaPrefix{Size: 4, Hash: fmt.Sprintf("%x", sha256.Sum256([]byte("news")))}, Status: dvr.JobCompleted}
+		if i == dvr.RetentionBatchSize {
+			rec.Writer = "writer"
+			if err := os.WriteFile(rec.Path, []byte("news"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := st.SaveRecording(ctx, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.QueuePeerRemoval(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 3 {
+		if err := s.recorder.retryRecordingRemovals(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, fmt.Sprintf("job%03d.ts", dvr.RetentionBatchSize))); !os.IsNotExist(err) {
+		t.Error("64 missing legacy files keep the known writer from seeing its queued file after three passes")
+	}
+	var unchanged int
+	if err := s.o.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM livetv_dvr_removals WHERE retry_ms=0").Scan(&unchanged); err != nil || unchanged != dvr.RetentionBatchSize {
+		t.Fatal(unchanged, err)
+	}
+	// The first volume comes back after the cursor passed its entry.
+	first := filepath.Join(dir, "job000.ts")
+	if err := os.WriteFile(first, []byte("news"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.recorder.retryRecordingRemovals(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Error("cursor did not return to the first file", err)
+	}
+}

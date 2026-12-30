@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,18 +70,26 @@ func recordingPeers(t *testing.T, account func(context.Context) (*core.User, err
 func TestLiveCardStopRecording(t *testing.T) {
 	ctx := t.Context()
 	claimed := make(chan context.Context, 1)
+	var jobs atomic.Pointer[dvr.Store]
 	entry, worker := recordingPeers(t, func(ctx context.Context) (*core.User, error) {
-		// Channel setup can also request the account before a job is due.
+		// Channel setup and the planner can request this account before
+		// startDue. Wait only in the recorder after it acquires the lease.
 		if perftrace.Origin(ctx) != "live tv recordings" {
 			return &core.User{ID: 1, IsOwner: true}, nil
 		}
-		select {
-		case claimed <- ctx:
-		case <-ctx.Done():
+		if st := jobs.Load(); st != nil {
+			if _, err := st.ActiveLease(ctx, "stop"); err == nil {
+				select {
+				case claimed <- ctx:
+				case <-ctx.Done():
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
 		}
-		<-ctx.Done()
-		return nil, ctx.Err()
+		return &core.User{ID: 1, IsOwner: true}, nil
 	})
+	jobs.Store(worker.liveDVRLibrary.store)
 	ch, err := worker.livetv.SaveChannel(ctx, livetv.Channel{Name: "News", Number: "1", Kind: "iptv", Enabled: true, StreamURL: "http://127.0.0.1:1/live.ts"})
 	if err != nil {
 		t.Fatal(err)

@@ -102,7 +102,11 @@ func (m *Manager) vaultOrigin(ctx context.Context, e vault.Entry) (core.Release,
 	if e.Season > 0 || e.Episode > 0 {
 		req.Type = core.TypeEpisode
 	}
-	if indexerRequestSkipReason(ctx, req, cl.Config(), e.Source) != "" {
+	// A mixed source can be allowed to list torrents but not NZBs.
+	cfg := cl.Config()
+	source := sourceOf(cfg, e.Source)
+	source.Protocol = core.ProtocolUsenet
+	if indexerRequestSkipReason(ctx, req, cfg, e.Source) != "" || !sources.MayServe(source) {
 		return core.Release{}, core.ErrSourceUnavailable
 	}
 	match := func(rows []core.Release) (core.Release, error) {

@@ -2388,6 +2388,9 @@ func (c *Client) search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	}
 	cats = routedCategories(cfg, caps, req)
 	if len(cats) == 0 {
+		if ctx.Value(vaultRepairKey{}) != nil {
+			core.NoteSearchIncomplete(ctx)
+		}
 		return nil, nil
 	}
 	attempts := c.primarySearchAttempts(req, caps, catState.mode)

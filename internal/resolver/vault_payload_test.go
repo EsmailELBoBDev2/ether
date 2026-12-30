@@ -35,7 +35,7 @@ func (p payloadIndex) FetchNZB(ctx context.Context, r core.Release) ([]byte, err
 
 // The database and aliases survived a server move but the pack folder didn't.
 func TestVaultMissingPayloadPlay(t *testing.T) {
-	for _, mode := range []string{"auto", "exact", "resume", "session", "next-episode", "old-health", "old-dead", "back-online", "original-id", "search", "same-name", "search-error", "other-account", "budget", "refused", "fallback", "wrong-body", "background", "excluded", "named", "anime", "anime-title", "bad-xml", "other-restore", "old-outage"} {
+	for _, mode := range []string{"auto", "exact", "resume", "session", "next-episode", "old-health", "old-dead", "back-online", "original-id", "search", "same-name", "search-error", "other-account", "budget", "refused", "fallback", "wrong-body", "background", "excluded", "named", "anime", "anime-title", "cold-anime", "mixed", "bad-xml", "other-restore", "old-outage"} {
 		t.Run(mode, func(t *testing.T) {
 			req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps()}
 			if mode == "anime-title" {
@@ -66,7 +66,7 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 				q := request.URL.Query()
 				switch q.Get("t") {
 				case "caps":
-					if mode == "anime" || mode == "anime-title" {
+					if mode == "anime" || mode == "anime-title" || mode == "cold-anime" {
 						fmt.Fprint(w, `<caps><searching><search available="yes" supportedParams="q"/></searching><categories><category id="5070" name="Anime"/></categories></caps>`)
 						return
 					}
@@ -126,11 +126,19 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 				cfg.DailyGrabs = 1
 			}
 			cfg.OnlyWhereChosen = mode == "named"
-			if mode == "anime" || mode == "anime-title" {
+			if mode == "anime" || mode == "anime-title" || mode == "cold-anime" {
 				cfg.TVCategories = []int{5070}
 				cfg.MovieCategories = []int{5070}
 			}
-			m := newznab.NewManager(db, []config.Indexer{cfg}, newznab.Options{Vault: lib})
+			opts := newznab.Options{Vault: lib}
+			if mode == "mixed" {
+				cfg.Kind, cfg.NZBs = config.IndexerKindAddon, true
+				opts.Backend = func(config.Indexer) (newznab.Backend, error) {
+					t.Error("called a mixed source for an excluded NZB")
+					return nil, core.ErrSourceUnavailable
+				}
+			}
+			m := newznab.NewManager(db, []config.Indexer{cfg}, opts)
 			t.Cleanup(func() {
 				m.Close() // drain the ordinary asynchronous vault writer
 				switch mode {
@@ -157,6 +165,8 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 			}
 			p := core.QualityProfile{Name: "Library", MaxHeight: 1080, Language: "any"}
 			switch mode {
+			case "mixed":
+				p.Sources = &core.ReleaseSources{From: core.SourcesDebrid}
 			case "named":
 				p.Sources = &core.ReleaseSources{Indexers: []string{"ix"}}
 			case "excluded":
@@ -178,7 +188,7 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 			s := New(idx, fakeHealth{}, nil, testCfg(), Options{Vault: lib, Verifier: verifier})
 			defer s.Close()
 			switch mode {
-			case "search", "same-name", "search-error", "old-dead", "anime", "anime-title", "other-restore":
+			case "search", "same-name", "search-error", "old-dead", "anime", "anime-title", "cold-anime", "other-restore":
 				// No saved indexer result.
 			default:
 				s.unionReleaseSet(req.Title.Key, []core.Release{r})
@@ -227,7 +237,7 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 					}
 				}
 				return
-			case "excluded", "anime", "bad-xml", "old-outage":
+			case "excluded", "anime", "cold-anime", "mixed", "bad-xml", "old-outage":
 				if mode != "excluded" {
 					req.Prefer, req.PreferredOnly = v.ID, true
 				}
@@ -302,7 +312,7 @@ func TestVaultMissingPayloadPlay(t *testing.T) {
 				wantSearch, wantGrab = 1, 0
 			case "back-online":
 				wantGrab = 2
-			case "other-account", "budget", "excluded", "anime":
+			case "other-account", "budget", "excluded", "anime", "mixed", "cold-anime":
 				wantGrab = 0
 			}
 			if searches.Load() != wantSearch || grabs.Load() != wantGrab {

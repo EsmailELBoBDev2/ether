@@ -39,6 +39,9 @@ type unwrittenMark struct {
 	seq   uint64 // of this entry: a commit removes the one it wrote, no newer one
 	stale bool   // a stored row showed the title otherwise than the mark says
 	told  bool   // TMDB said something new, so the other servers are told
+	// knewAdult is that this server knew the title as adult when TMDB said
+	// otherwise. Only such a correction undoes a stored adult mark.
+	knewAdult bool
 }
 
 // wait records that key is to be settled. unwrittenMu is held.
@@ -48,7 +51,7 @@ func (c *Catalog) wait(key core.RatingKey, stale, told bool) {
 	}
 	old := c.unwritten[key]
 	c.markSeq++
-	c.unwritten[key] = unwrittenMark{seq: c.markSeq, stale: stale || old.stale, told: told || old.told}
+	c.unwritten[key] = unwrittenMark{seq: c.markSeq, stale: stale || old.stale, told: told || old.told, knewAdult: old.knewAdult}
 }
 
 // inquiry counts the answers TMDB has given for a key while any of them is
@@ -206,6 +209,11 @@ func (c *Catalog) TMDBHidden(ctx context.Context, key core.RatingKey, adult bool
 	}
 	differs := shown.Valid && shown.Bool != m.hidden
 	c.wait(key, differs, true)
+	if old.raw == "adult" {
+		w := c.unwritten[key]
+		w.knewAdult = true
+		c.unwritten[key] = w
+	}
 	// A cleared mark stays, as raw "": a row queued before the correction
 	// must not bring the old answer back.
 	c.marks.Store(key, m)
@@ -375,36 +383,40 @@ func (c *Catalog) storeMarks(ctx context.Context, tx *sql.Tx, keys []core.Rating
 			}
 			continue
 		}
-		m := v.(tmdbMark)
 		id := "tmdb-mark/" + strconv.FormatInt(int64(key), 10)
-		if !pending.told {
-			// Only an answer from TMDB writes the stored mark. Anything else goes
-			// by what is stored: another server may have heard a newer word.
-			var raw string
-			if err := tx.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, id).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if pending.told {
+			// Only an answer from TMDB writes the stored mark, and none but a
+			// correction of an adult one undoes it. The database checks that on
+			// the row as it is, also after waiting for another server's write.
+			m := v.(tmdbMark)
+			undo := 0
+			if m.raw == "adult" || pending.knewAdult {
+				undo = 1
+			}
+			var err error
+			if m.raw == "" {
+				_, err = tx.ExecContext(ctx, "DELETE FROM catalog_meta WHERE k=? AND (v<>'adult' OR 1=?)", id, undo)
+			} else {
+				_, err = tx.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE catalog_meta.v<>'adult' OR 1=?`, id, m.raw, undo)
+			}
+			if err != nil {
 				return nil, err
 			}
-			m = c.classify(raw, c.isOwnerIncluded(key))
 		}
-		if m.raw == "softcore" {
+		// The row and memory go by what is stored now.
+		var raw string
+		if err := tx.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, id).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		m := c.classify(raw, c.isOwnerIncluded(key))
+		if raw == "softcore" {
 			var kept bool
 			if !c.IncludeErotic() {
 				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key=? AND `+c.keptSQL()+`)`, key).Scan(&kept); err != nil {
 					return nil, err
 				}
 			}
-			m = c.classify(m.raw, kept || c.isOwnerIncluded(key))
-		}
-		if pending.told {
-			var err error
-			if m.raw == "" {
-				_, err = tx.ExecContext(ctx, "DELETE FROM catalog_meta WHERE k=?", id)
-			} else {
-				_, err = tx.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, id, m.raw)
-			}
-			if err != nil {
-				return nil, err
-			}
+			m = c.classify(raw, kept || c.isOwnerIncluded(key))
 		}
 		rows, err := writeHidden(ctx, tx, key, m.hidden)
 		if err != nil {

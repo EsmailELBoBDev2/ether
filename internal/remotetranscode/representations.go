@@ -108,7 +108,7 @@ func (w *Worker) serveMedia(out http.ResponseWriter, r *http.Request, m message,
 		if w.opts.Capabilities.SoftSubtitles && protocol != core.ProtocolHTTP {
 			if v, ok := s.(interface {
 				ServeSoftSubtitle(http.ResponseWriter, *http.Request, int) bool
-			}); ok && v.ServeSoftSubtitle(out, r, m.Subtitle) {
+			}); ok && v.ServeSoftSubtitle(out, r.WithContext(core.WithRelayedText(r.Context())), m.Subtitle) {
 				return
 			}
 		}

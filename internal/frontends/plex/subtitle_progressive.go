@@ -37,9 +37,10 @@ func plexTextRenditions(pr *Request, dec frontend.Decision) bool {
 }
 
 func (s *Server) plexTextTracks(pr *Request, info frontend.MediaInfo, dec frontend.Decision) []int {
-	// Words burned into the picture are delivered: a browser asks for no
-	// track beside them, and a converter that copies none may be another server.
-	if pr == nil || dec.BurnSubtitles || (!plexTextRenditions(pr, dec) && !browserClient(pr)) {
+	// Only renditions need every track beside the picture. Plex Web reads the
+	// selected one, which comes with the picture (sessionSoftSubtitle), and a
+	// track picked later is read from the source when it is asked for.
+	if !plexTextRenditions(pr, dec) {
 		return nil
 	}
 	var tracks []int

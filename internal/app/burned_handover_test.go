@@ -47,10 +47,11 @@ Dialogue: 0,0:00:00.00,0:01:04.00,Default,,0,0,0,,MMMMMMMMMMMM
 	f.stop()
 	ctx := t.Context()
 	door := f.a.cluster.Self().ID
-	// A Plex app that asks for subtitles to be burned in, text ones included.
+	// Plex Web, asked to burn subtitles in, text ones included.
 	app := &balancedApp{t: t, pair: f.pair, header: http.Header{
 		"X-Plex-Token": {"test-owner"}, "X-Plex-Client-Identifier": {"web"}, "X-Plex-Session-Identifier": {"web"},
 		"X-Plex-Product": {"Plex Web"}, "X-Plex-Platform": {"Chrome"}, "Accept": {"application/json"},
+		"X-Plex-Client-Profile-Extra": {"add-transcode-target(type=videoProfile&context=streaming&protocol=dash&container=mp4&videoCodec=h264&audioCodec=aac)"},
 	}}
 	get := func(t *testing.T, path string) []byte {
 		t.Helper()
@@ -116,34 +117,16 @@ Dialogue: 0,0:00:00.00,0:01:04.00,Default,,0,0,0,,MMMMMMMMMMMM
 			// The converter takes one film at a time.
 			until(t, "the earlier conversion ends", func() bool { return len(running(t)) == 0 })
 			query := url.Values{
-				"path": {"/library/metadata/" + f.pair.title.Key.String()}, "mediaIndex": {"0"}, "partIndex": {"0"}, "protocol": {"hls"},
+				"path": {"/library/metadata/" + f.pair.title.Key.String()}, "mediaIndex": {"0"}, "partIndex": {"0"}, "protocol": {"dash"},
 				"directPlay": {"0"}, "directStream": {"0"}, "hasMDE": {"1"}, "videoResolution": {"1280x720"}, "maxVideoBitrate": {"4000"},
 				"session": {codec}, "subtitles": {"burn"}, "subtitleStreamID": {subtitles[codec]},
 			}.Encode()
 			get(t, "/video/:/transcode/universal/decision?"+query)
-			playlist, _ := url.Parse("/video/:/transcode/universal/start.m3u8?" + query)
-			var pieces []string
-			for range 2 {
-				list := string(get(t, playlist.RequestURI()))
-				pieces = nil
-				for line := range strings.SplitSeq(list, "\n") {
-					if line = strings.TrimSpace(line); line != "" && line[0] != '#' {
-						child, err := playlist.Parse(line)
-						if err != nil {
-							t.Fatal(err)
-						}
-						pieces = append(pieces, child.RequestURI())
-					}
-				}
-				if len(pieces) == 0 {
-					t.Fatalf("playlist: %.200s", list)
-				}
-				if !strings.Contains(list, "#EXT-X-STREAM-INF") {
-					break
-				}
-				playlist, _ = url.Parse(pieces[0])
+			if mpd := string(get(t, "/video/:/transcode/universal/start.mpd?"+query)); !strings.Contains(mpd, "<MPD") {
+				t.Fatalf("manifest: %.200s", mpd)
 			}
-			piece := get(t, pieces[0])
+			pieces := "/video/:/transcode/universal/session/" + codec + "/0/"
+			piece := append(get(t, pieces+"header"), get(t, pieces+"0.m4s")...)
 			for _, node := range running(t) {
 				if node == door {
 					t.Fatal("the door converts it")

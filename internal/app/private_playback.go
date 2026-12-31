@@ -53,6 +53,10 @@ func (a *App) buildClusterPlaybackOptionsWithGuard(p *deploymentRuntime, ledger 
 	capabilities.Keyframes = true
 	capabilities.MuxedSubtitles = true
 	capabilities.BurnSubtitles = true
+	// Plex in Chrome, Edge and Firefox plays DASH and reads the selected text
+	// track beside the picture.
+	capabilities.DASH = true
+	capabilities.SoftSubtitles = true
 	capabilities.AuthoredRamp = true
 	capabilities.CopyTimeline = true
 	o.RemoteCapabilities, o.WorkerCapabilities = capabilities, capabilities

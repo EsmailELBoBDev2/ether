@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/subtitles"
 )
 
@@ -24,6 +25,14 @@ func (s *Session) ServeSoftSubtitle(w http.ResponseWriter, req *http.Request, in
 	track := findStream(s.info, s.softSubtitleInputIndex, "subtitle")
 	plain := track != nil && (strings.EqualFold(track.Codec, "subrip") || strings.EqualFold(track.Codec, "srt"))
 	s.mu.Unlock()
+	// The text stops short of the film's end. A server that relays it must
+	// not take that for the end: it goes on from another conversion.
+	cut := func() bool {
+		if core.RelayedText(req.Context()) {
+			panic(http.ErrAbortHandler)
+		}
+		return true
+	}
 	w.Header().Set("Content-Type", "text/x-ssa")
 	flusher, _ := w.(http.Flusher)
 	if plain {
@@ -55,7 +64,7 @@ func (s *Session) ServeSoftSubtitle(w http.ResponseWriter, req *http.Request, in
 		closed, r := s.closed, s.cur
 		s.mu.Unlock()
 		if closed {
-			return true
+			return cut()
 		}
 		if r != nil && r.spec.SoftSubtitlePath == "" {
 			return true // the selected track is absent after source failover
@@ -74,7 +83,7 @@ func (s *Session) ServeSoftSubtitle(w http.ResponseWriter, req *http.Request, in
 			if err == nil {
 				file = f
 			} else if !errors.Is(err, os.ErrNotExist) {
-				return true
+				return cut()
 			}
 		}
 		if file != nil {
@@ -84,7 +93,7 @@ func (s *Session) ServeSoftSubtitle(w http.ResponseWriter, req *http.Request, in
 				if stripHeader {
 					header = append(header, data...)
 					if len(header) > 1<<20 {
-						return true
+						return cut()
 					}
 					events := bytes.Index(header, []byte("[Events]"))
 					if events < 0 {
@@ -115,18 +124,22 @@ func (s *Session) ServeSoftSubtitle(w http.ResponseWriter, req *http.Request, in
 				continue
 			}
 			if err != nil && err != io.EOF {
-				return true
+				return cut()
 			}
 		}
 		s.mu.Lock()
 		done := r != nil && s.cur == r && r.finished && !s.pendingStart && s.resumeAt < 0
+		failed := done && r.err != nil && !r.stopped
 		s.mu.Unlock()
+		if failed {
+			return cut()
+		}
 		if done {
 			return true
 		}
 		select {
 		case <-req.Context().Done():
-			return true
+			return cut()
 		case <-ticker.C:
 		case <-keepalive.C:
 			if _, err := io.WriteString(w, "\n"); err != nil {

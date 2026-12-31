@@ -1357,33 +1357,6 @@ func (s *controlledSession) serveStream(w http.ResponseWriter, q *http.Request) 
 	)
 }
 
-func (s *controlledSession) ServeSoftSubtitle(w http.ResponseWriter, q *http.Request, index int) bool {
-	if local := s.localFallbackSession(); local != nil {
-		if sub, ok := local.(interface {
-			ServeSoftSubtitle(http.ResponseWriter, *http.Request, int) bool
-		}); ok {
-			return sub.ServeSoftSubtitle(w, q, index)
-		}
-		return false
-	}
-	if s.Session == nil {
-		return false
-	}
-	if s.Session.ServeSoftSubtitle(w, q, index) {
-		return true
-	}
-	if q.Context().Err() == nil && s.canRecoverUnbufferedOnDemand() {
-		if local, err := s.r.recoverUnbufferedByID(q.Context(), s.ID()); err == nil && local != nil {
-			if sub, ok := local.(interface {
-				ServeSoftSubtitle(http.ResponseWriter, *http.Request, int) bool
-			}); ok {
-				return sub.ServeSoftSubtitle(w, q, index)
-			}
-		}
-	}
-	return false
-}
-
 func (s *controlledSession) LastAccess() time.Time {
 	if local := s.localFallbackSession(); local != nil {
 		return local.LastAccess()

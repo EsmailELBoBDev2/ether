@@ -501,7 +501,9 @@ func TestFullServerFastStartOffloadsToHardwareWorker(t *testing.T) {
 		t.Fatal("expected default Transcode.FastStart == true")
 	}
 
-	runCase := func(t *testing.T, sessionID string, fullServerOffload bool, workerHW string, wantRamp bool) {
+	// web is Plex Web's request (DASH with the selected text), asked of a server
+	// that offers neither, as an older one does.
+	runCase := func(t *testing.T, sessionID string, fullServerOffload bool, workerHW string, wantRamp bool, web bool) {
 		t.Helper()
 		started := time.Now()
 		db := openFixtureDB(t)
@@ -562,6 +564,9 @@ func TestFullServerFastStartOffloadsToHardwareWorker(t *testing.T) {
 		workerOpts.Self = workerID
 		workerOpts.Guard = guards[1]
 		workerOpts.Encoder = workerEnc
+		if web {
+			base.RemoteCapabilities.DASH, base.RemoteCapabilities.SoftSubtitles = true, true
+		}
 		workerRT, err := NewRuntime(workerOpts)
 		if err != nil {
 			t.Fatal(err)
@@ -630,7 +635,21 @@ func TestFullServerFastStartOffloadsToHardwareWorker(t *testing.T) {
 			t.Fatalf("expected AuthorDistributedRamp to author segments under default FastStart, got %+v", probe.Ramp)
 		}
 
+		if web {
+			selected := 2
+			q.Protocol, q.SoftSubtitleStream = core.ProtocolDASH, &selected
+			q.Info.Streams = append(q.Info.Streams, core.StreamInfo{Index: selected, Type: "subtitle", Codec: "subrip"})
+		}
 		sess, err := frontRT.StartPreparedHLS(ctx, 9, prepared, q)
+		if web {
+			workerEnc.mu.Lock()
+			asked := workerEnc.lastReq.SessionID
+			workerEnc.mu.Unlock()
+			if !errors.Is(err, remotetranscode.ErrUnsupported) || asked != "" {
+				t.Fatalf("a server that offers no DASH was given the film: err=%v started=%q", err, asked)
+			}
+			return
+		}
 		if err != nil || sess == nil {
 			t.Fatalf("StartPreparedHLS failed: sess=%v err=%v", sess, err)
 		}
@@ -655,9 +674,12 @@ func TestFullServerFastStartOffloadsToHardwareWorker(t *testing.T) {
 	}
 
 	t.Run("full-server-hw-worker-default-faststart", func(t *testing.T) {
-		runCase(t, "fs-hw-offload", true, "h264_videotoolbox", false)
+		runCase(t, "fs-hw-offload", true, "h264_videotoolbox", false, false)
 	})
 	t.Run("specialist-libx264-worker-keeps-ramp", func(t *testing.T) {
-		runCase(t, "fs-spec-ramp", false, "", true)
+		runCase(t, "fs-spec-ramp", false, "", true, false)
+	})
+	t.Run("plex-web-not-to-an-older-server", func(t *testing.T) {
+		runCase(t, "fs-web-old", true, "h264_videotoolbox", false, true)
 	})
 }

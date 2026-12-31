@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -83,4 +84,24 @@ func TestSoftSubtitleFollowsEncoderRunsAndRetries(t *testing.T) {
 	if s.ServeSoftSubtitle(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), index+1) {
 		t.Fatal("different stream was accepted")
 	}
+}
+
+// A server that relays the text for another one must see that it was cut short:
+// a shutdown that ended it cleanly would leave the film without subtitles.
+func TestRelayedSoftSubtitleDoesNotEndAsWholeWhenCut(t *testing.T) {
+	index := 2
+	s := &Session{sessionInput: sessionInput{softSubtitleStream: &index, softSubtitleInputIndex: index}, sessionEncoding: sessionEncoding{resumeAt: -1}}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	request := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(gone)
+	if !s.ServeSoftSubtitle(httptest.NewRecorder(), request, index) {
+		t.Fatal("selected stream rejected")
+	}
+	defer func() {
+		if v := recover(); v != http.ErrAbortHandler {
+			t.Fatalf("relayed text ended with %v", v)
+		}
+	}()
+	s.ServeSoftSubtitle(httptest.NewRecorder(), request.WithContext(core.WithRelayedText(gone)), index)
+	t.Fatal("relayed text ended as if whole")
 }

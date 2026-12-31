@@ -68,6 +68,9 @@ type ServerStreamLimitError = core.ServerStreamLimitError
 // ViewerStreamLimitError identifies a viewer's own concurrency limit.
 type ViewerStreamLimitError = core.ViewerStreamLimitError
 
+// RecordingNodeOfflineError reports a recording whose server is offline.
+type RecordingNodeOfflineError = core.RecordingNodeOfflineError
+
 // ProviderConnectionCapError reports that a live media provider's concurrent
 // connection limit has been reached.
 type ProviderConnectionCapError = core.ProviderConnectionCapError

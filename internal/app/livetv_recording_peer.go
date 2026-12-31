@@ -24,14 +24,12 @@ func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove bool)
 	if err != nil {
 		return cluster.Node{}, err
 	}
-	writer := rec.Writer
+	writer, name := rec.Writer, ""
 	var holder cluster.Node
 	for _, n := range nodes {
 		if n.ID == rec.Writer {
 			holder = n
-			if name := strings.TrimSpace(n.Name); name != "" {
-				writer = name
-			}
+			name = strings.TrimSpace(n.Name)
 			break
 		}
 	}
@@ -40,7 +38,7 @@ func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove bool)
 	direct := holder.ID != "" && holder.ID != a.clusterNodeID()
 	if direct {
 		if !liveRelayMember(holder) {
-			return cluster.Node{}, &core.RecordingNodeOfflineError{Node: writer}
+			return cluster.Node{}, &core.RecordingNodeOfflineError{Node: name, ID: writer}
 		}
 		// The writer rechecks the root and file before unlinking.
 		if remove {
@@ -54,7 +52,7 @@ func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove bool)
 			return holder, nil
 		case http.StatusNotFound: // look for a moved volume below
 		default:
-			return cluster.Node{}, &core.RecordingNodeOfflineError{Node: writer}
+			return cluster.Node{}, &core.RecordingNodeOfflineError{Node: name, ID: writer}
 		}
 	}
 	read, cancel := context.WithTimeout(ctx, time.Second)
@@ -75,7 +73,7 @@ func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove bool)
 		}
 		if !liveRelayMember(n) {
 			if writer == "" {
-				writer = n.ID
+				writer, name = n.ID, strings.TrimSpace(n.Name)
 			}
 			continue
 		}
@@ -93,12 +91,12 @@ func (a *App) recordingPeer(ctx context.Context, rec dvr.Recording, remove bool)
 			continue
 		default:
 			if writer == "" {
-				writer = answer.node.ID
+				writer, name = answer.node.ID, strings.TrimSpace(answer.node.Name)
 			}
 		}
 	}
 	if writer != "" {
-		return cluster.Node{}, &core.RecordingNodeOfflineError{Node: writer}
+		return cluster.Node{}, &core.RecordingNodeOfflineError{Node: name, ID: writer}
 	}
 	return cluster.Node{}, core.ErrSourceUnavailable
 }

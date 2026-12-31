@@ -2208,7 +2208,8 @@ func (i *instance) playbackInfoFailure(w http.ResponseWriter, r *http.Request, v
 // reason that no ErrorCode tells would never be read.
 func (i *instance) sayWhy(r *http.Request, err error, reason string) {
 	var bedtime *frontend.ErrBedtime
-	if reason == "" || frontend.RecordingHoldsMessage(err) == "" && !errors.Is(err, frontend.ErrStreamLimit) && !errors.As(err, &bedtime) {
+	if reason == "" || frontend.RecordingHoldsMessage(err) == "" && !errors.Is(err, frontend.ErrStreamLimit) && !errors.As(err, &bedtime) &&
+		!errors.As(err, new(*frontend.RecordingNodeOfflineError)) {
 		return
 	}
 	player, ok := i.host.Sessions.(interface {

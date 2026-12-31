@@ -149,6 +149,10 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	case errors.As(err, &plugin) && plugin.Message != "":
 		return "not_available", http.StatusNotFound, plugin.Message
 	case errors.As(err, &recording):
+		if recording.Node == "" {
+			message := core.RecordingNodeUnknownMessage
+			return "recording_unavailable", http.StatusServiceUnavailable, rowtext.Label(message).Render(rowtext.Locale(languages...), message)
+		}
 		message := core.RecordingNodeOfflineMessage
 		fallback := strings.ReplaceAll(message, "{node}", recording.Node)
 		return "recording_unavailable", http.StatusServiceUnavailable, rowtext.Template(message, "node", recording.Node).Render(rowtext.Locale(languages...), fallback)

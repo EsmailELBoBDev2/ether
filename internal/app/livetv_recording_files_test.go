@@ -174,6 +174,19 @@ func TestPeerRecordingFiles(t *testing.T) {
 	if code, _, text := frontend.PlaybackSourceProblem(err); code != "recording_unavailable" {
 		t.Error("playback lost the offline reason", text, err)
 	}
+	// A server that was stopped leaves the cluster, and its name with it.
+	rec.Writer = nodes[1].ID
+	if err := worker.liveDVRLibrary.store.SaveRecording(ctx, &rec); err != nil {
+		t.Fatal(err)
+	}
+	members := entry.cluster.(*stubMembership)
+	all := members.nodes
+	members.nodes = func() []cluster.Node { return all()[:1] }
+	_, err = entry.openPlacedRecording(ctx, src)
+	if _, _, text := frontend.PlaybackSourceProblem(err); text != core.RecordingNodeUnknownMessage {
+		t.Errorf("a server that left is named %q: %v", text, err)
+	}
+	members.nodes = all
 	nodes[1].Live = true
 	if code := deletePeerRecording(t, entry, rec.ID); code != 200 {
 		t.Fatal("delete", code)

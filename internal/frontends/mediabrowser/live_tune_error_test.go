@@ -59,6 +59,7 @@ func TestARefusalsReasonReachesThePlayer(t *testing.T) {
 		{recording, true},
 		{&core.ViewerStreamLimitError{Viewer: "v", InUse: 1, Limit: 1}, true},
 		{bedtime, true},
+		{&core.RecordingNodeOfflineError{Node: "attic"}, true},
 		{livetv.ErrProviderBusy, true}, // a stream limit too: "rate limits"
 		{errors.New("broken"), false},
 	} {

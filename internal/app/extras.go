@@ -117,16 +117,19 @@ func (a *App) buildExtras() {
 	// trailer cache code in a separate folder, so neither evicts the other and
 	// their log lines carry their own component.
 	if cacheDir != "" {
+		tools := func() (string, string) {
+			if a.transcoder != nil {
+				return a.transcoder.FFmpegPath(), a.transcoder.FFprobePath()
+			}
+			cfg := a.cfg.Read().Transcode
+			ffmpeg, ffprobe, _ := transcode.FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
+			return ffmpeg, ffprobe
+		}
 		a.sideClips = extras.New(extras.Options{
 			OperatorPolicy: a.cfg.OperatorPolicy(),
-			TrailerTools: func() (string, string) {
-				if a.transcoder != nil {
-					return a.transcoder.FFmpegPath(), a.transcoder.FFprobePath()
-				}
-				cfg := a.cfg.Read().Transcode
-				ffmpeg, ffprobe, _ := transcode.FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
-				return ffmpeg, ffprobe
-			},
+			// yt-dlp keeps only a clip's first minutes with this ffmpeg; the image has none on PATH.
+			ThemeFFmpeg:  func() string { ffmpeg, _ := tools(); return ffmpeg },
+			TrailerTools: tools,
 			CacheDir:     filepath.Join(filepath.Dir(cacheDir), "side-clips"),
 			Config:       func() config.Extras { return extras.SideClipConfig(a.cfg.Read().Extras) },
 			Logger:       a.log,

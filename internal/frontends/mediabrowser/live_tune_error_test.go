@@ -81,7 +81,7 @@ func TestARefusalsReasonReachesThePlayer(t *testing.T) {
 			if tc.told && got.Message != "" {
 				want = []string{"tv: " + got.Message}
 			}
-			if !slices.Equal(sessions.told, want) || tc.told && !film && got.Message == "" {
+			if !slices.Equal(sessions.told, want) || tc.told && got.Message == "" && !(film && tc.err == livetv.ErrProviderBusy) {
 				t.Errorf("film=%v %v: told %q, answered %q", film, tc.err, sessions.told, got.Message)
 			}
 		}

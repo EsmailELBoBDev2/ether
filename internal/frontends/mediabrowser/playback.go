@@ -2260,6 +2260,8 @@ func (i *instance) playbackInfoError(w http.ResponseWriter, v *frontend.Viewer, 
 		body["Message"] = msg
 	} else if serverFull {
 		body["Message"] = frontend.PlaybackUnavailableMessage(languages...)
+	} else if errors.As(err, new(*frontend.ViewerStreamLimitError)) {
+		body["Message"] = frontend.PlaybackStreamLimitMessage(languages...)
 	} else if errors.As(err, &bedtime) {
 		body["Message"] = bedtime.Error()
 	} else if errors.Is(err, frontend.ErrVideoTranscodingDisabled) {

@@ -70,7 +70,11 @@ async function check() {
  const video = { currentTime: 5, paused: false, ended: false,
   addTextTrack() { const t={cues:[],addCue(c){this.cues.push(c)},removeCue(c){const i=this.cues.indexOf(c);if(i<0)throw Object.assign(new Error('the cue is not listed'),{name:'NotFoundError'});this.cues.splice(i,1)}};created.push(t);return t },
   addEventListener(e,f){listeners.set(e,f)}, removeEventListener(e){listeners.delete(e)} };
- const player = { _currentPlayOptions: { transcodingOffsetTicks: 100000000 },setCueAppearance(){} };
+ // As the pinned player: it keeps the number of the track it shows, renders one
+ // only when that number changes, and forgets it when the track is destroyed.
+ const player = { _currentPlayOptions: { transcodingOffsetTicks: 100000000 },setCueAppearance(){}, shown:-1,
+  destroyCustomTrack(_, slot) { window.__etherSubtitles.stop(this, slot); this.shown=-1 },
+  showTrack(index, url) { if (this.shown===index) return; this.destroyCustomTrack(video,0); this.shown=index; window.__etherSubtitles.start(this,video,{Language:'eng'},null,0,url) } };
  let requests=[];
  global.fetch = async (url, options) => {
   let reads = 0;
@@ -115,6 +119,15 @@ async function check() {
  created[0].cues.length=0;
  window.__etherSubtitles.stop(player,0);
  assert.equal(created[0].mode,'disabled');assert.equal(listeners.size,0);
+
+ // A quality change reloads the stream and names the same track again.
+ player.showTrack(2,'http://ether/subtitles/2.js?ether_stream=1&play=a');await tick();
+ listeners.get('emptied')();
+ player.showTrack(2,'http://ether/subtitles/2.js?ether_stream=1&play=b');await tick();
+ assert.equal(requests.at(-1).url.searchParams.get('play'),'b','the new stream is not read');
+ assert.equal(created[0].mode,'showing');assert.equal(created[0].cues.length,1);
+ player.destroyCustomTrack(video,0);
+ assert.equal(listeners.size,0);
 
  const g = {
   getCurrentLocale() { return this.locale; },

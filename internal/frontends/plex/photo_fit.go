@@ -24,10 +24,12 @@ func photoDimensions(r *http.Request) (int, int) {
 }
 
 // Match ordinary 2:3 portrait boxes. Requests with custom crops keep the
-// normal source rendition and final raster fit.
+// normal source rendition and final raster fit. So do boxes under 500 px:
+// badges have smallest sizes in pixels, chosen for a poster that wide, so a
+// smaller poster is painted at 500 and scaled down with everything on it.
 func portraitPhotoCanvas(r *http.Request) context.Context {
 	width, height := photoDimensions(r)
-	if r.URL.Path == "/photo/:/transcode" && width >= 165 && width <= 2666 &&
+	if r.URL.Path == "/photo/:/transcode" && width >= 500 && width <= 2666 &&
 		(height == 0 || height == width*3/2 || height == (width*3+1)/2) {
 		return kitimages.WithPortraitCanvasWidth(r.Context(), width)
 	}

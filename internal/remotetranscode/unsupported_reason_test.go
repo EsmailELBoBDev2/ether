@@ -123,3 +123,20 @@ func TestSourceSubtitleInMatroskaNeedsACapableWorker(t *testing.T) {
 		}
 	}
 }
+
+// The selected track may be delivered as a rendition; a server that does not
+// write them is not asked for the film.
+func TestTextRenditionsNeedAWorkerThatWritesThem(t *testing.T) {
+	_, _, start := fixture(t)
+	r := core.HLSRequest{Decision: start.Decision, TextSubtitleStreams: []int{2}, TextSubtitleSource: "release"}
+	r.Info.Streams = []core.StreamInfo{{Index: 0, Type: "video", Codec: "hevc"}, {Index: 2, Type: "subtitle", Codec: "subrip"}}
+	r.Decision.SubtitleStream = 2
+	capable := Supported()
+	capable.TextRenditions = true
+	if reason := UnsupportedReason(r, capable); reason != "" {
+		t.Errorf("reason %q", reason)
+	}
+	if reason := UnsupportedReason(r, Supported()); reason != "text subtitles" {
+		t.Errorf("on an older worker: reason %q", reason)
+	}
+}

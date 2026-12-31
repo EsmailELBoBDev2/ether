@@ -120,7 +120,7 @@ func (a *Adapter) StartHLSOwned(ctx context.Context, r core.HLSRequest) (core.HL
 		return nil, nil, errors.New("remotetranscode: invalid assignment")
 	}
 	r = transcode.ForAnotherNode(r)
-	start := Start{MediaGeneration: r.MediaGeneration, Ramp: r.Ramp, Resume: cloneResume(r.Resume), RecoveryStart: core.CloneRecoveryStart(r.RecoveryStart), Keyframes: append([]core.KeyframePoint(nil), r.Info.Keyframes...), SoftSubtitleStream: r.SoftSubtitleStream, Protocol: r.Protocol, ReleaseID: r.ReleaseID, Identity: assignment.Identity, Grant: assignment.Grant, Expires: assignment.Expires, Info: r.Info, Decision: r.Decision, Offset: r.StartOffset, SegmentDuration: r.SegmentDuration, QualityPinned: r.QualityPinned, PMSDASH: r.PMSDASH, JoinAudioFragments: r.JoinAudioFragments, IndependentProof: r.RequireIndependentProof}
+	start := Start{MediaGeneration: r.MediaGeneration, Ramp: r.Ramp, Resume: cloneResume(r.Resume), RecoveryStart: core.CloneRecoveryStart(r.RecoveryStart), Keyframes: append([]core.KeyframePoint(nil), r.Info.Keyframes...), SoftSubtitleStream: r.SoftSubtitleStream, Text: textTracks(r), Protocol: r.Protocol, ReleaseID: r.ReleaseID, Identity: assignment.Identity, Grant: assignment.Grant, Expires: assignment.Expires, Info: r.Info, Decision: r.Decision, Offset: r.StartOffset, SegmentDuration: r.SegmentDuration, QualityPinned: r.QualityPinned, PMSDASH: r.PMSDASH, JoinAudioFragments: r.JoinAudioFragments, IndependentProof: r.RequireIndependentProof}
 	b, err := json.Marshal(start)
 	if err != nil || len(b) > MaxMessage-1024 {
 		return nil, nil, ErrUnsupported
@@ -137,6 +137,9 @@ func (a *Adapter) StartHLSOwned(ctx context.Context, r core.HLSRequest) (core.HL
 			return nil, nil, errors.New("remotetranscode: adapter capacity")
 		}
 		s = &Session{adapter: a, id: assignment.Identity, start: b, done: make(chan struct{})}
+		if start.Text != nil {
+			s.text = start.Text.Streams
+		}
 		a.sessions[s.id] = s
 	}
 	a.mu.Unlock()
@@ -292,6 +295,8 @@ type Session struct {
 	adapter     *Adapter
 	id          Identity
 	start       []byte
+	text        []int     // the text tracks the start carries
+	cues        cueWindow // the last answer to TextSubtitleCues
 	mu          sync.Mutex
 	done        chan struct{}
 	lease       LeaseState

@@ -57,6 +57,7 @@ func (a *App) buildClusterPlaybackOptionsWithGuard(p *deploymentRuntime, ledger 
 	// track beside the picture.
 	capabilities.DASH = true
 	capabilities.SoftSubtitles = true
+	capabilities.TextRenditions = true
 	capabilities.AuthoredRamp = true
 	capabilities.CopyTimeline = true
 	o.RemoteCapabilities, o.WorkerCapabilities = capabilities, capabilities

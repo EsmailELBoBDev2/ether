@@ -201,6 +201,11 @@ func (m *Manager) distributedRefusal(st *hardwareState, req core.HLSRequest) str
 				return "picture size, depth or filters"
 			}
 		}
+		for _, index := range req.TextSubtitleStreams {
+			if sub := findStream(req.Info, index, "subtitle"); sub == nil || !distributedDecoder(f, sub.Codec) {
+				return "subtitle format"
+			}
+		}
 		if req.SoftSubtitleStream != nil {
 			if proto == core.ProtocolHTTP {
 				return "subtitles over HTTP"

@@ -1174,6 +1174,8 @@ type fallbackResponseWriter struct {
 	status      int
 	passthrough bool
 	intercepted bool
+
+	unreachableOnly bool
 }
 
 func (w *fallbackResponseWriter) Header() http.Header {
@@ -1188,7 +1190,8 @@ func (w *fallbackResponseWriter) WriteHeader(status int) {
 		return
 	}
 	w.status = status
-	if status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusGatewayTimeout || status == http.StatusGone {
+	answered := status == http.StatusServiceUnavailable || status == http.StatusNotFound || status == http.StatusConflict
+	if status == http.StatusBadGateway || status == http.StatusGatewayTimeout || status == http.StatusGone || answered && !w.unreachableOnly {
 		w.intercepted = true
 		return
 	}
@@ -1223,6 +1226,18 @@ func (s *controlledSession) serveWithLocalFallback(
 	remoteServe func(http.ResponseWriter, *http.Request),
 	localServe func(core.HLSSession, http.ResponseWriter, *http.Request),
 ) {
+	s.serveFallback(w, q, false, remoteServe, localServe)
+}
+
+// serveFallback serves from the converting server, and from here once that one
+// is lost. With unreachableOnly, only an answer that did not come counts as lost.
+func (s *controlledSession) serveFallback(
+	w http.ResponseWriter,
+	q *http.Request,
+	unreachableOnly bool,
+	remoteServe func(http.ResponseWriter, *http.Request),
+	localServe func(core.HLSSession, http.ResponseWriter, *http.Request),
+) {
 	if local := s.localFallbackSession(); local != nil {
 		localServe(local, w, q)
 		return
@@ -1239,7 +1254,7 @@ func (s *controlledSession) serveWithLocalFallback(
 		remoteServe(w, q)
 		return
 	}
-	fw := &fallbackResponseWriter{dst: w, headers: make(http.Header)}
+	fw := &fallbackResponseWriter{dst: w, headers: make(http.Header), unreachableOnly: unreachableOnly}
 	remoteServe(fw, q)
 	if !fw.intercepted && fw.status != 0 {
 		return

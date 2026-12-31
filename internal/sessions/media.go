@@ -903,11 +903,29 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if err := b.workerSubtitles(&request); err != nil {
 		return "", err
 	}
+	// The native RTX encoder does not expose the text output. Keep its existing
+	// delivery and attach the additional renditions to sessions that use the
+	// shared FFmpeg demuxer, here or on another server.
+	if proto == core.ProtocolHLS && request.Decision.Enhancement.State != "selected" {
+		renditions := hlsStreamTextTracks(protocol, s.caps, ps.Info)
+		request.SeekableTextSubtitles = len(renditions) > 0
+		for _, index := range renditions {
+			if !slices.Contains(request.TextSubtitleStreams, index) {
+				request.TextSubtitleStreams = append(request.TextSubtitleStreams, index)
+			}
+		}
+	}
+	if len(request.TextSubtitleStreams) > 0 {
+		request.TextSubtitleSource = sourceRevision(ps)
+		if request.TextSubtitleSource == "" && proto == core.ProtocolHLS && (protocol == "jellyfin" || protocol == "emby") {
+			request.TextSubtitleSource = "session-" + id + "-" + ps.ID
+		}
+	}
 	remote := b.deps.DistributedHLS
 	// A continuous stream starts anew on every seek, and ending one on another
 	// server ends the play it read. An app here keeps one play, so its
 	// continuous stream is converted on this server.
-	distributed := remote != nil && request.Protocol != core.ProtocolHTTP && !request.QualityRungs && len(request.TextSubtitleStreams) == 0 && remote.Supports(request)
+	distributed := remote != nil && request.Protocol != core.ProtocolHTTP && !request.QualityRungs && remote.Supports(request)
 	if !distributed {
 		b.logLocalConversion(id, remote, request, true)
 	}
@@ -1021,24 +1039,6 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}
 		if b.deps.Transcoder == nil {
 			return "", core.ErrNotAvailable
-		}
-		// The distributed and native RTX encoders do not expose the text
-		// output. Keep their existing delivery and attach the additional
-		// renditions to sessions that use the shared FFmpeg demuxer.
-		if proto == core.ProtocolHLS && request.Decision.Enhancement.State != "selected" {
-			renditions := hlsStreamTextTracks(protocol, s.caps, ps.Info)
-			request.SeekableTextSubtitles = len(renditions) > 0
-			for _, index := range renditions {
-				if !slices.Contains(request.TextSubtitleStreams, index) {
-					request.TextSubtitleStreams = append(request.TextSubtitleStreams, index)
-				}
-			}
-		}
-		if len(request.TextSubtitleStreams) > 0 {
-			request.TextSubtitleSource = sourceRevision(ps)
-			if request.TextSubtitleSource == "" && proto == core.ProtocolHLS && (protocol == "jellyfin" || protocol == "emby") {
-				request.TextSubtitleSource = "session-" + id + "-" + ps.ID
-			}
 		}
 		var leaseErr error
 		lease, leaseErr = b.mintEncoderInput(ctx, s.playID)

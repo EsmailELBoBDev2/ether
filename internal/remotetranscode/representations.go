@@ -1,8 +1,10 @@
 package remotetranscode
 
 import (
+	"encoding/json"
 	"math"
 	"net/http"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -13,7 +15,7 @@ func (a *Adapter) SupportsRequest(r core.HLSRequest) bool {
 
 func mediaOperation(op string) bool {
 	switch op {
-	case "playlist", "segment", "rung-playlist", "rung-segment", "manifest", "init", "media", "http", "soft-subtitle":
+	case "playlist", "segment", "rung-playlist", "rung-segment", "manifest", "init", "media", "http", "soft-subtitle", "text-playlist", "text-segment", "text-cues":
 		return true
 	}
 	return false
@@ -111,6 +113,24 @@ func (w *Worker) serveMedia(out http.ResponseWriter, r *http.Request, m message,
 			}); ok && v.ServeSoftSubtitle(out, r.WithContext(core.WithRelayedText(r.Context())), m.Subtitle) {
 				return
 			}
+		}
+	case "text-playlist", "text-segment", "text-cues":
+		if tracks, ok := s.(textRenditions); ok && w.opts.Capabilities.TextRenditions && protocol != core.ProtocolHTTP {
+			switch m.Op {
+			case "text-playlist":
+				tracks.ServeTextSubtitlePlaylist(out, r, m.Subtitle)
+			case "text-segment":
+				tracks.ServeTextSubtitleSegment(out, r, m.Subtitle, m.Segment)
+			case "text-cues":
+				cues, err := tracks.TextSubtitleCues(m.Subtitle, time.Duration(m.From), time.Duration(m.To))
+				if err != nil {
+					http.Error(out, "subtitle window unavailable", http.StatusUnprocessableEntity)
+					return
+				}
+				out.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(out).Encode(cues)
+			}
+			return
 		}
 	case "http":
 		if w.opts.Capabilities.HTTP && protocol == core.ProtocolHTTP {

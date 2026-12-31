@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,9 @@ type Capabilities struct {
 	// BurnSubtitles: the worker draws a selected track of the source file into
 	// the picture, reading it from the same input.
 	BurnSubtitles bool `json:",omitempty"`
+	// TextRenditions: the worker writes text tracks of the source file beside
+	// the picture and answers for them piece by piece.
+	TextRenditions bool `json:",omitempty"`
 	// RecoveryStart negotiates instruction transport only, never successful recovery.
 	CopyTimeline  bool `json:",omitempty"`
 	AuthoredRamp  bool `json:",omitempty"`
@@ -71,6 +75,7 @@ type Start struct {
 	RecoveryStart      *core.RecoveryStart  `json:",omitempty"`
 	Keyframes          []core.KeyframePoint `json:",omitempty"`
 	SoftSubtitleStream *int                 `json:",omitempty"`
+	Text               *TextTracks          `json:",omitempty"`
 	Protocol           string               `json:",omitempty"`
 	ReleaseID          string
 	Identity           Identity
@@ -131,6 +136,8 @@ type message struct {
 	Representation int      `json:",omitempty"`
 	State          string   `json:",omitempty"`
 	Subtitle       int      `json:",omitempty"`
+	From           int64    `json:",omitempty"` // of a text-cues window, in nanoseconds
+	To             int64    `json:",omitempty"`
 }
 type status struct {
 	IndependentSegments bool           `json:",omitempty"`
@@ -259,7 +266,11 @@ func UnsupportedReason(r core.HLSRequest, c Capabilities) string {
 			return "soft subtitles"
 		}
 	}
-	b, err := json.Marshal(Start{MediaGeneration: r.MediaGeneration, Ramp: r.Ramp, Resume: cloneResume(r.Resume), RecoveryStart: core.CloneRecoveryStart(r.RecoveryStart), Keyframes: r.Info.Keyframes, ReleaseID: r.ReleaseID, Info: r.Info, Decision: r.Decision, Offset: r.StartOffset, SegmentDuration: r.SegmentDuration, QualityPinned: r.QualityPinned, PMSDASH: r.PMSDASH, JoinAudioFragments: r.JoinAudioFragments, IndependentProof: r.RequireIndependentProof})
+	carried := textTracks(r)
+	if carried != nil && (!c.TextRenditions || r.Protocol == core.ProtocolHTTP || !carried.valid(r.Info)) {
+		return "text subtitles"
+	}
+	b, err := json.Marshal(Start{Text: carried, MediaGeneration: r.MediaGeneration, Ramp: r.Ramp, Resume: cloneResume(r.Resume), RecoveryStart: core.CloneRecoveryStart(r.RecoveryStart), Keyframes: r.Info.Keyframes, ReleaseID: r.ReleaseID, Info: r.Info, Decision: r.Decision, Offset: r.StartOffset, SegmentDuration: r.SegmentDuration, QualityPinned: r.QualityPinned, PMSDASH: r.PMSDASH, JoinAudioFragments: r.JoinAudioFragments, IndependentProof: r.RequireIndependentProof})
 	if err != nil || len(b) > MaxMessage-8192 {
 		return "start message size"
 	}
@@ -273,7 +284,9 @@ func UnsupportedReason(r core.HLSRequest, c Capabilities) string {
 	if decision.SubtitleStream >= 0 {
 		soft := r.SoftSubtitleStream != nil && *r.SoftSubtitleStream == decision.SubtitleStream
 		muxed := c.MuxedSubtitles && r.SoftSubtitleStream == nil && transcode.MuxedSourceSubtitle(r.Info, decision, r.Protocol)
-		if !soft && !muxed {
+		text := textTracks(r)
+		rendition := text != nil && c.TextRenditions && slices.Contains(text.Streams, decision.SubtitleStream)
+		if !soft && !muxed && !rendition {
 			return "subtitle selection"
 		}
 		decision.SubtitleStream = -1 // Selection is validated above; retain original DTO on wire/backend.

@@ -112,8 +112,6 @@ func localConversionReason(remote DistributedHLS, q core.HLSRequest, rungsStayLo
 		return "adaptive quality ladder"
 	case rungsStayLocal && q.Protocol == core.ProtocolHTTP:
 		return "continuous stream"
-	case len(q.TextSubtitleStreams) > 0:
-		return "text subtitles"
 	}
 	if explainer, ok := remote.(interface{ UnsupportedReason(core.HLSRequest) string }); ok {
 		return explainer.UnsupportedReason(q)

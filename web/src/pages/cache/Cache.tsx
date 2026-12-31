@@ -199,6 +199,7 @@ function preloadFailureReasons(summary: PreloadStatus["failureSummary"]) {
     { count: summary?.source, label: t("The source failed") },
     { count: summary?.unavailable, label: t("No matching source was available") },
     { count: summary?.unplayable, label: t("The source contained no playable file") },
+    { count: summary?.unsaved, label: t("No saved source yet, and preloading does not fetch one") },
     { count: summary?.service, label: t("Could not find or open a source") },
     { count: summary?.read, label: t("Could not finish fetching the file") },
     { count: summary?.storage, label: t("The file did not stay in the cache") },

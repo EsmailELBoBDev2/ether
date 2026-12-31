@@ -180,13 +180,28 @@ func (r *Runtime) endUnrecoverable(id string, reason error) {
 	if errors.Is(reason, ErrDenied) {
 		return
 	}
+	// A database that does not answer says nothing about whether the film can
+	// go on. Neither such an attempt nor the time until it counts toward giving
+	// up.
+	silent := !r.answers(context.Background())
 	limit := r.o.EncoderRecoveryLimit
 	if errors.Is(reason, ErrPending) && !errors.Is(reason, errTryRunning) {
 		limit *= 2
 	}
 	r.mu.Lock()
 	x := r.executions[id]
-	if x == nil || x.stopping || x.localFallback != nil || x.failedSince.IsZero() || !x.givenUp && time.Since(x.failedSince) < limit {
+	if x == nil || x.stopping || x.localFallback != nil || x.failedSince.IsZero() {
+		r.mu.Unlock()
+		return
+	}
+	from := x.failedSince
+	if silent {
+		x.unansweredAt = time.Now()
+	}
+	if x.unansweredAt.After(from) {
+		from = x.unansweredAt
+	}
+	if silent || !x.givenUp && time.Since(from) < limit {
 		r.mu.Unlock()
 		return
 	}

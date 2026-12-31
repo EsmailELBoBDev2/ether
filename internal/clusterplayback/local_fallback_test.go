@@ -1498,3 +1498,27 @@ func TestOnlyGivenUpConversionsAreCalledEnded(t *testing.T) {
 		h.front.mu.Unlock()
 	}
 }
+
+// A recovery that fails while the database does not answer counts for nothing:
+// neither the attempt nor the time before it.
+func TestRecoveryFailingOnASilentDatabaseIsNotGivenUp(t *testing.T) {
+	silent := true
+	r := &Runtime{o: Options{DB: openFixtureDB(t), EncoderRecoveryLimit: time.Hour, DatabaseSilent: func() bool { return silent }}, executions: map[string]*execution{}}
+	// A running takeover ends the stream only after it, so nothing is stopped here.
+	x := &execution{failedSince: time.Now().Add(-2 * time.Hour), encoderRecoverDone: make(chan struct{})}
+	r.executions["s"] = x
+	r.endUnrecoverable("s", context.DeadlineExceeded)
+	if x.givenUp {
+		t.Fatal("given up on a silent database")
+	}
+	silent = false
+	r.endUnrecoverable("s", ErrNoEligibleTarget)
+	if x.givenUp {
+		t.Fatal("the time the database was silent counts")
+	}
+	x.unansweredAt = time.Now().Add(-2 * time.Hour)
+	r.endUnrecoverable("s", ErrNoEligibleTarget)
+	if !x.givenUp {
+		t.Fatal("never given up, with a database that has answered all along")
+	}
+}

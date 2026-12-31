@@ -27,6 +27,7 @@ type execution struct {
 	previous                      []*bufferedSession
 	recoveryCaps                  remotetranscode.Capabilities
 	failedSince                   time.Time
+	unansweredAt                  time.Time // a recovery attempt last failed with the database silent
 	failedProbes                  int
 	initial                       *initialAdmission
 	output                        *bufferedSession

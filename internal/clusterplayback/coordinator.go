@@ -1201,6 +1201,20 @@ func (r *Runtime) releaseSource(ctx context.Context, id string) {
 	}
 }
 
+// releaseHeld releases what a conversion reads when another play reads the same
+// source. The source is the viewer's for that film, not one play's: a tab reload
+// leaves no stop, and the next press reads it too. Ending the old play then ends
+// its own reading and nothing of the new one.
+func (r *Runtime) releaseHeld(s *ownedSource, session string) bool {
+	if r.o.SourceHeld == nil || !r.o.SourceHeld(s.playID, session) {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s.released = true
+	return true
+}
+
 func (r *Runtime) retire(ctx context.Context, x *execution) error {
 	// Source handovers preserve the execution fence but change the source
 	// PlayID/binding used by terminal evidence. Keep the initial admission

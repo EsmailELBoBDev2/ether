@@ -290,6 +290,7 @@ func (r *Runtime) sourceOperation(ctx context.Context, peer nodewire.Identity, m
 					return sourceResponse{}, ErrPending
 				}
 			}
+			released = released || r.releaseHeld(s, f.Session)
 			if !released && r.o.Playback.RetireSource(s.playID, s.life) != nil {
 				return sourceResponse{}, ErrPending
 			}

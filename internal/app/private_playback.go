@@ -93,6 +93,9 @@ func (a *App) buildClusterPlaybackOptionsWithGuard(p *deploymentRuntime, ledger 
 		o.SourcePolicy = a.privateSourcePolicy
 		o.Playback = a.playback
 		o.ActiveViewer = a.users.ActiveUser
+		o.SourceHeld = func(playID, session string) bool {
+			return a.frontends != nil && a.frontends.broker != nil && a.frontends.broker.SourceHeld(playID, session)
+		}
 		var err error
 		o.SourceAccess, err = playback.NewSourceAccess(a.playback, 4096, 4096)
 		if err != nil {

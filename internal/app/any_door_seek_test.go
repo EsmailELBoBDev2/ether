@@ -30,12 +30,12 @@ func TestConvertedFilmSkips(t *testing.T) {
 	f.at(last)
 
 	// fMP4 is delivered by another path.
-	f.stop()
+	f.over(f.stop)
 	stop := f.open("mp4", 0)
 	f.play()
 	f.at(last - 4)
 	f.at(3)
-	stop()
+	f.over(stop)
 
 	// Continue watching: the first piece asked for is in the middle.
 	stop = f.open("ts", 30*time.Second)

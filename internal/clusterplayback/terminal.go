@@ -148,6 +148,7 @@ func (r *Runtime) terminalOperation(ctx context.Context, peer nodewire.Identity,
 					return terminalReply{}, ErrPending
 				}
 			}
+			released = released || r.releaseHeld(source, q.Fence.Session)
 			if !released {
 				if e = r.o.Playback.RetireSource(source.playID, life); e != nil {
 					return terminalReply{}, ErrPending

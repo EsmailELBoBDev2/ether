@@ -92,8 +92,10 @@ type Options struct {
 	LocalBusy         func() bool
 	// LocalConverting is how many videos this server converts right now,
 	// without those of the named transcode session and play.
-	LocalConverting        func(session, play string) int
-	LocalRecovery          LocalRecovery
+	LocalConverting func(session, play string) int
+	LocalRecovery   LocalRecovery
+	// SourceHeld reports that a play other than session reads the source playID.
+	SourceHeld             func(playID, session string) bool
 	OnTranscodeNodeChanged func(playID, sessionID, nodeID string)
 }
 type Runtime struct {

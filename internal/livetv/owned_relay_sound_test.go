@@ -23,6 +23,23 @@ func TestTVRelayAudioSharing(t *testing.T) {
 	}
 }
 
+// The first viewer decides what a source that changes to 5.1 later becomes, so a
+// player that takes stereo AAC only never shares the output of one without a limit.
+func TestAStereoAACPlayerHasItsOwnRelayOutput(t *testing.T) {
+	key := func(limits ...core.AudioLimit) relayOutputKey {
+		return outputKey(&session{}, core.ClientCaps{AudioCodecs: []string{"aac"}, AudioLimits: limits}, core.Decision{VideoCopy: true, AudioCopy: true}, 2*time.Second)
+	}
+	limit := func(n int) core.AudioLimit {
+		return core.AudioLimit{Codec: "aac", Name: "audio.channels", Type: "upperBound", Value: n}
+	}
+	if key(limit(2)) == key() {
+		t.Error("shares the output of a player without a limit")
+	}
+	if key(limit(2)) != key(limit(2)) || key(limit(6)) != key() {
+		t.Error("splits an output that suits both")
+	}
+}
+
 func TestTVRelayAudioChange(t *testing.T) {
 	caps := plexTV
 	caps.VideoCodecs = []string{"h264"}

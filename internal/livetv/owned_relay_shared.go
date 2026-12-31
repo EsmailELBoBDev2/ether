@@ -25,6 +25,19 @@ type relayOutputKey struct {
 	cut               time.Duration
 	viewer            int64  // personal channels are private to a viewer
 	audience          string // viewers who may not see the same backups don't share
+	aacChannels       int    // the most channels its player takes in AAC, 0 for no limit
+}
+
+// aacChannelLimit is the viewer's limit below 5.1. The first viewer's limit
+// decides what a source that changes later is converted to for everybody.
+func aacChannelLimit(caps core.ClientCaps) int {
+	n := 0
+	for _, limit := range caps.AudioLimits {
+		if (limit.Codec == "aac" || limit.Codec == "*") && limit.Name == "audio.channels" && limit.Type == "upperBound" && limit.Value < 6 && (n == 0 || limit.Value < n) {
+			n = limit.Value
+		}
+	}
+	return n
 }
 
 type sharedRelay struct {
@@ -47,6 +60,7 @@ func outputKey(ss *session, caps core.ClientCaps, dec core.Decision, cut time.Du
 		video:        strings.Join(caps.VideoCodecs, ","), audio: strings.Join(caps.AudioCodecs, ","),
 		height: caps.MaxHeight, bitrate: caps.MaxBitrateKbps, audience: ss.info.Channel.audience,
 		copyOnly: caps.NoVideoTranscode, hdr: caps.HDR10, dv: caps.DolbyVision,
+		aacChannels: aacChannelLimit(caps),
 	}
 	if ss.info.Channel.Personal != nil {
 		key.viewer = ss.info.UserID
@@ -140,6 +154,9 @@ func (s *Service) joinRecoveringRelay(ss *session, src StreamSource, headers htt
 		// An extra ability on the joining player cannot change that output.
 		if !p.caps.DolbyVision {
 			key.dv = false
+		}
+		if key.aacChannels == 0 {
+			key.aacChannels = aacChannelLimit(p.caps) // fewer channels suit it too
 		}
 		// Planning can overlap a recovery or its last viewer leaving.
 		p.tl.mu.Lock()

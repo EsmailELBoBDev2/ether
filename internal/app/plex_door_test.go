@@ -67,10 +67,10 @@ func plexDoorPlay(app *balancedApp, hls bool) (id, file, playlist string, stop f
 
 func TestPlexDoorLoss(t *testing.T) {
 	t.Setenv("ETHER_TEST_DOOR_APP", "plex")
-	for _, mode := range []string{"report", "restart", "progressive", "split", "remote", "drain", "part", "hls", "read", "dash", "stop"} {
+	for _, mode := range []string{"report", "restart", "progressive", "remote-restart", "split", "remote", "drain", "part", "hls", "read", "dash", "stop"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("ETHER_TEST_PLEX_MODE", mode)
-			if mode == "remote" {
+			t.Setenv("ETHER_TEST_PLEX_MODE", strings.TrimPrefix(mode, "remote-"))
+			if strings.HasPrefix(mode, "remote") {
 				t.Setenv("ETHER_TEST_DOOR_REMOTE", "1")
 			}
 			if mode == "drain" {
@@ -92,10 +92,15 @@ func plexDoorQuery(app *balancedApp, delivery string) string {
 	return "?path=/library/metadata/" + app.pair.title.Key.String() + "&session=plex-door&mediaIndex=0&partIndex=0&hasMDE=1&directPlay=0&" + delivery
 }
 
-// plexDoorCopy starts the play as a copied HLS stream and reads its first piece.
+// plexDoorCopy starts the play as a copied HLS stream, or with a remote worker
+// as a converted one, and reads its first piece.
 func plexDoorCopy(app *balancedApp) {
 	app.header = plexDoorHeader()
-	query := plexDoorQuery(app, "directStream=1&protocol=hls")
+	delivery := "directStream=1&protocol=hls"
+	if os.Getenv("ETHER_TEST_DOOR_REMOTE") != "" {
+		delivery = "directStream=0&protocol=hls&maxVideoBitrate=2000"
+	}
+	query := plexDoorQuery(app, delivery)
 	app.call("GET", "/video/:/transcode/universal/decision"+query, "")
 	_, segments := doorHLS(app, "/video/:/transcode/universal/start.m3u8"+query)
 	if len(segments) == 0 {

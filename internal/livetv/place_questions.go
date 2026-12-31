@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -15,13 +16,6 @@ import (
 //
 // A place that has run out all the same is taken only after its server was asked
 // whether it still shows it (askHolders).
-
-// placePromise is what one server was promised. It holds for these places only, and
-// the next question of that server replaces it.
-type placePromise struct {
-	holders []string
-	until   time.Time
-}
 
 // newHolder names the stream a place is for, and the server that shows it.
 func (s *Service) newHolder() string {
@@ -60,38 +54,32 @@ func (s *Service) ShownPlaces(holders []string) []string {
 }
 
 // PromisePlaces promises another server its places. Only for a server that can't reach
-// the database itself: others can take what runs out while it does.
+// the database itself: others can take what runs out while it does. A question names
+// the places of that moment, so it adds to what was promised before and takes nothing
+// back.
 func (s *Service) PromisePlaces(node string, holders []string) {
-	asked := time.Now()
+	now := time.Now()
 	s.loginPool.mu.Lock()
 	defer s.loginPool.mu.Unlock()
 	if s.loginPool.promised == nil {
-		s.loginPool.promised = map[string]placePromise{}
+		s.loginPool.promised = map[string]time.Time{}
 	}
-	s.loginPool.promised[node] = placePromise{holders: slices.Clone(holders), until: asked.Add(loginSlotFor)}
-}
-
-// renewHolders is renewLoginSlot for the streams of another server.
-func (s *Service) renewHolders(ctx context.Context, holders []string, now time.Time) error {
-	for _, holder := range holders {
-		if _, err := s.o.DB.ExecContext(ctx, `UPDATE livetv_login_slots SET until_ms=? WHERE holder=?`, now.Add(loginSlotFor).UnixMilli(), holder); err != nil {
-			return err
+	for holder, until := range s.loginPool.promised {
+		if !now.Before(until) {
+			delete(s.loginPool.promised, holder)
 		}
 	}
-	return nil
+	for _, holder := range holders {
+		if holderNode(holder) == node {
+			s.loginPool.promised[holder] = now.Add(LoginPlaceFor)
+		}
+	}
 }
 
 // PlacesPromised tells that every other server promised these places when it was asked
 // at asked.
 func (s *Service) PlacesPromised(asked time.Time, holders []string) {
-	s.loginPool.mu.Lock()
-	defer s.loginPool.mu.Unlock()
-	until := asked.Add(loginSlotFor)
-	for _, l := range s.loginPool.live {
-		if slices.Contains(holders, l.holder) && l.until.Before(until) {
-			l.until = until
-		}
-	}
+	s.keepPromised(holders, asked.Add(LoginPlaceFor))
 }
 
 // askHolders asks the servers whose places at a sign-in have run out whether they
@@ -133,27 +121,24 @@ func (s *Service) askHolders(ctx context.Context, source, login string, asked ma
 	for range questions {
 		shown = append(shown, <-answers...)
 	}
-	return s.renewHolders(ctx, shown, time.Now())
+	_, err = s.extendPlaces(ctx, s.o.DB, shown, LoginPlaceFor)
+	return err
 }
 
 // renewPromised writes down the places promised to other servers in the transaction
 // of a new claim, which would count them as free.
-func (s *Service) renewPromised(ctx context.Context, tx *sql.Tx, source, login string, now time.Time) error {
+func (s *Service) renewPromised(ctx context.Context, tx *sql.Tx, source, login string) error {
 	s.loginPool.mu.Lock()
-	promised := map[string]time.Time{}
-	for node, p := range s.loginPool.promised {
-		if !now.Before(p.until) {
-			delete(s.loginPool.promised, node)
-			continue
-		}
-		for _, holder := range p.holders {
-			promised[holder] = p.until
-		}
-	}
+	promised := maps.Clone(s.loginPool.promised)
 	s.loginPool.mu.Unlock()
 	for holder, until := range promised {
-		if _, err := tx.ExecContext(ctx, `UPDATE livetv_login_slots SET until_ms=? WHERE source_id=? AND login_id=? AND holder=? AND until_ms<?`,
-			until.UnixMilli(), source, login, holder, until.UnixMilli()); err != nil {
+		left := time.Until(until)
+		if left <= 0 {
+			continue
+		}
+		end, at := s.placeEnd(left)
+		if _, err := tx.ExecContext(ctx, `UPDATE livetv_login_slots SET until_ms=`+end+` WHERE source_id=? AND login_id=? AND holder=?`,
+			at, source, login, holder); err != nil {
 			return err
 		}
 	}

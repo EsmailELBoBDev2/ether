@@ -784,9 +784,10 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			_ = s.stop(ss.info.ID, u, false)
 		}
 	}()
-	if ss.recorder != nil && s.o.Transferable != nil {
-		// Restore the ordinary hold before joining any shared viewer input.
-		s.refreshViewerLogins(ctx, nil)
+	if ss.recorder != nil && s.o.Node != "" {
+		// The lines here are held long from now on. The recording doesn't
+		// wait for that.
+		go s.renewNow(s.serviceContext())
 	}
 	s.notifySessionsChanged()
 	s.beginPersonal(c, u)

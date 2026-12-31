@@ -156,7 +156,7 @@ func TestLiveNewBootKeepsProviderHold(t *testing.T) {
 			}
 			defer b.db.ExecContext(ctx, "DELETE FROM livetv_login_slots WHERE source_id=?", tc.name)
 			if tc.hold != livetv.LoginPlaceFor {
-				held, err := b.livetv.RenewViewerPlaces(ctx, worker.ID, []string{holder})
+				held, _, err := b.livetv.RenewViewerPlaces(ctx, worker.ID, []string{holder}, tc.hold)
 				if err != nil || len(held) != 1 {
 					t.Fatal("old holder did not renew", err)
 				}

@@ -57,14 +57,20 @@ func TestAPlaceIsPromisedWhileNobodyReachesTheDatabase(t *testing.T) {
 		c.two.PromisePlaces("one", c.one.HeldPlaces())
 		c.runOut()
 		busy(t, c, true)
-		if held, err := c.one.renewLoginSlot(t.Context(), c.held, time.Now()); err != nil || !held {
-			t.Fatalf("back again, the first server has lost its place: %v, %v", held, err)
+		if !renewed(t, c.one, c.held) {
+			t.Fatal("back again, the first server has lost its place")
 		}
 	})
-	t.Run("the next question replaces it", func(t *testing.T) {
+	t.Run("a later question that names fewer takes nothing back", func(t *testing.T) {
 		c := begin(t, nothing)
 		c.two.PromisePlaces("one", c.one.HeldPlaces())
 		c.two.PromisePlaces("one", nil)
+		c.runOut()
+		busy(t, c, true)
+	})
+	t.Run("nobody promises a third server's places", func(t *testing.T) {
+		c := begin(t, nothing)
+		c.two.PromisePlaces("other", c.one.HeldPlaces())
 		c.runOut()
 		busy(t, c, false)
 	})
@@ -80,8 +86,8 @@ func TestAPlaceIsPromisedWhileNobodyReachesTheDatabase(t *testing.T) {
 		c = begin(t, func(holders []string) []string { return c.one.ShownPlaces(append(holders, "one.other")) })
 		c.runOut()
 		busy(t, c, true)
-		if held, err := c.one.renewLoginSlot(t.Context(), c.held, time.Now()); err != nil || !held {
-			t.Fatalf("the first server has lost its place: %v, %v", held, err)
+		if !renewed(t, c.one, c.held) {
+			t.Fatal("the first server has lost its place")
 		}
 	})
 	t.Run("its server doesn't know it or doesn't answer", func(t *testing.T) {

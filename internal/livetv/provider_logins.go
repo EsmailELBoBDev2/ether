@@ -290,9 +290,7 @@ func (s *Service) writeLoginStreams(ctx context.Context, write guideImportWriter
 }
 
 type loginPool struct {
-	viewers  map[string]*loginLease
-	batch    sync.Mutex
-	running  bool
+	running  bool // the loop that renews the places
 	mu       sync.Mutex
 	live     map[string]*loginLease
 	failed   map[string]time.Time
@@ -302,10 +300,10 @@ type loginPool struct {
 	silent   map[string]time.Time        // when a source's panel last didn't answer that
 	refused  map[string]loginRefusal
 	asked    map[string]*loginAnswer
-	ended    map[string]time.Time    // when a stream last ended on a sign-in
-	before   map[string][]time.Time  // and the ends before that one, for a sign-in with more than one line
-	who      map[string]string       // whose sign-in all this is about (know)
-	promised map[string]placePromise // to other servers, by theirs
+	ended    map[string]time.Time   // when a stream last ended on a sign-in
+	before   map[string][]time.Time // and the ends before that one, for a sign-in with more than one line
+	who      map[string]string      // whose sign-in all this is about (know)
+	promised map[string]time.Time   // places of other servers, until when
 }
 
 // newest is what the provider last said of a sign-in.
@@ -408,36 +406,33 @@ func (s *Service) recheckLogin(ctx context.Context, src *Source, source string, 
 }
 
 type loginLease struct {
-	guard                                      atomic.Pointer[viewerGuard]
 	source, login, accountID, key, holder, raw string
 	slot, limit, refs, number                  int
-	until                                      time.Time // when its place runs out if nothing renews it
 	headers                                    http.Header
-	cancel                                     context.CancelFunc
 	lost                                       atomic.Bool
 	served                                     atomic.Bool // the provider has delivered on it
 	label                                      string
 	grants                                     map[*inputGrant]struct{}
 	onLost                                     context.CancelFunc
-	transferable, ordinary                     chan struct{}
-	enableTransfer                             sync.Once
+
+	// The hold on the line (line_lease.go).
+	s         *Service
+	ctx       context.Context // ends with the right to the line
+	cancel    context.CancelFunc
+	unhook    func() bool
+	timer     *time.Timer
+	guard     atomic.Pointer[lineGuard]
+	ends      time.Time // the place counts until then at least, by the last saved write
+	promise   time.Time // the other servers keep it until then (keepPromised)
+	due       time.Time // the next renewal
+	recorders int       // recordings that keep it between two starts
+	failing   bool      // a run of failed renewals is told once
 }
 
 // LoginPlaceFor is how long a stream's place at its provider is kept without
-// being renewed. No other server uses the connection before that.
+// being renewed, while no other server is there to take the stream over soon.
+// No other server uses the connection before that.
 const LoginPlaceFor = 45 * time.Second
-
-const (
-	loginSlotFor    = LoginPlaceFor
-	loginRenewEvery = 10 * time.Second
-	loginRenewRetry = time.Second // after a renewal that failed
-	loginRenewLeast = 5 * time.Second
-	// A transferable viewer renews every second. Stop the input two seconds
-	// before another server can use the slot, including on a partition.
-	viewerRenewEvery = time.Second
-	viewerFenceAfter = 4 * time.Second
-	viewerSlotFor    = 6 * time.Second
-)
 
 // One local shared input holds one database slot, however many viewers join.
 // Different nodes atomically compete for the same bounded set of slots.
@@ -614,12 +609,12 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 		if err := s.askHolders(ctx, source, slotLogin, asked); err != nil {
 			return nil, nil, err
 		}
-		holder, claimed := s.newHolder(), time.Now()
-		slot, reported, err := s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged)
+		holder, claimed, span := s.newHolder(), time.Now(), s.placeSpan(ctx)
+		slot, reported, err := s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged, span)
 		if err == nil && slot < 0 && reported {
 			if a = s.recheckLogin(ctx, src, source, candidate, a); a != nil {
 				claimed = time.Now()
-				slot, _, err = s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged)
+				slot, _, err = s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged, span)
 			} else if !accountUsableAt(p.newest(account, nil), now) {
 				ended, other = append(ended, candidate.ID), other-1
 			}
@@ -628,7 +623,6 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 			return nil, nil, err
 		}
 		if slot >= 0 {
-			run, cancel := context.WithCancel(s.serviceContext())
 			label := providerLoginLabel(src, candidate)
 			// Several accounts can share the same host or masked prefix.
 			number := 0
@@ -638,15 +632,8 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 					break
 				}
 			}
-			l := &loginLease{number: number, source: source, login: slotLogin, accountID: candidate.ID, key: key, holder: holder, slot: slot, until: claimed.Add(loginSlotFor), limit: limit, label: label, refs: 1, raw: target, headers: h, cancel: cancel, grants: map[*inputGrant]struct{}{}}
-			if s.o.Node != "" {
-				l.transferable = make(chan struct{})
-				l.ordinary = make(chan struct{})
-			}
-			p.mu.Lock()
-			p.live[key] = l
-			p.mu.Unlock()
-			go s.renewLogin(run, l)
+			l := &loginLease{number: number, source: source, login: slotLogin, accountID: candidate.ID, key: key, holder: holder, slot: slot, limit: limit, label: label, refs: 1, raw: target, headers: h, grants: map[*inputGrant]struct{}{}}
+			s.holdPlace(l, claimed, span)
 			return l, nil, nil
 		}
 	}
@@ -662,8 +649,9 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 // Count and claim in the same transaction so different inputs and nodes
 // cannot both consume the last slot when some capacity is reserved.
 //
-// full tells that only the provider's own count left no slot.
-func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder string, account *ProviderAccount, limit, unmanaged int) (slot int, full bool, err error) {
+// full tells that only the provider's own count left no slot. The place is
+// written for span.
+func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder string, account *ProviderAccount, limit, unmanaged int, span time.Duration) (slot int, full bool, err error) {
 	tx, err := s.o.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return -1, false, err
@@ -673,7 +661,7 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 		return -1, false, err
 	}
 	now := time.Now()
-	if s.o.Node != "" && !s.alone() && store.DialectOf(s.o.DB) == store.Postgres {
+	if s.o.Node != "" && store.DialectOf(s.o.DB) == store.Postgres {
 		ms, err := store.ClockMillis(ctx, store.Postgres, tx)
 		if err != nil {
 			return -1, false, err
@@ -684,7 +672,7 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 	if err != nil {
 		return -1, false, err
 	}
-	if err := s.renewPromised(ctx, tx, source, login, now); err != nil {
+	if err := s.renewPromised(ctx, tx, source, login); err != nil {
 		return -1, false, err
 	}
 	commit := func() error {
@@ -709,7 +697,7 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 		return -1, ours+unmanaged < limit, commit()
 	}
 	for slot = 0; slot < limit; slot++ {
-		result, err := tx.ExecContext(ctx, `INSERT INTO livetv_login_slots(source_id,login_id,slot,holder,until_ms,claimed_ms) VALUES(?,?,?,?,?,?) ON CONFLICT(source_id,login_id,slot) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until_ms,claimed_ms=excluded.claimed_ms WHERE livetv_login_slots.until_ms<=?`, source, login, slot, holder, now.Add(loginSlotFor).UnixMilli(), now.UnixMilli(), now.UnixMilli())
+		result, err := tx.ExecContext(ctx, `INSERT INTO livetv_login_slots(source_id,login_id,slot,holder,until_ms,claimed_ms) VALUES(?,?,?,?,?,?) ON CONFLICT(source_id,login_id,slot) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until_ms,claimed_ms=excluded.claimed_ms WHERE livetv_login_slots.until_ms<=?`, source, login, slot, holder, now.Add(span).UnixMilli(), now.UnixMilli(), now.UnixMilli())
 		if err != nil {
 			return -1, false, err
 		}
@@ -724,145 +712,35 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 	return -1, false, commit()
 }
 
-// renewLogin keeps the lease's place until the stream ends. A database that is
-// busy or away for a while must not cut a stream whose place still counts: a
-// renewal that fails is tried again until the place has run out. On a server
-// that is alone it is tried for as long as it takes, for nobody else can have
-// taken the place. On others the servers around it can promise it (PlacesPromised).
-func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
-	timer := time.NewTimer(loginRenewEvery)
-	defer timer.Stop()
-	failing := false
-	transfer := l.transferable
-	for {
-		select {
-		case <-ctx.Done():
-			s.loginPool.mu.Lock()
-			if l.onLost != nil {
-				l.onLost()
-			}
-			s.loginPool.mu.Unlock()
-			return
-		case <-transfer:
-			transfer = nil
-			if !s.watchViewerLogin(ctx, l) {
-				return
-			}
-			timer.Reset(loginRenewEvery)
-			continue
-		case <-timer.C:
-		}
-		now := time.Now()
-		s.loginPool.mu.Lock()
-		until := l.until
-		s.loginPool.mu.Unlock()
-		left := until.Sub(now)
-		// A write that waits keeps its turn, so it gets half of the time left.
-		wait := max(left/2, loginRenewLeast)
-		if left > 0 && !s.alone() {
-			wait = min(wait, left)
-		}
-		attempt, cancel := context.WithTimeout(ctx, wait)
-		held, err := s.renewLoginSlot(attempt, l, now)
-		cancel()
-		if ctx.Err() != nil {
-			timer.Reset(0)
-			continue
-		}
-		if held {
-			failing = false
-			timer.Reset(loginRenewEvery)
-			continue
-		}
-		s.loginPool.mu.Lock()
-		until = l.until // other servers can have promised it meanwhile
-		s.loginPool.mu.Unlock()
-		if err != nil && (time.Now().Before(until) || s.alone()) {
-			if !failing {
-				s.logger().Warn("live stream's provider connection could not be renewed; trying again", "source", l.source, "took", time.Since(now), "left", time.Until(until), "error", err)
-			}
-			failing = true
-			timer.Reset(loginRenewRetry)
-			continue
-		}
-		s.logger().Warn("live stream ended: its provider connection was lost", "source", l.source, "taken", err == nil, "error", err)
-		s.fenceLogin(l)
-		return
-	}
-}
-
-func (s *Service) fenceLogin(l *loginLease) {
-	s.loginPool.mu.Lock()
-	l.lost.Store(true)
-	if l.onLost != nil {
-		l.onLost()
-	}
-	for g := range l.grants {
-		g.cancel()
-	}
-	grants := make([]*inputGrant, 0, len(l.grants))
-	for g := range l.grants {
-		grants = append(grants, g)
-	}
-	s.loginPool.mu.Unlock()
-	for _, g := range grants {
-		s.inputRelay.taps.release(g)
-	}
-}
-
 func (s *Service) alone() bool { return s.o.Alone == nil || s.o.Alone() }
-
-// renewLoginSlot keeps the lease's place from now on for loginSlotFor. It is false
-// without an error when somebody else has it. One that ran out while the database
-// was away is still the lease's own as long as nobody else has taken it.
-func (s *Service) renewLoginSlot(ctx context.Context, l *loginLease, now time.Time) (bool, error) {
-	result, err := s.o.DB.ExecContext(ctx, `UPDATE livetv_login_slots SET until_ms=? WHERE source_id=? AND login_id=? AND slot=? AND holder=?`,
-		now.Add(loginSlotFor).UnixMilli(), l.source, l.login, l.slot, l.holder)
-	if err != nil {
-		return false, err
-	}
-	n, err := result.RowsAffected()
-	if err != nil || n != 1 {
-		return false, err
-	}
-	s.loginPool.mu.Lock()
-	l.until = now.Add(loginSlotFor)
-	s.loginPool.mu.Unlock()
-	return true, nil
-}
 
 // renewRunOut takes back the places of the streams that run here in the
 // transaction of a new claim, which would count them as free: they run out while
-// the database is away. renewed is for after the commit.
+// the database is away from a server that nobody else could take them from, or
+// that was promised them. renewed is for after the commit.
 func (s *Service) renewRunOut(ctx context.Context, tx *sql.Tx, source, login string, now time.Time) (renewed func(), err error) {
+	open := s.unshared()
 	var out []*loginLease
+	var holders []string
 	s.loginPool.mu.Lock()
 	for _, l := range s.loginPool.live {
-		if l.source == source && l.login == login && l.guard.Load() == nil && !l.lost.Load() && !now.Before(l.until) {
-			out = append(out, l)
+		if l.source == source && l.login == login && !l.lost.Load() && !now.Before(l.ends) && (open || l.guard.Load().valid(time.Now())) {
+			out, holders = append(out, l), append(holders, l.holder)
 		}
 	}
 	s.loginPool.mu.Unlock()
-	until := now.Add(loginSlotFor)
-	held := out[:0]
-	for _, l := range out {
-		result, err := tx.ExecContext(ctx, `UPDATE livetv_login_slots SET until_ms=? WHERE source_id=? AND login_id=? AND slot=? AND holder=?`,
-			until.UnixMilli(), l.source, l.login, l.slot, l.holder)
-		if err != nil {
-			return nil, err
-		}
-		if n, err := result.RowsAffected(); err != nil {
-			return nil, err
-		} else if n == 1 {
-			held = append(held, l)
-		}
+	start := time.Now()
+	held, err := s.extendPlaces(ctx, tx, holders, LoginPlaceFor)
+	if err != nil {
+		return nil, err
 	}
 	return func() {
 		s.loginPool.mu.Lock()
 		defer s.loginPool.mu.Unlock()
-		for _, l := range held {
-			if l.until.Before(until) {
-				l.until = until
+		for _, l := range out {
+			if end := start.Add(LoginPlaceFor); slices.Contains(held, l.holder) && !l.lost.Load() && l.ends.Before(end) {
+				l.ends = end
+				s.guardLocked(l)
 			}
 		}
 	}, nil

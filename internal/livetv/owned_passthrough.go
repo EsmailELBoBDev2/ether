@@ -225,7 +225,7 @@ func (o *providerOrigin) get(ctx context.Context, uri string, n, off int64) ([]b
 }
 
 func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, limit int64) ([]byte, *url.URL, error) {
-	if !o.login.mayRead(ctx) {
+	if !o.login.mayRead() {
 		return nil, nil, ErrProviderBusy
 	}
 	if (n != 0 || off != 0) && !validHLSByteRange(n, off) {
@@ -235,6 +235,8 @@ func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, li
 	if n > 0 {
 		in.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+n-1))
 	}
+	ctx, unbind := o.login.bind(ctx)
+	defer unbind()
 	res, err := o.s.upstreamWithHeaders(ctx, raw, in, o.headers, o.source, o.policy, raw != o.source, o.public)
 	if err != nil {
 		return nil, nil, err
@@ -243,7 +245,7 @@ func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, li
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
 		return nil, nil, providerResponseError(res.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(o.login.guardBody(ctx, res.Body), limit+1))
+	body, err := io.ReadAll(io.LimitReader(o.login.guardBody(res.Body, func() {}), limit+1))
 	if err != nil {
 		return nil, nil, o.policy.requestError(err)
 	}

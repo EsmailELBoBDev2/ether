@@ -80,6 +80,7 @@ func (r *dvrRecorder) keepLogin(account, channel string, own *loginLease) {
 			return false
 		}
 		l.refs++
+		l.recorders++
 		r.login.Store(l)
 		return true
 	}
@@ -130,6 +131,10 @@ func (r *dvrRecorder) keptLast(source, id string) int {
 // dropLogin gives it back.
 func (r *dvrRecorder) dropLogin() {
 	if l := r.login.Swap(nil); l != nil {
+		p := &r.d.s.loginPool
+		p.mu.Lock()
+		l.recorders--
+		p.mu.Unlock()
 		r.d.s.releaseLogin(l)
 	}
 }

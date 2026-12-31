@@ -46,8 +46,8 @@ func TestLiveStreamOutlivesABusyDatabase(t *testing.T) {
 		lives  bool
 		failed int // a run of failed renewals is told once
 	}{
-		{name: "six seconds", held: 16 * time.Second, lives: true}, // the first renewal is due after ten
-		{name: "forty seconds", held: 40 * time.Second, lives: true, failed: 1},
+		{name: "six seconds", held: 16 * time.Second, lives: true},   // the first renewal is due after ten
+		{name: "forty seconds", held: 40 * time.Second, lives: true}, // a write waits as long as the place counts
 		{name: "until the place has run out", held: 46 * time.Second, others: true, failed: 1},
 		{name: "an hour in which other servers promise the place", held: time.Hour, others: true, kept: true, lives: true, failed: 1},
 		{name: "an hour on a server that is alone", held: time.Hour, lives: true, failed: 1},
@@ -97,27 +97,41 @@ func TestLiveStreamOutlivesABusyDatabase(t *testing.T) {
 	}
 }
 
-// The place itself, on either database: it goes on for its holder while it
-// counts, and for nobody else.
+// renewed writes the lease's place anew and tells whether it is still its own.
+func renewed(t *testing.T, s *Service, l *loginLease) bool {
+	t.Helper()
+	held, err := s.extendPlaces(t.Context(), s.o.DB, []string{l.holder}, LoginPlaceFor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(held) == 1
+}
+
+// The place itself, on either database: it goes on for its holder while nobody
+// else has it, and never gets shorter.
 func TestLoginPlaceRenewal(t *testing.T) {
 	s := testService(t, Options{})
 	l, _ := placedStream(t, s)
-	renewed := func(when string, now time.Time, want bool) {
-		t.Helper()
-		if held, err := s.renewLoginSlot(t.Context(), l, now); err != nil || held != want {
-			t.Fatalf("%s: held %v, want %v (%v)", when, held, want, err)
-		}
+	later := time.Now().Add(time.Hour).UnixMilli()
+	if _, err := s.o.DB.ExecContext(t.Context(), `UPDATE livetv_login_slots SET until_ms=?`, later); err != nil {
+		t.Fatal(err)
 	}
-	start := time.Now()
-	renewed("after ten seconds", start.Add(10*time.Second), true)
-	renewed("just before it runs out", start.Add(54*time.Second), true)
-	renewed("after it has run out, and nobody took it", start.Add(200*time.Second), true)
-	// It ran out while the database was away, and a second stream comes first.
+	if !renewed(t, s, l) || savedPlace(t, s.o.DB, l.holder).UnixMilli() != later {
+		t.Fatal("a renewal shortened the place")
+	}
+	// It ran out while the database was away, and nobody took it.
+	if _, err := s.o.DB.ExecContext(t.Context(), `UPDATE livetv_login_slots SET until_ms=1`); err != nil {
+		t.Fatal(err)
+	}
+	if !renewed(t, s, l) || time.Until(savedPlace(t, s.o.DB, l.holder)) <= 0 {
+		t.Fatal("lost a place that nobody took")
+	}
+	// It ran out again, and a second stream comes first.
 	if _, err := s.o.DB.ExecContext(t.Context(), `UPDATE livetv_login_slots SET until_ms=1`); err != nil {
 		t.Fatal(err)
 	}
 	s.loginPool.mu.Lock()
-	l.until = start
+	l.ends = time.Now()
 	s.loginPool.mu.Unlock()
 	if other, err := s.leaseLogin(t.Context(), l.source, "https://panel.example/live/one/secret/2.ts", http.Header{}); !errors.Is(err, ErrProviderBusy) {
 		t.Fatalf("the only connection was given to a second stream: %v, %v", other, err)
@@ -125,7 +139,9 @@ func TestLoginPlaceRenewal(t *testing.T) {
 	if _, err := s.o.DB.ExecContext(t.Context(), `UPDATE livetv_login_slots SET holder='another node'`); err != nil {
 		t.Fatal(err)
 	}
-	renewed("when somebody else has it", start.Add(60*time.Second), false)
+	if renewed(t, s, l) {
+		t.Fatal("renewed a place that somebody else has")
+	}
 }
 
 // A place that runs out right before a second stream's claim counts still, and
@@ -139,10 +155,10 @@ func TestLoginPlaceRunsOutBeforeAClaim(t *testing.T) {
 	until := func() time.Time {
 		s.loginPool.mu.Lock()
 		defer s.loginPool.mu.Unlock()
-		return l.until
+		return l.ends
 	}
 	s.loginPool.mu.Lock()
-	l.until = time.Now()
+	l.ends = time.Now()
 	s.loginPool.mu.Unlock()
 	before := until()
 	tx, err := s.o.DB.BeginTx(t.Context(), nil)
@@ -156,7 +172,7 @@ func TestLoginPlaceRunsOutBeforeAClaim(t *testing.T) {
 	if !until().Equal(before) {
 		t.Error("the holder counts on a place that wasn't saved")
 	}
-	if slot, _, err := s.claimLoginSlot(t.Context(), l.source, l.login, "second", nil, 1, 0); err != nil || slot >= 0 {
+	if slot, _, err := s.claimLoginSlot(t.Context(), l.source, l.login, "second", nil, 1, 0, LoginPlaceFor); err != nil || slot >= 0 {
 		t.Fatalf("the only connection went to a second stream: %d, %v", slot, err)
 	}
 	if !until().After(before) {
@@ -189,8 +205,8 @@ func TestTwoServersNeverShareAPlace(t *testing.T) {
 	if err := one.o.DB.QueryRowContext(t.Context(), `SELECT until_ms FROM livetv_login_slots`).Scan(&saved); err != nil {
 		t.Fatal(err)
 	}
-	if l.until.UnixMilli() > saved {
-		t.Fatalf("the cut-off server goes on until %d, its place counts until %d", l.until.UnixMilli(), saved)
+	if until := l.guard.Load().until.UnixMilli(); until > saved {
+		t.Fatalf("the cut-off server goes on until %d, its place counts until %d", until, saved)
 	}
 	if _, err := one.o.DB.ExecContext(t.Context(), `UPDATE livetv_login_slots SET until_ms=1`); err != nil {
 		t.Fatal(err)
@@ -198,8 +214,8 @@ func TestTwoServersNeverShareAPlace(t *testing.T) {
 	if err := open(); err != nil {
 		t.Fatalf("the place has run out: %v", err)
 	}
-	if held, err := one.renewLoginSlot(t.Context(), l, time.Now()); err != nil || held {
-		t.Fatalf("back again, the first server takes the place from the second: %v, %v", held, err)
+	if renewed(t, one, l) {
+		t.Fatal("back again, the first server takes the place from the second")
 	}
 }
 
@@ -212,7 +228,6 @@ func TestTransferableLoginFencesBeforeReuse(t *testing.T) {
 		s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }})
 		defer s.Close()
 		l, cut := placedStream(t, s)
-		close(l.transferable)
 		synctest.Wait()
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
@@ -247,13 +262,12 @@ func TestViewerLoginPeerCoversDatabasePause(t *testing.T) {
 	db := store.OpenTest(t)
 	synctest.Test(t, func(t *testing.T) {
 		var answered int
-		s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }, AskRenewal: func(ctx context.Context, holders []string) ([]string, bool) {
+		s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }, AskRenewal: func(_ context.Context, holders []string, span time.Duration) ([]string, time.Duration) {
 			answered++
-			return holders, true
+			return holders, span
 		}})
 		defer s.Close()
 		l, cut := placedStream(t, s)
-		close(l.transferable)
 		synctest.Wait()
 		conn, err := db.Conn(t.Context())
 		if err != nil {
@@ -262,10 +276,16 @@ func TestViewerLoginPeerCoversDatabasePause(t *testing.T) {
 		time.Sleep(10 * time.Second)
 		conn.Close()
 		synctest.Wait()
-		if answered == 0 || !l.mayRead(t.Context()) || cut.Err() != nil {
+		if answered == 0 || !l.mayRead() || cut.Err() != nil {
 			t.Fatal("healthy peer could not protect a viewer through a ten second database pause")
 		}
 	})
+}
+
+// pastGuard puts the lease as a process finds it that was frozen: its timer has
+// not run yet, and its guard has passed.
+func pastGuard(l *loginLease) {
+	l.guard.Store(&lineGuard{time.Now().Add(-6 * time.Second)})
 }
 
 func TestThawedViewerChecksHolderBeforeReading(t *testing.T) {
@@ -273,15 +293,12 @@ func TestThawedViewerChecksHolderBeforeReading(t *testing.T) {
 	l, cut := placedStream(t, s)
 	// Simulate the process waking after ten seconds. The read wins the
 	// scheduling race with the renewal ticker.
-	s.loginPool.mu.Lock()
-	s.loginPool.viewers = map[string]*loginLease{l.holder: l}
-	l.guard.Store(&viewerGuard{s, time.Now().Add(-10*time.Second + viewerFenceAfter)})
-	s.loginPool.mu.Unlock()
+	pastGuard(l)
 	if _, err := s.o.DB.ExecContext(t.Context(), "UPDATE livetv_login_slots SET holder='other.new' WHERE holder=?", l.holder); err != nil {
 		t.Fatal(err)
 	}
 	raw := strings.NewReader("must not read")
-	body := l.guardBody(t.Context(), io.NopCloser(raw))
+	body := l.guardBody(io.NopCloser(raw), func() {})
 	if n, err := body.Read(make([]byte, 1)); n != 0 || err == nil || raw.Len() != len("must not read") || cut.Err() == nil {
 		t.Fatal("the old worker read after its line was taken")
 	}
@@ -297,12 +314,11 @@ func TestViewerPromiseNeedsContinuousGuard(t *testing.T) {
 	}
 	db := store.OpenTest(t)
 	synctest.Test(t, func(t *testing.T) {
-		s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }, AskRenewal: func(_ context.Context, holders []string) ([]string, bool) {
-			return holders, false // peers also lost their database
+		s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }, AskRenewal: func(_ context.Context, holders []string, _ time.Duration) ([]string, time.Duration) {
+			return holders, 0 // peers also lost their database
 		}})
 		defer s.Close()
 		l, cut := placedStream(t, s)
-		close(l.transferable)
 		synctest.Wait()
 		conn, err := db.Conn(t.Context())
 		if err != nil {
@@ -311,13 +327,13 @@ func TestViewerPromiseNeedsContinuousGuard(t *testing.T) {
 		defer conn.Close()
 		time.Sleep(10 * time.Second)
 		synctest.Wait()
-		if !l.mayRead(t.Context()) || cut.Err() != nil {
-			t.Fatal("cut a running input during a shared outage")
+		if !l.mayRead() || cut.Err() != nil {
+			t.Fatal("cut a running input during a shared outage", l.lost.Load(), cut.Err(), time.Until(l.guard.Load().until))
 		}
-		l.guard.Store(&viewerGuard{s, time.Now().Add(-6 * time.Second)})
+		pastGuard(l)
 		time.Sleep(1800 * time.Millisecond)
 		synctest.Wait()
-		if l.mayRead(t.Context()) || !l.lost.Load() {
+		if l.mayRead() || !l.lost.Load() {
 			t.Fatal("an unanswered ownership check resumed a frozen input")
 		}
 	})
@@ -335,10 +351,9 @@ func TestViewerRestoresLongLoginBeforeSharing(t *testing.T) {
 				s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return true }, Transferable: func() bool { return capable }})
 				defer s.Close()
 				l, cut := placedStream(t, s)
-				close(l.transferable)
 				synctest.Wait()
-				if l.guard.Load() == nil {
-					t.Fatal("no initial fence")
+				if time.Until(l.guard.Load().until) > shortPlaceFor {
+					t.Fatal("no short guard at first")
 				}
 				if reason == "recording" {
 					s.mu.Lock()
@@ -348,13 +363,13 @@ func TestViewerRestoresLongLoginBeforeSharing(t *testing.T) {
 				} else {
 					capable = false
 				}
-				s.refreshViewerLogins(t.Context(), nil)
+				s.renewNow(t.Context())
 				synctest.Wait()
 				var until int64
 				if err := db.QueryRowContext(t.Context(), "SELECT until_ms FROM livetv_login_slots WHERE holder=?", l.holder).Scan(&until); err != nil {
 					t.Fatal(err)
 				}
-				if time.Until(time.UnixMilli(until)) != loginSlotFor || l.guard.Load() != nil {
+				if time.Until(time.UnixMilli(until)) != LoginPlaceFor || time.Until(l.guard.Load().until) != LoginPlaceFor-placeGuardMargin {
 					t.Fatal("kept a short lease")
 				}
 				conn, err := db.Conn(t.Context())

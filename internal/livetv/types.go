@@ -546,8 +546,11 @@ type Options struct {
 	AskPlaces func(ctx context.Context, node string, holders []string) []string
 	// Transferable reports whether another full server can recover a viewer.
 	Transferable func() bool
-	// AskRenewal asks peers to extend this server's viewer places while its DB is unavailable.
-	AskRenewal      func(ctx context.Context, holders []string) ([]string, bool)
+	// AskRenewal asks the other servers to write this server's places for span
+	// while it can't. wrote is the length one of them wrote for those it names;
+	// zero with places named means that none reaches the database and all of them
+	// promise these.
+	AskRenewal      func(ctx context.Context, holders []string, span time.Duration) (held []string, wrote time.Duration)
 	AdmitWork       func(context.Context) (context.Context, func(), error)
 	PlacedGuide     func(context.Context, string) (PlacedGuideSnapshot, error)
 	PlacedVODSearch func(context.Context, core.SearchRequest, func([]core.Release)) ([]core.Release, error)

@@ -42,7 +42,8 @@ type placeQuestion struct {
 	From, To, Once string
 	At             int64 // ms
 	Renew          bool
-	Promise        bool // or else which of them it still shows
+	Span           time.Duration // how far ahead to write them
+	Promise        bool          // or else which of them it still shows
 	Places         []string
 	Round          *toldRound // the last one of the server that asks
 }
@@ -54,6 +55,7 @@ type toldRound struct{ Asked, Since time.Duration }
 type placeAnswer struct {
 	Once    string
 	Checked bool
+	Wrote   time.Duration // how far ahead they were written
 	Shown   []string
 	Away    bool          // the database can't be reached from here either, and all are promised
 	AwayFor time.Duration // and since when
@@ -116,10 +118,10 @@ func (a *App) answerPlaces(w http.ResponseWriter, r *http.Request) bool {
 		// Extend only existing claims. A successful empty answer tells a
 		// thawed worker its line already belongs to someone else.
 		ctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
-		held, err := a.livetv.RenewViewerPlaces(ctx, q.From, q.Places)
+		held, wrote, err := a.livetv.RenewViewerPlaces(ctx, q.From, q.Places, q.Span)
 		cancel()
 		if err == nil {
-			answer.Checked, answer.Shown = true, held
+			answer.Checked, answer.Shown, answer.Wrote = true, held, wrote
 		} else if r.Context().Err() == nil {
 			a.livetv.PromisePlaces(q.From, q.Places)
 			answer.Away = true
@@ -246,19 +248,20 @@ func (a *App) askShownPlaces(ctx context.Context, node string, places []string) 
 	return nil
 }
 
-// A database answer from any peer is authoritative. Without one, every
-// peer from the last membership sample must promise not to take the lines.
-func (a *App) askViewerRenewal(ctx context.Context, holders []string) ([]string, bool) {
+// askViewerRenewal is livetv.Options.AskRenewal. A database answer from any
+// peer is authoritative. Without one, every peer from the last membership sample
+// must promise not to take the lines.
+func (a *App) askViewerRenewal(ctx context.Context, holders []string, span time.Duration) ([]string, time.Duration) {
 	servers := a.placeServers.Load()
 	if servers == nil || len(*servers) == 0 {
-		return nil, false
+		return nil, 0
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	answers := make(chan placeAnswer, len(*servers))
 	for _, n := range *servers {
 		go func() {
-			answer, _ := a.askPlaceServer(ctx, n, placeQuestion{Renew: true, Places: holders})
+			answer, _ := a.askPlaceServer(ctx, n, placeQuestion{Renew: true, Span: span, Places: holders})
 			answers <- answer
 		}()
 	}
@@ -266,16 +269,16 @@ func (a *App) askViewerRenewal(ctx context.Context, holders []string) ([]string,
 	for range *servers {
 		answer := <-answers
 		if answer.Checked {
-			return answer.Shown, true
+			return answer.Shown, answer.Wrote
 		}
 		unanimous = unanimous && answer.Away
 	}
 	if unanimous {
 		// A promise can preserve continuous reads, but cannot prove a
 		// paused worker still holds a slot that may have changed hands.
-		return holders, false
+		return holders, 0
 	}
-	return nil, false
+	return nil, 0
 }
 
 // notePlaceServers remembers who has to be asked: the servers that ran when the

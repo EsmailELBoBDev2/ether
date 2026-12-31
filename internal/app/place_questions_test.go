@@ -98,9 +98,9 @@ func TestServersAskEachOtherForPlaces(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		held, ok := asking.askViewerRenewal(ctx, []string{holder, self + ".old", other + ".new"})
-		if !ok || len(held) != 1 || held[0] != holder {
-			t.Fatalf("confirmed %v, got %v", ok, held)
+		held, wrote := asking.askViewerRenewal(ctx, []string{holder, self + ".old", other + ".new"}, livetv.LoginPlaceFor)
+		if wrote != livetv.LoginPlaceFor || len(held) != 1 || held[0] != holder {
+			t.Fatalf("wrote %v, got %v", wrote, held)
 		}
 		var until int64
 		if err := asked.db.QueryRowContext(ctx, "SELECT until_ms FROM livetv_login_slots WHERE holder=?", holder).Scan(&until); err != nil || until <= time.Now().UnixMilli() {

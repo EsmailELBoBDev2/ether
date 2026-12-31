@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/livetv"
 )
 
@@ -96,7 +97,7 @@ func TestLiveChannelAcrossDoors(t *testing.T) {
 	if !a.livetv.Running(info.ID) || b.livetv.Running(info.ID) {
 		t.Fatal("reading through the second door displaced the working input")
 	}
-	if err := second.Stop(ctx, info.ID, viewer); err != nil {
+	if err := second.Stop(frontend.ByViewer(ctx), info.ID, viewer); err != nil {
 		t.Fatal(err)
 	}
 	read(first, 404)
@@ -121,7 +122,7 @@ func TestLiveChannelAcrossDoors(t *testing.T) {
 	if err := (sessionLive{app: a, service: a.livetv}).TouchLiveSession(ctx, viewer, info.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := first.Stop(ctx, info.ID, viewer); err != nil {
+	if err := first.Stop(frontend.ByViewer(ctx), info.ID, viewer); err != nil {
 		t.Fatal(err)
 	}
 	if a.livetv.Running(info.ID) {

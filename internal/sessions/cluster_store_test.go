@@ -132,7 +132,7 @@ func TestClusterCleanupPreservesPlexRows(t *testing.T) {
 }
 
 func TestSiloLiveLateReport(t *testing.T) {
-	ctx := t.Context()
+	ctx := frontend.ByViewer(t.Context())
 	db := store.OpenTest(t)
 	hub := clusterbus.NewHub()
 	live := &fakeLive{}
@@ -189,7 +189,7 @@ func TestSiloLiveLateReport(t *testing.T) {
 }
 
 func TestClusterBrokerListsStopsAndOrdersReportsAcrossNodes(t *testing.T) {
-	ctx := context.Background()
+	ctx := frontend.ByViewer(context.Background())
 	db := store.OpenTest(t)
 	hub := clusterbus.NewHub()
 	active := func(_ context.Context, id int64) (*core.Viewer, error) {

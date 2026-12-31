@@ -317,7 +317,7 @@ func (c *brokerCluster) receiveRetired(data []byte) {
 }
 
 func (c *brokerCluster) forwardReport(ctx context.Context, a frontend.SessionAccess, id string, timeline frontend.Timeline) error {
-	if ctx.Value(forwardedBrokerControl{}) != nil {
+	if ctx.Value(forwardedBrokerControl{}) != nil || !frontend.IsByViewer(ctx) {
 		return nil
 	}
 	v, err := c.broker.viewer(ctx, a.Viewer)
@@ -370,7 +370,8 @@ func (c *brokerCluster) receiveReport(payload []byte) {
 	if err != nil || actor == nil {
 		return
 	}
-	err = c.broker.Report(context.WithValue(ctx, forwardedBrokerControl{}, true), frontend.SessionAccess{Viewer: actor, Protocol: msg.Protocol, Device: core.Device{ID: msg.DeviceID}, Owner: msg.Owner, Item: msg.Item}, msg.ID, msg.Timeline)
+	// Only a viewer's control is sent on between servers.
+	err = c.broker.Report(context.WithValue(frontend.ByViewer(ctx), forwardedBrokerControl{}, true), frontend.SessionAccess{Viewer: actor, Protocol: msg.Protocol, Device: core.Device{ID: msg.DeviceID}, Owner: msg.Owner, Item: msg.Item}, msg.ID, msg.Timeline)
 	if err != nil && c.broker.deps.OnEventError != nil {
 		c.broker.deps.OnEventError(err)
 	}
@@ -403,7 +404,7 @@ func (c *brokerCluster) receiveStop(payload []byte) {
 	if err != nil || actor == nil {
 		return
 	}
-	if err := c.broker.Stop(context.WithValue(ctx, forwardedBrokerControl{}, true), frontend.SessionAccess{Viewer: actor, Protocol: msg.Protocol, Device: core.Device{ID: msg.DeviceID}, Owner: msg.Owner, Item: msg.Item, DecisionStop: msg.DecisionStop}, msg.ID); err != nil && c.broker.deps.OnEventError != nil {
+	if err := c.broker.Stop(context.WithValue(frontend.ByViewer(ctx), forwardedBrokerControl{}, true), frontend.SessionAccess{Viewer: actor, Protocol: msg.Protocol, Device: core.Device{ID: msg.DeviceID}, Owner: msg.Owner, Item: msg.Item, DecisionStop: msg.DecisionStop}, msg.ID); err != nil && c.broker.deps.OnEventError != nil {
 		c.broker.deps.OnEventError(err)
 	}
 }

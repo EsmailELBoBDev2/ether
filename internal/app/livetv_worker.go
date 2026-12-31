@@ -1077,7 +1077,10 @@ func (a *App) cleanupLiveTVSession(id string) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			if !a.playStore().Current(ctx, rec) || a.playStore().Retire(ctx, rec) != nil {
+			if !a.playStore().Current(ctx, rec) {
+				return
+			}
+			if over, err := a.playStore().Retire(ctx, rec); err != nil || !over {
 				return
 			}
 		}

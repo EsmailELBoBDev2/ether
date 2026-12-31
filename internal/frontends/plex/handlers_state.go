@@ -1054,7 +1054,7 @@ func (s *Server) terminateLocal(sid, reason string) bool {
 						id = s.adoptBrokerTimeline(s.ctx, pr, e.key)
 					}
 					if id != "" {
-						err = b.Stop(s.ctx, access, id)
+						err = b.Stop(frontend.ByViewer(s.ctx), access, id) // the owner ends it
 					}
 					if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 						s.log.Warn("stop Plex playback", "err", err)

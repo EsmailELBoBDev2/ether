@@ -84,7 +84,7 @@ func TestLiveBrokerChangesDoor(t *testing.T) {
 	if len(a.livetv.ViewingSessions()) != 1 || len(b.livetv.ViewingSessions()) != 0 {
 		t.Fatal("worker was replaced")
 	}
-	if err := b.frontends.broker.Stop(ctx, frontend.SessionAccess{Protocol: req.Protocol, Device: device, Viewer: viewer}, pub.ID); err != nil {
+	if err := b.frontends.broker.Stop(frontend.ByViewer(ctx), frontend.SessionAccess{Protocol: req.Protocol, Device: device, Viewer: viewer}, pub.ID); err != nil {
 		t.Fatal(err)
 	}
 	get(b, pub.MediaPath, 404)
@@ -120,4 +120,17 @@ func TestLiveBrokerChangesDoor(t *testing.T) {
 			t.Fatalf("projection authorization: expected access %t, error %v", tc.ok, err)
 		}
 	}
+	// SIGTERM releases the coordinator before closing its broker. Broker
+	// shutdown must not turn that release into a user Stop.
+	b.draining.Store(true)
+	defer b.draining.Store(false)
+	if _, err := b.playStore().Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b.frontends.broker.Close(ctx)
+	released, err := a.playStore().Lookup(ctx, "live", pub.ID)
+	if err != nil || released.Pending || !b.livetv.Running(released.ID) {
+		t.Fatalf("graceful release retired the live source: pending %t error %v", released.Pending, err)
+	}
+
 }

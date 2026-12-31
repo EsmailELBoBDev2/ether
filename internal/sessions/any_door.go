@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
@@ -116,7 +117,7 @@ func (b *Broker) saveFilm(ctx context.Context, id string, ps *core.PlaySession, 
 		return nil
 	}
 	b.mu.Unlock()
-	_ = store.Retire(context.WithoutCancel(ctx), p)
+	_, _ = store.Retire(context.WithoutCancel(ctx), p)
 	return core.ErrNotFound
 }
 
@@ -434,8 +435,9 @@ func (s surface) PlayPlan(ctx context.Context, id, grant string, viewer int64, d
 // An explicit end can arrive at any door, even during a failed opening.
 // Authenticate against the sealed binding without acquiring a source.
 func (b *Broker) stopUnloadedFilm(ctx context.Context, a frontend.SessionAccess, id string, t *frontend.Timeline) (bool, error) {
+	// Stopping from the record alone, whatever its epoch, is the viewer's.
 	store := b.deps.Plays
-	if store == nil || !filmProtocol(string(a.Protocol)) && a.Protocol != "plex" {
+	if !frontend.IsByViewer(ctx) || store == nil || !filmProtocol(string(a.Protocol)) && a.Protocol != "plex" {
 		return false, nil
 	}
 	b.mu.Lock()
@@ -482,21 +484,26 @@ func (b *Broker) stopUnloadedFilm(ctx context.Context, a frontend.SessionAccess,
 	return true, nil
 }
 
-// playMoved says that this server no longer serves the film: another one has
-// taken it over, or may at any moment. Only the viewer can stop it then. It
-// takes an answer to say so: a database that is slow or silent moves nothing.
+// playMoved says that this server no longer serves the play: another one has
+// taken it over, or may at any moment. Only the viewer can stop it then. For a
+// film held here it takes an answer to say so: a database that is slow or
+// silent moves nothing.
 func (b *Broker) playMoved(ctx context.Context, protocol frontend.Protocol, id string) bool {
 	store := b.deps.Plays
-	if store == nil || !filmProtocol(string(protocol)) {
+	if store == nil {
 		return false
 	}
 	b.mu.Lock()
 	local := b.sessions[id]
 	var own playstate.PlayRecord
+	var live bool
 	if local != nil {
-		own = local.playRecord
+		own, live = local.playRecord, local.live
 	}
 	b.mu.Unlock()
+	if live {
+		return b.channelElsewhere(ctx, id)
+	}
 	if local != nil {
 		if own.Epoch == 0 {
 			return false
@@ -507,14 +514,53 @@ func (b *Broker) playMoved(ctx context.Context, protocol frontend.Protocol, id s
 		p, err := store.Lookup(ctx, string(protocol), id)
 		return err == nil && (p.Pending || p.Epoch != own.Epoch)
 	}
-	_, err := store.Lookup(ctx, string(protocol), id)
-	return err == nil
+	for _, kind := range []string{string(protocol), "live"} {
+		if _, err := store.Lookup(ctx, kind, id); !errors.Is(err, core.ErrNotFound) {
+			return true
+		}
+	}
+	return false
+}
+
+// titleMoved is playMoved where only the title is known.
+func (b *Broker) titleMoved(ctx context.Context, protocol frontend.Protocol, viewer int64, device string, item core.RatingKey) bool {
+	store := b.deps.Plays
+	if store == nil {
+		return false
+	}
+	records, err := store.List(ctx, string(protocol), viewer, device)
+	if err != nil {
+		return true
+	}
+	for _, p := range records {
+		var snap filmBinding
+		if json.Unmarshal(p.Payload, &snap) == nil && snap.Public.Item == item && (store.Draining() || !store.Owns(p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// channelElsewhere is playMoved for a channel. Its broker session carries no
+// record of its own: the channel's record says who has it.
+func (b *Broker) channelElsewhere(ctx context.Context, id string) bool {
+	store := b.deps.Plays
+	if store == nil {
+		return false
+	}
+	p, err := store.Lookup(ctx, "live", id)
+	if errors.Is(err, core.ErrNotFound) {
+		return false
+	}
+	return err != nil || store.Draining() || !store.Readable(ctx, p)
 }
 
 type explicitStop struct{}
 
-// A successful renewal batch found a successor or a tombstone. Retire only
-// this boot's work. A late callback must never stop a newly opened source.
+// A successful renewal batch found a successor or a tombstone. This is the one
+// place where this boot drops what another server has (films, Plex, channels),
+// before any timer of its own can speak for it. A late callback must never stop
+// a newly opened source.
 func (b *Broker) detachLostFilms(ctx context.Context) {
 	if b.deps.Plays == nil {
 		return
@@ -522,13 +568,20 @@ func (b *Broker) detachLostFilms(ctx context.Context) {
 	b.mu.Lock()
 	var lost []brokerSession
 	for _, s := range b.sessions {
-		if s.playRecord.Epoch > 0 && b.deps.Plays.Lost(s.playRecord) {
+		if s.live || s.playRecord.Epoch > 0 && b.deps.Plays.Lost(s.playRecord) {
 			lost = append(lost, *s)
 		}
 	}
 	b.mu.Unlock()
 	for i := range lost {
 		s := &lost[i]
+		// A channel's session has no record of its own to have lost.
+		if s.live {
+			p, err := b.deps.Plays.Lookup(ctx, "live", s.public.ID)
+			if err != nil || b.deps.Plays.Owns(p) {
+				continue
+			}
+		}
 		unlock, err := b.gates.Acquire(ctx, ownerGateKey(s.public.ViewerID, s.clientID))
 		if err != nil {
 			return

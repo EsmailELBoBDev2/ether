@@ -165,10 +165,10 @@ func TestFilmListingFailedRestoreAndStop(t *testing.T) {
 	}
 	wrong := access
 	wrong.Device.ID = "other"
-	if err = broker.Stop(ctx, wrong, id); !errors.Is(err, core.ErrUnauthorized) {
+	if err = broker.Stop(frontend.ByViewer(ctx), wrong, id); !errors.Is(err, core.ErrUnauthorized) {
 		t.Fatalf("bad stop %v", err)
 	}
-	check(broker.Report(ctx, access, id, frontend.Timeline{State: "stopped", Position: 8 * time.Second, Duration: 65 * time.Second}))
+	check(broker.Report(frontend.ByViewer(ctx), access, id, frontend.Timeline{State: "stopped", Position: 8 * time.Second, Duration: 65 * time.Second}))
 	var epoch int64
 	var stopped int
 	check(a.db.QueryRowContext(ctx, "SELECT epoch,stopped FROM clusterplayback_plays WHERE session=?", id).Scan(&epoch, &stopped))
@@ -243,7 +243,7 @@ func TestStopOnAnotherServerIsAnnounced(t *testing.T) {
 	check(err)
 	events, err := a.frontends.broker.Events(ctx, frontend.EventScope{Owner: true, Viewer: v})
 	check(err)
-	check(b.frontends.broker.Stop(ctx, frontend.SessionAccess{Protocol: "jellyfin", Owner: true, Viewer: v}, id))
+	check(b.frontends.broker.Stop(frontend.ByViewer(ctx), frontend.SessionAccess{Protocol: "jellyfin", Owner: true, Viewer: v}, id))
 	for event := range events {
 		if event.Type == "SessionStopped" && event.SessionID == id {
 			return

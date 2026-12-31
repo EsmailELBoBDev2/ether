@@ -905,7 +905,7 @@ func (w *playbackDiscoveryWriter) Unwrap() http.ResponseWriter { return w.Respon
 
 func (m *frontendListeners) observeTraffic(id frontend.Protocol, mountPrefix string, next http.Handler, tracker *requestlog.UnauthorizedSummary) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(frontend.WithMountPrefix(r.Context(), id, mountPrefix))
+		r = r.WithContext(frontend.ByViewer(frontend.WithMountPrefix(r.Context(), id, mountPrefix)))
 		var status int
 		if m.log != nil && id != "plex" {
 			recorder := &statusReasonWriter{ResponseWriter: middleware.NewWrapResponseWriter(w, r.ProtoMajor)}

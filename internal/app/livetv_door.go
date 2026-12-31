@@ -173,7 +173,7 @@ func (a *App) installLive(rec playstate.PlayRecord) (*routedPlay, string, error)
 	}
 	for {
 		p.mu.Lock()
-		p.expire = time.AfterFunc(core.PausedSessionRetention, func() { a.forgetTune(p) })
+		p.expire = time.AfterFunc(core.PausedSessionRetention, func() { a.expireTune(p) })
 		installed := p.current
 		prev, loaded := a.livePlays.LoadOrStore(p.id, p)
 		p.mu.Unlock()
@@ -226,6 +226,7 @@ func (a *App) liveOrder(ctx context.Context, p *routedPlay, replace bool) error 
 	return nil
 }
 
+// stopLiveRecord is the viewer's Stop of a channel, or the owner's.
 func (a *App) stopLiveRecord(ctx context.Context, rec playstate.PlayRecord) error {
 	if rec.ID == "" {
 		return nil
@@ -278,7 +279,7 @@ func (a *App) routeLiveTune(ctx context.Context, viewer *core.User, id string, d
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		if p.record.Epoch > 0 {
-			_ = a.stopLiveRecord(c, p.record)
+			_, _ = a.playStore().Retire(c, p.record)
 		}
 		if a.liveSessionRemote(info.ID) {
 			_, _ = sendLiveTVWorker[any](c, a, "stop", liveTVWorkRequest{ID: info.ID, ViewerID: in.ViewerID})
@@ -407,6 +408,38 @@ func (l sessionLive) DetachLive(id string) bool {
 	}
 	p, _ := l.app.routedPlay(id)
 	return p != nil && p.snapshotRecord().ID != ""
+}
+
+// dropLive is a server's own clean-up of a channel. The record goes only if
+// this boot holds it, and what another server's play reads is left alone.
+func (a *App) dropLive(ctx context.Context, id string, in liveTVWorkRequest) error {
+	store := a.playStore()
+	p, current := a.routedPlay(id)
+	if p != nil {
+		if rec := p.snapshotRecord(); rec.ID != "" {
+			if _, err := store.Retire(ctx, rec); err != nil {
+				return err
+			}
+		}
+		a.forgetTune(p)
+	}
+	// What is still recorded plays on another server, or soon will.
+	rec, err := store.Lookup(ctx, "live", id)
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
+		return err
+	}
+	if err == nil {
+		if other, err := decodeLive(rec); err != nil || other.current == current {
+			return err
+		}
+	}
+	in.ID = current
+	if a.liveSessionRemote(current) {
+		_, err = sendLiveTVWorker[any](ctx, a, "stop", in)
+	} else {
+		_, err = a.liveTVControl(ctx, "stop", in)
+	}
+	return err
 }
 
 // Activity names a physical worker session, which may differ from both the

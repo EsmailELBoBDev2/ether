@@ -162,7 +162,7 @@ func plexDoorReport(app *balancedApp, b *App, id, owner string) {
 		t.Fatal(err)
 	}
 	access := frontend.SessionAccess{Viewer: viewer, Protocol: "plex", Device: core.Device{ID: "tv"}}
-	if err := b.frontends.broker.Report(ctx, access, id, frontend.Timeline{State: "paused", Position: 10 * time.Second, Duration: 65 * time.Second}); err != nil {
+	if err := b.frontends.broker.Report(frontend.ByViewer(ctx), access, id, frontend.Timeline{State: "paused", Position: 10 * time.Second, Duration: 65 * time.Second}); err != nil {
 		t.Fatalf("timeline to the other server, owner %s: %v", owner, err)
 	}
 	after, err := b.playStore().Lookup(ctx, "plex", id)

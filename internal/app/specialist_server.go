@@ -96,7 +96,7 @@ func (a *App) buildServerRole(ctx context.Context, _ config.Config) error {
 		}
 		http.NotFound(w, r)
 	}))
-	a.consoleHandler = consoleMux
+	a.consoleHandler = viewerRequests(consoleMux)
 
 	mux := http.NewServeMux()
 	mux.Handle("/ether/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +107,7 @@ func (a *App) buildServerRole(ctx context.Context, _ config.Config) error {
 		consoleMux.ServeHTTP(w, r)
 	}))
 	mux.Handle("/", a.frontends.plexHandler())
-	a.handler = mux
+	a.handler = viewerRequests(mux)
 	// This is a genuine protocol handler; role-specific public media mounting and
 	// complete supervisor lifecycle are separate acceptance steps before enablement.
 	return nil

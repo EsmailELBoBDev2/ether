@@ -531,7 +531,8 @@ func (s *Server) endLocalSession(tid string, offset time.Duration, item frontend
 	if s.cl != nil {
 		s.cl.poke()
 	}
-	s.endEntryPlayback(e, offset)
+	// The app's own stop, which reached another server first.
+	s.endEntryPlayback(frontend.ByViewer(s.ctx), e, offset)
 }
 
 // expirePlaybackActivities retains silent timeline entries while their owned
@@ -585,15 +586,15 @@ func (s *Server) endExpiredEntry(e playEntry) {
 		s.cleanSupersededEncoders(s.ctx, e.user.ID, e.client.ClientID, e.key, e.client.SessionID)
 		return
 	}
-	s.endEntryPlayback(e, e.offset)
+	s.endEntryPlayback(s.ctx, e, e.offset)
 }
 
 // endEntryPlayback reports the stop to the broker and stops this client's
 // encoders for the title. The entry must already be removed and its owner
 // lock held.
-func (s *Server) endEntryPlayback(e playEntry, offset time.Duration) {
+func (s *Server) endEntryPlayback(ctx context.Context, e playEntry, offset time.Duration) {
 	user := e.user
-	s.reportBrokerTimeline(s.ctx, &Request{User: &user, ClientID: e.client.ClientID, SessionID: e.client.SessionID}, e.key, offset, e.duration, "stopped", sanitizeSessionID(e.transcodeID))
+	s.reportBrokerTimeline(ctx, &Request{User: &user, ClientID: e.client.ClientID, SessionID: e.client.SessionID}, e.key, offset, e.duration, "stopped", sanitizeSessionID(e.transcodeID))
 	for _, id := range s.transcodes.forClient(e.user.ID, e.client.ClientID, e.key) {
 		unlock, err := s.lockEncoder(s.ctx, id)
 		if err != nil {

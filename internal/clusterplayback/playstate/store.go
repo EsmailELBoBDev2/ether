@@ -457,6 +457,11 @@ func (s *PlayStore) Current(ctx context.Context, p PlayRecord) bool {
 	return err == nil && ok
 }
 
+// A play ends in one of two ways, and every caller chooses. Stop is the
+// viewer's, or the owner's: final, on whichever server the play runs and at
+// whatever epoch. Retire is a server's own clean-up (a quiet app, an expiry, an
+// error, a drain): it removes only what this boot holds at its own epoch.
+
 // Stop is explicit, authenticated viewer intent. PostgreSQL rechecks this
 // immutable identity under the update lock, even if claim or save won first.
 // Clearing the payload also removes the capability and the adapter plan.
@@ -498,13 +503,22 @@ func (s *PlayStore) Stop(ctx context.Context, p PlayRecord) error {
 	return tx.Commit()
 }
 
-// Retire is local cleanup, never authority to end a successor's play.
-func (s *PlayStore) Retire(ctx context.Context, p PlayRecord) error {
-	if !s.Owns(p) {
-		return ErrDenied
+// Retire is local cleanup, never authority to end a successor's play. over
+// reports that nothing plays any more. When false, the play goes on at another
+// server or may be taken by one, and this server has no end to announce.
+func (s *PlayStore) Retire(ctx context.Context, p PlayRecord) (over bool, err error) {
+	if s.Owns(p) {
+		res, err := s.db.ExecContext(ctx, `UPDATE clusterplayback_plays SET stopped=1,binding='',deadline=0,expires=`+now+`+86400000 WHERE kind=? AND session=? AND node=? AND boot=? AND epoch=? AND deadline>0 AND stopped=0`, p.Kind, p.ID, s.node, s.boot, p.Epoch)
+		if err != nil {
+			return false, err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err == nil, err
+		}
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE clusterplayback_plays SET stopped=1,binding='',deadline=0,expires=`+now+`+86400000 WHERE kind=? AND session=? AND node=? AND boot=? AND epoch=? AND deadline>0 AND stopped=0`, p.Kind, p.ID, s.node, s.boot, p.Epoch)
-	return err
+	var recorded bool
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM clusterplayback_plays WHERE kind=? AND session=? AND `+active+")", p.Kind, p.ID).Scan(&recorded)
+	return err == nil && !recorded, err
 }
 
 func (s *PlayStore) Yield(ctx context.Context, p PlayRecord) error {

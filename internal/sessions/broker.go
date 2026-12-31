@@ -2301,6 +2301,10 @@ func (b *Broker) Sessions(ctx context.Context, a frontend.SessionAccess) ([]fron
 	return visible, nil
 }
 func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string, t frontend.Timeline) error {
+	// A server's own report of a play that has moved is stale: it records nothing.
+	if !frontend.IsByViewer(ctx) && b.playMoved(ctx, a.Protocol, id) {
+		return frontend.ErrPlayMoved
+	}
 	if handled, err := b.previewControl(ctx, a, id, t.State == "stopped"); handled {
 		return err
 	}
@@ -2308,7 +2312,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		if handled, err := b.stopUnloadedFilm(ctx, a, id, &t); handled {
 			return err
 		}
-		if b.deps.Plays != nil && (filmProtocol(string(a.Protocol)) || a.Protocol == "plex") {
+		if frontend.IsByViewer(ctx) {
 			ctx = context.WithValue(ctx, explicitStop{}, id)
 		}
 	}
@@ -2320,7 +2324,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	}
 	// Resolve ownership first. Reconfirm playback policy under the owner
 	// gate only if this report will actually apply session effects.
-	s, _, err := b.accessSession(ctx, a, id, false)
+	s, _, err := b.accessSessionBinding(ctx, a, id, false, frontend.IsByViewer(ctx))
 	if errors.Is(err, core.ErrNotFound) && (b.cluster == nil || !b.policy(a.Protocol).ExternalAdmission) {
 		item, retired, retiredErr := b.retiredAccess(ctx, a, id)
 		if retiredErr != nil {
@@ -2874,6 +2878,9 @@ func (b *Broker) ReportProgress(ctx context.Context, a frontend.SessionAccess, i
 	if err != nil || !b.policy(a.Protocol).ExternalAdmission || a.Device.ID == "" || item == 0 {
 		return core.ErrUnauthorized
 	}
+	if !frontend.IsByViewer(ctx) && b.titleMoved(ctx, a.Protocol, viewer.ID, a.Device.ID, item) {
+		return frontend.ErrPlayMoved
+	}
 	ctx = state.WithOrigin(ctx, state.Origin{Surface: a.Protocol, SessionID: t.PlaybackID, ClientID: a.Device.ID})
 	if !t.SuppressWatch {
 		if err := RecordProgress(ctx, b.deps.Progress, viewer.ID, item, t.Position, t.Duration, t.State); err != nil {
@@ -2891,7 +2898,8 @@ func (b *Broker) ReportProgress(ctx context.Context, a frontend.SessionAccess, i
 	return nil
 }
 func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) error {
-	if frontend.IsAppQuiet(ctx) && b.playMoved(ctx, a.Protocol, id) {
+	// Only the viewer ends a play that another server has.
+	if !frontend.IsByViewer(ctx) && b.playMoved(ctx, a.Protocol, id) {
 		return frontend.ErrPlayMoved
 	}
 	if handled, err := b.previewControl(ctx, a, id, true); handled {
@@ -2900,13 +2908,14 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 	if handled, err := b.stopUnloadedFilm(ctx, a, id, nil); handled {
 		return err
 	}
-	if b.deps.Plays != nil && (filmProtocol(string(a.Protocol)) || a.Protocol == "plex") {
+	if frontend.IsByViewer(ctx) {
 		ctx = context.WithValue(ctx, explicitStop{}, id)
 	}
 	if _, handled, err := b.forwardNeutralControl(ctx, a, id, "stop", frontend.Timeline{}, frontend.StreamRequest{}); handled {
 		return err
 	}
-	s, _, err := b.accessSession(ctx, a, id, false)
+	// A server's own stop takes no play over in order to end it.
+	s, _, err := b.accessSessionBinding(ctx, a, id, false, frontend.IsByViewer(ctx))
 	if errors.Is(err, core.ErrNotFound) {
 		return b.forwardStop(ctx, a, id)
 	}
@@ -2970,7 +2979,9 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 }
 
 func (b *Broker) forwardStop(ctx context.Context, a frontend.SessionAccess, id string) error {
-	if b.cluster == nil || ctx.Value(forwardedBrokerControl{}) != nil {
+	// Only the viewer's stop is passed on. A quiet app here, or a timer, says
+	// nothing of a play on another server.
+	if b.cluster == nil || ctx.Value(forwardedBrokerControl{}) != nil || !frontend.IsByViewer(ctx) {
 		return nil
 	}
 	v, err := b.viewer(ctx, a.Viewer)
@@ -3018,7 +3029,10 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 	// A hand-off leaves the play to another server, and ends nothing that the
 	// apps or that server share.
 	handoff := false
-	if s.playRecord.Epoch > 0 && ctx.Value(explicitStop{}) == s.public.ID {
+	// Only the play that the viewer named is theirs to end. All else that stops
+	// here on the way is this server's clean-up.
+	viewers := ctx.Value(explicitStop{}) == s.public.ID
+	if s.playRecord.Epoch > 0 && viewers {
 		if err := b.deps.Plays.Stop(ctx, s.playRecord); err != nil {
 			return err
 		}
@@ -3026,17 +3040,20 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 		b.mu.Lock()
 		closing, lost := b.closed, b.deps.Plays.Lost(s.playRecord)
 		b.mu.Unlock()
-		// A play lost because somebody stopped it, on any server, has no record
-		// left. This server is then the one that announces the end.
-		if lost && !closing {
+		if handoff = closing; !handoff && lost {
+			// A play lost because somebody stopped it, on any server, has no
+			// record left. This server is then the one that announces the end.
 			_, err := b.deps.Plays.Lookup(ctx, s.playRecord.Kind, s.playRecord.ID)
-			lost = !errors.Is(err, core.ErrNotFound)
-		}
-		if handoff = closing || lost; !handoff {
-			if err := b.deps.Plays.Retire(ctx, s.playRecord); err != nil && !errors.Is(err, playstate.ErrDenied) {
+			handoff = !errors.Is(err, core.ErrNotFound)
+		} else if !handoff {
+			over, err := b.deps.Plays.Retire(ctx, s.playRecord)
+			if err != nil {
 				return err
 			}
+			handoff = !over
 		}
+	} else if s.live && !viewers {
+		handoff = b.channelElsewhere(ctx, s.public.ID)
 	}
 	if err := b.retireAudio(ctx, s); err != nil {
 		return err
@@ -3100,7 +3117,11 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 	}
 	b.bindings.Remove(s.public.ID)
 	if s.live {
-		err := b.deps.Live.Stop(ctx, &core.Viewer{ID: s.public.ViewerID}, s.playID)
+		stop := frontend.ByServer(ctx)
+		if viewers {
+			stop = frontend.ByViewer(ctx)
+		}
+		err := b.deps.Live.Stop(stop, &core.Viewer{ID: s.public.ViewerID}, s.playID)
 		// The broker already authenticated and removed this exact session.
 		// A live idle reaper may have joined its backend before the next switch;
 		// absence is successful retirement, not a failure to start the new item.
@@ -3108,8 +3129,11 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 			err = nil
 		}
 		b.settleRetirement(context.WithoutCancel(ctx), s, err == nil)
-		b.cleanupSampleReceipt(ctx, s)
-		b.publish(ctx, activePlaybackEvent("SessionStopped", s, nil))
+		// A channel that another server has goes on: there is no end to announce.
+		if !handoff {
+			b.cleanupSampleReceipt(ctx, s)
+			b.publish(ctx, activePlaybackEvent("SessionStopped", s, nil))
+		}
 		return err
 	}
 	// A superseded playback may share the replacement's source.

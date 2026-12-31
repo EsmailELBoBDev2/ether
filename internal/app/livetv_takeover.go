@@ -108,8 +108,49 @@ func newRoutedPlay(in liveTVWorkRequest, info frontend.LiveTVSessionInfo) *route
 }
 
 func (a *App) keepTune(p *routedPlay) {
-	p.expire = time.AfterFunc(core.PausedSessionRetention, func() { a.forgetTune(p) })
+	p.expire = time.AfterFunc(core.PausedSessionRetention, func() { a.expireTune(p) })
 	a.livePlays.Store(p.id, p)
+}
+
+// expireTune ends a play that no playlist has come through here for as long as a
+// paused one is kept. One its worker still runs goes on: a single long stream
+// asks for no playlists. The record is retired with it, as this server would
+// otherwise renew it until a restart.
+func (a *App) expireTune(p *routedPlay) {
+	p.mu.Lock()
+	current, rec, stopped := p.current, p.record, p.stopped
+	p.mu.Unlock()
+	if stopped {
+		return
+	}
+	again := func(after time.Duration) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if !p.stopped {
+			p.expire.Reset(after)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var running bool
+	if a.liveSessionRemote(current) {
+		running, _ = sendLiveTVWorker[bool](ctx, a, "running", liveTVWorkRequest{ID: current})
+	} else {
+		running = a.livetv.Running(current)
+	}
+	if running {
+		again(core.PausedSessionRetention)
+		return
+	}
+	// Shutdown is no authority to retire a play another server can take.
+	if a.playStore().Owns(rec) && !a.nodeDraining() {
+		if _, err := a.playStore().Retire(ctx, rec); err != nil {
+			again(time.Minute)
+			return
+		}
+	}
+	a.forgetTune(p)
+	a.cleanupLiveTVSession(p.id)
 }
 
 func (a *App) forgetTune(p *routedPlay) {
@@ -483,6 +524,13 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, in live
 	if in.target != nil {
 		return sendLiveTVWorker[T](ctx, a, method, in)
 	}
+	// Decided before the play is looked for, which can take it over.
+	if method == "stop" && !frontend.IsByViewer(ctx) && a.playStore() != nil && livetv.SessionRoute(id) != "" {
+		if local, _ := a.routedPlay(id); local == nil || in.ViewerID == local.tune.ViewerID {
+			return out, a.dropLive(ctx, id, in)
+		}
+	}
+	local, localCurrent := a.routedPlay(id)
 	p, current, err := a.findLive(ctx, id)
 	if err != nil {
 		return out, err
@@ -497,8 +545,27 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, in live
 	}
 	stop := method == "owner-stop" || method == "stop" && in.ViewerID == p.tune.ViewerID
 	if stop {
+		// Another server may have the channel by now, or this one's idea of it
+		// may be old. The viewer's Stop ends every input that reads it.
+		var others []string
+		if a.playStore() != nil {
+			if rec, e := a.playStore().Lookup(ctx, "live", p.id); e == nil {
+				if latest, e := decodeLive(rec); e == nil {
+					others = append(others, latest.current)
+				}
+			}
+		}
 		if err := a.stopLiveRecord(ctx, p.snapshotRecord()); err != nil {
 			return out, err
+		}
+		if local != nil && local != p {
+			a.forgetTune(local)
+			others = append(others, localCurrent)
+		}
+		for _, other := range others {
+			if other != current {
+				a.retireLiveWorker(other, p.tune.ViewerID)
+			}
 		}
 		p.mu.Lock()
 		opening := p.opening != nil && p.current == current

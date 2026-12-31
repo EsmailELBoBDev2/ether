@@ -15,6 +15,10 @@ type neutralControl interface {
 }
 
 func (b *Broker) forwardNeutralControl(ctx context.Context, a frontend.SessionAccess, id, operation string, timeline frontend.Timeline, request frontend.StreamRequest) (string, bool, error) {
+	// A server's own stop or report stays on this server.
+	if (operation == "stop" || operation == "report") && !frontend.IsByViewer(ctx) {
+		return "", false, nil
+	}
 	if b.deps.Plays != nil {
 		b.mu.Lock()
 		local := b.sessions[id]
@@ -45,6 +49,8 @@ func (b *Broker) forwardNeutralControl(ctx context.Context, a frontend.SessionAc
 }
 
 func (b *Broker) neutralControl(ctx context.Context, a frontend.SessionAccess, id, operation string, timeline frontend.Timeline, request frontend.StreamRequest) (string, error) {
+	// What another server passes on here is its viewer's.
+	ctx = frontend.ByViewer(ctx)
 	switch operation {
 	case "stop":
 		return "", b.Stop(ctx, a, id)

@@ -193,5 +193,6 @@ func (a *App) receiveSessionRequest(w http.ResponseWriter, r *http.Request, peer
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	handler.ServeHTTP(w, original)
+	// An app's own request, whichever server it reached first.
+	handler.ServeHTTP(w, original.WithContext(frontend.ByViewer(original.Context())))
 }

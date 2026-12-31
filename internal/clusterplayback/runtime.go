@@ -91,6 +91,7 @@ type Runtime struct {
 
 	mediaSessions        map[string]*mediaReplica
 	ended                map[string]time.Time // conversions given up here, guarded by mu
+	handedToLocal        map[string]bool      // plays this server encodes itself now, guarded by mu
 	neutralControl       func(context.Context, frontend.SessionAccess, string, string, frontend.Timeline, frontend.StreamRequest) (string, error)
 	mediaBrowserDelivery http.Handler
 

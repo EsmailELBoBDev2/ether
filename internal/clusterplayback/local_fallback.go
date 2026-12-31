@@ -82,8 +82,17 @@ func (r *Runtime) isExecutionActive(id string) bool {
 // node after a failed remote start so the local transcoder can own the session,
 // while still marking any post-reserve placement fence stopping so Tick retires
 // it cleanly without leaking remote worker capacity.
+//
+// This server may not hold the execution yet: a play taken over from a lost
+// server is adopted by maintenance only to retire it. The hand-over is kept by
+// session id, so that such an entry never takes the public play back. Only a
+// new start of the same play does.
 func (r *Runtime) AbandonForLocalFallback(id string) {
 	r.mu.Lock()
+	if r.handedToLocal == nil {
+		r.handedToLocal = map[string]bool{}
+	}
+	r.handedToLocal[id] = true
 	x := r.executions[id]
 	var reserved bool
 	var local core.HLSSession
@@ -112,6 +121,10 @@ func (r *Runtime) AbandonForLocalFallback(id string) {
 // serving and stopping route directly to the local transcoder.
 func (r *Runtime) OwnsPublicSession(id string) bool {
 	r.mu.Lock()
+	if r.handedToLocal[id] {
+		r.mu.Unlock()
+		return false
+	}
 	x := r.executions[id]
 	if x != nil {
 		owned := !x.abandonedForLocal && !x.retired

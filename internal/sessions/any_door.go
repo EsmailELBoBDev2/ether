@@ -269,6 +269,11 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 		if n, ok := ctx.Value(resourceKey{}).(int); ok {
 			q.RestartSegment = &n
 		}
+		// This server encodes it from here on, whatever it still learns of an
+		// earlier execution of the play.
+		if fb, ok := b.deps.DistributedHLS.(distributedLocalFallback); ok {
+			fb.AbandonForLocalFallback(id)
+		}
 		q.InputLease, err = b.mintEncoderInput(ctx, ps.ID)
 		if err != nil {
 			return err

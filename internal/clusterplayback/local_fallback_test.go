@@ -229,6 +229,7 @@ type singleWorkerHarness struct {
 	silent        atomic.Bool
 	slowStatus    atomic.Bool
 	delayed       atomic.Int32
+	stops         atomic.Int32
 	manager       *playback.Manager
 	localRecovery *fakeLocalRecovery
 	selfID        nodewire.Identity
@@ -363,6 +364,11 @@ func newSingleWorkerHarness(t *testing.T, withLocalRecovery bool) *singleWorkerH
 				_, _ = w.Write(rec.Body.Bytes())
 				return
 			}
+		}
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"stop"`)) {
+			h.stops.Add(1)
 		}
 		handler.ServeHTTP(w, r)
 	}))
@@ -1095,6 +1101,139 @@ func TestAbandonForLocalFallbackRelinquishesOwnershipAndRetiresFence(t *testing.
 	}
 	rec, err := h.db.Lookup(ctx, q.SessionID)
 	t.Fatalf("expected abandoned placement fence to retire cleanly via Tick, got rec=%+v err=%v", rec, err)
+}
+
+// A server that takes a film over seals the old conversion and encodes it
+// itself, often before maintenance has adopted the old one. Adopting it to
+// retire it must not take the public play back: the next piece was refused.
+func TestAdoptedSupersededConversionNeverOwnsThePlay(t *testing.T) {
+	started := time.Now()
+	h := newSingleWorkerHarness(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), fixtureExecutionBudget(started, 10*time.Second))
+	defer cancel()
+
+	prepared := h.prepareLocalSource(t, ctx)
+	q := core.HLSRequest{
+		SessionID:       "superseded-1",
+		Info:            core.MediaInfo{Duration: time.Minute, Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Height: 720}}},
+		SegmentDuration: 4 * time.Second,
+		Decision:        core.Decision{Kind: core.DecisionTranscode, VideoCopy: false, AudioCopy: true, Container: "mpegts", SubtitleStream: -1},
+	}
+	if _, err := h.front.StartPreparedHLS(ctx, 9, prepared, q); err != nil {
+		t.Fatalf("StartPreparedHLS: %v", err)
+	}
+	route, err := h.front.route(ctx, q.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The server taking over has never held this conversion.
+	h.front.mu.Lock()
+	delete(h.front.executions, q.SessionID)
+	h.front.mu.Unlock()
+	if err := h.front.SupersedeFilm(ctx, q.SessionID, route.PlayID, route.Fence.Generation); err != nil {
+		t.Fatalf("SupersedeFilm: %v", err)
+	}
+
+	adopted := false
+	for {
+		_ = h.front.Tick(ctx)
+		h.worker.Cleanup()
+		h.front.Cleanup()
+		if h.front.OwnsPublicSession(q.SessionID) {
+			t.Fatal("the old conversion owns the play again")
+		}
+		h.front.mu.Lock()
+		adopted = adopted || h.front.executions[q.SessionID] != nil
+		h.front.mu.Unlock()
+		rec, err := h.db.Lookup(ctx, q.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.Retired {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("the old conversion was never retired: %+v", rec)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !adopted {
+		t.Fatal("maintenance never adopted the old conversion; the test proves nothing")
+	}
+}
+
+// The worker answers once that its encoder stopped. The source can stay pending
+// for good (its server is gone), and that must not send the stop again on every
+// tick.
+func TestStopIsNotRepeatedWhileTheSourceIsPending(t *testing.T) {
+	started := time.Now()
+	h := newSingleWorkerHarness(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), fixtureExecutionBudget(started, 10*time.Second))
+	defer cancel()
+
+	prepared := h.prepareLocalSource(t, ctx)
+	q := core.HLSRequest{
+		SessionID:       "stop-once-1",
+		Info:            core.MediaInfo{Duration: time.Minute, Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Height: 720}}},
+		SegmentDuration: 4 * time.Second,
+		Decision:        core.Decision{Kind: core.DecisionTranscode, VideoCopy: false, AudioCopy: true, Container: "mpegts", SubtitleStream: -1},
+	}
+	if _, err := h.front.StartPreparedHLS(ctx, 9, prepared, q); err != nil {
+		t.Fatalf("StartPreparedHLS: %v", err)
+	}
+	life, ok := h.manager.SourceRetirement(prepared.PlayID)
+	if !ok {
+		t.Fatal("no source lifetime")
+	}
+	// Someone still reads the source, so it cannot be retired yet.
+	reader, err := h.manager.ReserveEncoderInput(ctx, prepared.PlayID, life)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.front.Stop(q.SessionID)
+	tick := func() placement.Record {
+		_ = h.front.Tick(ctx)
+		h.worker.Cleanup()
+		h.front.Cleanup()
+		rec, err := h.db.Lookup(ctx, q.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("out of time: %+v", rec)
+		}
+		time.Sleep(10 * time.Millisecond)
+		return rec
+	}
+	answered := func() bool {
+		h.front.mu.Lock()
+		defer h.front.mu.Unlock()
+		x := h.front.executions[q.SessionID]
+		if x == nil || x.session == nil {
+			return false
+		}
+		select {
+		case <-x.session.EncoderDone():
+			return true
+		default:
+			return false
+		}
+	}
+	for !answered() {
+		tick()
+	}
+	sent := h.stops.Load()
+	for range 10 {
+		if rec := tick(); rec.Retired {
+			t.Fatal("retired while the source was still read; the test proves nothing")
+		}
+	}
+	if now := h.stops.Load(); now != sent {
+		t.Fatalf("the stop was sent %d more times after the worker answered", now-sent)
+	}
+	reader.SealInput()
+	for !tick().Retired {
+	}
 }
 
 func TestSpecialistWorkerLossDoesNotRecoverLocally(t *testing.T) {

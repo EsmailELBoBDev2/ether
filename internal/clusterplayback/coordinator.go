@@ -178,6 +178,7 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	x := &execution{activitySourceID: q.ActivitySourceID, busy: true, done: make(chan struct{})}
 	r.executions[q.SessionID] = x
 	delete(r.ended, q.SessionID)
+	delete(r.handedToLocal, q.SessionID)
 	r.mu.Unlock()
 	if prior != nil {
 		// Tick can reattach displaced retirement from the placement ledger.
@@ -561,14 +562,14 @@ func (r *Runtime) OwnsPlexExecution(id, playID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	x := r.executions[id]
-	return x != nil && playID != "" && x.activitySourceID == playID && !x.retired && !x.abandonedForLocal
+	return x != nil && playID != "" && x.activitySourceID == playID && !x.retired && !x.abandonedForLocal && !r.handedToLocal[id]
 }
 
 func (r *Runtime) EncoderRetirement(id string) (core.EncoderRetirement, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	x := r.executions[id]
-	if x == nil || x.retired || x.abandonedForLocal {
+	if x == nil || x.retired || x.abandonedForLocal || r.handedToLocal[id] {
 		return nil, false
 	}
 	return executionRetirement{r: r, id: id, x: x}, true
@@ -1019,10 +1020,19 @@ func (r *Runtime) retire(ctx context.Context, x *execution) error {
 		}
 	}
 	if x.session != nil {
-		c, cancel := context.WithTimeout(ctx, r.o.EncoderRPCDeadline)
-		_ = x.session.RetireEncoderContext(c)
-		_ = x.session.Reconcile(c)
-		cancel()
+		select {
+		case <-x.session.EncoderDone():
+			// One definite answer ends the stop. Only the source can
+			// still be pending.
+		default:
+			// A worker boot that is gone has nothing left to answer with.
+			if r.retiredWorkerBoot(ctx, x.route.Fence) != nil {
+				c, cancel := context.WithTimeout(ctx, r.o.EncoderRPCDeadline)
+				_ = x.session.RetireEncoderContext(c)
+				_ = x.session.Reconcile(c)
+				cancel()
+			}
+		}
 		if e := x.session.EncoderErr(); e != nil {
 			return e
 		}

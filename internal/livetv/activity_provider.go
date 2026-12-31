@@ -232,12 +232,14 @@ func providerForInput(entry authEntry, src StreamSource, lease *loginLease) serv
 	out := servingProvider{sourceID: src.ID, provider: core.LiveProvider{
 		LiveProviderIdentity: core.LiveProviderIdentity{SourceName: name},
 	}}
-	if lease != nil {
+	if lease.pooled() {
 		out.provider.LoginID = safeProviderLabel(lease.accountID)
 		out.provider.LoginLabel = lease.label
 		out.provider.LoginNumber = lease.number
 		out.provider.LoginSlot = lease.slot + 1
 		out.provider.LoginLimit = lease.limit
+	}
+	if lease != nil {
 		out.loginKey, out.lease = providerLoginKey{lease.source, lease.login}, lease
 	}
 	return out

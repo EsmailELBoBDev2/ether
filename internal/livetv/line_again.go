@@ -127,7 +127,7 @@ func freeAt(ends []time.Time, limit, others int, gap time.Duration, now time.Tim
 // newStreamAt is when the provider may be asked for the stream of g, which holds its line
 // already. With a free line nobody waits.
 func (s *Service) newStreamAt(g *inputGrant, e authEntry, now time.Time) time.Time {
-	if l := g.login; l != nil {
+	if l := g.login; l.pooled() {
 		p := &s.loginPool
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -907,20 +907,18 @@ func (s *Service) borrowLine(ctx context.Context, c Channel, src StreamSource, s
 		return "", nil, nil, ErrProviderBusy
 	}
 	raw = src.URL
-	if pooled {
-		if lease, err = s.leaseLoginFor(ctx, entry, account, src.URL, headers, providerInputKey(src.URL, headers, src.Headers)); err != nil {
+	if lease, err = s.leaseLoginFor(ctx, entry, account, src.URL, headers, providerInputKey(src.URL, headers, src.Headers)); err != nil {
+		drop()
+		return "", nil, nil, err
+	}
+	if lease != nil {
+		// Called under the pool's lock, which done needs.
+		if !s.stopWith(lease, func() { go stop() }) {
 			drop()
-			return "", nil, nil, err
+			return "", nil, nil, ErrProviderBusy
 		}
-		if lease != nil {
-			// Called under the pool's lock, which done needs.
-			if !s.stopWith(lease, func() { go stop() }) {
-				drop()
-				return "", nil, nil, ErrProviderBusy
-			}
-			lease.served.Store(true) // its end is a stream's end (releaseLogin)
-			raw, headers = lease.raw, lease.headers
-		}
+		lease.served.Store(true) // its end is a stream's end (releaseLogin)
+		raw, headers = lease.raw, lease.headers
 	}
 	if gone.Load() { // taken back before it could be used
 		return "", nil, nil, ErrProviderBusy

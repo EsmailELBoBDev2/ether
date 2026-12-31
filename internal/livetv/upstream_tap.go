@@ -486,7 +486,7 @@ func (g *inputGrant) rootTapKey(raw string, headers, mediaHeaders http.Header) s
 		// The grants follow the owning source, even if it has no account slot.
 		key += "\x00" + g.policy.sourceID + "\x00" + strconv.FormatBool(g.policy.ownerApproved)
 	}
-	if g.login != nil {
+	if g.login.pooled() {
 		key += "\x00" + g.login.login
 	}
 	if g.finite {
@@ -1492,7 +1492,7 @@ func (t *upstreamTap) dropReader(rd *tapReader) {
 // tapSource names the provider account behind a grant and its connection
 // limit; "" when the input does not belong to a capped source.
 func (s *Service) tapSource(ctx context.Context, g *inputGrant) (string, int) {
-	if g.login != nil {
+	if g.login.pooled() {
 		return g.source + "/login/" + g.login.login, g.login.limit
 	}
 	if g.source == "" {
@@ -2718,7 +2718,7 @@ func (s *Service) startTapRace(t *upstreamTap, decision tapStallDecision) bool {
 	}
 	raw := t.rawURL
 	t.mu.Unlock()
-	if g == nil || g.login != nil {
+	if g == nil || g.login.pooled() {
 		// A pooled login owns one durable slot for the shared input.
 		// Reconnect serially rather than open a second stream on it.
 		return false
@@ -3315,7 +3315,7 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 		return nil, "", err
 	}
 	if t.openErr != nil || t.status != http.StatusOK && t.status != http.StatusPartialContent {
-		if refusals < loginTries-1 && !g.finite && g.login != nil && refusedStatus(t.status) {
+		if refusals < loginTries-1 && !g.finite && g.login.pooled() && refusedStatus(t.status) {
 			ctx = s.loginPool.afterRefusal(ctx, g.login)
 			src := ss.inputSource
 			src.URL = ss.inputURL
@@ -3335,7 +3335,7 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 		if t.openErr != nil {
 			return nil, "", Diagnose("upstream_headers", t.openErr)
 		}
-		if g.login == nil && refusedStatus(t.status) {
+		if !g.login.pooled() && refusedStatus(t.status) {
 			return nil, "", s.refusalAnswer(ctx, g.refusingSource(), []string{"primary"}, t.status)
 		}
 		return nil, "", providerResponseError(t.status)

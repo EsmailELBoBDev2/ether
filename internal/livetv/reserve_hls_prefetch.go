@@ -196,7 +196,7 @@ func (h *hlsInput) fetch(ctx context.Context, f *hlsFetch) {
 // extraSlot grants a fetch beyond the channel's own connection through the
 // account limiter; nil when the account has no room.
 func (h *hlsInput) extraSlot(s *Service) func() {
-	if s == nil || h.g.login != nil {
+	if s == nil || h.g.login.pooled() {
 		return nil
 	}
 	if h.g.source == "" {

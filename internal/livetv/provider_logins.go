@@ -1,11 +1,13 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -424,6 +426,7 @@ type loginLease struct {
 	label                                      string
 	grants                                     map[*inputGrant]struct{}
 	onLost                                     context.CancelFunc
+	sole                                       bool // the source's only sign-in (claimSole)
 
 	// The hold on the line (line_lease.go).
 	s         *Service
@@ -439,6 +442,11 @@ type loginLease struct {
 	failing   bool      // a run of failed renewals is told once
 	job       *jobHold  // set for the place of a recording job, not of a line (job_place.go)
 }
+
+// pooled reports the place of one of several sign-ins, whose refusals, pacing and
+// names a stream follows. The place of a source's only sign-in is just the proof
+// of who reads it.
+func (l *loginLease) pooled() bool { return l != nil && !l.sole }
 
 // LoginPlaceFor is how long a stream's place at its provider is kept without
 // being renewed, while no other server is there to take the stream over soon.
@@ -459,13 +467,17 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if e.pool == nil || (!e.pool.LoginPool && len(e.pool.Logins) == 0) {
+	pooled := e.pool != nil && (e.pool.LoginPool || len(e.pool.Logins) > 0)
+	// A single sign-in takes a place too where there are other servers, which must
+	// know that this one still reads before they read its channel.
+	if !pooled && (s.o.Node == "" || !e.exists) {
 		return nil, nil
 	}
-	src := e.pool
 	p := &s.loginPool
 	key := source + "\x00" + inputKey
-	p.know(source, e)
+	if pooled {
+		p.know(source, e)
+	}
 	for {
 		p.mu.Lock()
 		p.initLocked()
@@ -494,6 +506,10 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 		}()
 		break
 	}
+	if !pooled {
+		return s.claimSole(ctx, e, source, key, raw, headers)
+	}
+	src := e.pool
 	l, ended, err := s.claimLogin(ctx, src, source, raw, headers, key, e.gap)
 	if len(ended) > 0 && err != nil && s.loginRenewed(ctx, source, ended) {
 		// A renewal can share a clock tick with the refusal. On a tie
@@ -510,6 +526,53 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 		l, _, err = s.claimLogin(ctx, fresh.pool, source, raw, headers, key, fresh.gap)
 	}
 	return l, err
+}
+
+// claimSole takes the place of a source's only sign-in. No other server takes the
+// stream over while it holds. It counts against the source's own limit and limits
+// nothing where that is unknown; what the panel counts is left to the provider.
+func (s *Service) claimSole(ctx context.Context, e authEntry, source, key, raw string, headers http.Header) (*loginLease, error) {
+	identity := "primary"
+	if e.auth != nil && e.auth.Type == "xtream" {
+		identity = e.auth.Username
+	}
+	login, limit := tapKey(identity, nil), cmp.Or(e.limit, math.MaxInt32)
+	if l := recorderOf(ctx).moveLogin(source, login, key, raw, headers); l != nil {
+		return l, nil
+	}
+	if err := s.askHolders(ctx, source, login, map[string]bool{}); err != nil {
+		return nil, err
+	}
+	holder, span := s.newHolder(), s.placeSpan(ctx)
+	slot, _, claimed, err := s.claimLoginSlot(ctx, source, login, holder, nil, limit, 0, span)
+	if err != nil {
+		return nil, err
+	}
+	if slot < 0 {
+		return nil, ErrProviderBusy
+	}
+	claimed, held, err := s.freshPlace(ctx, holder, claimed, span)
+	if err != nil {
+		return nil, err
+	}
+	if !held {
+		return nil, ErrProviderBusy
+	}
+	l := &loginLease{source: source, login: login, accountID: "primary", key: key, holder: holder, slot: slot, limit: limit, sole: true, refs: 1, raw: raw, headers: headers.Clone(), grants: map[*inputGrant]struct{}{}}
+	s.holdPlace(l, claimed, span)
+	return l, nil
+}
+
+// freshPlace writes a place again before anything is read on it, when a slow
+// database answered its claim with much of the guard gone. held is false when
+// somebody else has it by then.
+func (s *Service) freshPlace(ctx context.Context, holder string, claimed time.Time, span time.Duration) (_ time.Time, held bool, _ error) {
+	if time.Since(claimed) <= (span-placeGuardMargin)/2 {
+		return claimed, true, nil
+	}
+	claimed = time.Now()
+	written, err := s.extendPlaces(ctx, s.o.DB, []string{holder}, span)
+	return claimed, slices.Contains(written, holder), err
 }
 
 // claimLogin takes a place at the first sign-in that has one. ended names those the
@@ -628,17 +691,12 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 			return nil, nil, err
 		}
 		if slot >= 0 {
-			// A slow database can answer with much of the guard gone: write the
-			// place again before anything is read on it.
-			if time.Since(claimed) > (span-placeGuardMargin)/2 {
-				claimed = time.Now()
-				held, err := s.extendPlaces(ctx, s.o.DB, []string{holder}, span)
-				if err != nil {
-					return nil, nil, err
-				}
-				if !slices.Contains(held, holder) {
-					continue
-				}
+			claimed, held, err := s.freshPlace(ctx, holder, claimed, span)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !held {
+				continue
 			}
 			label := providerLoginLabel(src, candidate)
 			// Several accounts can share the same host or masked prefix.

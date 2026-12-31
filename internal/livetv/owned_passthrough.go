@@ -406,7 +406,7 @@ func (p *passthroughProducer) open(ctx context.Context, src StreamSource, raw st
 	}
 	if err = p.openAttempt(ctx, src, target, upstreamHeaders, keep, false, lease); err != nil {
 		status := p.noteLoginFailure(lease, source, err)
-		if status == 0 || lease == nil || len(refusedLogins(ctx)) >= loginTries-1 {
+		if status == 0 || !lease.pooled() || len(refusedLogins(ctx)) >= loginTries-1 {
 			return err
 		}
 		// The next sign-in, as every other stream does it.
@@ -430,13 +430,13 @@ func (p *passthroughProducer) open(ctx context.Context, src StreamSource, raw st
 	at.URL = raw
 	p.opened.Store(&at)
 	accepted = true
-	if lease != nil {
+	if lease.pooled() {
 		// The next resolution starts with the original stream coordinates.
 		p.raw, p.headers = raw, headers
 	} else if p.raw != target {
 		providerSrc = p.src
 		providerSrc.URL = p.raw
-		provider = providerForInput(entry, providerSrc, nil)
+		provider = providerForInput(entry, providerSrc, lease)
 	}
 	p.provider.set(provider)
 	return nil

@@ -50,8 +50,36 @@ type oneLinePair struct {
 type lineOptions struct {
 	pair  pairOptions
 	lines string // the account's connections; "1" if empty
+	// single saves the source as one plain sign-in, not as a pool of them.
+	single bool
 	// stream gives the channel as one endless connection, not as a list of pieces.
 	stream bool
+}
+
+// answerEachOther gives the servers addresses at which they reach each other, with
+// the gate for an absent database, as under App.Run. The setting is the cluster's,
+// so each advertises both; only the server a question names answers it.
+func (o *oneLinePair) answerEachOther() {
+	t := o.t
+	t.Helper()
+	var doors []string
+	for _, app := range o.pair.apps {
+		door := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { app.dbOutage.Serve(app.Handler(), w, r) }))
+		t.Cleanup(door.Close)
+		doors = append(doors, door.URL)
+	}
+	if err := o.pair.apps[0].cfg.Update(func(c *config.Config) error { c.Plex.CustomURLs = doors; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "each server knows where the other answers", func() bool {
+		for n, app := range o.pair.apps {
+			other := app.placeServers.Load()
+			if other == nil || len(*other) != 1 || !slices.Contains((*other)[0].Addrs, doors[1-n]) {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func newOneLinePair(t *testing.T, o ...lineOptions) *oneLinePair {
@@ -134,7 +162,7 @@ func newOneLinePair(t *testing.T, o ...lineOptions) *oneLinePair {
 	until(t, "live placement", func() bool {
 		return a.liveTVWorkAllowed() && b.liveTVWorkAllowed() && a.playStore().Enabled() && b.playStore().Enabled()
 	})
-	if _, err := a.livetv.ImportSource(ctx, livetv.Source{ID: "limited", Name: "Limited", Auth: &livetv.SourceAuth{Type: "xtream", Server: up.URL, Username: "u", Password: "p"}, LoginPool: true, TuneGapSeconds: -1}); err != nil {
+	if _, err := a.livetv.ImportSource(ctx, livetv.Source{ID: "limited", Name: "Limited", Auth: &livetv.SourceAuth{Type: "xtream", Server: up.URL, Username: "u", Password: "p"}, LoginPool: !options.single, TuneGapSeconds: -1}); err != nil {
 		t.Fatal(err)
 	}
 	b.livetv.LineupWritten(ctx)
@@ -387,89 +415,93 @@ func throughProxy(t *testing.T, address string, freeze *func(bool)) string {
 // its place, however long it says nothing. The door takes the channel on once
 // that place has run out, and by then the other has closed its connection.
 func TestCutOffServerIsTakenOverOnlyWithItsPlace(t *testing.T) {
-	var database, link [2]func(bool)
-	// The account has a second line free, so nothing but the rule keeps the
-	// door from using it.
-	o := newOneLinePair(t, lineOptions{lines: "2", stream: true, pair: pairOptions{apart: func(server int, address string) string {
-		return throughProxy(t, address, &database[server])
-	}}})
-	ctx := t.Context()
-	home := o.home()
-	door := o.pair.apps[1-home]
-	var private [2]string
-	for n, s := range o.pair.apps {
-		private[n] = throughProxy(t, s.deployment.getBoundInternalAddr(), &link[n])
-		s.deployment.setBoundInternalAddr(private[n])
-	}
-	until(t, "each server calls the other through its proxy", func() bool {
-		for n, s := range o.pair.apps {
-			kept := s.members.Load()
-			if kept == nil || !slices.ContainsFunc(kept.nodes, func(node cluster.Node) bool { return node.InternalAddress == private[1-n] && s.livePortReady(node) }) {
-				return false
+	for name, single := range map[string]bool{"several sign-ins": false, "one sign-in": true} {
+		t.Run(name, func(t *testing.T) {
+			var database, link [2]func(bool)
+			// The account has a second line free, so nothing but the rule keeps the
+			// door from using it.
+			o := newOneLinePair(t, lineOptions{lines: "2", single: single, stream: true, pair: pairOptions{apart: func(server int, address string) string {
+				return throughProxy(t, address, &database[server])
+			}}})
+			ctx := t.Context()
+			home := o.home()
+			door := o.pair.apps[1-home]
+			var private [2]string
+			for n, s := range o.pair.apps {
+				private[n] = throughProxy(t, s.deployment.getBoundInternalAddr(), &link[n])
+				s.deployment.setBoundInternalAddr(private[n])
 			}
-		}
-		return true
-	})
-	s := surfaceLiveTV{app: door, surface: "plex"}
-	info, err := s.TuneWithSession(ctx, o.viewer, o.channel, core.ClientCaps{ClientID: "tv"}, "tv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Stop(context.WithoutCancel(ctx), info.ID, o.viewer)
-	// ask is a player that goes on asking, whatever it is told.
-	ask := func() {
-		w := httptest.NewRecorder()
-		s.ServePlaylist(w, httptest.NewRequestWithContext(ctx, "GET", "/live/index.m3u8", nil), info.ID, o.viewer)
-		time.Sleep(200 * time.Millisecond)
-	}
-	p, _ := door.routedPlay(info.ID)
-	if p == nil {
-		t.Fatal("the door has no play")
-	}
-	until(t, "the door knows the place of the server that reads", func() bool {
-		ask()
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return p.holder != ""
-	})
-	if len(o.pair.apps[home].livetv.ViewingSessions()) != 1 || len(door.livetv.ViewingSessions()) != 0 {
-		t.Fatal("the channel is not read by the server it is at home on")
-	}
-	place := func() (until int64) {
-		if err := door.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(until_ms),0) FROM livetv_login_slots").Scan(&until); err != nil {
-			t.Fatal(err)
-		}
-		return until
-	}
-	alone := func(when string) {
-		t.Helper()
-		if most := o.most.Load(); most != 1 {
-			t.Fatalf("%s: %d connections to the provider at once", when, most)
-		}
-	}
-	alone("before the cut")
+			until(t, "each server calls the other through its proxy", func() bool {
+				for n, s := range o.pair.apps {
+					kept := s.members.Load()
+					if kept == nil || !slices.ContainsFunc(kept.nodes, func(node cluster.Node) bool { return node.InternalAddress == private[1-n] && s.livePortReady(node) }) {
+						return false
+					}
+				}
+				return true
+			})
+			s := surfaceLiveTV{app: door, surface: "plex"}
+			info, err := s.TuneWithSession(ctx, o.viewer, o.channel, core.ClientCaps{ClientID: "tv"}, "tv")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Stop(context.WithoutCancel(ctx), info.ID, o.viewer)
+			// ask is a player that goes on asking, whatever it is told.
+			ask := func() {
+				w := httptest.NewRecorder()
+				s.ServePlaylist(w, httptest.NewRequestWithContext(ctx, "GET", "/live/index.m3u8", nil), info.ID, o.viewer)
+				time.Sleep(200 * time.Millisecond)
+			}
+			p, _ := door.routedPlay(info.ID)
+			if p == nil {
+				t.Fatal("the door has no play")
+			}
+			until(t, "the door has a list from the server that reads", func() bool {
+				ask()
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return p.last != nil
+			})
+			if len(o.pair.apps[home].livetv.ViewingSessions()) != 1 || len(door.livetv.ViewingSessions()) != 0 {
+				t.Fatal("the channel is not read by the server it is at home on")
+			}
+			place := func() (until int64) {
+				if err := door.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(until_ms),0) FROM livetv_login_slots").Scan(&until); err != nil {
+					t.Fatal(err)
+				}
+				return until
+			}
+			alone := func(when string) {
+				t.Helper()
+				if most := o.most.Load(); most != 1 {
+					t.Fatalf("%s: %d connections to the provider at once", when, most)
+				}
+			}
+			alone("before the cut")
 
-	for _, cut := range link {
-		cut(true)
-		defer cut(false)
-	}
-	cutAt := place()
-	until(t, "the server that is cut off keeps its place for longer than one is written for", func() bool {
-		ask()
-		alone("cut off from the door")
-		return place() > cutAt+8000
-	})
-	if n := len(door.livetv.ViewingSessions()); n != 0 {
-		t.Fatal("the door reads a channel whose server keeps its place")
-	}
+			for _, cut := range link {
+				cut(true)
+				defer cut(false)
+			}
+			cutAt := place()
+			until(t, "the server that is cut off keeps its place for longer than one is written for", func() bool {
+				ask()
+				alone("cut off from the door")
+				return place() > cutAt+8000
+			})
+			if n := len(door.livetv.ViewingSessions()); n != 0 {
+				t.Fatal("the door reads a channel whose server keeps its place")
+			}
 
-	database[home](true)
-	defer database[home](false)
-	until(t, "the door reads the channel", func() bool {
-		ask()
-		alone("cut off from the database too")
-		return len(door.livetv.ViewingSessions()) == 1 && o.open.Load() == 1
-	})
+			database[home](true)
+			defer database[home](false)
+			until(t, "the door reads the channel", func() bool {
+				ask()
+				alone("cut off from the database too")
+				return len(door.livetv.ViewingSessions()) == 1 && o.open.Load() == 1
+			})
+		})
+	}
 }
 
 // A database that says nothing holds no request for a channel whose server
@@ -573,6 +605,70 @@ func TestSilentDatabaseHoldsNoLiveRequest(t *testing.T) {
 				default:
 					return false
 				}
+			})
+		})
+	}
+}
+
+// With every database silent and both servers alive the channel goes on: the one
+// that reads goes on publishing and the door goes on handing its pieces out, long
+// after the places and the play's record would have run out.
+func TestChannelGoesOnWithEveryDatabaseSilent(t *testing.T) {
+	for name, single := range map[string]bool{"several sign-ins": false, "one sign-in": true} {
+		t.Run(name, func(t *testing.T) {
+			var database [2]func(bool)
+			o := newOneLinePair(t, lineOptions{single: single, stream: true, pair: pairOptions{apart: func(server int, address string) string {
+				return throughProxy(t, address, &database[server])
+			}}})
+			ctx := t.Context()
+			o.answerEachOther()
+			door := o.pair.apps[1-o.home()]
+			s := surfaceLiveTV{app: door, surface: "plex"}
+			info, err := s.TuneWithSession(ctx, o.viewer, o.channel, core.ClientCaps{ClientID: "tv"}, "tv")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Stop(context.WithoutCancel(ctx), info.ID, o.viewer)
+			serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !s.VisibleTo(r.Context(), o.viewer) {
+					http.NotFound(w, r)
+					return
+				}
+				s.ServePlaylist(w, r, info.ID, o.viewer)
+			})
+			// newest is the last piece of the list a player gets, which it gives
+			// up on after ten seconds, as Plex's apps do.
+			newest := func() string {
+				call, done := context.WithTimeout(ctx, 10*time.Second)
+				defer done()
+				w := httptest.NewRecorder()
+				door.dbOutage.Serve(serve, w, httptest.NewRequestWithContext(call, "GET", "/livetv/sessions/"+info.ID+"/0/index.m3u8?X-Plex-Token=test-owner", nil))
+				lines := strings.Split(strings.TrimSpace(w.Body.String()), "\n")
+				piece, _, _ := strings.Cut(lines[len(lines)-1], "?")
+				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "#EXTINF:") {
+					t.Logf("playlist %d %.100q", w.Code, w.Body.String())
+					return ""
+				}
+				return piece
+			}
+			until(t, "the door has a list", func() bool { return newest() != "" })
+
+			for _, freeze := range database {
+				freeze(true)
+				defer freeze(false)
+			}
+			silent, seen, fresh := time.Now(), "", 0
+			until(t, "new pieces still come long into the silence", func() bool {
+				time.Sleep(4 * time.Second) // a player between two lists
+				if piece := newest(); piece != "" && piece != seen {
+					if seen = piece; time.Since(silent) > 20*time.Second {
+						fresh++
+					}
+				}
+				if most, open := o.most.Load(), o.open.Load(); most != 1 || open != 1 {
+					t.Fatalf("%s into the silence: %d connections to the provider, %d at once", time.Since(silent).Round(time.Second), open, most)
+				}
+				return fresh == 4
 			})
 		})
 	}

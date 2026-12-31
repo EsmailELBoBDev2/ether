@@ -146,6 +146,9 @@ func loginWho(auth *SourceAuth, playlist string) string {
 // whichever way it was opened. l is nil for a source without further sign-ins; pause
 // is what the caller knows of the provider having no room.
 func (s *Service) loginRefused(l *loginLease, source string, status int, pause time.Duration) {
+	if !l.pooled() {
+		l = nil // a single sign-in's place says nothing about the sign-in
+	}
 	account, stream := "primary", ""
 	if l != nil {
 		source, account, stream = l.source, l.accountID, l.key

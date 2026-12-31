@@ -376,7 +376,7 @@ func (g *inputGrant) opens(raw string) bool {
 // login, or one playlist of it.
 func (g *inputGrant) openingKey(raw string) string {
 	key := openingKey(g.histChannel, g.histSrc.ID)
-	if g.login != nil {
+	if g.login.pooled() {
 		key += "\x00" + g.login.accountID
 	}
 	if h := g.hlsIfAny(); h != nil || g.histSrc.ID == "" {

@@ -1155,34 +1155,38 @@ func (s *Service) reserveVODProvider(ctx context.Context, id string, limit int, 
 		if err != nil {
 			return nil, err
 		}
-		accepted := false
-		defer func() {
-			if !accepted {
-				release()
-			}
-		}()
-		lease, err := s.leaseLoginFor(ctx, entry, id, key, nil, key)
-		if err != nil {
-			return nil, err
-		}
-		if lease == nil {
-			return nil, ErrProviderBusy
-		}
-		if !s.stopWith(lease, core.ProviderLeaseCancel(ctx)) {
-			s.releaseLogin(lease)
-			return nil, ErrProviderBusy
-		}
-		core.GuardProviderReads(ctx, lease.mayRead)
-		var once sync.Once
-		accepted = true
-		return func() {
-			once.Do(func() {
-				s.releaseLogin(lease)
-				release()
-			})
-		}, nil
+		return s.holdFilmPlace(ctx, entry, id, key, release)
 	}
-	return s.inputRelay.taps.reserve(id, limit, background)
+	release, err := s.inputRelay.taps.reserve(id, limit, background)
+	if err != nil || s.o.Node == "" {
+		return release, err
+	}
+	return s.holdFilmPlace(ctx, entry, id, "vod:"+randomID(), release)
+}
+
+// holdFilmPlace adds the place on the provider line to a film's reservation here,
+// which it gives back with release. Reading stops with the place.
+func (s *Service) holdFilmPlace(ctx context.Context, entry authEntry, id, key string, release func()) (func(), error) {
+	lease, err := s.leaseLoginFor(ctx, entry, id, key, nil, key)
+	if err == nil && lease == nil {
+		return release, nil // a source that is not stored: nobody else reads it
+	}
+	if err == nil && !s.stopWith(lease, core.ProviderLeaseCancel(ctx)) {
+		s.releaseLogin(lease)
+		err = ErrProviderBusy
+	}
+	if err != nil {
+		release()
+		return nil, err
+	}
+	core.GuardProviderReads(ctx, lease.mayRead)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.releaseLogin(lease)
+			release()
+		})
+	}, nil
 }
 
 // Connection identity changes invalidate the previous account's catalogue in

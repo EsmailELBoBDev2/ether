@@ -93,6 +93,12 @@ func (b *Broker) neutralCurrent(ctx context.Context, s *brokerSession) bool {
 	return ok && storage.NeutralSessionCurrent(ctx, s.public.ID)
 }
 
+// claimRestored moves a restored play's row to this server.
+func (b *Broker) claimRestored(ctx context.Context, id string) bool {
+	storage, ok := b.deps.DistributedHLS.(neutralBindingStore)
+	return ok && storage.ClaimNeutralBinding(ctx, id, b.cluster.store.node) == nil
+}
+
 // Authentication facts may be restored, but no source ownership, encoder,
 // preparation, plan capacity or new admission is synthesized from a snapshot.
 func (b *Broker) restoreNeutralBinding(ctx context.Context, id string, access *frontend.SessionAccess, grant, protocol string) error {

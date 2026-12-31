@@ -2444,6 +2444,11 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 				b.retireOutgoing(ctx, s.public.ID, "")
 			}
 		}
+		// A media read loads a lost play without claiming it. The viewer's
+		// report claims it, which only the server that now coordinates may.
+		if active == -1 && s.restored && frontend.IsByViewer(ctx) && b.claimRestored(ctx, id) {
+			active = 1
+		}
 		if active != 1 {
 			return nil
 		}

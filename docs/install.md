@@ -1139,23 +1139,44 @@ does not encrypt existing snapshots or older downloads.
 
 ### Behind a load balancer
 
-A playback runs on the node that opened it. When a load balancer sends an app to
-another node in between, that node passes the request on to the right one over
-the private connection between the nodes. A node whose public listener is bound
-to loopback takes part only with an explicit `server.internalAddress`. If you set
-`ETHER_TRUSTED_PROXIES`, use
-the same value on every node: the node that plays decides with its own list which
-address the app comes from.
+Any node can answer any app. A request that reaches another node than the one
+that holds the playback is passed on to it over the private connection between
+the nodes, so the balancer needs no sticky sessions. The nodes must reach each
+other on that connection: in containers or behind a firewall, set a fixed
+`ETHER_PRIVATE_PORT` on every node and open it between them. A node whose public
+listener is bound to loopback takes part only with an explicit
+`server.internalAddress`.
+
+- Check each node with an HTTP request to `/ether/api/ready` on its console
+  port, every 3 seconds, and take it out after two failures. A check that only
+  opens a connection keeps sending apps to a node that is shutting down.
+- A node that is stopped on purpose reports itself unready first and goes on
+  answering for a few seconds, so the balancer can move apps away.
+- A node that lost the database stays ready while no other node has the
+  database either: what plays goes on without it.
+- Use the same `ETHER_TRUSTED_PROXIES` on every node. The node that plays
+  decides with its own list which address the app comes from.
 
 ### When a node fails
 
-Plex apps know every node's address. When a node stops or loses its network,
-apps reconnect through another node and playback resumes from the last
-reported position, usually after a brief pause. A stream that was cut off
-mid-response restarts rather than continuing seamlessly. Jellyfin and Emby apps
-may need a new Play. If the node that
-failed was the leader, another node takes over plex.tv publishing and
-scheduled work within seconds.
+Films and channels that Ether converts or repackages into a playlist go on with
+another node, from the same place. With 20 to 30 seconds buffered the viewer
+notices nothing; with an empty buffer the picture can stand still for a few
+seconds. This holds for the node the app talks to, provided the app can reach
+another one (through a load balancer, or because it knows every node's address,
+as Plex apps do), and for the node that converts.
+
+A stream sent as one continuous file ends with the node that sent it. The app
+asks for it again, from the last position it knows; some apps wait for you to
+press Play.
+
+A recording goes on at another node after about 8 seconds, and those seconds are
+missing from it. Each node keeps its recordings on its own disk unless they
+share a recordings folder. A finished recording on a node's own disk can't be
+played while that node is away.
+
+If the node that failed was the leader, another node takes over plex.tv
+publishing and scheduled work within seconds.
 
 The Cluster page shows a stopped node as offline with when it was last seen.
 A cleanly stopped node leaves the list immediately; one that crashed stays

@@ -126,28 +126,36 @@ func TestReadLiveLostAck(t *testing.T) {
 		ctx := t.Context()
 		peer := testService(t, Options{DB: db, Node: "peer", Alone: func() bool { return false }})
 		defer peer.Close()
-		var conn *sql.Conn
-		var err, renewErr error
+		// The channel hands the only connection between the test and the question.
+		held := make(chan *sql.Conn, 1)
+		var renewErr, connErr error
 		var asked atomic.Bool
 		s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }, AskRenewal: func(c context.Context, holders []string, span time.Duration) ([]string, time.Duration) {
 			if asked.CompareAndSwap(false, true) {
-				conn.Close()
+				(<-held).Close()
 				// The peer writes on its own side, whatever becomes of the question.
 				_, _, renewErr = peer.RenewViewerPlaces(context.WithoutCancel(c), "worker", holders, span)
-				conn, err = db.Conn(ctx)
+				var again *sql.Conn
+				again, connErr = db.Conn(ctx)
+				held <- again
 			}
 			return nil, 0 // peer replied but reply lost, partition continues
 		}})
 		defer s.Close()
 		l, cut := placedStream(t, s)
-		if conn, err = db.Conn(ctx); err != nil {
+		conn, err := db.Conn(ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { conn.Close() }()
+		held <- conn
 		time.Sleep(6900 * time.Millisecond)
 		synctest.Wait()
-		if !asked.Load() || renewErr != nil || err != nil {
-			t.Fatal(asked.Load(), renewErr, err)
+		if !asked.Load() {
+			t.Fatal("the other servers were never asked")
+		}
+		conn = <-held
+		if renewErr != nil || connErr != nil {
+			t.Fatal(renewErr, connErr)
 		}
 		conn.Close()
 		slot, _, e := peer.claimLoginSlot(ctx, l.source, l.login, "peer.second", nil, 1, 0, shortPlaceFor)
@@ -237,7 +245,9 @@ func TestChannelPlaysOnWithASlowDatabase(t *testing.T) {
 		slow := sql.OpenDB(slowDB{db, 2500 * time.Millisecond})
 		defer slow.Close()
 		synctest.Wait()
+		s.loginPool.mu.Lock() // the renew loop takes it before every round
 		s.o.DB = slow
+		s.loginPool.mu.Unlock()
 		for range 200 {
 			time.Sleep(100 * time.Millisecond)
 			synctest.Wait()

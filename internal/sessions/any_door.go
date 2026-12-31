@@ -144,11 +144,11 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	// Only Plex media carries an opening. Its reports and commands go to the
 	// owner or, without one, neither resume nor fail here.
 	opening, opened := ctx.Value(plexOpeningKey{}).(plexOpening)
-	if p.Pending || protocol == "plex" && !opened {
+	if protocol == "plex" && !opened {
 		return core.ErrNotFound
 	}
 	defer func() {
-		if result != nil && b.deps.Logger != nil {
+		if result != nil && !errors.Is(result, playstate.ErrPending) && b.deps.Logger != nil {
 			b.deps.Logger.Warn("restore film", "session", id, "error", result)
 		}
 	}()
@@ -192,8 +192,15 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 		return core.ErrUnauthorized
 	}
 	viewer, err := b.deps.ActiveViewer(ctx, p.Viewer)
+	if unasked(err) {
+		return err
+	}
 	if err != nil || viewer == nil || !b.currentMediaPolicy(ctx, viewer, s) {
 		return core.ErrUnauthorized
+	}
+	// Told only to who may have it: another server's lease still runs.
+	if p.Pending {
+		return errPlayPending
 	}
 	p, err = store.Claim(ctx, p)
 	if err != nil {

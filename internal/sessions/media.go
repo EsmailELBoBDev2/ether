@@ -1630,7 +1630,11 @@ func (b *Broker) ServeSessionMedia(w http.ResponseWriter, r *http.Request, a fro
 	if b.routePiece(w, r, sessionID, a.Protocol) {
 		return
 	}
-	if err := b.restoreNeutralBindingMode(filmResource(r.Context(), resource), sessionID, &a, "", string(a.Protocol), true); err != nil && err != core.ErrNotFound {
+	if err := b.restoreNeutralBindingMode(filmResource(r.Context(), resource), sessionID, &a, "", string(a.Protocol), true); askAgain(err) {
+		frontend.SetSessionServerGone(w)
+		http.Error(w, core.ErrSessionOwnerGone.Error(), http.StatusServiceUnavailable)
+		return
+	} else if err != nil && err != core.ErrNotFound {
 		http.NotFound(w, r)
 		return
 	}
@@ -1851,8 +1855,9 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		return
 	}
 	lostHop := false
+	var restoreErr error
 	if !isDirectHop {
-		_ = b.restoreNeutralBindingMode(filmResource(r.Context(), r.URL.Path), parts[0], access, parts[1], string(protocol), true)
+		restoreErr = b.restoreNeutralBindingMode(filmResource(r.Context(), r.URL.Path), parts[0], access, parts[1], string(protocol), true)
 	} else if caps.DirectRequestHeadersSafe(r, protocol) {
 		lostHop = b.restoreByHop(r.Context(), parts[0], parts[2], protocol)
 	}
@@ -1907,8 +1912,8 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 				return
 			}
 		}
-		if lostHop {
-			// The hop is good but the play can't be taken over right now.
+		if lostHop || askAgain(restoreErr) {
+			// The play is there and can't be taken over right now.
 			frontend.SetSessionServerGone(w)
 			http.Error(w, core.ErrSessionOwnerGone.Error(), http.StatusServiceUnavailable)
 			return

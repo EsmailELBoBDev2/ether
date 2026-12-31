@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
@@ -91,6 +94,22 @@ func (b *Broker) neutralCurrent(ctx context.Context, s *brokerSession) bool {
 	}
 	storage, ok := b.deps.DistributedHLS.(neutralBindingStore)
 	return ok && storage.NeutralSessionCurrent(ctx, s.public.ID)
+}
+
+// errPlayPending is a recorded play that is not ready on this server. To a
+// report or a command it is not this server's; media is asked for again.
+var errPlayPending = fmt.Errorf("%w: %w", core.ErrNotFound, playstate.ErrPending)
+
+// unasked reports an error that is no answer about the play or the viewer, such
+// as a database that was slow.
+func unasked(err error) bool {
+	return err != nil && !errors.Is(err, core.ErrNotFound) && !errors.Is(err, core.ErrUnauthorized)
+}
+
+// askAgain reports a failed restore of a play that may well exist. Only one
+// that does not, or is not the asker's, is "not found" to an app.
+func askAgain(err error) bool {
+	return errors.Is(err, playstate.ErrPending) || unasked(err)
 }
 
 // claimRestored moves a restored play's row to this server.
@@ -222,7 +241,7 @@ func (b *Broker) restoreNeutralScope(ctx context.Context, a frontend.SessionAcce
 		return err
 	}
 	for _, id := range ids {
-		if err = b.restoreNeutralBinding(ctx, id, &a, "", string(a.Protocol)); err != nil && err != core.ErrNotFound && err != core.ErrNotAvailable {
+		if err = b.restoreNeutralBinding(ctx, id, &a, "", string(a.Protocol)); err != nil && !errors.Is(err, core.ErrNotFound) && err != core.ErrNotAvailable {
 			return err
 		}
 	}

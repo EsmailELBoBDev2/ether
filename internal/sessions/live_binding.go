@@ -42,7 +42,23 @@ func (b *Broker) bindLive(ctx context.Context, s *brokerSession, plan json.RawMe
 	return backend.BindLive(ctx, s.playID, s.public.ID, raw)
 }
 
-func (b *Broker) restoreLiveBinding(ctx context.Context, id string, access *frontend.SessionAccess, grant, protocol string) (result error) {
+func (b *Broker) restoreLiveBinding(ctx context.Context, id string, access *frontend.SessionAccess, grant, protocol string) error {
+	for looked := 0; ; looked++ {
+		err := b.restoreLiveRecord(ctx, id, access, grant, protocol)
+		// The record moved while this looked at it: a last write of the old
+		// server, or another server's claim. Look again.
+		moved := errors.Is(err, playstate.ErrDenied)
+		if moved && looked < 2 {
+			continue
+		}
+		if moved || errors.Is(err, playstate.ErrPending) {
+			return errPlayPending
+		}
+		return err
+	}
+}
+
+func (b *Broker) restoreLiveRecord(ctx context.Context, id string, access *frontend.SessionAccess, grant, protocol string) (result error) {
 	store := b.deps.Plays
 	if store == nil || b.deps.Live == nil {
 		return core.ErrNotFound
@@ -84,6 +100,9 @@ func (b *Broker) restoreLiveBinding(ctx context.Context, id string, access *fron
 		}
 	}
 	v, err := b.deps.ActiveViewer(ctx, rec.Viewer)
+	if unasked(err) {
+		return err
+	}
 	if err != nil || v == nil || v.ID != rec.Viewer {
 		return core.ErrUnauthorized
 	}
@@ -106,13 +125,13 @@ func (b *Broker) restoreLiveBinding(ctx context.Context, id string, access *fron
 		return nil
 	}
 	rec, err = store.Wait(ctx, rec)
-	if err != nil || rec.Pending {
-		return core.ErrNotFound
+	if err != nil {
+		return err
+	}
+	if rec.Pending {
+		return playstate.ErrPending
 	}
 	rec, err = store.Claim(ctx, rec)
-	if errors.Is(err, playstate.ErrPending) {
-		return core.ErrNotFound
-	}
 	if err != nil {
 		return err
 	}

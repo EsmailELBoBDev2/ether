@@ -216,3 +216,33 @@ func releaseFitsClientCap(rel core.Release, info core.MediaInfo, title *core.Tit
 	}
 	return true
 }
+
+type viewerChoiceEnder interface {
+	EndViewerChoice(context.Context, int64, core.RatingKey, time.Time) error
+}
+
+type autoAgainKey struct{}
+
+// ChooseAutoAgain is Auto chosen in the player over the hand pick playing as
+// playID. That pick ends, and a Play on the returned context chooses as a new
+// start does: a saved position does not hold it to the copy last played.
+func (m *Manager) ChooseAutoAgain(ctx context.Context, playID string) context.Context {
+	s := m.lookup(playID)
+	if s == nil || s.title == nil {
+		return ctx
+	}
+	s.mu.Lock()
+	s.choiceRecorded = true // a later report must not save the pick again
+	s.mu.Unlock()
+	if ender, ok := m.deps.Resolver.(viewerChoiceEnder); ok {
+		if err := ender.EndViewerChoice(ctx, s.ident.userID, s.ident.key, m.now()); err != nil && m.log != nil {
+			m.log.Debug("viewer version choice not cleared", "user", s.ident.userID, "title", s.ident.key, "err", err)
+		}
+	}
+	return context.WithValue(ctx, autoAgainKey{}, true)
+}
+
+func autoAgain(ctx context.Context) bool {
+	again, _ := ctx.Value(autoAgainKey{}).(bool)
+	return again
+}

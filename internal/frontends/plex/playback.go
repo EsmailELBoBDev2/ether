@@ -2233,6 +2233,8 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request, 
 	if p.caps.ClientID == "" {
 		p.caps.ClientID = pr.ClientID
 	}
+	// Before anything is prepared: the source opened here is the one that plays.
+	ctx = s.autoChosenInPlayer(ctx, pr, &p)
 	// Wait for the result instead of converting slow preparation to an error.
 	// A genuine failure is answered now so admission does not repeat the search.
 	// A restart after a track change waits for the release being watched.

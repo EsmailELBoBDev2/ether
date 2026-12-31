@@ -453,6 +453,7 @@ type session struct {
 	backgroundHold     *backgroundSourceHold
 	analysisSource     bool
 	stoppedBySurface   bool
+	moved              bool // the play goes on at another server
 	sourcePins         int
 
 	originalRecoveryTried bool

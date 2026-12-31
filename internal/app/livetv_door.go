@@ -420,11 +420,14 @@ func (l sessionLive) DetachLive(id string) bool {
 func (a *App) dropLive(ctx context.Context, id string, in liveTVWorkRequest) error {
 	store := a.playStore()
 	p, current := a.routedPlay(id)
+	var ended bool // by this clean-up, so there is an end to announce
 	if p != nil {
 		if rec := p.snapshotRecord(); rec.ID != "" {
-			if _, err := store.Retire(ctx, rec); err != nil {
+			over, err := store.Retire(ctx, rec)
+			if err != nil {
 				return err
 			}
+			ended = over
 		}
 		a.forgetTune(p)
 	}
@@ -438,7 +441,7 @@ func (a *App) dropLive(ctx context.Context, id string, in liveTVWorkRequest) err
 			return err
 		}
 	}
-	in.ID = current
+	in.ID, in.Moved = current, !ended && (p != nil || err == nil)
 	if a.liveSessionRemote(current) {
 		_, err = sendLiveTVWorker[any](ctx, a, "stop", in)
 	} else {

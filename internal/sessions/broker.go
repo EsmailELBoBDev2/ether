@@ -3136,6 +3136,11 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 		}
 		return err
 	}
+	if handoff {
+		if playback, ok := b.deps.Playback.(core.PlaybackHandover); ok {
+			playback.NoteMoved(s.playID)
+		}
+	}
 	// A superseded playback may share the replacement's source.
 	if stopSource && b.owners.supersededSharesSource(s) {
 		stopSource = false

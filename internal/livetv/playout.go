@@ -61,6 +61,7 @@ type DirectStream struct {
 
 type session struct {
 	piece                mediacheck.Play
+	moved                atomic.Bool                 // the play goes on at another server
 	recorder             *dvrRecorder                // the recording it is for
 	pressed              time.Time                   // when its viewer asked for it
 	place                atomic.Pointer[viewerPlace] // among its viewer's streams
@@ -496,8 +497,9 @@ func (ss *session) releaseClosedLocked(s *Service, expired, clientStopped bool) 
 	ss.catchUp = nil
 	snap.LastActive = end
 	parked := ss.parked()
+	moved := ss.moved.Load()
 	ss.mu.Unlock()
-	if !parked && snap.VelaLive != nil && snap.VelaLive.SessionID != "" {
+	if !parked && !moved && snap.VelaLive != nil && snap.VelaLive.SessionID != "" {
 		s.emitDirectVelaPlayback(context.Background(), ss, "SessionStopped", nil)
 	}
 	if broadcast != nil {
@@ -518,7 +520,7 @@ func (ss *session) releaseClosedLocked(s *Service, expired, clientStopped bool) 
 			ss.endGroup(limiter)
 		}
 	}
-	if parked {
+	if parked || moved {
 		return
 	}
 	age := now.Sub(snap.StartedAt)
@@ -781,7 +783,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	ready := false
 	defer func() {
 		if !ready {
-			_ = s.stop(ss.info.ID, u, false)
+			_ = s.stop(ss.info.ID, u, false, false)
 		}
 	}()
 	if ss.recorder != nil && s.o.Node != "" {
@@ -831,7 +833,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			err = switchTx.reserve(ctx, ss.takeShare(limiter))
 		}
 		if err != nil {
-			s.stop(ss.info.ID, u, false)
+			s.stop(ss.info.ID, u, false, false)
 			return SessionInfo{}, err
 		}
 	}
@@ -865,7 +867,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			}
 		}
 		if err != nil {
-			s.stop(ss.info.ID, u, false)
+			s.stop(ss.info.ID, u, false, false)
 			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, u, lineAccount(c), err)
 		}
 	} else {
@@ -873,7 +875,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			return s.startWhenOpen(ctx, ss, func() error { return s.startIPTVSession(ctx, ss, nil) })
 		})
 		if err != nil {
-			s.stop(ss.info.ID, u, false)
+			s.stop(ss.info.ID, u, false, false)
 			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, u, lineAccount(c), err)
 		}
 	}
@@ -1085,7 +1087,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 	ready := false
 	defer func() {
 		if !ready {
-			_ = s.stop(ss.info.ID, u, false)
+			_ = s.stop(ss.info.ID, u, false, false)
 		}
 	}()
 	s.notifySessionsChanged()
@@ -1096,14 +1098,14 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 			return ss.reservePlace(func(id string) error { return limiter.BeginChannel(u, caps, id) })
 		}
 		if err := switchTx.reserve(ctx, ss.takeShare(limiter)); err != nil {
-			s.stop(ss.info.ID, u, false)
+			s.stop(ss.info.ID, u, false, false)
 			return SessionInfo{}, err
 		}
 	}
 
 	err := s.startWhenOpen(ctx, ss, func() error { return s.startIPTVSession(ctx, ss, nil) })
 	if err != nil {
-		s.stop(ss.info.ID, u, false)
+		s.stop(ss.info.ID, u, false, false)
 		return SessionInfo{}, err
 	}
 	ss.mu.Lock()
@@ -1439,10 +1441,10 @@ func (s *Service) Sessions(ctx context.Context, u *core.User) []SessionInfo {
 	return out
 }
 func (s *Service) Stop(ctx context.Context, id string, u *core.User) error {
-	return s.stop(id, u, true)
+	return s.stop(id, u, true, core.LiveMoved(ctx))
 }
 
-func (s *Service) stop(id string, u *core.User, clientStopped bool) error {
+func (s *Service) stop(id string, u *core.User, clientStopped, moved bool) error {
 	s.mu.Lock()
 	ss := s.sessions[id]
 	if ss == nil {
@@ -1455,10 +1457,13 @@ func (s *Service) stop(id string, u *core.User, clientStopped bool) error {
 	}
 	delete(s.sessions, id)
 	s.mu.Unlock()
+	if moved {
+		ss.moved.Store(true)
+	}
 	ss.closeWithReason(s, false, clientStopped)
 	// A Stop can enter on a different server from the original tune.
 	// Retire the public address there just as on idle expiry.
-	if clientStopped && SessionRoute(id) != "" && s.o.SessionExpired != nil {
+	if clientStopped && !moved && SessionRoute(id) != "" && s.o.SessionExpired != nil {
 		s.o.SessionExpired(id)
 	}
 	s.notifySessionsChanged()

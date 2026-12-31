@@ -297,7 +297,7 @@ func (s *Service) followRules(viewer context.Context, ss *session, u *core.User,
 			}
 			s.sessionLog(ss).Info("live session ended", "reason", "the viewer may not watch what is on")
 			end()
-			if s.stop(ss.info.ID, u, true) == nil && s.o.SessionExpired != nil {
+			if s.stop(ss.info.ID, u, true, false) == nil && s.o.SessionExpired != nil {
 				s.o.SessionExpired(ss.info.ID)
 			}
 			return

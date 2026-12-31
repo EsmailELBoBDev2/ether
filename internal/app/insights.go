@@ -122,7 +122,7 @@ func (a *App) buildInsights() {
 		}
 	}
 	notifyPlayback := func(ev playback.Event) {
-		if ev.Kind != "error" || failureBridge == nil {
+		if !ev.Moved && (ev.Kind != "error" || failureBridge == nil) {
 			a.notifications.ObservePlayback(ev)
 		}
 	}

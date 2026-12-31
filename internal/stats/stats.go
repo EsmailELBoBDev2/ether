@@ -429,7 +429,8 @@ func (s *Service) ObservePlayback(ev playback.Event) {
 	ctx, cancel := context.WithTimeout(ev.WithQueryStats(context.Background()), 3*time.Second)
 	defer cancel()
 	ctx = context.WithValue(ctx, queuePlayObservation{}, true)
-	if ev.Session == nil {
+	// The server that has the play now records it, and its end.
+	if ev.Session == nil || ev.Moved {
 		return
 	}
 	ended := ev.Kind == "stop" || ev.Kind == "attempt"

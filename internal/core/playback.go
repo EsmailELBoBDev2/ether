@@ -923,6 +923,12 @@ type PlaybackRevisionPin interface {
 	UnpinSourceRevision(id string)
 }
 
+// PlaybackHandover is told that a session ends here only because another server
+// has its play now, so that nothing announces or records an end.
+type PlaybackHandover interface {
+	NoteMoved(id string)
+}
+
 // SourceBinding says why an exact session is held on its release, which
 // decides whether that release may still be replaced when it fails.
 type SourceBinding uint8

@@ -3321,6 +3321,15 @@ func (m *Manager) KeepPrerollAlive(id string) bool {
 	return true
 }
 
+// NoteMoved is core.PlaybackHandover.
+func (m *Manager) NoteMoved(id string) {
+	if s := m.lookup(id); s != nil {
+		s.mu.Lock()
+		s.moved = true
+		s.mu.Unlock()
+	}
+}
+
 // Stop ends a session: its source is closed once reads finish, its live
 // pin is dropped and its HLS session, if any, is stopped.
 func (m *Manager) Stop(id string) {
@@ -3372,6 +3381,7 @@ func (m *Manager) finishSessionStop(ctx context.Context, s *session, g *generati
 	}
 	id := s.id
 	s.mu.Lock()
+	moved := s.moved
 	delivered := s.startupMediaDeliveredLocked()
 	neverDelivered := !delivered && (s.viewerState != "playing" || s.caps.InferBuffering)
 	if !s.exp.requestedAt.IsZero() && s.exp.failure == "" && s.exp.pictureAt.IsZero() &&
@@ -3388,7 +3398,7 @@ func (m *Manager) finishSessionStop(ctx context.Context, s *session, g *generati
 	if !s.ident.decisionHead {
 		m.reg.pokeContext(ctx)
 	}
-	if stopEv, ok := timelineStopEvent(s, m.now()); ok {
+	if stopEv, ok := timelineStopEvent(s, m.now()); ok && !moved {
 		m.recordTimelineContext(ctx, s, stopEv)
 	}
 	if g != nil {

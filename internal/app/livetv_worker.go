@@ -60,6 +60,7 @@ type liveTVWorkRequest struct {
 	PIN             core.LivePIN
 	PINDevice       string
 	Handover        bool
+	Moved           bool `json:",omitempty"` // a Stop of a play another server has
 	AudioShaping    *core.LiveAudioShapingReport
 	VelaPlayback    *core.VelaLivePlayback `json:",omitempty"`
 	DeferPlaylist   bool
@@ -1143,6 +1144,9 @@ func (in *liveTVWorkRequest) tuneContext(ctx context.Context) context.Context {
 	ctx = core.WithLivePIN(ctx, in.PIN)
 	if in.Handover {
 		ctx = core.WithLiveHandover(ctx)
+	}
+	if in.Moved {
+		ctx = core.WithLiveMoved(ctx)
 	}
 	if in.Local {
 		ctx = frontend.WithLocalPlayback(ctx)

@@ -125,7 +125,7 @@ func (s *Service) endRefused(id string) {
 			continue
 		}
 		s.sessionLog(ss).Info("live session ended", "reason", "the viewer may not watch the channel as it was saved")
-		if s.stop(ss.info.ID, &u, true) == nil && s.o.SessionExpired != nil {
+		if s.stop(ss.info.ID, &u, true, false) == nil && s.o.SessionExpired != nil {
 			s.o.SessionExpired(ss.info.ID)
 		}
 	}

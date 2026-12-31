@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	plextimeline "github.com/braedonsaunders/ether/internal/frontend/kit/plextimeline"
 	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/playback"
 )
 
 // A server that lost a play to another one ends it nowhere but at home: not
@@ -135,6 +137,16 @@ func TestLostPlexFilmKeepsItsPosition(t *testing.T) {
 		app.call("GET", fmt.Sprintf("/:/timeline?ratingKey=%s&key=/library/metadata/%s&time=%d&duration=65000&session=%s&state=playing", key, key, ms, id), "")
 	}
 	timeline(10000)
+	// Nothing may announce or record an end of the film at the old server.
+	var stops, loud atomic.Int32
+	defer a.playback.Subscribe(func(ev playback.Event) {
+		if ev.Kind == "stop" {
+			stops.Add(1)
+			if !ev.Moved {
+				loud.Add(1)
+			}
+		}
+	})()
 	a.playStore().Close()
 	until(t, "lease run out", func() bool {
 		p, err := b.playStore().Lookup(ctx, "plex", id)
@@ -185,4 +197,8 @@ func TestLostPlexFilmKeepsItsPosition(t *testing.T) {
 	janitor()
 	until(t, "old server drops it", func() bool { _, ok := a.frontends.broker.PlexSessionSource(id); return !ok })
 	janitor()
+	until(t, "old server releases its source", func() bool { return stops.Load() > 0 })
+	if loud.Load() != 0 {
+		t.Fatal("the old server announced the end of a film that plays on")
+	}
 }

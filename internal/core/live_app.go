@@ -71,3 +71,17 @@ func LiveHandover(ctx context.Context) bool {
 	v, _ := ctx.Value(liveHandoverKey{}).(bool)
 	return v
 }
+
+type liveMovedKey struct{}
+
+// WithLiveMoved marks a Stop that ends this server's part of a play that goes
+// on at another one. Nothing is announced or recorded as ended.
+func WithLiveMoved(ctx context.Context) context.Context {
+	return context.WithValue(ctx, liveMovedKey{}, true)
+}
+
+// LiveMoved reports whether WithLiveMoved was set on ctx.
+func LiveMoved(ctx context.Context) bool {
+	v, _ := ctx.Value(liveMovedKey{}).(bool)
+	return v
+}

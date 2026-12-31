@@ -879,7 +879,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 				}
 			}
 			name := plugins.NormalizePlayback(ev.Kind, "")
-			if name == "" {
+			if name == "" || ev.Moved {
 				return
 			}
 			payload, _ := json.Marshal(map[string]any{"kind": ev.Kind})

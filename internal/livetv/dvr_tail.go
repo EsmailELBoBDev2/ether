@@ -58,7 +58,7 @@ func (d *dvrRuntime) yieldFinalPiece(ctx context.Context, account string) bool {
 		if cancel != nil {
 			cancel()
 		}
-		_ = s.stop(c.id, user, false)
+		_ = s.stop(c.id, user, false, false)
 		if output != nil {
 			s.broadcasts.discardCold(output.broadcast)
 		}

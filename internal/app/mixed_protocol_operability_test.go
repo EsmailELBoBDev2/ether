@@ -55,7 +55,8 @@ func (m *operabilityMedia) FetchNZB(_ context.Context, r core.Release) ([]byte, 
 	if r.ID != m.relID {
 		return nil, core.ErrNotFound
 	}
-	return append([]byte(nil), m.body...), nil
+	// An NZB is small. The film itself would be copied and hashed on every Play.
+	return []byte("copy-" + r.ID), nil
 }
 func (m *operabilityMedia) Check(context.Context, []byte) (bool, error) { return true, nil }
 func (m *operabilityMedia) CheckRelease(context.Context, string, []byte) (bool, error) {

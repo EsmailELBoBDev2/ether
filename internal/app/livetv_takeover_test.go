@@ -129,6 +129,7 @@ func TestLiveCardTakeover(t *testing.T) {
 			switchEntry := name == "different-entry" || name == "switch-notice"
 			hub := clusterbus.NewHub()
 			for _, a := range servers {
+				a.background.Close()
 				a.background = appWork{}
 				tc := &liveTestTranscoder{probed: &core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{
 					{Index: 0, Type: "video", Codec: "h264", Width: 1280, Height: 720, FrameRate: 30},

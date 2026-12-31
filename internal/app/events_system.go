@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"slices"
 	"sort"
@@ -1277,13 +1278,16 @@ func (a *App) observeClusterMembership(ctx context.Context) {
 			if lastSeenMS < 0 {
 				lastSeenMS = 0
 			}
+			// Every server still there says this of the same loss. The lost
+			// one's last check-in, which they all read in one place, names it.
+			loss := fmt.Sprintf("node-lost:%s:%s:%d", cur.ID, cur.Incarnation, cur.LastSeen.UnixMilli())
 			a.publishEvent(events.EventClusterNodeLost, events.ClusterNodeLostPayload{
 				NodeID:      cur.ID,
 				NodeName:    cur.Name,
 				LastSeenMS:  lastSeenMS,
 				Roles:       clusterNodeRoles(cur),
 				MemberCount: memberCount,
-			}, events.WithSource("cluster"))
+			}, events.WithSource("cluster"), events.WithMeta(events.EnvelopeMeta{Incident: loss}))
 		}
 	}
 }

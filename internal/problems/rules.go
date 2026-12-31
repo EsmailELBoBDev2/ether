@@ -32,7 +32,9 @@ type Occurrence struct {
 	// Play counts this occurrence as one affected Play.
 	Play        bool
 	interrupted []InterruptedPlay
-	// attemptID identifies a single Play even when several requests fail.
+	// attemptID names one thing that happened, so that it counts once however
+	// often it is reported: a Play whose requests failed, or the loss of a
+	// server, which every server still there reports.
 	attemptID string
 	prior     *Occurrence
 	logLines  []LogLine
@@ -461,6 +463,7 @@ var rules = map[string]rule{
 		s := Subject{Kind: "node", ID: p.str("nodeId"), Name: cmp.Or(p.str("nodeName"), "A server")}
 		o := Occurrence{Type: TypeNodeLost, Subject: s, Detail: p.detail("lastSeenMs", "roles", "memberCount"), Correlate: []string{s.ID, s.Name}}
 		o.Text = fmt.Sprintf("%s stopped checking in", s.Name)
+		o.attemptID = ev.Meta.Incident
 		return o, true
 	}},
 	events.EventClusterDatabaseUnavailable: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {

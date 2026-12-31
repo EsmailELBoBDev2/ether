@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -243,6 +244,15 @@ func parseFeed(body []byte, indexer string) ([]core.Release, error) {
 
 // parseFeedWith also gives arrived the items as they are read.
 func parseFeedWith(body []byte, indexer string, arrived func([]core.Release)) ([]core.Release, error) {
+	releases, err := parseFeedBody(body, indexer, arrived)
+	var api *APIError
+	if err != nil && !errors.As(err, &api) {
+		err = Unreadable(err)
+	}
+	return releases, err
+}
+
+func parseFeedBody(body []byte, indexer string, arrived func([]core.Release)) ([]core.Release, error) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("newznab: empty response")

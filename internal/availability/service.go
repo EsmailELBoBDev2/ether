@@ -28,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/schedule"
@@ -854,7 +855,11 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 				if benign(err) {
 					continue // A paused indexer must not starve other feeds.
 				}
-				s.log.Warn("release feed sync failed", "source", logredact.IndexerRef(w.f.ID), "reason", safeReason(err))
+				kind := newznab.FailureKind(err)
+				if errors.Is(err, errFeedEmptied) {
+					kind = "empty answer"
+				}
+				s.log.Warn("release feed sync failed", "source", logredact.IndexerRef(w.f.ID), "reason", safeReason(err), "kind", kind)
 			}
 		}
 		if len(work) > 0 {

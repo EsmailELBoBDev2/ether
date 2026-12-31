@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +21,9 @@ type feedCursor struct {
 	tail   string
 	offset int
 }
+
+// errFeedEmptied is an empty answer from a feed that had releases.
+var errFeedEmptied = fmt.Errorf("the feed lists nothing where it had releases: %w", core.ErrSourceUnavailable)
 
 func (c feedCursor) resume(size int) int {
 	if c.tail == "" {
@@ -339,8 +343,8 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		if !incomplete && len(releases) == 0 {
 			if atHead && c.head != "" {
 				// It had releases before: a failure that looks like an answer.
-				_ = save(safeReason(core.ErrSourceUnavailable), false)
-				return core.ErrSourceUnavailable
+				_ = save(safeReason(errFeedEmptied), false)
+				return errFeedEmptied
 			}
 			return ended()
 		}

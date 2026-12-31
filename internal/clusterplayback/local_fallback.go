@@ -1095,7 +1095,7 @@ func (s *recoverySession) serveLocalFallbackSegment(w http.ResponseWriter, q *ht
 	var hist *bufferedSession
 	if n >= 0 && x.localFallbackFrom >= 0 && n < x.localFallbackFrom && (rung == "" || rung == "base") {
 		for _, old := range x.previous {
-			if int64(n) < old.supersededAt {
+			if old.holds(n) {
 				hist = old
 				break
 			}

@@ -2041,7 +2041,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		tracks = len(rungs) // one segment track per rung
 	}
 	if req.Resume != nil && plan != nil && total > 0 && startSeg >= total {
-		return nil, errors.New("transcode: resume segment outside authored timeline")
+		if startSeg > total {
+			return nil, errors.New("transcode: resume segment outside authored timeline")
+		}
+		// The viewer was handed the last segment, as after a skip to the end.
+		// Nothing follows it, and they may still go back: start at the last.
+		startSeg = total - 1
 	}
 
 	// One bounded packet sample provides representative copy bandwidth

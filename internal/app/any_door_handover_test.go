@@ -71,6 +71,36 @@ func TestConvertingServerProcess(t *testing.T) {
 	<-ctx.Done()
 }
 
+// startConverter starts a server that only converts, and returns once the
+// others can use it. kill ends it.
+func startConverter(t *testing.T, a *App, pair *serverPair) (node string, kill func()) {
+	t.Helper()
+	ctx := t.Context()
+	token, _, err := clusterconfig.NewToken(ctx, a.db, a.cfg, pair.database, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	converter := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestConvertingServerProcess$", "-test.timeout=10m")
+	converter.Env = append(os.Environ(), "ETHER_TEST_CONVERTER="+dir, "ETHER_TEST_CONVERTER_JOIN="+token.String())
+	converter.Stdout, converter.Stderr = os.Stderr, os.Stderr
+	if err := converter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	kill = sync.OnceFunc(func() { _ = converter.Process.Kill(); _ = converter.Wait() })
+	t.Cleanup(kill)
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		raw, _ := os.ReadFile(filepath.Join(dir, "id"))
+		var roles string
+		if len(raw) > 0 && a.db.QueryRowContext(ctx, `SELECT roles FROM placement_targets WHERE node=?`, string(raw)).Scan(&roles) == nil && strings.Contains(roles, "transcode") && a.deployment.getPlayback() != nil {
+			return string(raw), kill
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the conversion server is never used")
+		}
+	}
+}
+
 // convertedFilm is a film that a third server converts, asked for through the
 // doors of two full servers.
 type convertedFilm struct {
@@ -84,6 +114,9 @@ type convertedFilm struct {
 	segments   []string
 	next       int
 	get        func(path string) (int, []byte)
+	app        *balancedApp
+	guid       string
+	stop       func() // ends the play newConvertedFilm started
 }
 
 // newConvertedFilm starts the servers and plays the film's first two pieces.
@@ -93,30 +126,8 @@ func newConvertedFilm(t *testing.T, o pairOptions) *convertedFilm {
 	o.film, o.accept = "testsrc2=size=1920x1080:rate=24", true
 	pair := newServerPairWith(t, o)
 	a, b := pair.apps[0], pair.apps[1]
-	token, _, err := clusterconfig.NewToken(ctx, a.db, a.cfg, pair.database, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	converter := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestConvertingServerProcess$", "-test.timeout=10m")
-	converter.Env = append(os.Environ(), "ETHER_TEST_CONVERTER="+dir, "ETHER_TEST_CONVERTER_JOIN="+token.String())
-	converter.Stdout, converter.Stderr = os.Stderr, os.Stderr
-	if err := converter.Start(); err != nil {
-		t.Fatal(err)
-	}
-	f := &convertedFilm{t: t, pair: pair, a: a, kill: sync.OnceFunc(func() { _ = converter.Process.Kill(); _ = converter.Wait() })}
-	t.Cleanup(f.kill)
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
-		raw, _ := os.ReadFile(filepath.Join(dir, "id"))
-		var roles string
-		if len(raw) > 0 && a.db.QueryRowContext(ctx, `SELECT roles FROM placement_targets WHERE node=?`, string(raw)).Scan(&roles) == nil && strings.Contains(roles, "transcode") && a.deployment.getPlayback() != nil {
-			f.converter = string(raw)
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the conversion server is never used")
-		}
-	}
+	f := &convertedFilm{t: t, pair: pair, a: a}
+	f.converter, f.kill = startConverter(t, a, pair)
 
 	// The doors serve as App.Run does, with the gate for an absent database.
 	door := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.dbOutage.Serve(a.Handler(), w, r) }))
@@ -141,11 +152,12 @@ func newConvertedFilm(t *testing.T, o pairOptions) *convertedFilm {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := &balancedApp{t: t, pair: pair, header: http.Header{"Authorization": {fmt.Sprintf(`MediaBrowser Client="TV", DeviceId="tv", Token=%q`, access)}}}
+	f.app = &balancedApp{t: t, pair: pair, header: http.Header{"Authorization": {fmt.Sprintf(`MediaBrowser Client="TV", DeviceId="tv", Token=%q`, access)}}}
+	f.guid = guid
 	f.get = func(path string) (int, []byte) {
 		t.Helper()
-		app.next = 0
-		resp := app.request(ctx, http.MethodGet, path, "")
+		f.app.next = 0
+		resp := f.app.request(ctx, http.MethodGet, path, "")
 		defer resp.Body.Close()
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
@@ -156,44 +168,7 @@ func newConvertedFilm(t *testing.T, o pairOptions) *convertedFilm {
 	// Until the converting server has told what it can do, a play is converted
 	// at the door; that one is stopped and asked for again.
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
-		var plan struct {
-			PlaySessionID string
-			MediaSources  []struct{ TranscodingURL string }
-		}
-		app.next = 0
-		raw := app.call(http.MethodPost, "/jellyfin/Items/"+guid+"/PlaybackInfo", `{"IsPlayback":true,"EnableDirectPlay":false,"EnableDirectStream":false,"EnableTranscoding":true,"DeviceProfile":{"MaxStreamingBitrate":3000000,"TranscodingProfiles":[{"Container":"ts","Type":"Video","VideoCodec":"h264","AudioCodec":"aac","Protocol":"hls","Context":"Streaming"}]}}`)
-		if err := json.Unmarshal(raw, &plan); err != nil || len(plan.MediaSources) == 0 {
-			t.Fatalf("no plan: %s", raw)
-		}
-		f.segments, f.next = nil, 0
-		for playlist := "/jellyfin" + plan.MediaSources[0].TranscodingURL; len(f.segments) == 0; {
-			base, err := url.Parse(playlist)
-			if err != nil {
-				t.Fatal(err)
-			}
-			status, list := f.get(playlist)
-			if status != http.StatusOK {
-				t.Fatalf("playlist: %d %.100s", status, list)
-			}
-			for line := range strings.SplitSeq(string(list), "\n") {
-				line = strings.TrimSpace(line)
-				if line == "" || line[0] == '#' {
-					continue
-				}
-				child, err := base.Parse(line)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if strings.Contains(string(list), "#EXT-X-STREAM-INF") {
-					playlist = child.RequestURI()
-					break
-				}
-				f.segments = append(f.segments, child.RequestURI())
-			}
-		}
-		if len(f.segments) < 10 {
-			t.Fatalf("%d segments", len(f.segments))
-		}
+		f.stop = f.open("ts", 0)
 		f.play()
 		f.play()
 		var node string
@@ -203,23 +178,79 @@ func newConvertedFilm(t *testing.T, o pairOptions) *convertedFilm {
 		if time.Now().After(deadline) {
 			t.Fatalf("nothing is converted on the other server: %q", node)
 		}
-		app.next = 0
-		app.call(http.MethodDelete, "/jellyfin/Videos/ActiveEncodings?DeviceId=tv&PlaySessionId="+plan.PlaySessionID, "")
+		f.stop()
 	}
 }
 
-// play asks for the next piece, and again when it is told to.
+// open asks for a new play as a Jellyfin app does: the playlist spans the whole
+// film, and the app picks the pieces. It returns how to stop it.
+func (f *convertedFilm) open(container string, resume time.Duration) (stop func()) {
+	t := f.t
+	t.Helper()
+	var plan struct {
+		PlaySessionID string
+		MediaSources  []struct{ TranscodingURL string }
+	}
+	f.app.next = 0
+	raw := f.app.call(http.MethodPost, "/jellyfin/Items/"+f.guid+"/PlaybackInfo", fmt.Sprintf(`{"IsPlayback":true,"StartTimeTicks":%d,"EnableDirectPlay":false,"EnableDirectStream":false,"EnableTranscoding":true,"DeviceProfile":{"MaxStreamingBitrate":3000000,"TranscodingProfiles":[{"Container":%q,"Type":"Video","VideoCodec":"h264","AudioCodec":"aac","Protocol":"hls","Context":"Streaming"}]}}`, resume.Nanoseconds()/100, container))
+	if err := json.Unmarshal(raw, &plan); err != nil || len(plan.MediaSources) == 0 {
+		t.Fatalf("no plan: %s", raw)
+	}
+	f.segments, f.next = nil, 0
+	for playlist := "/jellyfin" + plan.MediaSources[0].TranscodingURL; len(f.segments) == 0; {
+		base, err := url.Parse(playlist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, list := f.get(playlist)
+		if status != http.StatusOK {
+			t.Fatalf("playlist: %d %.100s", status, list)
+		}
+		for line := range strings.SplitSeq(string(list), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || line[0] == '#' {
+				continue
+			}
+			child, err := base.Parse(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(list), "#EXT-X-STREAM-INF") {
+				playlist = child.RequestURI()
+				break
+			}
+			f.segments = append(f.segments, child.RequestURI())
+		}
+	}
+	if len(f.segments) < 10 {
+		t.Fatalf("%d segments", len(f.segments))
+	}
+	return func() {
+		f.app.next = 0
+		f.app.call(http.MethodDelete, "/jellyfin/Videos/ActiveEncodings?DeviceId=tv&PlaySessionId="+plan.PlaySessionID, "")
+	}
+}
+
+// at plays the piece the app skips to.
+func (f *convertedFilm) at(piece int) {
+	f.t.Helper()
+	f.next = piece
+	f.play()
+}
+
+// play asks for the next piece, and again when it is told to. Each ask already
+// waits as long as a server does, so a piece that never comes ends the test.
 func (f *convertedFilm) play() {
 	f.t.Helper()
 	if f.next == len(f.segments) {
 		f.t.Fatal("the film is over")
 	}
-	for {
+	for asked := 1; ; asked++ {
 		status, body := f.get(f.segments[f.next])
 		if status == http.StatusOK && len(body) > 0 {
 			break
 		}
-		if status != http.StatusServiceUnavailable {
+		if status != http.StatusServiceUnavailable || asked == 8 {
 			f.t.Fatalf("segment %d: %d %.100s", f.next, status, body)
 		}
 		f.t.Logf("segment %d: asked to come back, database down=%v", f.next, f.a.dbAvail.Down())

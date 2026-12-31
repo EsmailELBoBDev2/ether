@@ -31,6 +31,7 @@ type candidate struct {
 	cinema             bool     // recorded in a cinema: doesn't show the film
 	identityWeak       bool     // shared title without evidence identifying this show
 	localFirst         bool     // a granted local file the owner plays before any fetched release
+	audioRequired      bool     // the profile or its release rules require an audio language
 	audioUnverified    bool     // required audio language is unverified in the release name (probe required)
 	unverifiedLangs    []string // required audio languages awaiting probe verification
 	belowScore         bool
@@ -254,6 +255,12 @@ func preScoreWinnerReason(cands []candidate, winner int, tr *Trace) string {
 		return "stronger title identity match"
 	case win.localFirst && !best.localFirst:
 		return "local file preferred"
+	case (win.audioRequired || best.audioRequired) && !win.lacksAudio() && best.lacksAudio():
+		return "accepted audio language"
+	case (win.audioRequired || best.audioRequired) && !win.belowScore && best.belowScore:
+		return "meets profile minimum custom format score"
+	case (win.audioRequired || best.audioRequired) && !win.fallback && best.fallback:
+		return "matches profile preferred quality"
 	case !win.audioUnverified && best.audioUnverified:
 		return "verified required audio language"
 	case win.audioEvidence > best.audioEvidence:

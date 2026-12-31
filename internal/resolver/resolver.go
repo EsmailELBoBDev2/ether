@@ -2686,6 +2686,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 	}
 	policy, hot, rcfg, wanted, accepted := env.policy, env.hot, env.rcfg, env.wanted, env.accepted
+	audioRequired := releasepolicy.RequiredProfileLanguage(profile) != "" || policy.RequiresAudio()
 	copyFirst := !env.skipAutoCopyPreference && !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
 	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
 	captureRanking := reuseRanking && !menu && !env.skipAutoCopyPreference && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
@@ -3435,7 +3436,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if uses != nil {
 			behind, cinema = uses[ri].Use == releasepolicy.CopyBehind, uses[ri].Use == releasepolicy.CopyCinema
 		}
-		cands = append(cands, candidate{loose: in.loose, behind: behind, cinema: cinema, sizeFit: sizeFit, autoVideo: fit, nativePlayback: native, audioEvidence: audioSearch.Evidence(rel, probe), audioWithinQuality: req.Client.Protocol == "plex" && audioSearch.HasEvidence(), media: probe, rangeFit: ct.rangeFit, hybridDV: ct.hybridDV, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, subtitlesProbed: probed, subtitlesMissing: subtitlesMissing, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{loose: in.loose, behind: behind, cinema: cinema, sizeFit: sizeFit, autoVideo: fit, nativePlayback: native, audioEvidence: audioSearch.Evidence(rel, probe), audioWithinQuality: req.Client.Protocol == "plex" && audioSearch.HasEvidence(), media: probe, rangeFit: ct.rangeFit, hybridDV: ct.hybridDV, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioRequired: audioRequired, audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, subtitlesProbed: probed, subtitlesMissing: subtitlesMissing, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	// An unknown height cannot bypass a ceiling that excludes every
 	// measured option. Only matching candidates that survived the gates
@@ -3556,43 +3557,42 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 }
 
 func (s *Service) orderCandidates(cands []candidate, title *core.Title, trace *Trace) []candidate {
-	// Rank strict matches separately from closest matches. Keep unverified
-	// audio behind confirmed audio among fetched releases. A preferred local
-	// file can still be checked first when its audio is unknown.
-	confirmed := make([]candidate, 0, len(cands))
-	unverified := make([]candidate, 0)
+	// Rank strict matches separately from closest matches, and keep unverified
+	// audio behind confirmed audio among those of one kind. A copy below the
+	// profile's quality waits for every unverified one the profile takes: see
+	// compareRequiredAudio. A preferred local file can still be checked first
+	// when its audio is unknown.
+	var local, strict, soft, strictUnverified, softUnverified []candidate
 	for _, c := range cands {
-		if c.audioUnverified && !c.localFirst {
-			unverified = append(unverified, c)
-		} else {
-			confirmed = append(confirmed, c)
+		below := c.belowScore || c.fallback
+		switch {
+		case c.localFirst:
+			// A file the owner has leads even below the profile's
+			// preferred quality or minimum score.
+			local = append(local, c)
+		case c.audioUnverified && below:
+			softUnverified = append(softUnverified, c)
+		case c.audioUnverified:
+			strictUnverified = append(strictUnverified, c)
+		case below:
+			soft = append(soft, c)
+		default:
+			strict = append(strict, c)
 		}
 	}
-	orderGroup := func(group []candidate) []candidate {
-		if len(group) == 0 {
-			return nil
+	ordered := make([]candidate, 0, len(cands))
+	for _, group := range [][]candidate{local, strict, strictUnverified, soft, softUnverified} {
+		if len(group) > 0 {
+			ordered = append(ordered, s.orderPreferenceCandidates(group, title, trace)...)
 		}
-		local := make([]candidate, 0)
-		strict := make([]candidate, 0, len(group))
-		soft := make([]candidate, 0)
-		for _, c := range group {
-			switch {
-			case c.localFirst:
-				// A file the owner has leads even below the profile's
-				// preferred quality or minimum score.
-				local = append(local, c)
-			case c.belowScore || c.fallback:
-				soft = append(soft, c)
-			default:
-				strict = append(strict, c)
-			}
-		}
-		local = s.orderPreferenceCandidates(local, title, trace)
-		strict = s.orderPreferenceCandidates(strict, title, trace)
-		soft = s.orderPreferenceCandidates(soft, title, trace)
-		return append(append(local, strict...), soft...)
 	}
-	ordered := append(orderGroup(confirmed), orderGroup(unverified)...)
+	lacking := func(c candidate) int {
+		if c.audioRequired && !c.localFirst && c.lacksAudio() {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(ordered, func(a, b candidate) int { return lacking(a) - lacking(b) })
 	ordered = s.demoteBackingOffUsenet(ordered, trace)
 	prioritizeOwnerTracks(ordered)
 	return ordered

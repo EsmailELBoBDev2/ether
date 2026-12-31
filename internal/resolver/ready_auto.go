@@ -445,6 +445,22 @@ func (s *Service) preparedReadyValid(ctx context.Context, titleKey core.RatingKe
 	return !s.usenetVerdictRejected(rel, payload) && s.checkReleaseChoice(ctx, rel, payload) == nil
 }
 
+// setAside says why Auto leaves rel out for now because of what an earlier
+// request learned of it, or "".
+func (s *Service) setAside(key core.RatingKey, rel core.Release) string {
+	switch {
+	case s.recentlyFailedRelease(rel), s.recentlyFailedForTitle(key, rel):
+		return "not tried: it failed a moment ago"
+	case s.isBadRelease(rel):
+		return "not tried: marked as bad"
+	case s.rejectedFor(key, rel):
+		return "not tried: turned down for this title"
+	case s.recentlyUncachedTorrent(rel):
+		return "not tried: the provider had no cached copy a moment ago"
+	}
+	return ""
+}
+
 // canReuseAutoWinner checks every candidate the ready release would bypass.
 // A health verdict can independently rule out a candidate, but lack of a
 // cached payload or probe is no evidence that it would fail playback.
@@ -467,11 +483,16 @@ func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, ind
 			!releaseparse.TorrentNeedsFileCacheConfirmation(lead.rel) && !releaseparse.TorrentNeedsFileCacheConfirmation(pick.rel) {
 			continue
 		}
-		ct := trace.Candidates[lead.trace]
-		failed := ct.Rejected && (ct.err == nil || permanentFailure(ct.err) ||
-			!ct.HealthChecked && permanentGrabFailure(ct.err))
-		if failed || s.recentlyFailedRelease(lead.rel) || s.isBadRelease(lead.rel) || s.rejectedFor(key, lead.rel) ||
-			s.recentlyFailedForTitle(key, lead.rel) || s.recentlyUncachedTorrent(lead.rel) {
+		ct := &trace.Candidates[lead.trace]
+		if ct.Rejected && (ct.err == nil || permanentFailure(ct.err) ||
+			!ct.HealthChecked && permanentGrabFailure(ct.err)) {
+			continue
+		}
+		if why := s.setAside(key, lead.rel); why != "" {
+			// A better copy that is passed over says why.
+			if i < index && ct.Reason == "" {
+				ct.Reason = why
+			}
 			continue
 		}
 		if i < index && s.preferredIPTV(lead.rel) && !pick.rel.IsIPTVVOD() {

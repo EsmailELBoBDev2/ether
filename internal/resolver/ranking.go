@@ -60,6 +60,30 @@ func (c candidate) audioEvidenceRank() core.AudioEvidence {
 	return c.audioEvidence
 }
 
+// compareRequiredAudio puts, where a language is required, a copy known to
+// lack the audio last, and then every copy the profile's quality takes ahead
+// of any below it. Audio that is only unconfirmed has not failed: those copies
+// are opened, at most MaxUnknownAudioProbes of them, before a poorer copy
+// whose audio is already known.
+func compareRequiredAudio(a, b candidate) int {
+	if !a.audioRequired && !b.audioRequired {
+		return 0
+	}
+	if order := comparePreferred(!a.lacksAudio(), !b.lacksAudio()); order != 0 {
+		return order
+	}
+	if order := comparePreferred(!a.belowScore, !b.belowScore); order != 0 {
+		return order
+	}
+	return comparePreferred(!a.fallback, !b.fallback)
+}
+
+// lacksAudio reports a copy known not to carry the wanted audio. One that is
+// only unconfirmed is not such a copy.
+func (c candidate) lacksAudio() bool {
+	return c.audioEvidenceRank() < core.AudioUnknown || !c.audioUnverified && (c.audioKnownWrong || !c.langOK)
+}
+
 // compareCandidates reports whether a ranks before b.
 func compareCandidates(a, b candidate) bool {
 	return compareCandidateRanks(a, b, false)
@@ -78,6 +102,9 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	// fetch, whatever their qualities.
 	if a.localFirst != b.localFirst {
 		return a.localFirst
+	}
+	if order := compareRequiredAudio(a, b); order != 0 {
+		return order < 0
 	}
 	// Releases with confirmed required audio languages always precede releases
 	// whose audio tracks still require media-probe verification.
@@ -531,6 +558,9 @@ func prioritizeOwnerTracksAt(cands []candidate, preferred int) {
 				return -1
 			}
 			return 1
+		}
+		if order := compareRequiredAudio(a, b); order != 0 {
+			return order
 		}
 		if a.audioUnverified != b.audioUnverified {
 			if a.audioUnverified {

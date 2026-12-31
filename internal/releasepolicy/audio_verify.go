@@ -165,6 +165,13 @@ func (p *Policy) RequiredAudioMissing(rel core.Release, ctx Context, streams []c
 	return "", true
 }
 
+// RequiresAudio reports whether a rule demands audio a copy must carry.
+func (p *Policy) RequiresAudio() bool {
+	return p != nil && slices.ContainsFunc(p.rules, func(r rule) bool {
+		return !r.source.Disabled && r.source.Action == "require" && slices.ContainsFunc(r.conditions, condition.isAudioCondition)
+	})
+}
+
 // PrefersOriginalAudio reports whether original audio takes priority over dubs.
 func PrefersOriginalAudio(profile core.QualityProfile, user *core.User) bool {
 	language := strings.ToLower(strings.TrimSpace(profile.Language))

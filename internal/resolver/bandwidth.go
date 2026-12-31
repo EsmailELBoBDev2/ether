@@ -33,19 +33,26 @@ func favorRequestedSource(cands []candidate, caps core.ClientCaps) {
 		return
 	}
 	if !caps.PreloadsChannelSource() && caps.MaxBitrateKbps > 0 && !caps.DefaultRemoteBitrate {
-		cleanHD := func(c candidate) bool {
-			return c.rel.Info.Height >= 720 && !c.identityWeak && !c.identityConflict && !c.audioUnverified && !c.starved && !c.belowScore && c.langOK
+		hd := func(c candidate) bool {
+			return c.rel.Info.Height >= 720 && !c.identityWeak && !c.identityConflict && !c.starved && !c.belowScore
 		}
+		cleanHD := func(c candidate) bool { return hd(c) && !c.audioUnverified && c.langOK }
 		fitsCap := func(c candidate) bool { return cleanHD(c) && c.bandwidth > 0 }
-		// A below-floor copy fits only when no copy that meets the floor does.
-		if slices.ContainsFunc(cands, func(c candidate) bool { return fitsCap(c) && !c.fallback }) {
+		// A below-floor copy fits only when no copy that meets the floor does,
+		// counting one whose audio is still unconfirmed.
+		if slices.ContainsFunc(cands, func(c candidate) bool {
+			return (fitsCap(c) || c.audioUnverified && hd(c) && c.bandwidth > 0) && !c.fallback
+		}) {
 			plain := fitsCap
 			fitsCap = func(c candidate) bool { return plain(c) && !c.fallback }
 		}
 		if slices.ContainsFunc(cands, fitsCap) {
 			promoteRequestedSource(cands, fitsCap, func(c candidate) bool { return c.bandwidth <= 0 || c.fallback })
 		} else if caps.MaxBitrateKbps <= 12000 && !slices.ContainsFunc(cands, func(c candidate) bool { return c.bandwidth > 0 }) {
-			hd1080 := func(c candidate) bool { return cleanHD(c) && c.rel.Info.Height <= 1080 }
+			waiting := slices.ContainsFunc(cands, func(c candidate) bool {
+				return c.audioUnverified && !c.fallback && hd(c) && c.rel.Info.Height <= 1080
+			})
+			hd1080 := func(c candidate) bool { return cleanHD(c) && c.rel.Info.Height <= 1080 && !(c.fallback && waiting) }
 			promoteRequestedSource(cands, hd1080, func(c candidate) bool { return c.rel.Info.Height > 1080 })
 		}
 	}
@@ -53,10 +60,13 @@ func favorRequestedSource(cands []candidate, caps core.ClientCaps) {
 	// This is a soft preference: never promote unknown/SD, ambiguous, starved,
 	// wrong-audio or below-score sources, and never discard a healthy fallback.
 	if caps.PreferredSourceHeight >= 720 {
-		suitable := func(c candidate) bool {
-			return c.rel.Info.Height >= 720 && c.rel.Info.Height <= caps.PreferredSourceHeight && !c.identityWeak && !c.identityConflict && !c.audioUnverified && !c.audioKnownWrong && !c.starved && !c.belowScore && c.langOK
+		sized := func(c candidate) bool {
+			return c.rel.Info.Height >= 720 && c.rel.Info.Height <= caps.PreferredSourceHeight && !c.identityWeak && !c.identityConflict && !c.starved && !c.belowScore
 		}
-		nonFallbackSuitable := slices.ContainsFunc(cands, func(c candidate) bool { return suitable(c) && !c.fallback })
+		suitable := func(c candidate) bool { return sized(c) && !c.audioUnverified && !c.audioKnownWrong && c.langOK }
+		nonFallbackSuitable := slices.ContainsFunc(cands, func(c candidate) bool {
+			return (suitable(c) || c.audioUnverified && sized(c)) && !c.fallback
+		})
 		rank := func(c candidate) int {
 			if c.fallback && nonFallbackSuitable {
 				return 3

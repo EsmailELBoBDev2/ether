@@ -7,7 +7,9 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -191,6 +193,114 @@ func TestARecordingOfAStoppedServerIsGivenBack(t *testing.T) {
 	var leases int
 	if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id=?", job.ID).Scan(&leases); err != nil || leases != 0 {
 		t.Errorf("the job is still held: %d %v", leases, err)
+	}
+}
+
+// stalledFile is a recording on a disk that does not answer until it is let.
+type stalledFile struct {
+	dvrAppendFile
+	began, let chan struct{}
+	written    int
+}
+
+func (f *stalledFile) Write(p []byte) (int, error) {
+	if f.written == 0 {
+		close(f.began)
+		<-f.let
+	}
+	f.written += len(p)
+	return len(p), nil
+}
+
+// A disk that stands still, as a sleeping or a network disk does, costs no recording: the
+// job is renewed while the write stands, and no other server gets it meanwhile.
+func TestARecordingOnAStalledDiskIsKept(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) == "" {
+		t.Skip("requires PostgreSQL: SQLite lets nothing be written beside a transaction")
+	}
+	for _, at := range []string{"writing a piece", "opening the file"} {
+		t.Run(at, func(t *testing.T) {
+			db, dir := store.OpenTest(t), t.TempDir()
+			a, b := recordingServer(t, db, "a", dir, Options{}), recordingServer(t, db, "b", dir, Options{})
+			c, err := a.SaveChannel(t.Context(), Channel{Name: "News", Number: "1", Kind: "iptv", Enabled: true, StreamURL: "http://example.invalid/live.ts"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			job := runningJob(t, a, c)
+			r := &dvrRecorder{d: a.recorder, job: job}
+			claimed := time.Now()
+			_, _, _, r.lease, err = a.recorder.leaseJobFor(t.Context(), job.ID, a.jobSpan())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.recorder.holdJob(r, r.lease, c.ID, claimed, a.jobSpan())
+			defer a.dropJob(r.hold)
+			viewer := &session{info: SessionInfo{ID: "viewer", Channel: Channel{ID: c.ID}}}
+			viewer.ctx, viewer.cancel = context.WithCancel(context.Background())
+			a.mu.Lock()
+			a.sessions[viewer.info.ID] = viewer
+			a.mu.Unlock()
+
+			disk := &stalledFile{began: make(chan struct{}), let: make(chan struct{})}
+			wrote := make(chan error, 1)
+			go func() {
+				if at == "opening the file" {
+					wrote <- r.leased(t.Context(), a.recorder.store.WithLease, func(dvr.LeaseTx) error {
+						_, err := disk.Write(nil)
+						return err
+					})
+					return
+				}
+				rec := dvr.Recording{ID: "rec", JobID: job.ID, UserID: 1, Path: filepath.Join(dir, "news.ts"), Programme: job.Programme, Status: dvr.JobRecording}
+				_, err := r.writeProgress(t.Context(), disk, &rec, dvrProgress{bytes: 10}, 0, []byte("first"), []byte("then!"))
+				wrote <- err
+			}()
+			release := sync.OnceFunc(func() { close(disk.let) })
+			defer release() // a failure must not leave the write standing
+			<-disk.began
+
+			until := func() (ms int64) {
+				if err := db.QueryRowContext(t.Context(), "SELECT until_ms FROM livetv_dvr_leases WHERE job_id=?", job.ID).Scan(&ms); err != nil {
+					t.Fatal(err)
+				}
+				return ms
+			}
+			before, guard := until(), r.hold.guard.Load().until
+			a.renewNow(t.Context())
+			if until() <= before || !r.hold.guard.Load().until.After(guard) {
+				t.Fatal("the job was not renewed while the disk stood")
+			}
+			// As if nothing had renewed it either: the claim waits for the write.
+			ago(t, db, job.ID, time.Millisecond)
+			claim := make(chan error, 1)
+			go func() {
+				_, err := b.recorder.store.ClaimLease(t.Context(), job.ID, b.recorder.holder, shortPlaceFor)
+				claim <- err
+			}()
+			waitFor(t, "the other server's claim to wait", func() bool {
+				select {
+				case err := <-claim:
+					t.Fatal("claimed during a write:", err)
+				default:
+				}
+				var waiting int
+				err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())").Scan(&waiting)
+				return err == nil && waiting > 0
+			})
+			release()
+			if err := <-wrote; err != nil {
+				t.Error("the write that stood:", err)
+			}
+			if err := <-claim; !errors.Is(err, dvr.ErrLeaseLost) {
+				t.Error("claimed from a server that had only waited for its disk:", err)
+			}
+			a.mu.Lock()
+			_, watching := a.sessions[viewer.info.ID]
+			a.mu.Unlock()
+			if r.lost.Load() || !watching || r.checkFileLease() != nil {
+				t.Error("the attempt did not live through it", r.lost.Load(), watching)
+			}
+		})
 	}
 }
 

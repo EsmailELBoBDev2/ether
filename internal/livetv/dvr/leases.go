@@ -121,8 +121,10 @@ func (t LeaseTx) CheckRecordingVolume() error {
 	return err
 }
 
-// WithLease holds the lease row's write lock through the mutation. A takeover
-// waits for the transaction, including any accompanying local file operation.
+// WithLease holds the job's lock through the mutation. A takeover takes that lock first,
+// so it waits for the transaction, including any accompanying local file operation,
+// however long the disk takes. The lease row is only read before that and written last:
+// whoever renews it meanwhile never waits for a disk.
 // Callers must fetch provider data before entering the transaction.
 func (s *Store) WithLease(ctx context.Context, lease Lease, renew time.Duration, fn func(LeaseTx) error) error {
 	return s.withLease(ctx, lease, renew, false, fn)
@@ -147,12 +149,8 @@ func (s *Store) withLease(ctx context.Context, lease Lease, renew time.Duration,
 		return err
 	}
 	var until int64
-	q := `UPDATE livetv_dvr_leases SET until_ms=until_ms
-WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`
-	if store.DialectOf(s.db) == store.Postgres {
-		q = `SELECT until_ms FROM livetv_dvr_leases WHERE job_id=? AND holder=? AND generation=? FOR UPDATE`
-	}
-	err = tx.QueryRowContext(ctx, q, lease.JobID, lease.Holder, lease.Generation).Scan(&until)
+	err = tx.QueryRowContext(ctx, `SELECT until_ms FROM livetv_dvr_leases WHERE job_id=? AND holder=? AND generation=?`,
+		lease.JobID, lease.Holder, lease.Generation).Scan(&until)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrLeaseLost
 	}
@@ -167,15 +165,15 @@ WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`
 	if until <= now && !recoverExpired {
 		return ErrLeaseLost
 	}
+	if fn != nil {
+		if err := fn(LeaseTx{lease: lease, tx: tx, ctx: ctx, now: s.now(), dialect: store.DialectOf(s.db)}); err != nil {
+			return err
+		}
+	}
 	if renew > 0 {
 		// An end only moves forward: whoever confirmed a later one relies on it.
 		if _, err := tx.ExecContext(ctx, `UPDATE livetv_dvr_leases SET until_ms=? WHERE job_id=? AND until_ms<?`,
 			now+renew.Milliseconds(), lease.JobID, now+renew.Milliseconds()); err != nil {
-			return err
-		}
-	}
-	if fn != nil {
-		if err := fn(LeaseTx{lease: lease, tx: tx, ctx: ctx, now: s.now(), dialect: store.DialectOf(s.db)}); err != nil {
 			return err
 		}
 	}

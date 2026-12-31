@@ -27,8 +27,7 @@ const unclaimedLapse = 2 * time.Minute
 type jobHold struct {
 	rec     *dvrRecorder
 	channel string
-	writing atomic.Int32 // file transactions that renew it themselves
-	leaving atomic.Bool  // being handed to another server
+	leaving atomic.Bool // being handed to another server
 }
 
 // jobGeneration is the attempt a holder names, empty for a place on a line.
@@ -116,8 +115,6 @@ func (r *dvrRecorder) leased(ctx context.Context, with func(context.Context, dvr
 			return dvr.ErrLeaseLost
 		}
 		with = s.recorder.store.RenewOwnedLease
-		l.job.writing.Add(1)
-		defer l.job.writing.Add(-1)
 	}
 	span, sent := s.jobSpan(), time.Now()
 	err := with(ctx, r.lease, span, fn)

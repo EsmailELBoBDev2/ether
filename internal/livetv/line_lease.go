@@ -236,8 +236,7 @@ func (s *Service) renewNow(ctx context.Context) {
 	rounds.Wait()
 }
 
-// placeKind is what one write takes. Lines and jobs are written apart: a job's row is
-// locked for as long as a piece of its recording is written, and no line waits for that.
+// placeKind is what one write takes: lines and jobs are rows of different tables.
 type placeKind struct {
 	span time.Duration
 	job  bool
@@ -258,9 +257,6 @@ func (s *Service) duePlaces(by time.Time) map[placeKind][]*loginLease {
 		}
 		kind := placeKind{span: here}
 		if l.job != nil {
-			if l.job.writing.Load() > 0 { // that renews it, and holds the row
-				continue
-			}
 			kind = placeKind{span: jobs, job: true}
 		} else if l.recorders > 0 && !short { // a recording keeps it between two starts
 			kind.span = LoginPlaceFor

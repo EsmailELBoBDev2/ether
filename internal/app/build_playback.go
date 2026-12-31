@@ -82,6 +82,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		},
 		FetchNZB:           playbackFetchNZB(a, dataDir),
 		KeptNZB:            playbackKeptNZB(a, dataDir),
+		PlayedNZB:          a.copyPlayedNZB,
 		UnreachableRelease: a.debrid.UnreachableRelease,
 		Aligner: func() core.TimelineAligner {
 			if a.subtitles == nil {

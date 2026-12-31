@@ -2,6 +2,7 @@ package app
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,8 +10,12 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/usenet/nntptest"
 )
 
@@ -34,6 +39,51 @@ func TestATakenOverFilmNeedsNoIndexer(t *testing.T) {
 func TestATakenOverFilmWithItsNZBGoneAsksTheIndexer(t *testing.T) {
 	t.Setenv(doorUsenetEnv, "lost copy")
 	TestJellyfinDoorLoss(t)
+}
+
+// The servers have joined with a token. A play on one of them gives the other a
+// copy of the NZB, and so does a later play when that copy was missed: the film was
+// kept before the other server joined, or the copy failed.
+func TestAPlayGivesItsNZBASecondServer(t *testing.T) {
+	pair := newServerPairWith(t, pairOptions{usenet: true, film: "testsrc2=size=640x360:rate=24"}) // a smaller file is refused as implausible
+	a, b := pair.apps[0], pair.apps[1]
+	until(t, "the servers reach each other", func() bool {
+		return a.deployment.getPlayback() != nil && b.deployment.getPlayback() != nil
+	})
+	grants, err := identity.NewGrants(a.db, a.users, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	play := func(device string) {
+		t.Helper()
+		token, err := grants.Issue(t.Context(), pair.owner, nil, "vela", core.Device{ID: device})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := grants.IssueRefresh(t.Context(), "vela", token, core.Device{ID: device}); err != nil {
+			t.Fatal(err)
+		}
+		app := &balancedApp{t: t, pair: pair, header: http.Header{"Authorization": {"Bearer " + token}, "X-Vela-Device-Id": {device}}}
+		raw := app.call(http.MethodPost, "/vela/v0/playback", fmt.Sprintf(`{"idempotencyKey":"start-%s","titleId":%q,"client":{"device":{"id":%q},"maxWidth":1920,"maxHeight":1080,"containers":["mp4"],"videoCodecs":["h264"],"audioCodecs":["aac"],"hls":true}}`, device, ids.RatingKeyGUID(pair.title.Key), device))
+		var plan struct{ SessionID string }
+		if err := json.Unmarshal(raw, &plan); err != nil || plan.SessionID == "" {
+			t.Fatalf("no plan: %s", raw)
+		}
+		app.next = 0
+		app.call(http.MethodPost, "/vela/v0/sessions/"+plan.SessionID+"/commands", fmt.Sprintf(`{"idempotencyKey":"stop-%s","kind":"stop","sourceGeneration":1,"seekGeneration":1}`, device))
+	}
+	second := b.cluster.Self().ID
+	copied := func() bool {
+		var copies int
+		return b.db.QueryRowContext(t.Context(), `SELECT count(*) FROM vault_copies WHERE node=?`, second).Scan(&copies) == nil && copies > 0
+	}
+	play("living-room")
+	until(t, "the fetched NZB is copied to the other server", copied)
+	if _, err := b.db.ExecContext(t.Context(), `DELETE FROM vault_copies WHERE node=?`, second); err != nil {
+		t.Fatal(err)
+	}
+	play("bedroom")
+	until(t, "a play copies the NZB the other server is missing", copied)
 }
 
 // doorUsenet is a newznab indexer and a Usenet server in the test's process,

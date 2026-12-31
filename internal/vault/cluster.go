@@ -36,6 +36,7 @@ type clusteredStore struct {
 
 var (
 	_ Capper         = (*clusteredStore)(nil)
+	_ Copier         = (*clusteredStore)(nil)
 	_ SearchCounter  = (*clusteredStore)(nil)
 	_ PageLister     = (*clusteredStore)(nil)
 	_ RejectedForget = (*clusteredStore)(nil)
@@ -129,6 +130,9 @@ func (s *clusteredStore) SetLayout(ctx context.Context, k Key, layout Layout) er
 	}
 	return err
 }
+
+// CopyToSecond queues a copy of k to another living server, unless one has it.
+func (s *clusteredStore) CopyToSecond(k Key) { s.queuePush(k) }
 
 func (s *clusteredStore) queuePush(k Key) {
 	if s.peer == nil || s.node == nil {

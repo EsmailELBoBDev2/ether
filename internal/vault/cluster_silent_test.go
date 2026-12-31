@@ -203,3 +203,41 @@ func TestAGoneHolderIsNotAsked(t *testing.T) {
 		t.Fatalf("read: %v, asked %v, want only the living holder", err, asked)
 	}
 }
+
+// A play asks for the copy each time. It is made while fewer than two living servers
+// have the file, also after one that had it has gone.
+func TestAFileIsCopiedUntilTwoLivingServersHaveIt(t *testing.T) {
+	ctx, db := t.Context(), store.OpenTest(t)
+	local, err := Open(ctx, Options{Dir: t.TempDir(), DB: db, NodeID: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := local.(*library)
+	hub := clusterbus.NewHub()
+	hub.Node("b")
+	wrapped, closeCluster := WithCluster(ctx, lib, hub.Node("a"), nil, nil)
+	t.Cleanup(closeCluster)
+	s := wrapped.(*clusteredStore)
+	var copied []string
+	s.peer = func(_ context.Context, id string, k Key, _ []byte) ([]byte, error) {
+		copied = append(copied, id)
+		_, err := lib.DB.ExecContext(ctx, `INSERT INTO vault_copies(key,node,pack,off,len,crc) SELECT key,?,pack,off,len,crc FROM vault_releases WHERE key=?`, id, k)
+		return nil, err
+	}
+	key, err := lib.Put(ctx, PutRequest{NZB: []byte(fixture), Release: core.Release{IndexerID: "ix", ID: "r", Name: "The.Matrix.1999.2160p.mkv"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.push(ctx, key)
+	s.push(ctx, key)
+	if !slices.Equal(copied, []string{"b"}) {
+		t.Fatalf("copied to %q, want b once", copied)
+	}
+	hub.Node("c")
+	hub.Kill("b")
+	s.push(ctx, key)
+	s.push(ctx, key)
+	if !slices.Equal(copied, []string{"b", "c"}) {
+		t.Fatalf("copied to %q, want c once b is gone", copied)
+	}
+}

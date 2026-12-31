@@ -153,6 +153,39 @@ func wantedRecord(rec *vault.Record, t *core.ReleaseTarget, single bool) *vault.
 	return &out
 }
 
+// vaultKey is the vault's record of a release, or "" when it keeps none.
+func (a *App) vaultKey(ctx context.Context, r core.Release) (vault.Key, error) {
+	if key := vault.KeyOf(r); key != "" {
+		return key, nil
+	}
+	id := r.ID
+	if r.Target != nil && r.Target.PackID != "" {
+		id = r.Target.PackID
+	}
+	key, _, err := a.vault.ByAlias(ctx, r.IndexerID, id)
+	if key == "" && err == nil && id != r.ID {
+		key, _, err = a.vault.ByAlias(ctx, r.IndexerID, r.ID)
+	}
+	return key, err
+}
+
+// copyPlayedNZB has a second server keep the NZB of a release someone plays,
+// when fewer than two living servers have it.
+func (a *App) copyPlayedNZB(ctx context.Context, r core.Release) {
+	c, ok := a.vault.(vault.Copier)
+	if !ok {
+		return
+	}
+	key, err := a.vaultKey(ctx, r)
+	if err != nil {
+		a.log.Debug("could not look up the played release's nzb", "component", "vault-cluster", "err", err)
+		return
+	}
+	if key != "" {
+		c.CopyToSecond(key)
+	}
+}
+
 func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (src core.MediaSource, resultErr error) {
 	r := res.Release
 	observationData := res.NZB
@@ -181,20 +214,9 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 	if debrid.IsPayload(res.NZB) || a.vault == nil || a.engine == nil || backend != a.media || r.Protocol != core.ProtocolUsenet {
 		return fallback()
 	}
-	key := vault.KeyOf(r)
-	if key == "" {
-		id := r.ID
-		if r.Target != nil && r.Target.PackID != "" {
-			id = r.Target.PackID
-		}
-		var err error
-		key, _, err = a.vault.ByAlias(ctx, r.IndexerID, id)
-		if key == "" && err == nil && id != r.ID {
-			key, _, err = a.vault.ByAlias(ctx, r.IndexerID, r.ID)
-		}
-		if err != nil {
-			return nil, err
-		}
+	key, err := a.vaultKey(ctx, r)
+	if err != nil {
+		return nil, err
 	}
 	if key == "" {
 		return fallback()

@@ -33,6 +33,7 @@ type pairOptions struct {
 	apart  func(server int, database string) string
 	tracks []string // subtitle files the film carries; makes it Matroska
 	font   string   // a font file those subtitles bring along
+	usenet bool     // the film comes from an indexer and a Usenet server
 }
 
 // serverPair is a cluster of two full servers on one PostgreSQL schema, with
@@ -91,6 +92,10 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 	p.database, p.ffmpeg, p.ffprobe, p.direct = pgURL, ffmpeg, ffprobe, o.direct
 	if p.media, err = os.ReadFile(file); err != nil {
 		t.Fatal(err)
+	}
+	if o.usenet {
+		startDoorUsenet(t, p.media)
+		p.sources = doorSources(t)
 	}
 	var joins string
 	if o.apart != nil {

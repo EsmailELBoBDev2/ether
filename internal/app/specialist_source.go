@@ -123,6 +123,7 @@ func (a *App) buildSourceRole(ctx context.Context, cfg config.Config) error {
 		ReadMatroskaTracks: transcode.ReadMatroskaTracks,
 		FetchNZB:           playbackFetchNZB(a, a.opts.DataDir),
 		KeptNZB:            playbackKeptNZB(a, a.opts.DataDir),
+		PlayedNZB:          a.copyPlayedNZB,
 		UnreachableRelease: a.debrid.UnreachableRelease,
 		SelectTitleProfile: a.playbackProfile,
 		SelectProfile: func(caps core.ClientCaps, u *core.User, media string) core.QualityProfile {

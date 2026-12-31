@@ -99,7 +99,9 @@ type Deps struct {
 	FetchNZB func(ctx context.Context, r core.Release) ([]byte, error)
 	// KeptNZB optionally reads a release's NZB from the vault, this server's or
 	// a living one's. It never asks a source.
-	KeptNZB            func(ctx context.Context, r core.Release) ([]byte, error)
+	KeptNZB func(ctx context.Context, r core.Release) ([]byte, error)
+	// PlayedNZB, when set, hears of each Usenet release a play has taken up.
+	PlayedNZB          func(ctx context.Context, r core.Release)
 	UnreachableRelease func(core.Release) error
 	// Aligner, when set, maps failover timestamps between releases by
 	// dialogue timing; it gets a short timeout and any miss falls back to

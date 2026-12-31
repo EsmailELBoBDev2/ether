@@ -5299,6 +5299,12 @@ func (m *Manager) keptVaultNZB(ctx context.Context, rec *resumeRecord) []byte {
 	return nzb
 }
 
+func (m *Manager) notePlayedNZB(ctx context.Context, rel core.Release, nzb []byte) {
+	if m.deps.PlayedNZB != nil && rel.ID != "" && (rel.Protocol == "" || rel.Protocol == core.ProtocolUsenet) && !debrid.IsPayload(nzb) {
+		m.deps.PlayedNZB(ctx, rel)
+	}
+}
+
 // saveResume remembers the release now serving a session.
 func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 	info := g.infoSnapshot()
@@ -5328,6 +5334,7 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 				defer m.endResumeSave()
 				pctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
+				m.notePlayedNZB(pctx, rel, nzb)
 				if rel.ID != "" || rel.InfoHash != "" || rel.ContentID != "" {
 					m.persistReleaseProbe(pctx, rel, nzb, info)
 				}
@@ -5396,6 +5403,7 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			if err != nil {
 				m.log.Warn("save resume record failed", "key", rec.key, "err", err)
 			}
+			m.notePlayedNZB(ctx, rec.release, nzb)
 			m.persistReleaseProbe(ctx, rec.release, nzb, savedInfo)
 			if rec.key.IsPluginKey() {
 				m.persistItemProbe(ctx, rec.key, info)

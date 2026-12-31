@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/placement"
 	"github.com/braedonsaunders/ether/internal/remotetranscode"
 )
 
@@ -25,6 +26,28 @@ func TestContinuousStreamStaysFromAnOlderConverter(t *testing.T) {
 	if !errors.Is(err, remotetranscode.ErrUnsupported) || len(h.workerEncoder.requests) != 0 {
 		t.Fatalf("error %v, conversions on the older server %d", err, len(h.workerEncoder.requests))
 	}
+}
+
+// drainBoth has each server drain what it stopped, as the product does once a
+// second.
+func drainBoth(t *testing.T, h *singleWorkerHarness) {
+	t.Helper()
+	done := make(chan struct{})
+	var drain sync.WaitGroup
+	drain.Add(1)
+	go func() {
+		defer drain.Done()
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(100 * time.Millisecond):
+				h.worker.Cleanup()
+				h.front.Cleanup()
+			}
+		}
+	}()
+	t.Cleanup(func() { close(done); drain.Wait() })
 }
 
 // Plex for Roku asks for a conversion as one continuous stream.
@@ -111,27 +134,17 @@ func TestContinuousStreamStartsAgainOnTheConverter(t *testing.T) {
 	h := newSingleWorkerHarness(t, true)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	// Each server drains what it stopped once a second, as the product runs it.
-	done := make(chan struct{})
-	var drain sync.WaitGroup
-	drain.Add(1)
-	go func() {
-		defer drain.Done()
-		for {
-			select {
-			case <-done:
-				return
-			case <-time.After(100 * time.Millisecond):
-				h.worker.Cleanup()
-				h.front.Cleanup()
-			}
-		}
-	}()
-	defer func() { close(done); drain.Wait() }()
+	drainBoth(t, h)
 	offsets := []time.Duration{0, 30 * time.Second, 10 * time.Second, 45 * time.Second}
 	prepared := h.prepareLocalSource(t, ctx)
+	var last placement.Fence
 	for i, offset := range offsets {
 		h.front.EndContinuousStream(ctx, "roku")
+		if i > 0 && i != 3 { // the third was stopped by the app itself
+			if _, err := h.front.history.Lookup(ctx, placement.HistoryKey{Cluster: h.selfID.Cluster, Fence: last}); err != nil {
+				t.Errorf("start %d: no receipt for the conversion before: %v", i, err)
+			}
+		}
 		if _, alive := h.manager.Session(prepared.PlayID); !alive {
 			t.Fatalf("start %d: the seek ended the play", i)
 		}
@@ -139,6 +152,11 @@ func TestContinuousStreamStartsAgainOnTheConverter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("start %d: %v", i, err)
 		}
+		route, err := h.front.route(ctx, "roku")
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = route.Fence
 		w := httptest.NewRecorder()
 		session.(core.HTTPSession).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://public/start.mkv", nil).WithContext(ctx))
 		if w.Code != http.StatusOK || w.Body.String() != "stream" {
@@ -216,5 +234,37 @@ func TestContinuousStreamNotYetShownGoesOnHere(t *testing.T) {
 	session.(core.HTTPSession).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://public/start.mkv", nil).WithContext(ctx))
 	if w.Code != http.StatusOK || w.Body.String() != "local-stream" {
 		t.Fatalf("%d %q", w.Code, w.Body)
+	}
+}
+
+// A second seek can come before the converter has opened the film. The first
+// conversion's place is free at once, with its receipt.
+func TestContinuousStreamEndedBeforeItWasReadFreesItsPlace(t *testing.T) {
+	h := newSingleWorkerHarness(t, true)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	drainBoth(t, h)
+	prepared := h.prepareLocalSource(t, ctx)
+	if _, err := h.front.StartPreparedHLS(ctx, 9, prepared, continuousRequest("roku", 0)); err != nil {
+		t.Fatal(err)
+	}
+	first, err := h.front.route(ctx, "roku")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As if the converter had not yet asked for the film.
+	h.front.mu.Lock()
+	clear(h.front.sources)
+	h.front.mu.Unlock()
+	h.front.EndContinuousStream(ctx, "roku")
+	record, err := h.db.Lookup(ctx, "roku")
+	if err != nil || !record.Retired {
+		t.Fatalf("the first conversion keeps its place: %+v %v", record, err)
+	}
+	if _, err := h.front.history.Lookup(ctx, placement.HistoryKey{Cluster: h.selfID.Cluster, Fence: first.Fence}); err != nil {
+		t.Errorf("no receipt for the first conversion: %v", err)
+	}
+	if _, err := h.front.StartPreparedHLS(ctx, 9, prepared, continuousRequest("roku", 30*time.Second)); err != nil {
+		t.Fatalf("the second seek: %v", err)
 	}
 }

@@ -1176,8 +1176,13 @@ func (r *Runtime) releaseSource(ctx context.Context, id string) {
 		return
 	}
 	life, ok := r.o.Playback.SourceRetirement(route.PlayID)
-	if !ok {
+	ps, running := r.o.Playback.Session(route.PlayID)
+	if !ok || !running || ps == nil {
 		return
+	}
+	size := int64(0)
+	if ps.Source != nil {
+		size = ps.Source.Size() // the receipt of the conversion names it
 	}
 	key := sourceKey(route.Fence, route.SourceGeneration)
 	r.mu.Lock()
@@ -1188,7 +1193,7 @@ func (r *Runtime) releaseSource(ctx context.Context, id string) {
 		if len(r.sources) >= r.o.HistoryCapacity {
 			return
 		}
-		s = &ownedSource{route: route, playID: route.PlayID, life: life, retiring: true}
+		s = &ownedSource{route: route, playID: route.PlayID, life: life, size: size, retiring: true}
 		r.sources[key] = s
 	}
 	if s.route == route {

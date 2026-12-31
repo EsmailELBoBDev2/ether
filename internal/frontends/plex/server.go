@@ -132,6 +132,7 @@ type Server struct {
 	// openingWait replaces firstOpeningWait where it isn't 0.
 	openingWait         time.Duration
 	titlePages          titlePageLookups
+	listed              listedTitles
 	detailBursts        frontend.DetailBurstTracker
 	liveFavoriteJobs    *bgQueue
 	liveFavoriteRefresh sync.Map

@@ -291,7 +291,7 @@ func (s *Server) rememberStreamRequest(r *http.Request, user *frontend.Viewer, k
 		if kind == "subtitle" && id == 0 {
 		} else {
 			pr := FromContext(r.Context())
-			binding, rerr := s.resolveIssuedStream(frontend.WithStreamServe(r.Context(), pr.Remote, ""), user, pr.ClientID, id)
+			binding, rerr := s.resolveTitleStream(frontend.WithStreamServe(r.Context(), pr.Remote, ""), pr, key, id)
 			if rerr != nil {
 				if !streamMiss(rerr) {
 					return

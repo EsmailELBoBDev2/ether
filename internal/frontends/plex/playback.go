@@ -1069,7 +1069,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	rawAudio := q.Get("audioStreamID")
 	audioDefaultOrOmitted := rawAudio == "" || rawAudio == "-1"
 	if id, err := strconv.ParseInt(rawAudio, 10, 64); err == nil && id > 0 {
-		binding, rerr := s.resolveIssuedStream(frontend.WithStreamServe(r.Context(), pr.Remote, ""), pr.User, pr.ClientID, id)
+		binding, rerr := s.resolveTitleStream(frontend.WithStreamServe(r.Context(), pr.Remote, ""), pr, key, id)
 		if rerr != nil && !streamMiss(rerr) {
 			return p, fmt.Errorf("%w: %w", errPlaybackStreamLookup, rerr)
 		}
@@ -1096,7 +1096,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			case id == 0:
 				p.subSel, p.subSet, p.subStream, p.subNamed = -1, true, nil, true
 			case id > 0:
-				binding, rerr := s.resolveIssuedStream(frontend.WithStreamServe(r.Context(), pr.Remote, ""), pr.User, pr.ClientID, id)
+				binding, rerr := s.resolveTitleStream(frontend.WithStreamServe(r.Context(), pr.Remote, ""), pr, key, id)
 				if rerr != nil && !streamMiss(rerr) {
 					return p, fmt.Errorf("%w: %w", errPlaybackStreamLookup, rerr)
 				}
@@ -5202,7 +5202,7 @@ func (s *Server) handlePartSelect(w http.ResponseWriter, r *http.Request) {
 				writeHTTPError(w, http.StatusBadRequest)
 				return
 			}
-			binding, rerr := s.resolveIssuedStream(ctx, pr.User, pr.ClientID, sid)
+			binding, rerr := s.resolveTitleStream(ctx, pr, key, sid)
 			if rerr != nil && !streamMiss(rerr) {
 				writeStreamRefusal(w, rerr)
 				return
@@ -5221,7 +5221,7 @@ func (s *Server) handlePartSelect(w http.ResponseWriter, r *http.Request) {
 			if sid == 0 {
 				clearSub = true
 			} else {
-				binding, rerr := s.resolveIssuedStream(ctx, pr.User, pr.ClientID, sid)
+				binding, rerr := s.resolveTitleStream(ctx, pr, key, sid)
 				if rerr != nil && !streamMiss(rerr) {
 					writeStreamRefusal(w, rerr)
 					return

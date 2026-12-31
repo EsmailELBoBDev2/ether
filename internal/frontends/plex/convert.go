@@ -1920,6 +1920,10 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 	if partID == int64(key) {
 		partID = 0
 	}
+	// An estimate names no track an app could have been given elsewhere.
+	if u != nil && !info.Estimated && !info.ExternalProbe && !info.StreamListIncomplete && len(info.Streams) > 0 {
+		s.listed.add(u.ID, key)
+	}
 	var out []model.Stream
 	var src []int
 	audioSelected := -1

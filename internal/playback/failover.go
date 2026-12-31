@@ -360,7 +360,12 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		s.mu.Lock()
 		s.resumed = resuming
 		s.mu.Unlock()
-		res, cached, fromResume, probeViewer = m.preparedResolution(context.WithValue(ctx, silentWarmKey{}, &silentLead), s, profile, original, s.prefer, resuming, &warmHolds)
+		if pick := raisedPick(ctx); pick != nil {
+			// The viewer raised the quality: a resume takes this copy too.
+			res = pick
+		} else {
+			res, cached, fromResume, probeViewer = m.preparedResolution(context.WithValue(ctx, silentWarmKey{}, &silentLead), s, profile, original, s.prefer, resuming, &warmHolds)
+		}
 		finishPrepared()
 	}
 	resumeRelease := ""

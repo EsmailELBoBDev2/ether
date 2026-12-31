@@ -1385,8 +1385,17 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		storedTitle != nil && m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: storedTitle, Client: caps, User: user})
 	selection, _ := core.PlaybackSourceDecision(ctx)
 	var refusedSources map[*generation]bool
+	// A viewer who raised the quality gets the copy Auto chooses at it.
+	var outgrown *session
+	if play && !exact && !caps.Download && !caps.StaticRead && caps.BroadcastBitrateKbps == 0 && !id.discNavigation &&
+		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) {
+		var pick *core.Resolution
+		if outgrown, pick = m.outgrownSession(ctx, id, caps, prefer); outgrown != nil {
+			ctx = context.WithValue(ctx, raisedPickKey{}, pick)
+		}
+	}
 	fits := func(s *session, prefer string) bool {
-		if !m.sessionFitsSelection(ctx, s, caps, prefer, exact) {
+		if s == outgrown && s != nil || !m.sessionFitsSelection(ctx, s, caps, prefer, exact) {
 			return false
 		}
 		g := s.current()

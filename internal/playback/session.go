@@ -332,6 +332,9 @@ type session struct {
 	mediaDeliveryReason  string
 	redirect             redirectAttempt
 	offer                core.VersionOffer // concrete release originally offered for this session's logical slot
+	// weighed are raised limits under which Auto chose this session's copy
+	// again (guarded by mu); nil while caps still say what it was chosen for.
+	weighed *core.ClientCaps
 	// pickedSlot (a string) is the explicit version slot the viewer picked
 	// when this session opened that slot's listed release exactly
 	// (core.WithPickedVersionSlot); "" otherwise.

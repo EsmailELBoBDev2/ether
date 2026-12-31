@@ -215,3 +215,68 @@ func (m *Manager) stopReplaced(ctx context.Context, replaced []string) {
 		m.stop(ctx, old)
 	}
 }
+
+// raisedPickKey carries the copy Auto chooses at a raised quality to the open
+// that replaces the session.
+type raisedPickKey struct{}
+
+func raisedPick(ctx context.Context) *core.Resolution {
+	pick, _ := ctx.Value(raisedPickKey{}).(*core.Resolution)
+	return pick
+}
+
+// qualityRaised reports that next allows a higher quality than prev: a higher
+// bitrate or picture size, or no limit where there was one.
+func qualityRaised(prev, next core.ClientCaps) bool {
+	if prev.UploadBudgetCapKbps > 0 || next.UploadBudgetCapKbps > 0 {
+		// The shared upload budget moves with other streams, not the viewer.
+		prev.MaxBitrateKbps, next.MaxBitrateKbps = 0, 0
+	}
+	if prev.DefaultRemoteBitrate {
+		prev.MaxBitrateKbps = 0
+	}
+	raised := func(from, to int) bool { return from > 0 && (to == 0 || to > from) }
+	return raised(prev.MaxBitrateKbps, next.MaxBitrateKbps) || raised(prev.MaxHeight, next.MaxHeight) ||
+		raised(prev.PreferredSourceHeight, next.PreferredSourceHeight)
+}
+
+// outgrownSession returns the session this Play would continue although the
+// viewer has raised the quality and Auto now chooses another copy, and that
+// copy. A request may only leave its limit out, so the limits alone replace
+// nothing.
+func (m *Manager) outgrownSession(ctx context.Context, id identity, caps core.ClientCaps, prefer string) (*session, *core.Resolution) {
+	checker, ok := m.deps.Resolver.(preparedAutoRechecker)
+	if !ok {
+		return nil, nil
+	}
+	m.mu.Lock()
+	s := m.byIdent[id]
+	m.mu.Unlock()
+	if s == nil || s.exact || s.isKind() || !isAutoVersionSelector(s.prefer) || !isAutoVersionSelector(prefer) {
+		return nil, nil
+	}
+	s.mu.Lock()
+	weighed := s.caps
+	if s.weighed != nil {
+		weighed = *s.weighed
+	}
+	s.mu.Unlock()
+	g := s.current()
+	if g == nil || g.res == nil || !qualityRaised(weighed, caps) || m.ownerChoiceCovers(s, g.releaseID()) {
+		return nil, nil
+	}
+	current := *g.res
+	req := s.sourceSelectionExclusions(ctx, core.ResolveRequest{Title: s.title, Client: caps, User: &s.user, Prefer: prefer,
+		Exclude: slices.Clone(current.FailedReleases)}, "")
+	next, err := checker.RecheckPreparedAuto(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), req, &current)
+	if err != nil || next == nil {
+		return nil, nil
+	}
+	if next.Release.ID == current.Release.ID {
+		s.mu.Lock()
+		s.weighed = &caps
+		s.mu.Unlock()
+		return nil, nil
+	}
+	return s, next
+}

@@ -111,7 +111,7 @@ func forRunningLiveTV(ctx context.Context) context.Context {
 
 // privateRequest says which node asks (nodewire.Guard.Request).
 func privateRequest(guard *nodewire.Guard, r *http.Request) (*http.Request, nodewire.Identity, error) {
-	if strings.HasPrefix(r.URL.Path, liveTVWorkerPath+"media/") || r.URL.Path == startup.PlacesPath {
+	if strings.HasPrefix(r.URL.Path, liveTVWorkerPath+"media/") || r.URL.Path == liveTVWorkerPath+"control/running" || r.URL.Path == startup.PlacesPath {
 		r = r.WithContext(forRunningLiveTV(r.Context()))
 	}
 	peer, err := guard.Request(r)

@@ -595,6 +595,12 @@ func TestSilentDatabaseHoldsNoLiveRequest(t *testing.T) {
 				database[home](true)
 				defer database[home](false)
 			}
+			// From the first moment, before it knows of its database, the server
+			// that reads answers for its channel in time.
+			_, running := door.routedPlay(info.ID)
+			if answered, lost := door.askLiveWorker(ctx, running); !answered || lost {
+				t.Fatalf("right after the silence began: answered=%v lost=%v", answered, lost)
+			}
 			// Longer between two requests than the door goes without looking
 			// at the place.
 			time.Sleep(3100 * time.Millisecond)

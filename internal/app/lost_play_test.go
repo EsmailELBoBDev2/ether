@@ -147,6 +147,10 @@ func TestLostPlexFilmKeepsItsPosition(t *testing.T) {
 			}
 		}
 	})()
+	own, err := a.playStore().Lookup(ctx, "plex", id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a.playStore().Close()
 	until(t, "lease run out", func() bool {
 		p, err := b.playStore().Lookup(ctx, "plex", id)
@@ -195,6 +199,11 @@ func TestLostPlexFilmKeepsItsPosition(t *testing.T) {
 		}
 	}
 	janitor()
+	// A's renewals are stopped, so only a question about the film tells it of
+	// the loss. A server whose renewals run hears of it from the next one.
+	if a.playStore().Readable(ctx, own) {
+		t.Fatal("the old server may still read the film it lost")
+	}
 	until(t, "old server drops it", func() bool { _, ok := a.frontends.broker.PlexSessionSource(id); return !ok })
 	janitor()
 	until(t, "old server releases its source", func() bool { return stops.Load() > 0 })

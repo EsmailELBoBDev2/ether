@@ -1291,9 +1291,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	var ps *core.PlaySession
 	automatic := detail == nil && (release == "" || autoRelease || rememberedFallback)
 	if play && automatic && !selectedDisc && !discStart && !req.Intent.ExactVersion &&
-		req.ExpectedSourceETag == "" && req.Intent.AudioOrdinal == nil && req.Intent.SubtitleOrdinal == nil &&
-		!req.Intent.AudioSet && (!req.Intent.SubtitleSet || req.Intent.Options.SubtitleStream < 0) &&
-		b.videoOff(req.Caps) {
+		req.ExpectedSourceETag == "" && b.videoOff(req.Caps) {
 		ctx = b.withVideoCopyAdmission(ctx, req, title, clientCap)
 	}
 	if autoDiscRelease || autoRelease || rememberedFallback {

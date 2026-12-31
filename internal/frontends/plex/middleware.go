@@ -295,8 +295,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 							if receipt.Valid() {
 								checked = r.WithContext(withAcceptance(r.Context(), receipt))
 							}
-							if !s.acceptanceCurrent(checked) {
-								refusePlexSignIn(w, r)
+							if !s.acceptanceStands(w, checked, func() { refusePlexSignIn(w, r) }) {
 								return
 							}
 							if s.forwardPlexMedia(w, checked, id) {
@@ -318,12 +317,10 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				if receipt.Valid() {
 					r = r.WithContext(withAcceptance(r.Context(), receipt))
 				}
-				if !s.acceptanceCurrent(r) {
-					refusePlexSignIn(w, r)
+				if !s.acceptanceStands(w, r, func() { refusePlexSignIn(w, r) }) {
 					return
 				}
-				if !s.forwardedOwnerPolicy(r, pr) {
-					writeHTTPError(w, http.StatusForbidden)
+				if !s.forwardedOwnerPolicy(w, r, pr) {
 					return
 				}
 				// Companion registers devices in its own bounded relay. Do not
@@ -358,12 +355,10 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			}
 		}
 		if authorized {
-			if !s.acceptanceCurrent(r) {
-				refusePlexSignIn(w, r)
+			if !s.acceptanceStands(w, r, func() { refusePlexSignIn(w, r) }) {
 				return
 			}
-			if !s.forwardedOwnerPolicy(r, pr) {
-				writeHTTPError(w, http.StatusForbidden)
+			if !s.forwardedOwnerPolicy(w, r, pr) {
 				return
 			}
 			if pr.Remote && s.svc().remoteClientSeen != nil {
@@ -442,17 +437,38 @@ func (s *Server) acceptToken(ctx context.Context, token string) (*frontend.User,
 	return s.getHost().Identity.Accept(ctx, token)
 }
 
-// acceptanceCurrent rechecks a receipt minted for this request. Requests that
-// did not mint one, including stream grants, stay on their own check.
-func (s *Server) acceptanceCurrent(r *http.Request) bool {
+// acceptance rechecks a receipt minted for this request. Requests that did not
+// mint one, including stream grants, stay on their own check.
+func (s *Server) acceptance(r *http.Request) error {
 	receipt, ok := acceptanceFrom(r.Context())
 	if !ok {
-		return true
+		return nil
 	}
 	if s.getHost().Identity == nil {
-		return false
+		return frontend.ErrUnauthorized
 	}
-	return s.getHost().Identity.ReceiptCurrent(r.Context(), receipt) == nil
+	return s.getHost().Identity.ReceiptCurrent(r.Context(), receipt)
+}
+
+func (s *Server) acceptanceCurrent(r *http.Request) bool { return s.acceptance(r) == nil }
+
+// acceptanceStands rechecks the receipt and answers the request when it does
+// not stand. Only a revoked sign-in is refused: one that could not be looked up
+// is asked for again, so that a running play is not ended.
+func (s *Server) acceptanceStands(w http.ResponseWriter, r *http.Request, refuse func()) bool {
+	return answerAcceptance(w, s.acceptance(r), refuse)
+}
+
+func answerAcceptance(w http.ResponseWriter, err error, refuse func()) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, frontend.ErrUnauthorized), errors.Is(err, frontend.ErrNotFound):
+		refuse()
+	default:
+		writePolicyUnanswered(w)
+	}
+	return false
 }
 
 func (s *Server) authenticateLiveGrant(r *http.Request, pr *Request) bool {

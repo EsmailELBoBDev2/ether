@@ -184,6 +184,11 @@ func (s *Server) writeStartErr(w http.ResponseWriter, r *http.Request, pr *Reque
 		frontend.WritePlaybackSourceProblem(w, err, notificationLanguage(r)) {
 		return
 	}
+	// A check nobody answered has ended no attempt.
+	if errors.Is(err, frontend.PlaybackPolicyUnavailable) {
+		writePolicyUnanswered(w)
+		return
+	}
 	// A completed attempt is terminal. Retry-After on a 503 makes media
 	// loaders retry while waiting for a timeline they may never send.
 	// PMS start.* documents 400/403/404 for unsuccessful starts.
@@ -5318,8 +5323,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, status)
 		return
 	}
-	if !s.acceptanceCurrent(r) {
-		writeHTTPError(w, http.StatusUnauthorized)
+	if !s.acceptanceStands(w, r, func() { writeHTTPError(w, http.StatusUnauthorized) }) {
 		return
 	}
 	pr := FromContext(r.Context())
@@ -5412,6 +5416,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if err != nil || reader == nil {
 		if reader != nil {
 			_ = reader.Close()
+		}
+		if errors.Is(err, frontend.PlaybackPolicyUnavailable) {
+			writePolicyUnanswered(w)
+			return
 		}
 		if errors.Is(err, frontend.ErrUnauthorized) {
 			writeHTTPError(w, http.StatusUnauthorized)

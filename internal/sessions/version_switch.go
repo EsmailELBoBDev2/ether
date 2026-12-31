@@ -51,10 +51,12 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		return frontend.PlayPlan{}, err
 	}
 	if viewer.ID != s.public.ViewerID {
-		viewer, err = b.deps.ActiveViewer(ctx, s.public.ViewerID)
+		if viewer, err = b.viewer(ctx, &core.Viewer{ID: s.public.ViewerID}); err != nil {
+			return frontend.PlayPlan{}, err
+		}
 	}
-	if err != nil || !b.currentMediaPolicy(ctx, viewer, s) {
-		return frontend.PlayPlan{}, core.ErrUnauthorized
+	if err = b.mayGoOn(ctx, viewer, s); err != nil {
+		return frontend.PlayPlan{}, err
 	}
 	if s.live || s.restored {
 		return frontend.PlayPlan{}, core.ErrNotAvailable

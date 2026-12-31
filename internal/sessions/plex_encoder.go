@@ -29,8 +29,8 @@ func (b *Broker) StartSegmentedHLS(ctx context.Context, viewer *core.User, playI
 	}
 	copy := *entry
 	b.mu.Unlock()
-	if !b.currentMediaPolicy(ctx, v, &copy) {
-		return nil, core.ErrUnauthorized
+	if err := b.mayGoOn(ctx, v, &copy); err != nil {
+		return nil, err
 	}
 	ps, ok := b.deps.Playback.Session(playID)
 	if !ok || ps == nil || ps.UserID != v.ID || ps.Key != copy.public.Item || q.ReleaseID != ps.SourceReleaseID() {

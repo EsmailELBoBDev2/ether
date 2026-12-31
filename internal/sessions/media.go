@@ -148,10 +148,12 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		return "", err
 	}
 	if viewer.ID != s.public.ViewerID {
-		viewer, err = b.deps.ActiveViewer(ctx, s.public.ViewerID)
+		if viewer, err = b.viewer(ctx, &core.Viewer{ID: s.public.ViewerID}); err != nil {
+			return "", err
+		}
 	}
-	if err != nil || !b.currentMediaPolicy(ctx, viewer, s) {
-		return "", core.ErrUnauthorized
+	if err = b.mayGoOn(ctx, viewer, s); err != nil {
+		return "", err
 	}
 	if !s.live {
 		b.stampViewerTranscoding(viewer, &s.caps)
@@ -1731,6 +1733,31 @@ func sessionResource(sessionID, resource string) bool {
 	return true
 }
 
+// mayGoOn is mediaRefusal as a request is told of it: no, or that nobody could
+// say. Only the first may end a player.
+func (b *Broker) mayGoOn(ctx context.Context, viewer *core.Viewer, s *brokerSession) error {
+	switch err := b.mediaRefusal(ctx, viewer, s); {
+	case err == nil:
+		return nil
+	case policyUnanswered(err):
+		return core.PlaybackPolicyUnavailable
+	}
+	return core.ErrUnauthorized
+}
+
+// refuseMediaViewer answers a piece whose viewer is not let in. One that could
+// not be looked up has not been refused.
+func (b *Broker) refuseMediaViewer(w http.ResponseWriter, r *http.Request, sessionID, what string, err error) {
+	if policyUnanswered(err) {
+		b.logMasterFailure(r, sessionID, what+" not checked")
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, "session policy unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	b.logMasterFailure(r, sessionID, what+" denied")
+	http.NotFound(w, r)
+}
+
 func (b *Broker) currentMediaPolicy(ctx context.Context, viewer *core.Viewer, s *brokerSession) bool {
 	return b.mediaRefusal(ctx, viewer, s) == nil
 }
@@ -1971,25 +1998,22 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 			http.NotFound(w, r)
 			return
 		}
-		v, err := b.deps.ActiveViewer(r.Context(), s.public.ViewerID)
-		if err != nil || v == nil || v.ID != s.public.ViewerID {
-			b.logMasterFailure(r, s.public.ID, "media delivery hop viewer denied")
-			http.NotFound(w, r)
+		v, err := b.viewer(r.Context(), &core.Viewer{ID: s.public.ViewerID})
+		if err != nil {
+			b.refuseMediaViewer(w, r, s.public.ID, "media delivery hop viewer", err)
 			return
 		}
 		viewer = v
 	} else {
 		var grantOK bool
+		var viewerErr error
 		viewer, grantOK = streamgrant.AuthenticateGrant(r.Context(), r.Method, parts[1], streamgrant.GrantBinding{Token: s.grant, ViewerID: s.public.ViewerID, Started: true}, func(ctx context.Context, id int64) *core.Viewer {
-			v, e := b.deps.ActiveViewer(ctx, id)
-			if e != nil {
-				return nil
-			}
+			v, e := b.viewer(ctx, &core.Viewer{ID: id})
+			viewerErr = e
 			return v
 		})
 		if !grantOK || viewer.ID != s.public.ViewerID {
-			b.logMasterFailure(r, s.public.ID, "media grant denied")
-			http.NotFound(w, r)
+			b.refuseMediaViewer(w, r, s.public.ID, "media grant", viewerErr)
 			return
 		}
 	}

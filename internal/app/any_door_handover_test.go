@@ -97,7 +97,7 @@ func TestConvertingServerProcess(t *testing.T) {
 func startConverter(t *testing.T, a *App, pair *serverPair) (node string, kill func()) {
 	t.Helper()
 	ctx := t.Context()
-	token, _, err := clusterconfig.NewToken(ctx, a.db, a.cfg, pair.database, time.Hour)
+	token, _, err := clusterconfig.NewToken(ctx, a.db, a.cfg, pair.joins, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

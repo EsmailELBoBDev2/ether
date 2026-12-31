@@ -470,6 +470,16 @@ func (s *Session) serveRepresentation(w http.ResponseWriter, r *http.Request, m 
 		http.Error(w, "remote execution unavailable", 502)
 		return
 	}
+	// The worker refuses this server, not the viewer: its lease has lapsed, or
+	// another server has the play now. An app told 401 or 403 ends its player.
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		if response.Body != nil {
+			response.Body.Close()
+		}
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "remote execution refused this server", http.StatusServiceUnavailable)
+		return
+	}
 	facts.StatusCode, facts.ContentLength = response.StatusCode, response.ContentLength
 	facts.BodyPresent = response.Body != nil
 	facts.EncodedOrChunked = len(response.TransferEncoding) != 0 || response.Uncompressed || response.Header.Get("Content-Encoding") != ""

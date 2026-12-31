@@ -55,7 +55,8 @@ func (s surfaceIdentity) ResolveAPIKey(ctx context.Context, key string) (*core.V
 	if s.apiKeys == nil || (s.surface != "jellyfin" && s.surface != "emby") {
 		return nil, frontend.APIKeyInfo{}, core.ErrUnauthorized
 	}
-	return s.apiKeys.Resolve(ctx, string(s.surface), key)
+	viewer, info, err := s.apiKeys.Resolve(ctx, string(s.surface), key)
+	return viewer, info, identityLookupErr(err)
 }
 
 func (s surfaceIdentity) ListAPIKeys(ctx context.Context) ([]frontend.APIKeyInfo, error) {

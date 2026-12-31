@@ -45,6 +45,7 @@ type serverPair struct {
 	owner int64
 
 	database, ffmpeg, ffprobe string
+	joins                     string // the address a server that joins reaches PostgreSQL by
 	direct                    string
 }
 
@@ -94,6 +95,7 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 	} else {
 		joins = pgURL
 	}
+	p.joins = joins
 	for n := range p.apps {
 		dir := t.TempDir()
 		if n > 0 {

@@ -52,7 +52,7 @@ func (s *Server) resolveIssuedStream(ctx context.Context, u *frontend.Viewer, cl
 // writeStreamRefusal answers for a stream id the broker did not resolve. Only
 // ErrUnauthorized is a refusal; anything else is a lookup that failed.
 func writeStreamRefusal(w http.ResponseWriter, err error) {
-	if errors.Is(err, frontend.ErrUnauthorized) && !errors.Is(err, frontend.PlaybackPolicyUnavailable) {
+	if errors.Is(err, frontend.ErrUnauthorized) {
 		writeHTTPError(w, http.StatusUnauthorized)
 		return
 	}

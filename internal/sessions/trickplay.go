@@ -389,7 +389,9 @@ func (b *Broker) sessionTrickplayReady(ctx context.Context, a frontend.SessionAc
 	if confirmed == nil || confirmed.ID != s.public.ViewerID {
 		return "", core.MediaInfo{}, 0, 0, core.ErrUnauthorized
 	}
-	if !b.currentItemPolicy(ctx, confirmed, &s) {
+	if err := b.itemRefusal(ctx, confirmed, &s); policyUnanswered(err) {
+		return "", core.MediaInfo{}, 0, 0, core.PlaybackPolicyUnavailable
+	} else if err != nil {
 		return "", core.MediaInfo{}, 0, 0, frontend.ErrForbidden
 	}
 	if !b.neutralCurrent(ctx, &s) {

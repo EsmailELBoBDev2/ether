@@ -166,7 +166,9 @@ func (a *App) forwardSessionRequest(w http.ResponseWriter, r *http.Request, node
 // receiveSessionRequest answers an app's request that another server handed on.
 func (a *App) receiveSessionRequest(w http.ResponseWriter, r *http.Request, peer nodewire.Identity) {
 	if a.privateMemberRole(r.Context(), peer, config.RoleServer) != nil {
-		http.Error(w, "denied", http.StatusForbidden)
+		// The app behind it has not been judged, so it asks again.
+		frontend.SetSessionServerGone(w)
+		http.Error(w, "server not accepted", http.StatusServiceUnavailable)
 		return
 	}
 	protocol, session := frontend.Protocol(r.Header.Get(sessionRequestProtocol)), r.Header.Get(sessionRequestID)

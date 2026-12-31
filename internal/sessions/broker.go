@@ -2398,18 +2398,17 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		return nil
 	}
 	if v.ID != s.public.ViewerID {
-		v, err = b.deps.ActiveViewer(ctx, s.public.ViewerID)
-		if err != nil || v == nil {
-			return core.ErrUnauthorized
+		if v, err = b.viewer(ctx, &core.Viewer{ID: s.public.ViewerID}); err != nil {
+			return err
 		}
 	}
 	// A revoked session may still stop and release resources, but cannot write
 	// further progress after its title or channel becomes inaccessible.
-	if !b.currentMediaPolicy(ctx, v, s) {
+	if err := b.mayGoOn(ctx, v, s); err != nil {
 		if t.State == "stopped" {
 			return b.stopLocked(ctx, s)
 		}
-		return core.ErrUnauthorized
+		return err
 	}
 	if t.Started && s.public.StaticRead {
 		if err := b.retireOtherItemsForStart(ctx, a, s.public.ViewerID, s.public.Item); err != nil {

@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,11 +14,12 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
-// A player asks again after a 503 and ends the film at a 404. Only a refusal is a 404: rules
-// or a title that could not be read, because the database is away, are not.
+// A player asks again after a 503 and ends the film at a 404. Only a refusal is a 404: a
+// viewer, rules or a title that could not be read, because the database is away, are not.
 func TestMediaNobodyCouldCheckIsNoRefusal(t *testing.T) {
 	ctx := t.Context()
-	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
+	var account error
+	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, account }
 	events := NewEventBus(nil, active)
 	defer events.Close()
 	var rules, title error
@@ -50,23 +52,46 @@ func TestMediaNobodyCouldCheckIsNoRefusal(t *testing.T) {
 	}
 	away := fmt.Errorf("read the title: %w", sql.ErrConnDone)
 	for _, tc := range []struct {
-		name         string
-		rules, title error
-		want         int
+		name                  string
+		rules, title, account error
+		want                  int
 	}{
-		{"allowed", nil, nil, http.StatusOK},
-		{"rules not read", core.PlaybackPolicyUnavailable, nil, http.StatusServiceUnavailable},
-		{"title not read", nil, away, http.StatusServiceUnavailable},
-		{"no streaming away from home", core.PlaybackRemoteDisabled, nil, http.StatusNotFound},
-		{"title taken away", nil, core.ErrNotFound, http.StatusNotFound},
-		{"title not for this viewer", nil, core.ErrUnauthorized, http.StatusNotFound},
-		{"allowed again", nil, nil, http.StatusOK},
+		{"allowed", nil, nil, nil, http.StatusOK},
+		{"rules not read", core.PlaybackPolicyUnavailable, nil, nil, http.StatusServiceUnavailable},
+		{"title not read", nil, away, nil, http.StatusServiceUnavailable},
+		{"viewer not read", nil, nil, away, http.StatusServiceUnavailable},
+		{"no streaming away from home", core.PlaybackRemoteDisabled, nil, nil, http.StatusNotFound},
+		{"title taken away", nil, core.ErrNotFound, nil, http.StatusNotFound},
+		{"title not for this viewer", nil, core.ErrUnauthorized, nil, http.StatusNotFound},
+		{"viewer deleted", nil, nil, sql.ErrNoRows, http.StatusNotFound},
+		{"viewer switched off", nil, nil, core.ErrUnauthorized, http.StatusNotFound},
+		{"allowed again", nil, nil, nil, http.StatusOK},
 	} {
-		rules, title = tc.rules, tc.title
+		rules, title, account = tc.rules, tc.title, tc.account
 		w := httptest.NewRecorder()
 		BindSurface(broker, "silo").(frontend.ScopedMedia).ServeMediaAccess(w, httptest.NewRequest(http.MethodGet, direct, nil), access)
 		if w.Code != tc.want || (w.Code == http.StatusServiceUnavailable) != (w.Header().Get("Retry-After") != "") {
 			t.Errorf("%s: %d %v, want %d", tc.name, w.Code, w.Header(), tc.want)
+		}
+	}
+	// What the app says about its play is not refused either, while nobody can
+	// look: a 401 signs some apps out.
+	for name, away := range map[string]func(){
+		"viewer not read": func() { rules, title, account = nil, nil, sql.ErrConnDone },
+		"rules not read":  func() { rules, title, account = core.PlaybackPolicyUnavailable, nil, nil },
+		"title not read":  func() { rules, title, account = nil, sql.ErrConnDone, nil },
+	} {
+		away()
+		_, subtitle := broker.SubtitleURL(ctx, access, session.ID, 2, "vtt")
+		for what, err := range map[string]error{
+			"report":   broker.Report(ctx, access, session.ID, frontend.Timeline{State: "playing", Position: time.Second}),
+			"subtitle": subtitle,
+		} {
+			if err == nil || errors.Is(err, core.ErrUnauthorized) {
+				t.Errorf("%s, %s: %v", what, name, err)
+			} else if _, _, seconds := frontend.PlaybackPending(err); seconds == 0 {
+				t.Errorf("%s, %s: the app is not told to ask again: %v", what, name, err)
+			}
 		}
 	}
 }

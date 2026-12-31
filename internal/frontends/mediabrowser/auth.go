@@ -176,6 +176,10 @@ func (i *instance) authenticate(r *http.Request) (*frontend.Viewer, string, erro
 			return nil, "", errors.New("api keys unavailable")
 		}
 		v, info, err := apiKeys.ResolveAPIKey(r.Context(), token)
+		if temporaryIdentityFailure(err) {
+			i.logIdentityFailure("api-key", err)
+			return nil, "", err
+		}
 		if err != nil || v == nil || !v.IsOwner || v.Delegated {
 			i.logIdentityFailure("api-key", err)
 			return nil, "", errors.New("invalid api key")

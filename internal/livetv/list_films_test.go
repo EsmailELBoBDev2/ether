@@ -225,7 +225,7 @@ func TestAFilmNobodyTakesMakesPlace(t *testing.T) {
 						f.leftAt, f.meanwhile = time.Now().Add(time.Hour), func() { f.on = false }
 					case "another ends":
 						f.limit, f.other = 2, true
-						f.leftAt, f.meanwhile = time.Now().Add(3*time.Second), func() { f.other = false }
+						f.leftAt, f.meanwhile = time.Now().Add(time.Hour), func() { f.other = false }
 					}
 					f.busy = f.busy && !f.idle
 					o, _ := f.limited(o, false)

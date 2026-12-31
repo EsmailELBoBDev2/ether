@@ -163,13 +163,24 @@ func TestLiveNewBootKeepsProviderHold(t *testing.T) {
 					t.Fatal("old holder did not renew", err)
 				}
 			}
-			if !a.lostLiveWorker(ctx, p, old) {
-				t.Fatal("previous boot still routable")
+			// A new boot is not proof that the old process has ended.
+			lost := make(chan bool, 1)
+			go func() { lost <- a.lostLiveWorker(ctx, p, old) }()
+			select {
+			case <-lost:
+				t.Fatal("taken over while its place stands")
+			case <-time.After(time.Second):
 			}
 			var remaining int64
 			err := b.db.QueryRowContext(ctx, "SELECT until_ms FROM livetv_login_slots WHERE source_id=? AND holder=?", tc.name, holder).Scan(&remaining)
 			if err != nil || remaining < until-1000 {
 				t.Fatalf("boot change freed or shortened a live provider hold: %v, %d", err, remaining)
+			}
+			if _, err := b.db.ExecContext(ctx, "UPDATE livetv_login_slots SET until_ms=0 WHERE source_id=?", tc.name); err != nil {
+				t.Fatal(err)
+			}
+			if !<-lost {
+				t.Fatal("previous boot still routable once its place ran out")
 			}
 		})
 	}

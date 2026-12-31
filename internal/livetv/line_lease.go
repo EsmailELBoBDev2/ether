@@ -145,6 +145,19 @@ func (s *Service) stopWith(l *loginLease, stop context.CancelFunc) bool {
 	return true
 }
 
+// PlaceLeft is how much longer holder's place on a provider line stands, by the
+// database's clock. With none left its server has closed its connection there, a
+// margin ago, and another may claim the line.
+func (s *Service) PlaceLeft(ctx context.Context, holder string) (time.Duration, error) {
+	query, args := "SELECT COALESCE(MAX(until_ms),0)-? FROM livetv_login_slots WHERE holder=?", []any{time.Now().UnixMilli(), holder}
+	if s.o.Node != "" && store.DialectOf(s.o.DB) == store.Postgres {
+		query, args = "SELECT COALESCE(MAX(until_ms),0)-"+store.ClockMillisSQL(store.Postgres)+" FROM livetv_login_slots WHERE holder=?", []any{holder}
+	}
+	var ms int64
+	err := s.o.DB.QueryRowContext(ctx, query, args...).Scan(&ms)
+	return time.Duration(ms) * time.Millisecond, err
+}
+
 // mayRead reports whether this server may still read on the line, and closes its
 // connections when it may not. The read side asks too: after a process was
 // frozen the timer may not have run yet.

@@ -37,6 +37,7 @@ type routedPlay struct {
 	last                 *livePlaylist
 	replayUntil          time.Time
 	opening              chan struct{}
+	heard                time.Time // when the reading server last answered a request
 	cancel               context.CancelFunc
 	expire               *time.Timer
 	stopped              bool
@@ -253,9 +254,68 @@ func (p *routedPlay) playlist(id, action string, in liveTVMediaRequest, pw *live
 	}
 }
 
-// A failed request is only suspicion. Ask about this exact session on a
-// fresh connection. Never turn a successful "stopped" answer into a new tune.
+// peerConnectLimit is how long another server may take to accept a connection.
+const peerConnectLimit = time.Second
+
+// A server that does not answer may still be reading the channel. Its place on
+// the provider line is the proof that it has stopped: it closes its connection
+// before the place runs out, and nobody can claim the line until then. So it is
+// lost when it gives no answer and its place has run out, however it fell silent.
+// Never turn a successful "stopped" answer into a new tune.
 func (a *App) lostLiveWorker(ctx context.Context, p *routedPlay, id string) bool {
+	p.mu.Lock()
+	holder := p.holder
+	p.mu.Unlock()
+	if holder == "" {
+		return a.lostLinelessWorker(ctx, p, id)
+	}
+	silent := false
+	for ctx.Err() == nil {
+		left, err := a.livetv.PlaceLeft(ctx, holder)
+		ran, limit := err == nil && left <= 0, peerConnectLimit
+		if ran && silent {
+			return true
+		}
+		if err == nil && !ran {
+			limit = max(min(left, limit), 200*time.Millisecond)
+		}
+		if answered, lost := a.askLiveWorker(ctx, id, limit); answered {
+			return lost
+		}
+		if ran {
+			return true
+		}
+		silent = true
+		select {
+		case <-ctx.Done():
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return false
+}
+
+// askLiveWorker asks about this exact session on a fresh connection. A server
+// that gave Live TV up has ended everything it read.
+func (a *App) askLiveWorker(ctx context.Context, id string, limit time.Duration) (answered, lost bool) {
+	check, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	running, err := sendLiveTVWorker[bool](check, a, "running", liveTVWorkRequest{ID: id})
+	if errors.Is(err, errLiveReleased) {
+		return true, true
+	}
+	if err != nil {
+		return false, false
+	}
+	if !running {
+		a.cleanupLiveTVSession(id)
+	}
+	return true, false
+}
+
+// lostLinelessWorker judges a server whose play holds no counted provider line,
+// so that no place can prove anything: by two refusals, its membership, or three
+// seconds without an answer.
+func (a *App) lostLinelessWorker(ctx context.Context, p *routedPlay, id string) bool {
 	ctx, done := context.WithTimeout(ctx, 3*time.Second)
 	defer done()
 	p.mu.Lock()
@@ -503,7 +563,7 @@ func (a *App) stopOldWorker(ctx context.Context, id string) bool {
 // deadlines. Once bytes arrive we cannot replay this response.
 func (a *App) watchLiveReply(ctx context.Context, p *routedPlay, id string, deadline time.Time) (context.Context, func()) {
 	call, cancel := context.WithCancel(ctx)
-	check := time.AfterFunc(time.Second, func() {
+	check := time.AfterFunc(500*time.Millisecond, func() {
 		if a.recoverLive(call, p, id, deadline) {
 			cancel()
 			return
@@ -716,11 +776,15 @@ func (a *App) relayRoutedMedia(w http.ResponseWriter, r *http.Request, action st
 	if !p.matchesViewer(in.ViewerID, in.Delegated) {
 		return a.relayLiveTV(w, r, path, "", &in)
 	}
+	budget := liveReplyBudget(liveIndex(action, in), p.hasList())
+	deadline := time.Now().Add(budget)
+	// A request is not handed to a server whose place has run out.
+	if a.readerRanOut(r.Context(), p) && a.recoverLive(r.Context(), p, in.ID, deadline) {
+		return core.ErrNotAvailable
+	}
 	p.mu.Lock()
 	opening := p.opening
 	p.mu.Unlock()
-	budget := liveReplyBudget(liveIndex(action, in), p.hasList())
-	deadline := time.Now().Add(budget)
 	if opening != nil {
 		select {
 		case <-r.Context().Done():
@@ -737,10 +801,27 @@ func (a *App) relayRoutedMedia(w http.ResponseWriter, r *http.Request, action st
 	call, done := a.watchLiveReply(r.Context(), p, in.ID, deadline)
 	defer done()
 	err := a.relayLiveTV(w, r.WithContext(call), path, "", &in)
-	if err != nil && call.Err() == nil {
+	if err == nil {
+		p.mu.Lock()
+		p.heard = time.Now()
+		p.mu.Unlock()
+	} else if call.Err() == nil {
 		a.recoverLive(call, p, in.ID, deadline)
 	}
 	return err
+}
+
+// readerRanOut reports that the place of the reading server has run out. It is
+// only looked up after a silence: a place that was just renewed stands.
+func (a *App) readerRanOut(ctx context.Context, p *routedPlay) bool {
+	p.mu.Lock()
+	holder, quiet := p.holder, time.Since(p.heard) > 3*time.Second
+	p.mu.Unlock()
+	if holder == "" || !quiet {
+		return false
+	}
+	left, err := a.livetv.PlaceLeft(ctx, holder)
+	return err == nil && left <= 0
 }
 
 func (a *App) serveRoutedPlay(w http.ResponseWriter, r *http.Request, action string, in liveTVMediaRequest, p *routedPlay, id string) error {

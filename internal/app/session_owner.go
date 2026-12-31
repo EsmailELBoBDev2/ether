@@ -97,7 +97,7 @@ func (a *App) forwardSessionRequest(w http.ResponseWriter, r *http.Request, node
 	if err != nil {
 		return core.ErrSessionOwnerGone
 	}
-	transport, err := outbound.New(endpoint, conf, 5*time.Second, func(ctx context.Context, state tls.ConnectionState) error {
+	transport, err := outbound.New(endpoint, conf, peerConnectLimit, func(ctx context.Context, state tls.ConnectionState) error {
 		return guard.RecheckServer(ctx, state, peer, host)
 	})
 	if err != nil {

@@ -187,8 +187,8 @@ func (a *App) privateTransport(ctx context.Context, guard *nodewire.Guard, node 
 		tc.VerifyConnection = func(state tls.ConnectionState) error { return check(ctx, state) }
 	}
 	timeout := 5 * time.Second
-	if !running && node.Caps.LiveTVRelay && node.Caps.Roles.FullServer() {
-		timeout = time.Second
+	if node.Caps.LiveTVRelay && node.Caps.Roles.FullServer() {
+		timeout = peerConnectLimit
 	}
 	tr, err := outbound.New(node.InternalAddress, tc, timeout, check)
 	if err != nil {

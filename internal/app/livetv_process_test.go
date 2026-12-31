@@ -31,8 +31,11 @@ import (
 
 // Lose the full server that holds both the broker and the only provider
 // line. The client never issues a second open, even through a new door.
-func TestLiveProcessTakeover(t *testing.T)   { runLiveProcess(t, "kill") }
-func TestLiveProcessLostHost(t *testing.T)   { runLiveProcess(t, "silent") }
+func TestLiveProcessTakeover(t *testing.T) { runLiveProcess(t, "kill") }
+func TestLiveProcessLostHost(t *testing.T) { runLiveProcess(t, "silent") }
+
+// A second line free at the provider does not hurry the takeover: nothing opens a
+// second connection while the lost server's place still stands.
 func TestLiveProcessFreeLine(t *testing.T)   { runLiveProcess(t, "free") }
 func TestLiveProcessAbsentPeer(t *testing.T) { runLiveProcess(t, "absent") }
 func TestLiveProcessExpired(t *testing.T)    { runLiveProcess(t, "expired") }
@@ -385,14 +388,11 @@ func runLiveProcess(t *testing.T, mode string) {
 		var lines int
 		var ttl int64
 		check(b.db.QueryRowContext(ctx, "SELECT count(*),coalesce(max(until_ms - CAST(EXTRACT(EPOCH FROM clock_timestamp())*1000 AS BIGINT)),0) FROM livetv_login_slots").Scan(&lines, &ttl))
-		if lines > 1 && mode != "free" {
+		if lines > 1 {
 			t.Fatalf("overlapping login claims: %d", lines)
 		}
 		t.Logf("after %v: sequence %d lines %d ttl %dms workers %d", time.Since(start), after, lines, ttl, len(b.livetv.ViewingSessions()))
 		if after >= before+count {
-			if mode == "free" && lines != 2 {
-				t.Fatalf("did not use the spare provider slot: %d rows", lines)
-			}
 			if strings.Count(next, "#EXT-X-DISCONTINUITY\n") != 1 {
 				t.Fatalf("missing discontinuity %.200s", next)
 			}

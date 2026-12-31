@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,10 +10,14 @@ import (
 	"net/url"
 	"os/exec"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv"
@@ -37,19 +42,34 @@ type oneLinePair struct {
 	channel string
 	viewer  *core.User
 	leave   [2]func() // ends a server's Live TV placement
+
+	// Connections to the provider's channel, of a lineStream account.
+	open, most atomic.Int32
 }
 
-func newOneLinePair(t *testing.T, o ...pairOptions) *oneLinePair {
+type lineOptions struct {
+	pair  pairOptions
+	lines string // the account's connections; "1" if empty
+	// stream gives the channel as one endless connection, not as a list of pieces.
+	stream bool
+}
+
+func newOneLinePair(t *testing.T, o ...lineOptions) *oneLinePair {
 	t.Helper()
 	t.Setenv(cardlessEnv, "1")
-	var options pairOptions
+	var options lineOptions
 	if len(o) > 0 {
 		options = o[0]
 	}
-	p := newServerPairWith(t, options)
+	out := &oneLinePair{t: t}
+	p := newServerPairWith(t, options.pair)
 	ctx := t.Context()
 	a, b := p.apps[0], p.apps[1]
-	media, err := exec.CommandContext(ctx, p.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "4", "-c:v", "libx264", "-preset", "ultrafast", "-g", "24", "-c:a", "aac", "-f", "mpegts", "pipe:1").Output()
+	seconds, format := 4, "m3u8"
+	if options.stream {
+		seconds, format = 120, "ts"
+	}
+	media, err := exec.CommandContext(ctx, p.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24", "-f", "lavfi", "-i", "sine=frequency=440", "-t", strconv.Itoa(seconds), "-c:v", "libx264", "-preset", "ultrafast", "-g", "24", "-c:a", "aac", "-f", "mpegts", "pipe:1").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,12 +81,38 @@ func newOneLinePair(t *testing.T, o ...pairOptions) *oneLinePair {
 		case r.URL.Path == "/player_api.php" && r.URL.Query().Get("action") != "":
 			fmt.Fprint(w, `[]`)
 		case r.URL.Path == "/player_api.php":
-			fmt.Fprint(w, `{"user_info":{"auth":1,"status":"Active","max_connections":"1","allowed_output_formats":["m3u8"]},"server_info":{}}`)
+			fmt.Fprintf(w, `{"user_info":{"auth":1,"status":"Active","max_connections":%q,"allowed_output_formats":[%q]},"server_info":{}}`, cmp.Or(options.lines, "1"), format)
 		case r.URL.Path == "/xmltv.php":
 			fmt.Fprint(w, `<?xml version="1.0"?><tv></tv>`)
 		case strings.HasSuffix(r.URL.Path, ".ts"):
 			w.Header().Set("Content-Type", "video/mp2t")
-			w.Write(media)
+			if !options.stream {
+				w.Write(media)
+				return
+			}
+			for open := out.open.Add(1); ; {
+				most := out.most.Load()
+				if open <= most || out.most.CompareAndSwap(most, open) {
+					break
+				}
+			}
+			defer out.open.Add(-1)
+			// Three seconds at once, then as fast as it plays.
+			tick := len(media) / seconds / 10 / 188 * 188
+			for at, n := 0, 30*tick; ; at, n = at+n, tick {
+				if at+n > len(media) {
+					at = 0
+				}
+				if _, err := w.Write(media[at : at+n]); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
 		default:
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 			n := int(time.Since(opening) / (4 * time.Second))
@@ -114,7 +160,16 @@ func newOneLinePair(t *testing.T, o ...pairOptions) *oneLinePair {
 		}
 		return true
 	})
-	return &oneLinePair{t: t, pair: p, channel: list[0].ID, viewer: viewer, leave: leave}
+	out.pair, out.channel, out.viewer, out.leave = p, list[0].ID, viewer, leave
+	return out
+}
+
+// home is the server the channel is read on when both are there.
+func (o *oneLinePair) home() int {
+	if livetv.ViewerRoute(o.channel, o.pair.apps[1].cluster.Self().ID) < livetv.ViewerRoute(o.channel, o.pair.apps[0].cluster.Self().ID) {
+		return 1
+	}
+	return 0
 }
 
 // watch tunes the channel on one server for a device of its own, reads its
@@ -222,10 +277,7 @@ func TestCardlessViewerJoinsRecording(t *testing.T) {
 func TestReleasedServerHandsItsChannelOn(t *testing.T) {
 	o := newOneLinePair(t)
 	ctx := t.Context()
-	home := 0
-	if livetv.ViewerRoute(o.channel, o.pair.apps[1].cluster.Self().ID) < livetv.ViewerRoute(o.channel, o.pair.apps[0].cluster.Self().ID) {
-		home = 1
-	}
+	home := o.home()
 	gone, stays := o.pair.apps[home], o.pair.apps[1-home]
 	s := surfaceLiveTV{app: stays, surface: "plex"}
 	info, err := s.TuneWithSession(ctx, o.viewer, o.channel, core.ClientCaps{ClientID: "tv"}, "tv")
@@ -267,19 +319,11 @@ func TestReleasedServerHandsItsChannelOn(t *testing.T) {
 // goes on when it does, not when its app gives up.
 func TestDoorStopsAskingWhenNoServerHasTheDatabase(t *testing.T) {
 	var freeze func(bool)
-	o := newOneLinePair(t, pairOptions{through: func(database string) string {
-		u, err := url.Parse(database)
-		if err != nil {
-			t.Fatal(err)
-		}
-		u.Host, freeze = freezableProxy(t, u.Host)
-		return u.String()
-	}})
+	o := newOneLinePair(t, lineOptions{pair: pairOptions{through: func(database string) string {
+		return throughProxy(t, database, &freeze)
+	}}})
 	ctx := t.Context()
-	home := 0
-	if livetv.ViewerRoute(o.channel, o.pair.apps[1].cluster.Self().ID) < livetv.ViewerRoute(o.channel, o.pair.apps[0].cluster.Self().ID) {
-		home = 1
-	}
+	home := o.home()
 	door := o.pair.apps[1-home]
 	s := surfaceLiveTV{app: door, surface: "plex"}
 	info, err := s.TuneWithSession(ctx, o.viewer, o.channel, core.ClientCaps{ClientID: "tv"}, "tv")
@@ -326,4 +370,104 @@ func TestDoorStopsAskingWhenNoServerHasTheDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// throughProxy is address with a proxy in front that freeze cuts.
+func throughProxy(t *testing.T, address string, freeze *func(bool)) string {
+	t.Helper()
+	u, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Host, *freeze = freezableProxy(t, u.Host)
+	return u.String()
+}
+
+// A server that is alive but cut off from the door keeps its line while it keeps
+// its place, however long it says nothing. The door takes the channel on once
+// that place has run out, and by then the other has closed its connection.
+func TestCutOffServerIsTakenOverOnlyWithItsPlace(t *testing.T) {
+	var database, link [2]func(bool)
+	// The account has a second line free, so nothing but the rule keeps the
+	// door from using it.
+	o := newOneLinePair(t, lineOptions{lines: "2", stream: true, pair: pairOptions{apart: func(server int, address string) string {
+		return throughProxy(t, address, &database[server])
+	}}})
+	ctx := t.Context()
+	home := o.home()
+	door := o.pair.apps[1-home]
+	var private [2]string
+	for n, s := range o.pair.apps {
+		private[n] = throughProxy(t, s.deployment.getBoundInternalAddr(), &link[n])
+		s.deployment.setBoundInternalAddr(private[n])
+	}
+	until(t, "each server calls the other through its proxy", func() bool {
+		for n, s := range o.pair.apps {
+			kept := s.members.Load()
+			if kept == nil || !slices.ContainsFunc(kept.nodes, func(node cluster.Node) bool { return node.InternalAddress == private[1-n] && s.livePortReady(node) }) {
+				return false
+			}
+		}
+		return true
+	})
+	s := surfaceLiveTV{app: door, surface: "plex"}
+	info, err := s.TuneWithSession(ctx, o.viewer, o.channel, core.ClientCaps{ClientID: "tv"}, "tv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop(context.WithoutCancel(ctx), info.ID, o.viewer)
+	// ask is a player that goes on asking, whatever it is told.
+	ask := func() {
+		w := httptest.NewRecorder()
+		s.ServePlaylist(w, httptest.NewRequestWithContext(ctx, "GET", "/live/index.m3u8", nil), info.ID, o.viewer)
+		time.Sleep(200 * time.Millisecond)
+	}
+	p, _ := door.routedPlay(info.ID)
+	if p == nil {
+		t.Fatal("the door has no play")
+	}
+	until(t, "the door knows the place of the server that reads", func() bool {
+		ask()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.holder != ""
+	})
+	if len(o.pair.apps[home].livetv.ViewingSessions()) != 1 || len(door.livetv.ViewingSessions()) != 0 {
+		t.Fatal("the channel is not read by the server it is at home on")
+	}
+	place := func() (until int64) {
+		if err := door.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(until_ms),0) FROM livetv_login_slots").Scan(&until); err != nil {
+			t.Fatal(err)
+		}
+		return until
+	}
+	alone := func(when string) {
+		t.Helper()
+		if most := o.most.Load(); most != 1 {
+			t.Fatalf("%s: %d connections to the provider at once", when, most)
+		}
+	}
+	alone("before the cut")
+
+	for _, cut := range link {
+		cut(true)
+		defer cut(false)
+	}
+	cutAt := place()
+	until(t, "the server that is cut off keeps its place for longer than one is written for", func() bool {
+		ask()
+		alone("cut off from the door")
+		return place() > cutAt+8000
+	})
+	if n := len(door.livetv.ViewingSessions()); n != 0 {
+		t.Fatal("the door reads a channel whose server keeps its place")
+	}
+
+	database[home](true)
+	defer database[home](false)
+	until(t, "the door reads the channel", func() bool {
+		ask()
+		alone("cut off from the database too")
+		return len(door.livetv.ViewingSessions()) == 1 && o.open.Load() == 1
+	})
 }

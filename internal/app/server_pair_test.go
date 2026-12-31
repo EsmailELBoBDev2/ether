@@ -29,8 +29,10 @@ type pairOptions struct {
 	seconds int
 	direct  string                       // the film also has this provider address, and apps are redirected to it
 	through func(database string) string // the address the servers reach PostgreSQL by
-	tracks  []string                     // subtitle files the film carries; makes it Matroska
-	font    string                       // a font file those subtitles bring along
+	// apart gives each server an address of its own to reach PostgreSQL by.
+	apart  func(server int, database string) string
+	tracks []string // subtitle files the film carries; makes it Matroska
+	font   string   // a font file those subtitles bring along
 }
 
 // serverPair is a cluster of two full servers on one PostgreSQL schema, with
@@ -86,10 +88,16 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 	if p.media, err = os.ReadFile(file); err != nil {
 		t.Fatal(err)
 	}
+	var joins string
+	if o.apart != nil {
+		p.database, joins = o.apart(0, pgURL), o.apart(1, pgURL)
+	} else {
+		joins = pgURL
+	}
 	for n := range p.apps {
 		dir := t.TempDir()
 		if n > 0 {
-			token, _, err := clusterconfig.NewToken(ctx, p.apps[0].db, p.apps[0].cfg, pgURL, time.Hour)
+			token, _, err := clusterconfig.NewToken(ctx, p.apps[0].db, p.apps[0].cfg, joins, time.Hour)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -2,7 +2,9 @@ package app
 
 import (
 	"bufio"
+	"context"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
 // A web player ends for good on any answer of 400 or more, and asks again only
@@ -43,6 +46,7 @@ const (
 )
 
 type mediaHold struct {
+	log           *slog.Logger
 	next          http.Handler
 	limit, master time.Duration
 	// closed ends the waiting: this server takes no connections any more.
@@ -57,8 +61,9 @@ type mediaHold struct {
 }
 
 // holdPlayMedia has srv hold the requests for the pieces of a play.
-func holdPlayMedia(srv *http.Server) *mediaHold {
+func holdPlayMedia(srv *http.Server, log *slog.Logger) *mediaHold {
 	h := newMediaHold(srv.Handler)
+	h.log = log
 	srv.Handler = h
 	// Run once srv has closed its listeners.
 	srv.RegisterOnShutdown(sync.OnceFunc(func() { close(h.closed) }))
@@ -86,26 +91,54 @@ func playMedia(r *http.Request) bool {
 	return false
 }
 
+// waitable is an answer to wait out: a 503 that names no reason, or that says
+// the play's server does not answer. A 503 with any other reason (still
+// preparing, no free place, too busy) is for the app, which knows what to do
+// with it.
+func waitable(status int, header http.Header) bool {
+	why := header.Get("X-Ether-Media-Error")
+	return status == http.StatusServiceUnavailable && (why == "" || why == frontend.SessionServerGoneCode)
+}
+
+type heldKey struct{}
+
+// waitedOut reports that the hold in front of r waits this answer out. No app is
+// told of it, so nothing warns about it: the hold writes one line when the wait
+// ends.
+func waitedOut(r *http.Request, status int, header http.Header) bool {
+	return r.Context().Value(heldKey{}) != nil && waitable(status, header)
+}
+
 func (h *mediaHold) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !playMedia(r) {
 		h.next.ServeHTTP(w, r)
 		return
 	}
 	var limit <-chan time.Time
-	for pause := 100 * time.Millisecond; ; pause = min(2*pause, time.Second) {
+	var since time.Time // of the first answer that was waited out
+	ended := func(level slog.Level, how string, status, tries int) {
+		if !since.IsZero() && h.log != nil {
+			h.log.Log(r.Context(), level, how, "method", r.Method, "route", logredact.String(r.URL.Path), "status", status, "waited", time.Since(since).Round(time.Millisecond), "tries", tries)
+		}
+	}
+	ctx := context.WithValue(r.Context(), heldKey{}, true)
+	for pause, tries := 100*time.Millisecond, 1; ; pause, tries = min(2*pause, time.Second), tries+1 {
 		answer := &waitedAnswer{w: w, header: w.Header().Clone()}
-		h.next.ServeHTTP(answer, r.Clone(r.Context()))
+		h.next.ServeHTTP(answer, r.Clone(ctx))
 		master := strings.EqualFold(path.Base(r.URL.Path), "master.m3u8")
 		if !answer.held {
 			if master && answer.status < http.StatusBadRequest {
 				h.answered(r.URL.Path)
 			}
 			answer.finish()
+			ended(slog.LevelInfo, "held media request answered", max(answer.status, http.StatusOK), tries)
 			return
 		}
 		if limit == nil {
+			since = time.Now()
 			if !h.enter(r.URL.Path) {
 				answer.deliver()
+				ended(slog.LevelWarn, "media request not held: too many wait already", answer.status, tries)
 				return
 			}
 			defer h.leave(r.URL.Path)
@@ -122,6 +155,7 @@ func (h *mediaHold) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			// The app has gone. Sending nothing is not sending an empty 200.
+			ended(slog.LevelInfo, "app left a held media request", 0, tries)
 			panic(http.ErrAbortHandler)
 		case <-h.closed:
 			// The same address again, on a connection to a server that stays.
@@ -131,9 +165,11 @@ func (h *mediaHold) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Location", again.String())
 			w.WriteHeader(http.StatusTemporaryRedirect)
+			ended(slog.LevelInfo, "held media request sent back to ask again", http.StatusTemporaryRedirect, tries)
 			return
 		case <-limit:
 			answer.deliver()
+			ended(slog.LevelWarn, "held media request not answered", answer.status, tries)
 			return
 		case <-time.After(pause):
 		}
@@ -192,10 +228,7 @@ func (h *mediaHold) leave(key string) {
 	}
 }
 
-// waitedAnswer passes an answer through unless it is one to wait out: a 503 that
-// names no reason, or that says the play's server does not answer. A 503 with
-// any other reason (still preparing, no free place, too busy) is for the app,
-// which knows what to do with it.
+// waitedAnswer passes an answer through unless it is one to wait out.
 type waitedAnswer struct {
 	w      http.ResponseWriter
 	header http.Header
@@ -216,8 +249,7 @@ func (a *waitedAnswer) WriteHeader(code int) {
 		return
 	}
 	a.status = code
-	why := a.header.Get("X-Ether-Media-Error")
-	if code == http.StatusServiceUnavailable && (why == "" || why == frontend.SessionServerGoneCode) {
+	if waitable(code, a.header) {
 		a.held = true
 		return
 	}

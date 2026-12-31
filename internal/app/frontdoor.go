@@ -196,7 +196,7 @@ func (f *frontDoor) serve(ln net.Listener) {
 		IdleTimeout:       120 * time.Second,
 		ErrorLog:          slog.NewLogLogger(f.log.Handler(), slog.LevelDebug),
 	}
-	f.media = holdPlayMedia(f.srv)
+	f.media = holdPlayMedia(f.srv, f.log)
 	go func() { f.errc <- f.srv.Serve(dl) }()
 }
 

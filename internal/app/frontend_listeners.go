@@ -223,7 +223,7 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 			})
 		}
 		srv := &http.Server{Handler: readClosingPOSTBody(handler), ConnContext: sockerr.WithConn, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second}
-		holdPlayMedia(srv)
+		holdPlayMedia(srv, m.log)
 		ports = append(ports, frontendPort{address: spec.Address, prefix: spec.PathPrefix, server: srv})
 	}
 	var pending []frontendPort
@@ -923,7 +923,7 @@ func (m *frontendListeners) observeTraffic(id frontend.Protocol, mountPrefix str
 				}
 				tracker.Record(peer)
 			}
-			if (id == "jellyfin" || id == "emby") && status >= http.StatusBadRequest && status != http.StatusUnauthorized {
+			if (id == "jellyfin" || id == "emby") && status >= http.StatusBadRequest && status != http.StatusUnauthorized && !waitedOut(r, status, recorder.Header()) {
 				// Errors only: 304 revalidations and redirects are normal. Path only:
 				// query strings carry tokens. Infuse 503s were silent
 				// because this wrapper used to count 401s and ignore the rest.

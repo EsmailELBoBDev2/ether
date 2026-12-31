@@ -130,7 +130,7 @@ func newConvertedFilm(t *testing.T, o pairOptions) *convertedFilm {
 	// The doors serve as App.Run does, with the gate for an absent database.
 	serve := func(app *App) *httptest.Server {
 		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { app.dbOutage.Serve(app.Handler(), w, r) }))
-		holdPlayMedia(s.Config)
+		holdPlayMedia(s.Config, nil)
 		s.Start()
 		t.Cleanup(s.Close)
 		return s

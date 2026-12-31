@@ -184,7 +184,7 @@ func (p *serverPair) startMember(t *testing.T, dir string, n int, accept bool) {
 	gate := &startup.Gate{Tracker: startup.NewTracker("", nil), DatabaseOutage: func() *startup.DatabaseOutage { return a.dbOutage }}
 	gate.Open(a.Handler())
 	server := httptest.NewUnstartedServer(gate)
-	holdPlayMedia(server.Config)
+	holdPlayMedia(server.Config, nil)
 	server.Start()
 	a.frontends.start(ctx, server.Listener.Addr())
 	t.Cleanup(func() {

@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -53,7 +55,7 @@ func TestPlayMediaIsHeldUntilItCanBeAnswered(t *testing.T) {
 				w.Header().Set("Retry-After", "2")
 				http.Error(w, "not now", c.code)
 			}))
-			holdPlayMedia(server.Config)
+			holdPlayMedia(server.Config, nil)
 			server.Start()
 			defer server.Close()
 			method := c.method
@@ -158,7 +160,7 @@ func TestHeldPlayMediaEnds(t *testing.T) {
 	})
 	t.Run("this server stops", func(t *testing.T) {
 		server := httptest.NewUnstartedServer(http.HandlerFunc(notNow))
-		h := holdPlayMedia(server.Config)
+		h := holdPlayMedia(server.Config, nil)
 		server.Start()
 		defer server.Close()
 		answered := make(chan *http.Response, 1)
@@ -232,6 +234,48 @@ func TestFrontDoorHoldsPlayMedia(t *testing.T) {
 			}
 			if got := <-answered; got != "200 OK piece" {
 				t.Fatal(got)
+			}
+		})
+	}
+}
+
+// A wait is told of once, when it ends, with how long it took. The tries in
+// between are not warned about.
+func TestHeldPlayMediaIsLoggedOnce(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		away         int32 // tries the play's server does not answer
+		limit        time.Duration
+		level, words string
+	}{
+		{"answered", 2, time.Minute, "INFO", "held media request answered"},
+		{"given up", 1 << 20, 0, "WARN", "held media request not answered"},
+		{"never held", 0, time.Minute, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var asked atomic.Int32
+			var lines bytes.Buffer
+			h := newMediaHold(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if asked.Add(1) > c.away {
+					return
+				}
+				w.Header().Set("X-Ether-Media-Error", frontend.SessionServerGoneCode)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				if !waitedOut(r, http.StatusServiceUnavailable, w.Header()) {
+					t.Error("a try that is waited out is warned about")
+				}
+			}))
+			h.limit, h.log = c.limit, slog.New(slog.NewTextHandler(&lines, nil))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/a/0.ts", nil))
+			got := lines.String()
+			if c.words == "" {
+				if got != "" {
+					t.Fatalf("logged %q", got)
+				}
+				return
+			}
+			if strings.Count(got, "\n") != 1 || !strings.Contains(got, "level="+c.level) || !strings.Contains(got, c.words) || !strings.Contains(got, "waited=") {
+				t.Fatalf("logged %q", got)
 			}
 		})
 	}

@@ -388,7 +388,11 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 					AllocBytes: after.TotalAlloc - before.TotalAlloc, Allocs: after.Mallocs - before.Mallocs,
 				})
 			}
-			p.budget(surface, r, contentType, workElapsed, stats, status, reason, waits, poolDelta, readerDelta, phase, phases)
+			told := status
+			if waitedOut(r, status, recorder.Header()) {
+				told = http.StatusOK // no app hears of it; the hold writes the line
+			}
+			p.budget(surface, r, contentType, workElapsed, stats, told, reason, waits, poolDelta, readerDelta, phase, phases)
 			p.readWrote(surface, r, stats)
 		}
 		if deferred {

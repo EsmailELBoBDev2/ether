@@ -91,6 +91,7 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 		self := pg.Self()
 		a.plays = playstate.New(a.db, a.cfg, self.ID, self.Incarnation)
 		a.plays.CommonOutage = a.databaseAwayForAll
+		a.plays.HeardFrom = a.dbAvail.HeardFrom
 		a.plays.Leader = a.cluster.IsLeader
 		a.plays.Live = func(ctx context.Context, node, boot string) (bool, error) {
 			nodes, err := a.cluster.Nodes(ctx)

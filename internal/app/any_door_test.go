@@ -295,6 +295,19 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	if saved.Revision == "" || saved.Release == "" {
 		t.Fatal("missing release or revision")
 	}
+	if protocol == "jellyfin" && hls {
+		set(survivor)
+		at := time.Now()
+		if !bytes.Equal(read(2), before) {
+			t.Fatal("owner returned different media")
+		}
+		if elapsed := time.Since(at); elapsed >= 1400*time.Millisecond {
+			t.Fatalf("healthy peer waited %v for a lease", elapsed)
+		} else {
+			t.Logf("healthy peer answered in %v", elapsed)
+		}
+		set(info.URL)
+	}
 	start := time.Now()
 	if drain {
 		check(cmd.Process.Signal(syscall.SIGTERM))

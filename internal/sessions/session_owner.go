@@ -34,6 +34,22 @@ func (b *Broker) ForwardSession(w http.ResponseWriter, r *http.Request, id strin
 	if here && (record.Epoch == 0 || b.deps.Plays.Readable(r.Context(), record)) {
 		return false, nil
 	}
+	if plays := b.deps.Plays; plays != nil {
+		for _, kind := range []string{string(asked), "live"} {
+			p, err := plays.Lookup(r.Context(), kind, id)
+			if err == nil {
+				return plays.RouteRecord(r.Context(), p, func(node string) error {
+					return b.deps.ForwardSession(w, r, node, id, asked)
+				})
+			}
+			if !errors.Is(err, core.ErrNotFound) {
+				return false, err
+			}
+			if known, e := plays.Known(r.Context(), kind, id); e != nil || known {
+				return false, e
+			}
+		}
+	}
 	node, protocol, err := b.cluster.store.owner(r.Context(), id)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (protocol != asked || node == b.cluster.node.NodeID()) {
 		return false, nil
@@ -42,16 +58,6 @@ func (b *Broker) ForwardSession(w http.ResponseWriter, r *http.Request, id strin
 		return false, err
 	}
 	err = b.deps.ForwardSession(w, r, node, id, protocol)
-	if err != nil && b.deps.Plays != nil {
-		for _, kind := range []string{string(asked), "live"} {
-			if p, e := b.deps.Plays.Lookup(r.Context(), kind, id); e == nil {
-				p, e = b.deps.Plays.Wait(r.Context(), p)
-				if e == nil && !p.Pending {
-					return false, nil
-				}
-			}
-		}
-	}
 	if errors.Is(err, core.ErrNoSessionPeer) {
 		b.noPeer.Do(func() {
 			if b.deps.Logger != nil {
@@ -98,4 +104,19 @@ func (c clusterStore) owner(ctx context.Context, id string) (string, frontend.Pr
 	var protocol frontend.Protocol
 	err := c.db.QueryRowContext(ctx, `SELECT node_id,protocol FROM plex_sessions WHERE id=? AND surface IS NOT NULL AND protocol IS NOT NULL`, id).Scan(&node, &protocol)
 	return node, protocol, err
+}
+
+// A broker media handler can be reached without an adapter owner hop
+// (notably a MediaBrowser segment). Route before any attempted restore.
+func (b *Broker) routePiece(w http.ResponseWriter, r *http.Request, id string, protocol frontend.Protocol) bool {
+	if b.deps.Plays == nil {
+		return false
+	}
+	handled, err := b.ForwardSession(w, r, id, protocol)
+	if err != nil {
+		frontend.SetSessionServerGone(w)
+		http.Error(w, core.ErrSessionOwnerGone.Error(), http.StatusServiceUnavailable)
+		return true
+	}
+	return handled
 }

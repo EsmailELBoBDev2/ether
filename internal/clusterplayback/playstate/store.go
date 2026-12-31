@@ -44,6 +44,7 @@ type ticket struct {
 }
 type PlayStore struct {
 	CommonOutage func() bool
+	HeardFrom    func() time.Time
 	held         map[key]ticket
 	lastTick     time.Time
 	frozen       bool
@@ -243,7 +244,7 @@ func (s *PlayStore) Claim(ctx context.Context, p PlayRecord) (PlayRecord, error)
 			if err != nil {
 				return PlayRecord{}, err
 			}
-			if live {
+			if live && (s.HeardFrom == nil || time.Since(s.HeardFrom()) < lease) {
 				// Give a still-live owner a full renewal interval after a shared
 				// outage. An unanswered request does not bypass the database fence.
 				select {
@@ -528,4 +529,54 @@ func (s *PlayStore) Wait(ctx context.Context, p PlayRecord) (PlayRecord, error) 
 		return PlayRecord{}, ErrDenied
 	}
 	return latest, nil
+}
+
+// Route defers to a live lease immediately. Only a failed transport costs
+// the remainder of the lease. false,nil hands the request back for local
+// authentication and (if needed) a fenced claim.
+func (s *PlayStore) Route(ctx context.Context, kind, id string, forward func(string) error) (bool, error) {
+	p, err := s.Lookup(ctx, kind, id)
+	if errors.Is(err, core.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return s.RouteRecord(ctx, p, forward)
+}
+
+func (s *PlayStore) RouteRecord(ctx context.Context, p PlayRecord, forward func(string) error) (bool, error) {
+	for p.Pending {
+		if err := forward(p.Node); err != nil {
+			// A different owner may already have won during the transport.
+			current, e := s.Lookup(ctx, p.Kind, p.ID)
+			if errors.Is(e, core.ErrNotFound) {
+				return false, nil
+			}
+			if e != nil {
+				return false, e
+			}
+			if current.Pending && current.Epoch == p.Epoch {
+				select {
+				case <-ctx.Done():
+					return false, ctx.Err()
+				case <-time.After(min(lease, current.wait) + 5*time.Millisecond):
+				}
+				current, e = s.Lookup(ctx, p.Kind, p.ID)
+				if errors.Is(e, core.ErrNotFound) {
+					return false, nil
+				}
+				if e != nil {
+					return false, e
+				}
+				if current.Pending && current.Epoch == p.Epoch {
+					return false, err
+				}
+			}
+			p = current
+			continue
+		}
+		return true, nil
+	}
+	return false, nil
 }

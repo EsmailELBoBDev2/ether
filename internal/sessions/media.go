@@ -1627,6 +1627,9 @@ func (b *Broker) ServeSessionMedia(w http.ResponseWriter, r *http.Request, a fro
 		http.NotFound(w, r)
 		return
 	}
+	if b.routePiece(w, r, sessionID, a.Protocol) {
+		return
+	}
 	if err := b.restoreNeutralBindingMode(filmResource(r.Context(), resource), sessionID, &a, "", string(a.Protocol), true); err != nil && err != core.ErrNotFound {
 		http.NotFound(w, r)
 		return
@@ -1844,6 +1847,9 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 			return
 		}
 	} else {
+		if b.routePiece(w, r, parts[0], protocol) {
+			return
+		}
 		_ = b.restoreNeutralBindingMode(filmResource(r.Context(), r.URL.Path), parts[0], access, parts[1], string(protocol), true)
 	}
 	b.mu.Lock()
@@ -1888,12 +1894,14 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 			http.Error(w, "Session replaced", http.StatusConflict)
 			return
 		}
-		if handled, err := b.ForwardSession(w, r, parts[0], protocol); handled {
-			return
-		} else if err != nil {
-			frontend.SetSessionServerGone(w)
-			http.Error(w, core.ErrSessionOwnerGone.Error(), http.StatusServiceUnavailable)
-			return
+		if b.deps.Plays == nil {
+			if handled, err := b.ForwardSession(w, r, parts[0], protocol); handled {
+				return
+			} else if err != nil {
+				frontend.SetSessionServerGone(w)
+				http.Error(w, core.ErrSessionOwnerGone.Error(), http.StatusServiceUnavailable)
+				return
+			}
 		}
 		b.logMasterFailure(r, parts[0], "session unavailable")
 		http.NotFound(w, r)

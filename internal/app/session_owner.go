@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httputil"
@@ -82,8 +84,8 @@ func (a *App) forwardSessionRequest(w http.ResponseWriter, r *http.Request, node
 	guard := a.deployment.getGuard()
 	peer, endpoint, ok := a.fullServerPeer(r.Context(), node)
 	if !ok {
-		// No such server runs. Its playbacks went with it, and the app opens the
-		// film anew at once when it hears that this one doesn't exist.
+		// The caller checks the sealed binding before deciding whether
+		// this play can be recovered here.
 		return core.ErrNotFound
 	}
 	origin, err := url.Parse(endpoint)
@@ -129,7 +131,30 @@ func (a *App) forwardSessionRequest(w http.ResponseWriter, r *http.Request, node
 		FlushInterval: -1,
 		ErrorHandler:  func(_ http.ResponseWriter, _ *http.Request, err error) { failed = err },
 	}
-	proxy.ServeHTTP(w, r)
+	// A failed transport can close the body before the broker learns
+	// that it may take over. Keep the original small command available
+	// for local authentication after lease expiry.
+	request := r
+	const commandLimit = 1 << 20
+	if a.plays != nil && r.Body != nil && r.Body != http.NoBody && r.ContentLength <= commandLimit &&
+		(r.Method == http.MethodPost || r.Method == http.MethodDelete || r.Method == http.MethodPut) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, commandLimit+1))
+		if err != nil {
+			return err
+		}
+		if len(body) <= commandLimit {
+			r.Body.Close()
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			request = r.Clone(r.Context())
+			request.Body = io.NopCloser(bytes.NewReader(body))
+		} else {
+			r.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
+		}
+	}
+	proxy.ServeHTTP(w, request)
 	if failed != nil && r.Context().Err() == nil {
 		a.log.Warn("the server that holds a playback session does not answer", "node", node, "err", failed)
 		return errors.Join(core.ErrSessionOwnerGone, failed)

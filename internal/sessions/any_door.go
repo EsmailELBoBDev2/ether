@@ -135,6 +135,9 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	if err != nil {
 		return err
 	}
+	if p.Pending {
+		return core.ErrNotFound
+	}
 	defer func() {
 		if result != nil && b.deps.Logger != nil {
 			b.deps.Logger.Warn("restore film", "session", id, "error", result)
@@ -183,13 +186,6 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	viewer, err := b.deps.ActiveViewer(ctx, p.Viewer)
 	if err != nil || viewer == nil || !b.currentMediaPolicy(ctx, viewer, s) {
 		return core.ErrUnauthorized
-	}
-	p, err = store.Wait(ctx, p)
-	if err != nil {
-		return err
-	}
-	if p.Pending {
-		return core.ErrNotFound
 	}
 	p, err = store.Claim(ctx, p)
 	if err != nil {

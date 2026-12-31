@@ -11,8 +11,8 @@ import (
 	parts "github.com/braedonsaunders/ether/internal/frontend/kit/plexparts"
 )
 
-func (s *Server) films() frontend.PlexFilms {
-	films, _ := s.broker().(frontend.PlexFilms)
+func (s *Server) films() frontend.Films {
+	films, _ := s.broker().(frontend.Films)
 	return films
 }
 
@@ -24,8 +24,8 @@ func (s *Server) saveFilm(ctx context.Context, e *transcodeEntry, q frontend.HLS
 		return
 	}
 	q.Decision = e.decision
-	plan := frontend.PlexFilmPlan{StreamToken: e.streamToken, ReadToken: s.readCaps.token(e.id), Subtitle: e.subtitle, ManualSubtitle: e.requested.manualSubtitle, SubtitleSet: e.requested.subSet, MDE: e.requested.mde}
-	if err := films.SavePlexFilm(ctx, e.id, e.playID, plan, q, hs); err != nil {
+	plan := frontend.FilmPlan{StreamToken: e.streamToken, ReadToken: s.readCaps.token(e.id), Subtitle: e.subtitle, ManualSubtitle: e.requested.manualSubtitle, SubtitleSet: e.requested.subSet, MDE: e.requested.mde}
+	if err := films.SaveFilm(ctx, e.id, e.playID, plan, q, hs); err != nil {
 		s.log.Warn("save Plex film for recovery", "session", e.id, "err", err)
 	}
 }
@@ -48,18 +48,18 @@ func (s *Server) lookupFilm(r *http.Request, pr *Request) {
 		if _, running := s.plexHLSSession(id); running {
 			return
 		}
-		if held, _ := films.PlexFilmHere(r.Context(), id, ""); held {
+		if held, _ := films.FilmHere(r.Context(), id, ""); held {
 			return
 		}
 	}
-	p, err := films.PlexFilm(r.Context(), id, 0, "", "", "")
+	p, err := films.Film(r.Context(), id, 0, "", "", "")
 	if err != nil || p.StreamToken == "" || p.ClientID == "" {
 		return
 	}
 	pr.film = &p
 }
 
-func filmEntry(p *frontend.PlexFilm) *transcodeEntry {
+func filmEntry(p *frontend.Film) *transcodeEntry {
 	b := restartHLSBinding{ID: p.ID, PlaybackID: p.PlaybackID, ClientID: p.ClientID, ViewerID: p.ViewerID, Item: p.Item, Caps: p.Caps, Options: p.Options, Subtitle: p.Subtitle, Offset: p.Request.StartOffset, StreamToken: p.StreamToken, Request: p.Request}
 	e := b.entry()
 	if p.Format == frontend.StreamDASH {
@@ -71,7 +71,7 @@ func filmEntry(p *frontend.PlexFilm) *transcodeEntry {
 
 // The private hop replays the original authorized URL at a healthy owner.
 // Only the request that could not reach it needs the claim path.
-func (s *Server) resumeFilm(w http.ResponseWriter, r *http.Request, p *frontend.PlexFilm) bool {
+func (s *Server) resumeFilm(w http.ResponseWriter, r *http.Request, p *frontend.Film) bool {
 	pr := FromContext(r.Context())
 	if pr.User == nil || pr.User.ID != p.ViewerID || !pr.Capability && pr.ClientID != p.ClientID {
 		writeHTTPError(w, http.StatusForbidden)
@@ -100,7 +100,7 @@ func (s *Server) resumeFilm(w http.ResponseWriter, r *http.Request, p *frontend.
 	defer unlockEncoder()
 	access := s.plexAccess(pr)
 	access.Device.ID = p.ClientID
-	ps, err := s.films().ResumePlexFilm(ctx, access, *p, r.URL.Path, 0)
+	ps, err := s.films().ResumeFilm(ctx, access, *p, r.URL.Path, 0)
 	if err != nil {
 		if !s.answeredByOwner(w, r, p.ID) {
 			s.writeErr(w, r, err)
@@ -127,7 +127,7 @@ func (s *Server) resumePart(w http.ResponseWriter, r *http.Request, pr *Request)
 		return false
 	}
 	ctx := r.Context()
-	p, err := films.PlexFilm(ctx, "", pr.User.ID, pr.ClientID, pr.SessionID, r.URL.Path)
+	p, err := films.Film(ctx, "", pr.User.ID, pr.ClientID, pr.SessionID, r.URL.Path)
 	if errors.Is(err, frontend.ErrNotFound) {
 		return false
 	}
@@ -143,7 +143,7 @@ func (s *Server) resumePart(w http.ResponseWriter, r *http.Request, pr *Request)
 		return true
 	}
 	access := s.plexAccess(pr)
-	ps, err := films.ResumePlexFilm(ctx, access, p, "", restartRangeStart(r.Header.Get("Range")))
+	ps, err := films.ResumeFilm(ctx, access, p, "", restartRangeStart(r.Header.Get("Range")))
 	if err != nil {
 		if !s.answeredByOwner(w, r, p.ID) {
 			s.writeErr(w, r, err)

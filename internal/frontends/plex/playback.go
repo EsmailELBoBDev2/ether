@@ -5086,8 +5086,8 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 			play.admittedRelease = ps.Resolution.Release.ID
 		}
 		if films := s.films(); films != nil && r.Method == http.MethodGet {
-			plan := frontend.PlexFilmPlan{Part: r.URL.Path, Selector: play.release, Media: play.media}
-			if err := films.SavePlexFilm(ctx, play.session, ps.ID, plan, frontend.HLSRequest{}, nil); err != nil {
+			plan := frontend.FilmPlan{Part: r.URL.Path, Selector: play.release, Media: play.media}
+			if err := films.SaveFilm(ctx, play.session, ps.ID, plan, frontend.HLSRequest{}, nil); err != nil {
 				s.log.Warn("save Plex Part for recovery", "session", play.session, "err", err)
 			}
 		}

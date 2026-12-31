@@ -70,7 +70,7 @@ func (s *Server) forwardedOwnerRefusal(r *http.Request, pr *Request) string {
 		return "title not playable for this viewer"
 	}
 	// A drain forwards the first request before a source exists here.
-	// ResumePlexFilm checks the sealed release and revision after the claim.
+	// ResumeFilm checks the sealed release and revision after the claim.
 	if !recovering {
 		source, ok := s.playback().Session(entry.playID)
 		if !ok || source == nil || source.ID != entry.playID || source.UserID != entry.userID || source.Key != entry.key {

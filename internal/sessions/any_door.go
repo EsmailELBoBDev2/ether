@@ -163,8 +163,8 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	if protocol == "plex" {
 		// Plex admits its own source with the raw device ID. Compare the
 		// exact opening and credentials authorized by the adapter before claiming.
-		var plan frontend.PlexFilmPlan
-		if opening.film.Alias != p.Alias || json.Unmarshal(snap.Adapter, &plan) != nil || plan != opening.film.PlexFilmPlan {
+		var plan frontend.FilmPlan
+		if opening.film.Alias != p.Alias || json.Unmarshal(snap.Adapter, &plan) != nil || plan != opening.film.FilmPlan {
 			return core.ErrUnauthorized
 		}
 		client = pub.Device.ID

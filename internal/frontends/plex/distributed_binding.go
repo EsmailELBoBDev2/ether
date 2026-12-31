@@ -17,7 +17,7 @@ type plexBindingSnapshot struct {
 func (s *Server) saveDistributedBinding(ctx context.Context, entry *transcodeEntry) error {
 	id := entry.id
 	if films := s.films(); films != nil {
-		if managed, _ := films.PlexFilmHere(ctx, id, entry.playID); managed {
+		if managed, _ := films.FilmHere(ctx, id, entry.playID); managed {
 			return nil
 		}
 	}

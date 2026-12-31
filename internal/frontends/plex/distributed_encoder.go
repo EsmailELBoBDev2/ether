@@ -166,7 +166,7 @@ func (s *Server) forwardPlexMedia(w http.ResponseWriter, r *http.Request, id str
 	}
 	if films := s.films(); films != nil {
 		if entry, ok := s.transcodes.table.Get(id); ok && entry.Started {
-			if managed, here := films.PlexFilmHere(r.Context(), id, entry.PlayID); managed {
+			if managed, here := films.FilmHere(r.Context(), id, entry.PlayID); managed {
 				if here {
 					return false
 				}

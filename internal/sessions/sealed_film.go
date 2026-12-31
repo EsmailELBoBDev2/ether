@@ -9,9 +9,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
-var _ frontend.PlexFilms = surface{}
+var _ frontend.Films = surface{}
 
-func (s surface) plexFilms() *Broker {
+func (s surface) filmBroker() *Broker {
 	b, ok := s.broker.(*Broker)
 	if !ok || s.protocol != "plex" || b.deps.Plays == nil {
 		return nil
@@ -19,8 +19,8 @@ func (s surface) plexFilms() *Broker {
 	return b
 }
 
-func (s surface) SavePlexFilm(ctx context.Context, id, source string, plan frontend.PlexFilmPlan, q core.HLSRequest, hs core.HLSSession) error {
-	b := s.plexFilms()
+func (s surface) SaveFilm(ctx context.Context, id, source string, plan frontend.FilmPlan, q core.HLSRequest, hs core.HLSSession) error {
+	b := s.filmBroker()
 	if b == nil || !b.deps.Plays.Enabled() && !s.KeepsPlay(id) {
 		return nil
 	}
@@ -52,9 +52,9 @@ func (s surface) SavePlexFilm(ctx context.Context, id, source string, plan front
 
 // Segments name the session. A Part URL names only a file, so it must
 // identify a unique opening for this viewer and device.
-func (s surface) PlexFilm(ctx context.Context, id string, viewer int64, device, player, part string) (frontend.PlexFilm, error) {
-	var out frontend.PlexFilm
-	b := s.plexFilms()
+func (s surface) Film(ctx context.Context, id string, viewer int64, device, player, part string) (frontend.Film, error) {
+	var out frontend.Film
+	b := s.filmBroker()
 	if b == nil {
 		return out, core.ErrNotFound
 	}
@@ -80,7 +80,7 @@ func (s surface) PlexFilm(ctx context.Context, id string, viewer int64, device, 
 	}
 	for _, p := range records {
 		var snap filmBinding
-		var plan frontend.PlexFilmPlan
+		var plan frontend.FilmPlan
 		if json.Unmarshal(p.Payload, &snap) != nil || json.Unmarshal(snap.Adapter, &plan) != nil || snap.Public.Protocol != "plex" || snap.Public.ID != p.ID || snap.Public.ViewerID != p.Viewer || snap.Public.Device.ID != p.Device {
 			return out, core.ErrNotAvailable
 		}
@@ -88,9 +88,9 @@ func (s surface) PlexFilm(ctx context.Context, id string, viewer int64, device, 
 			continue
 		}
 		if out.ID != "" {
-			return frontend.PlexFilm{}, core.ErrNotAvailable
+			return frontend.Film{}, core.ErrNotAvailable
 		}
-		out = frontend.PlexFilm{PlexFilmPlan: plan, ID: p.ID, ViewerID: p.Viewer, ClientID: p.Device, PlaybackID: snap.PlaybackID, Alias: p.Alias, Release: snap.Release, Item: snap.Public.Item, Format: snap.Format, Caps: snap.Caps, Options: snap.Opts, Request: snap.Request}
+		out = frontend.Film{FilmPlan: plan, ID: p.ID, ViewerID: p.Viewer, ClientID: p.Device, PlaybackID: snap.PlaybackID, Alias: p.Alias, Release: snap.Release, Item: snap.Public.Item, Format: snap.Format, Caps: snap.Caps, Options: snap.Opts, Request: snap.Request}
 	}
 	if out.ID == "" {
 		return out, core.ErrNotFound
@@ -100,12 +100,12 @@ func (s surface) PlexFilm(ctx context.Context, id string, viewer int64, device, 
 
 type plexOpeningKey struct{}
 type plexOpening struct {
-	film  frontend.PlexFilm
+	film  frontend.Film
 	start int64
 }
 
-func (s surface) ResumePlexFilm(ctx context.Context, a frontend.SessionAccess, p frontend.PlexFilm, path string, start int64) (*core.PlaySession, error) {
-	b := s.plexFilms()
+func (s surface) ResumeFilm(ctx context.Context, a frontend.SessionAccess, p frontend.Film, path string, start int64) (*core.PlaySession, error) {
+	b := s.filmBroker()
 	if b == nil || a.Protocol != "plex" || a.Owner || a.Viewer == nil || a.Viewer.ID != p.ViewerID || a.Device.ID != p.ClientID || p.Alias == "" {
 		return nil, core.ErrUnauthorized
 	}
@@ -129,8 +129,8 @@ func (s surface) ResumePlexFilm(ctx context.Context, a frontend.SessionAccess, p
 	return ps, nil
 }
 
-func (s surface) PlexFilmHere(ctx context.Context, id, source string) (bool, bool) {
-	b := s.plexFilms()
+func (s surface) FilmHere(ctx context.Context, id, source string) (bool, bool) {
+	b := s.filmBroker()
 	if b == nil {
 		return false, false
 	}

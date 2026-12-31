@@ -104,6 +104,33 @@ func TestHeldPlayMediaEnds(t *testing.T) {
 			t.Fatalf("%d %q, %d held", w.Code, w.Body, h.total)
 		}
 	})
+	t.Run("a master waited for too long", func(t *testing.T) {
+		var asked atomic.Int32
+		var away atomic.Bool
+		h := newMediaHold(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if asked.Add(1); away.Load() && asked.Load() < 3 {
+				notNow(w, r)
+			}
+		}))
+		h.master = 0
+		ask := func(address string) int {
+			asked.Store(0)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, address, nil))
+			return w.Code
+		}
+		away.Store(true)
+		if code := ask("/film/master.m3u8"); code != http.StatusServiceUnavailable || asked.Load() != 1 {
+			t.Fatalf("never answered: %d after %d asks", code, asked.Load())
+		}
+		// A channel's master is its running list: once answered, it is waited for.
+		away.Store(false)
+		ask("/channel/master.m3u8")
+		away.Store(true)
+		if code := ask("/channel/master.m3u8"); code != http.StatusOK || asked.Load() != 3 {
+			t.Fatalf("answered before: %d after %d asks", code, asked.Load())
+		}
+	})
 	t.Run("asked again and again", func(t *testing.T) {
 		h := newMediaHold(http.HandlerFunc(notNow))
 		for range mediaHoldPerPath {

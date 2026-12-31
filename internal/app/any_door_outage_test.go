@@ -2,7 +2,6 @@ package app
 
 import (
 	"net"
-	"net/http"
 	"net/url"
 	"sync"
 	"testing"
@@ -137,18 +136,11 @@ func conversionThroughOutage(t *testing.T, what string) {
 		f.kill()
 		<-thawed
 	} else {
-		// An app comes back when it is told to; it never waits for the database.
+		// The app is never told of an error. A server that can't give a piece
+		// yet holds the request.
 		for away() && f.next < len(f.segments) {
-			status, body := f.get(f.segments[f.next])
-			t.Logf("segment %d: %d during the outage %.80q", f.next, status, body[:min(len(body), 80)])
-			if status == http.StatusOK && len(body) > 0 {
-				f.next++
-				time.Sleep(time.Minute / time.Duration(len(f.segments)-6))
-			} else if status == http.StatusServiceUnavailable {
-				time.Sleep(time.Second) // as Retry-After says
-			} else {
-				t.Fatalf("segment %d during the outage: %d %.100s", f.next, status, body)
-			}
+			f.play()
+			time.Sleep(time.Minute / time.Duration(len(f.segments)-6))
 		}
 		<-thawed
 		if f.next-before < 4 {

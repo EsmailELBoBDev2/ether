@@ -28,6 +28,12 @@ import (
 const (
 	// A player without a time limit of its own gets the 503 after this long.
 	mediaHoldLimit = time.Minute
+	// hls.js asks for a master three times, 20 s each, and then says nothing
+	// and waits for ever. Before that it is better told the truth. Only a
+	// master that was never answered: a channel's is also its running list,
+	// which the player goes on asking for.
+	mediaHoldMaster  = 55 * time.Second
+	mediaHoldMasters = 4096
 	// An app that asks for one thing again and again does not pile up.
 	mediaHoldPerPath = 4
 	mediaHoldAtOnce  = 512
@@ -36,14 +42,17 @@ const (
 )
 
 type mediaHold struct {
-	next  http.Handler
-	limit time.Duration
+	next          http.Handler
+	limit, master time.Duration
 	// closed ends the waiting: this server takes no connections any more.
 	closed chan struct{}
 
 	mu      sync.Mutex
 	waiting map[string]int
 	total   int
+	// masters is, by address, since when a master is waited for; zero once it
+	// has been answered.
+	masters map[string]time.Time
 }
 
 // holdPlayMedia has srv hold the requests for the pieces of a play.
@@ -56,7 +65,7 @@ func holdPlayMedia(srv *http.Server) *mediaHold {
 }
 
 func newMediaHold(next http.Handler) *mediaHold {
-	return &mediaHold{next: next, limit: mediaHoldLimit, closed: make(chan struct{}), waiting: map[string]int{}}
+	return &mediaHold{next: next, limit: mediaHoldLimit, master: mediaHoldMaster, closed: make(chan struct{}), waiting: map[string]int{}, masters: map[string]time.Time{}}
 }
 
 // playMedia is a request for a playlist, a piece or captions, straight from an
@@ -85,7 +94,11 @@ func (h *mediaHold) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for pause := 100 * time.Millisecond; ; pause = min(2*pause, time.Second) {
 		answer := &waitedAnswer{w: w, header: w.Header().Clone()}
 		h.next.ServeHTTP(answer, r.Clone(r.Context()))
+		master := strings.EqualFold(path.Base(r.URL.Path), "master.m3u8")
 		if !answer.held {
+			if master && answer.status < http.StatusBadRequest {
+				h.answered(r.URL.Path)
+			}
 			answer.finish()
 			return
 		}
@@ -95,7 +108,11 @@ func (h *mediaHold) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			defer h.leave(r.URL.Path)
-			t := time.NewTimer(h.limit)
+			wait := h.limit
+			if master {
+				wait = min(wait, h.masterWait(r.URL.Path))
+			}
+			t := time.NewTimer(wait)
 			defer t.Stop()
 			limit = t.C
 		}
@@ -118,6 +135,38 @@ func (h *mediaHold) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-time.After(pause):
 		}
 	}
+}
+
+// masterWait is how much longer the master at address may be waited for.
+func (h *mediaHold) masterWait(address string) time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	since, known := h.masters[address]
+	if !known {
+		since = time.Now()
+		h.note(address, since)
+	}
+	if since.IsZero() {
+		return h.limit
+	}
+	left := h.master - time.Since(since)
+	if left <= 0 {
+		delete(h.masters, address) // the next one to ask starts anew
+	}
+	return max(left, 0)
+}
+
+func (h *mediaHold) answered(address string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.note(address, time.Time{})
+}
+
+func (h *mediaHold) note(address string, since time.Time) {
+	if len(h.masters) >= mediaHoldMasters {
+		clear(h.masters)
+	}
+	h.masters[address] = since
 }
 
 func (h *mediaHold) enter(key string) bool {

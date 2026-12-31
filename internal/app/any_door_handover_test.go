@@ -89,16 +89,13 @@ func startConverter(t *testing.T, a *App, pair *serverPair) (node string, kill f
 	}
 	kill = sync.OnceFunc(func() { _ = converter.Process.Kill(); _ = converter.Wait() })
 	t.Cleanup(kill)
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+	// A film may be run by either full server, so both have to reach it.
+	until(t, "the conversion server is used", func() bool {
 		raw, _ := os.ReadFile(filepath.Join(dir, "id"))
-		var roles string
-		if len(raw) > 0 && a.db.QueryRowContext(ctx, `SELECT roles FROM placement_targets WHERE node=?`, string(raw)).Scan(&roles) == nil && strings.Contains(roles, "transcode") && a.deployment.getPlayback() != nil {
-			return string(raw), kill
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the conversion server is never used")
-		}
-	}
+		node = string(raw)
+		return node != "" && a.reachesConverter(ctx, node) && pair.apps[1].reachesConverter(ctx, node)
+	})
+	return node, kill
 }
 
 // convertedFilm is a film that a third server converts, asked for through the

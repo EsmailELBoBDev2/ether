@@ -79,8 +79,7 @@ func (p *serverPair) addConversionServer(t *testing.T) *conversionServer {
 		return strings.HasPrefix(why, "ffmpeg did not tell")
 	}
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
-		var roles string
-		if err := p.apps[0].db.QueryRowContext(ctx, `SELECT roles FROM placement_targets WHERE node=?`, id).Scan(&roles); err == nil && strings.Contains(roles, "transcode") && !unknown() && p.apps[0].deployment.getPlayback() != nil {
+		if !unknown() && p.apps[0].reachesConverter(ctx, id) {
 			return server
 		}
 		if time.Now().After(deadline) {

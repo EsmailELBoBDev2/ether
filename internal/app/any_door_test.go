@@ -99,11 +99,7 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		if os.Getenv("ETHER_TEST_DOOR_REMOTE") != "" {
 			// The other process adds the converting server now. A film is
 			// converted there only once this server has reached its port.
-			for deadline := time.Now().Add(time.Minute); !a.reachesConverter(ctx); time.Sleep(50 * time.Millisecond) {
-				if time.Now().After(deadline) {
-					t.Fatal("this server never reached the converting server")
-				}
-			}
+			until(t, "converting server reached", func() bool { return a.reachesConverter(ctx) })
 			check(os.WriteFile(ready+".converter", nil, 0600))
 		}
 		if drain {
@@ -144,14 +140,7 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		p.apps[0] = b
 		p.addConversionServer(t)
 		p.apps[0] = nil
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
-			if _, err := os.Stat(ready + ".converter"); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the opening server never reached the converting server")
-			}
-		}
+		until(t, "opening server reaches the converting one", func() bool { _, e := os.Stat(ready + ".converter"); return e == nil })
 	}
 	var door atomic.Pointer[url.URL]
 	set := func(raw string) { u, err := url.Parse(raw); check(err); door.Store(u) }

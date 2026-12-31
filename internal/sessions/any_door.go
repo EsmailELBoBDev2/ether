@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
@@ -471,6 +472,27 @@ func (b *Broker) stopUnloadedFilm(ctx context.Context, a frontend.SessionAccess,
 		return true, b.recordItemTimeline(ctx, a, v, id, snap.Public.Item, t)
 	}
 	return true, nil
+}
+
+// playMoved says that this server no longer serves the film: another one has
+// taken it over, or may at any moment. Only the viewer can stop it then.
+func (b *Broker) playMoved(ctx context.Context, protocol frontend.Protocol, id string) bool {
+	store := b.deps.Plays
+	if store == nil || !filmProtocol(string(protocol)) {
+		return false
+	}
+	b.mu.Lock()
+	local := b.sessions[id]
+	var own playstate.PlayRecord
+	if local != nil {
+		own = local.playRecord
+	}
+	b.mu.Unlock()
+	if local != nil {
+		return own.Epoch > 0 && (store.Draining() || !store.Readable(ctx, own))
+	}
+	_, err := store.Lookup(ctx, string(protocol), id)
+	return !errors.Is(err, core.ErrNotFound)
 }
 
 type explicitStop struct{}

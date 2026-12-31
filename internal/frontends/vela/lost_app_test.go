@@ -50,3 +50,29 @@ func testStopOfALostApp(t *testing.T, back bool) {
 		}
 	})
 }
+
+// The play went to another server while the app was quiet here. This server
+// only forgets it, so that a later request is handed to the other one.
+func TestLostAppWhosePlayMovedIsForgotten(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &playSession{viewer: 1, device: "home"}
+		calls := 0
+		sessions := frontendtest.Sessions{StopFunc: func(ctx context.Context, _ frontend.SessionAccess, _ string) error {
+			calls++
+			if !frontend.IsAppQuiet(ctx) {
+				t.Error("this server's clean-up was sent as the viewer's Stop")
+			}
+			return frontend.ErrPlayMoved
+		}}
+		i := &instance{ctx: t.Context(), host: frontend.Host{Sessions: sessions}, sessions: map[string]*playSession{"film": s}}
+		s.noteActivity()
+		s.mu.Lock()
+		s.armDisconnectTimerLocked(i.streamDisconnectGrace(), func() { i.checkDisconnectedSession("film", s) })
+		s.mu.Unlock()
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if calls != 1 || i.holdsSession("film") {
+			t.Fatalf("still held after %d stops", calls)
+		}
+	})
+}

@@ -157,6 +157,53 @@ func TestFilmListingFailedRestoreAndStop(t *testing.T) {
 	}
 }
 
+// An app that moved to another server is quiet on the one it left. That
+// server's clean-up is not the viewer's Stop; on the server that has the play,
+// it is.
+func TestQuietAppCannotStopAMovedFilm(t *testing.T) {
+	pair := newServerPair(t)
+	a, b := pair.apps[0], pair.apps[1]
+	ctx := t.Context()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	until(t, "capable peer", func() bool { _, _ = a.cluster.Nodes(ctx); return a.plays.Enabled() })
+	client, id, path := openDoorFilm(t, pair)
+	client.call("GET", path, "")
+	record, err := a.plays.Lookup(ctx, "jellyfin", id)
+	check(err)
+	a.plays.BeginDrain() // as a closing server does before it gives plays up
+	_, err = a.plays.Release(ctx)
+	check(err)
+	v, err := b.users.Owner(ctx)
+	check(err)
+	access := frontend.SessionAccess{Protocol: "jellyfin", Device: frontend.Device{ID: "tv"}, Viewer: v}
+	quiet := func(app *App) error {
+		return app.frontends.broker.Stop(frontend.AppQuiet(ctx), access, id)
+	}
+	moved := func(app *App) {
+		t.Helper()
+		if err := quiet(app); !errors.Is(err, frontend.ErrPlayMoved) {
+			t.Fatalf("quiet app on the server it left: %v", err)
+		}
+		if _, err := b.plays.Lookup(ctx, "jellyfin", id); err != nil {
+			t.Fatalf("its clean-up ended the film: %v", err)
+		}
+	}
+	moved(a) // given up, not yet taken
+	_, err = b.frontends.broker.StreamDecision(ctx, access, id)
+	check(err)
+	until(t, "former owner let go", func() bool { return !a.plays.Readable(ctx, record) })
+	moved(a)
+	check(quiet(b))
+	if _, err := b.plays.Lookup(ctx, "jellyfin", id); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("quiet app on the server that has the play: %v", err)
+	}
+}
+
 func openDoorFilm(t *testing.T, pair *serverPair) (*balancedApp, string, string) {
 	t.Helper()
 	ctx := t.Context()

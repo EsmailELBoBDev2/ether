@@ -2885,6 +2885,9 @@ func (b *Broker) ReportProgress(ctx context.Context, a frontend.SessionAccess, i
 	return nil
 }
 func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) error {
+	if frontend.IsAppQuiet(ctx) && b.playMoved(ctx, a.Protocol, id) {
+		return frontend.ErrPlayMoved
+	}
 	if handled, err := b.previewControl(ctx, a, id, true); handled {
 		return err
 	}
@@ -3101,6 +3104,11 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 	}
 	if err := b.retireSessionBackends(ctx, s, stopSource, retireEncoder); err != nil && b.deps.OnEventError != nil {
 		b.deps.OnEventError(err)
+	}
+	// The successor still serves this public ID. A cluster-wide
+	// SessionStopped would end its Vela plan on the next piece.
+	if handoff {
+		return nil
 	}
 	// Receipt retirement must follow encoder release. The queue may have
 	// closed during shutdown, when cleanup can fall back to the writer.

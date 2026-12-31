@@ -103,7 +103,7 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 		t.Fatal(err)
 	}
 	p.owner = owner.ID
-	if !o.accept {
+	if !o.accept || os.Getenv(cardlessEnv) != "" {
 		return p
 	}
 	for deadline := time.Now().Add(time.Minute); p.apps[0].deployment.getPlayback() == nil || p.apps[1].deployment.getPlayback() == nil; time.Sleep(50 * time.Millisecond) {
@@ -137,7 +137,7 @@ func (p *serverPair) startMember(t *testing.T, dir string, n int, accept bool) {
 		c.Server.PrivatePort = 0
 		c.Transcode.FFmpegPath, c.Transcode.FFprobePath = p.ffmpeg, p.ffprobe
 		c.Transcode.HWAccel = "none"
-		c.Transcode.AcceptRemoteTranscodes = accept
+		c.Transcode.AcceptRemoteTranscodes = accept && os.Getenv(cardlessEnv) == ""
 		c.Frontends = map[string]config.Frontend{"plex": {Enabled: true}, "jellyfin": {Enabled: true, Settings: map[string]any{"port": float64(0), "discovery": false}}, "emby": {Enabled: true, Settings: map[string]any{"port": float64(0), "discovery": false}}, "vela": {Enabled: true}, "silo": {Enabled: true}}
 		for i := range c.Quality.Profiles {
 			c.Quality.Profiles[i].MinSizeMBPerMin, c.Quality.Profiles[i].MaxSizeMBPerMin = 0, 0

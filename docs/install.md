@@ -903,11 +903,12 @@ whichever node the app reached. While that node is away or has no room, the othe
 nodes do it themselves. There is nothing to switch on. To keep a node's card to
 itself, set `ETHER_ACCEPT_REMOTE_TRANSCODES=false` on that node.
 
-A node on its own, or a cluster in which no node has a card, does not create an
-internal certificate authority, bind a private listener, or advertise an internal
-address.
+Any two nodes have a private connection to each other, with or without a card:
+it is how one node hands a request to the node that plays, and how playback
+survives the loss of a node. A node on its own does not create an internal
+certificate authority, bind a private listener, or advertise an internal address.
 
-As soon as nodes share a card, Ether creates a cluster
+As soon as there is a second node, Ether creates a cluster
 certificate authority (`cluster_private_ca`) in PostgreSQL, sealed with the
 cluster credential key (`ETHER_CREDENTIAL_KEY`), and issues 12-hour mutual-TLS
 leaf certificates verified against live PostgreSQL node membership. The CA
@@ -1140,9 +1141,9 @@ does not encrypt existing snapshots or older downloads.
 
 A playback runs on the node that opened it. When a load balancer sends an app to
 another node in between, that node passes the request on to the right one over
-the private connection between the nodes. Full servers have that connection only
-while one of them has a working graphics card, a node with a single role is
-running, or Live TV is set to one node. If none of these is true, keep each app on one node at the balancer. If you set `ETHER_TRUSTED_PROXIES`, use
+the private connection between the nodes. A node whose public listener is bound
+to loopback takes part only with an explicit `server.internalAddress`. If you set
+`ETHER_TRUSTED_PROXIES`, use
 the same value on every node: the node that plays decides with its own list which
 address the app comes from.
 

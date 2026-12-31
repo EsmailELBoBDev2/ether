@@ -405,6 +405,10 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	} else {
 		read(4)
 	}
+	peerGone(t, b)
+	if os.Getenv(cardlessEnv) != "" {
+		read(5)
+	}
 	var units int
 	check(b.db.QueryRowContext(ctx, `SELECT count(*) FROM playback_live_sessions WHERE kind='session'`).Scan(&units))
 	if units > 1 {

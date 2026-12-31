@@ -59,7 +59,7 @@ func TestLiveCardPrivateActivation(t *testing.T) {
 		name                     string
 		local, peer, other, want bool
 	}{
-		{"alone", true, false, false, false}, {"no card", false, false, true, false},
+		{"alone", true, false, false, false}, {"no card with peer", false, false, true, true},
 		{"card with peer", true, false, true, true}, {"peer has card", false, true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

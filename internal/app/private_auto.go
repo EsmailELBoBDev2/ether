@@ -1001,8 +1001,8 @@ func (a *App) notifyNodeControlChanged() {
 // singleton specialist roles on a clustered PostgreSQL database without
 // requiring ETHER_DEPLOYMENT_FILE. It runs before validateRuntimeSettings and
 // buildCluster so specialists pass validation and enable the 2s placement clock
-// bound automatically, while full servers remain dormant until offload or a
-// specialist peer joins the cluster.
+// bound automatically, while full servers stay dormant until another
+// server joins the cluster.
 func (a *App) prepareAutoSpecialistRuntime(cfg config.Config, dbCfg config.Database) {
 	if a.deployment != nil || !dbCfg.Clustered() || !specialistSingletonRole(cfg.Server.NodeRoles) {
 		return
@@ -1074,9 +1074,10 @@ func (a *App) buildAutoSpecialistPrivate(ctx context.Context, cfg config.Config)
 	return nil
 }
 
-// The supervisor discovers peers before opening a listener. A card can
-// therefore wake the first server without waiting for another node to
-// advertise a private endpoint or understand automatic sharing.
+// clusterWantsAutoPrivate reports whether this server opens the private
+// connection. Full servers need it to hand a request to the one that plays and
+// to take over from one that is lost, so any other live server is reason enough,
+// with or without a video card. A server on its own opens nothing.
 func (a *App) clusterWantsAutoPrivate(ctx context.Context) (active bool, known bool) {
 	if a.cfg == nil || a.cluster == nil {
 		return false, true
@@ -1088,36 +1089,19 @@ func (a *App) clusterWantsAutoPrivate(ctx context.Context) (active bool, known b
 	if a.autoPrivateLoopbackBlocked(cfg) {
 		return false, true
 	}
-	if cfg.Transcode.AcceptRemoteTranscodes {
-		return true, true
-	}
 	nodes, err := a.cluster.Nodes(ctx)
 	if err != nil {
-		return cfg.LiveTV.NodeID != "", cfg.LiveTV.NodeID != ""
+		return false, false
 	}
 	selfID := a.cluster.Self().ID
+	other := func(n cluster.Node) bool { return n.ID != selfID && n.Live }
 	if a.autoManagedPrivate() {
-		peer := slices.ContainsFunc(nodes, func(n cluster.Node) bool {
-			return n.ID != selfID && n.Live && !n.Draining && n.Caps.Roles.FullServer()
-		})
-		a.deployment.fullServerPeer.Store(peer)
+		// A card is only shared while there is a full server to convert for.
+		a.deployment.fullServerPeer.Store(slices.ContainsFunc(nodes, func(n cluster.Node) bool {
+			return other(n) && !n.Draining && n.Caps.Roles.FullServer()
+		}))
 	}
-	if cfg.LiveTV.NodeID != "" || a.localAcceptingRemoteTranscodes() {
-		return true, true
-	}
-	for _, n := range nodes {
-		if n.ID != selfID && n.Live && n.Caps.Roles.FullServer() && n.Caps.LiveTVRelay &&
-			(liveCard(n) || n.Caps.LiveTVRouted) {
-			return true, true
-		}
-		if n.ID == selfID || !n.Live || n.Draining {
-			continue
-		}
-		if !n.Caps.Roles.FullServer() || (n.Caps.Roles.FullServer() && n.Caps.AcceptRemoteTranscodes) {
-			return true, true
-		}
-	}
-	return false, true
+	return slices.ContainsFunc(nodes, other), true
 }
 
 // specialistPrivateErrors returns the fatal private listener error channel for

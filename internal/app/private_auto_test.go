@@ -858,7 +858,7 @@ type fakeClusteredPG struct {
 
 func (fakeClusteredPG) Mode() string { return cluster.ModePostgres }
 
-func TestAutoPrivateSwitchOffPromise(t *testing.T) {
+func TestServerOnItsOwnOpensNothing(t *testing.T) {
 	t.Setenv(config.AcceptRemoteTranscodesEnv, "")
 	ctx := context.Background()
 	db := store.OpenTest(t)
@@ -869,7 +869,7 @@ func TestAutoPrivateSwitchOffPromise(t *testing.T) {
 	defer cfg.Close()
 	if err := cfg.Update(func(c *config.Config) error {
 		c.Server.InternalAddress = "https://127.0.0.1"
-		c.Transcode.AcceptRemoteTranscodes = false
+		c.Transcode.AcceptRemoteTranscodes = true // not even with sharing switched on
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -891,7 +891,14 @@ func TestAutoPrivateSwitchOffPromise(t *testing.T) {
 		Caps:     a.nodeCaps,
 		Protocol: a.privateProtocol,
 	}, nil)
-	a.cluster = fakeClusteredPG{Cluster: solo}
+	var joined atomic.Bool
+	a.cluster = &stubMembership{Cluster: fakeClusteredPG{Cluster: solo}, nodes: func() []cluster.Node {
+		nodes := []cluster.Node{{ID: "auto-node-a", Live: true}}
+		if joined.Load() {
+			nodes = append(nodes, cluster.Node{ID: "auto-node-b", Live: true})
+		}
+		return nodes
+	}}
 
 	a.prepareAutoPrivateRuntime(ctx)
 	if a.deployment == nil || !a.deployment.autoManaged {
@@ -900,34 +907,35 @@ func TestAutoPrivateSwitchOffPromise(t *testing.T) {
 	// Production frontends bind the delivery callback through the broker
 	// (autoDistributedHLS.BindDelivery); activation requires it to be Ready.
 	a.deployment.setDeliveryCallback(func(http.ResponseWriter, *http.Request, string) {})
-	stop := a.startAutoPrivateSupervisor(ctx)
+	stop, err := a.startPrivateRuntime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer stop()
+	if want, known := a.clusterWantsAutoPrivate(ctx); want || !known {
+		t.Fatalf("on its own: wanted %v, known %v", want, known)
+	}
 
-	// Switch OFF across cluster: no CA row, no bound listener, protocol=0, no guard/playback.
+	// On its own: no CA row, no bound listener, protocol=0, no guard/playback.
 	var caRows int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM cluster_private_ca`).Scan(&caRows); err != nil {
 		t.Fatalf("count cluster_private_ca: %v", err)
 	}
 	if caRows != 0 {
-		t.Fatalf("cluster_private_ca has %d rows while offload is off, want 0", caRows)
+		t.Fatalf("cluster_private_ca has %d rows on its own, want 0", caRows)
 	}
 	if addr := a.privateInternalAddress(); addr != "" {
-		t.Fatalf("bound internal address = %q while offload is off, want empty", addr)
+		t.Fatalf("bound internal address = %q on its own, want empty", addr)
 	}
 	if proto := a.privateProtocol(); proto != 0 {
-		t.Fatalf("privateProtocol() = %d while offload is off, want 0", proto)
+		t.Fatalf("privateProtocol() = %d on its own, want 0", proto)
 	}
 	if a.deployment.getGuard() != nil || a.deployment.getPlayback() != nil {
-		t.Fatal("expected guard and playback to remain nil while offload is off")
+		t.Fatal("expected guard and playback to remain nil on its own")
 	}
 
-	// Flip switch ON: supervisor lazily creates CA, binds single-IP listener, and advertises internal address.
-	if err := cfg.Update(func(c *config.Config) error {
-		c.Transcode.AcceptRemoteTranscodes = true
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	// Another server joins: the supervisor creates the CA, binds a single-IP listener and advertises its address.
+	joined.Store(true)
 	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		if a.privateInternalAddress() != "" && a.deployment.getGuard() != nil && a.deployment.getPlayback() != nil {
@@ -936,19 +944,14 @@ func TestAutoPrivateSwitchOffPromise(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	if addr := a.privateInternalAddress(); !strings.HasPrefix(addr, "https://127.0.0.1:") {
-		t.Fatalf("expected bound loopback internal address after enabling offload, got %q", addr)
+		t.Fatalf("expected bound loopback internal address with another server, got %q", addr)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM cluster_private_ca`).Scan(&caRows); err != nil || caRows != 1 {
 		t.Fatalf("cluster_private_ca count = %d (err=%v), want 1 after activation", caRows, err)
 	}
 
-	// Flip switch OFF: supervisor tears down listener and returns node to dormant state.
-	if err := cfg.Update(func(c *config.Config) error {
-		c.Transcode.AcceptRemoteTranscodes = false
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	// It leaves: the listener is torn down.
+	joined.Store(false)
 	deadline = time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		if a.privateInternalAddress() == "" && a.privateProtocol() == 0 && a.deployment.getGuard() == nil && a.deployment.getPlayback() == nil {
@@ -957,12 +960,12 @@ func TestAutoPrivateSwitchOffPromise(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	if addr := a.privateInternalAddress(); addr != "" {
-		t.Fatalf("bound internal address = %q after turning offload off, want empty", addr)
+		t.Fatalf("bound internal address = %q after the other server left, want empty", addr)
 	}
 	if proto := a.privateProtocol(); proto != 0 {
-		t.Fatalf("privateProtocol() = %d after turning offload off, want 0", proto)
+		t.Fatalf("privateProtocol() = %d after the other server left, want 0", proto)
 	}
 	if a.deployment.getGuard() != nil || a.deployment.getPlayback() != nil {
-		t.Fatal("expected guard and playback to be torn down after turning offload off")
+		t.Fatal("expected guard and playback to be torn down after the other server left")
 	}
 }

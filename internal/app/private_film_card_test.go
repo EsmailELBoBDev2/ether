@@ -12,7 +12,7 @@ func TestFilmCardAutomaticAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		env        string
-		peer, want bool
+		peer, want bool // want: this server converts for the other
 	}{
 		{"alone", "", false, false}, {"with older full server", "", true, true}, {"environment veto", "false", true, false},
 	} {
@@ -33,7 +33,8 @@ func TestFilmCardAutomaticAdmission(t *testing.T) {
 			c := fakeClusteredPG{cluster.NewSolo(cluster.Local{Identity: cluster.Identity{NodeID: "one"}}, nil)}
 			a := &App{cfg: cfg, cluster: &stubMembership{Cluster: c, nodes: func() []cluster.Node { return nodes }}, deployment: &deploymentRuntime{autoManaged: true}, egress: &egressIP{}, transcoder: card}
 			worker := newSharedRemoteEncoder(a)
-			if yes, known := a.clusterWantsAutoPrivate(t.Context()); !known || yes != tc.want {
+			// The connection needs only the other server; sharing the card can be refused.
+			if yes, known := a.clusterWantsAutoPrivate(t.Context()); !known || yes != tc.peer {
 				t.Errorf("listener requested %t known %t", yes, known)
 			}
 			if got := a.nodeCaps(); got.AcceptRemoteTranscodes != tc.want || !got.HardwareEncoderWorking {

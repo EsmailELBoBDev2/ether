@@ -379,6 +379,11 @@ func runLiveProcess(t *testing.T, mode string) {
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
+	if os.Getenv(cardlessEnv) != "" {
+		peerGone(t, b)
+		_, _, next := playlist()
+		piece(next)
+	}
 	if mode == "absent" {
 		active := b.livetv.ViewingSessions()
 		if len(active) != 1 {

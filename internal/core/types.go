@@ -1020,6 +1020,10 @@ type ClientCaps struct {
 	MaxBitrateKbps int      `json:"maxBitrateKbps"`          // 0 = unlimited
 	// ExplicitMaxBitrate distinguishes a per-play limit from a standing device profile.
 	ExplicitMaxBitrate bool `json:"explicitMaxBitrate,omitempty"`
+	// SameHeightBitrateKbps is a guess of what a player takes in comfortably.
+	// It only chooses between copies of one height: it never rejects a copy
+	// and never costs resolution. 0 = none.
+	SameHeightBitrateKbps int `json:"sameHeightBitrateKbps,omitempty"`
 	// NoVideoTranscode is the owner's per-viewer switch: this viewer's video is
 	// played or remuxed as it is, never re-encoded. Audio may still convert.
 	NoVideoTranscode     bool                `json:"noVideoTranscode,omitempty"`

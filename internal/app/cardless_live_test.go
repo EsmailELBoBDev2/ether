@@ -471,3 +471,109 @@ func TestCutOffServerIsTakenOverOnlyWithItsPlace(t *testing.T) {
 		return len(door.livetv.ViewingSessions()) == 1 && o.open.Load() == 1
 	})
 }
+
+// A database that says nothing holds no request for a channel whose server
+// answers: the place is looked up beside it.
+func TestSilentDatabaseHoldsNoLiveRequest(t *testing.T) {
+	for _, silent := range []string{"door", "reader", "both"} {
+		t.Run(silent, func(t *testing.T) {
+			var database [2]func(bool)
+			o := newOneLinePair(t, lineOptions{pair: pairOptions{apart: func(server int, address string) string {
+				return throughProxy(t, address, &database[server])
+			}}})
+			ctx := t.Context()
+			home := o.home()
+			door := o.pair.apps[1-home]
+			s := surfaceLiveTV{app: door, surface: "plex"}
+			info, err := s.TuneWithSession(ctx, o.viewer, o.channel, core.ClientCaps{ClientID: "tv"}, "tv")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Stop(context.WithoutCancel(ctx), info.ID, o.viewer)
+			// The playlist as the front door hands it to the app: through the
+			// gate that knows media, with the check Plex makes of every request.
+			// The gate keeps that answer for a database that stops answering.
+			serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !s.VisibleTo(r.Context(), o.viewer) {
+					http.NotFound(w, r)
+					return
+				}
+				s.ServePlaylist(w, r, info.ID, o.viewer)
+			})
+			ask := func() *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				door.dbOutage.Serve(serve, w, httptest.NewRequestWithContext(ctx, "GET", "/livetv/sessions/"+info.ID+"/0/index.m3u8?X-Plex-Token=test-owner", nil))
+				return w
+			}
+			p, _ := door.routedPlay(info.ID)
+			if p == nil {
+				t.Fatal("the door has no play")
+			}
+			until(t, "the door knows the place of the server that reads", func() bool {
+				ask()
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return p.holder != ""
+			})
+
+			if silent != "reader" {
+				database[1-home](true)
+				defer database[1-home](false)
+			}
+			if silent != "door" {
+				database[home](true)
+				defer database[home](false)
+			}
+			// Longer between two requests than the door goes without looking
+			// at the place.
+			time.Sleep(3100 * time.Millisecond)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- ask() }()
+			var w *httptest.ResponseRecorder
+			defer func() {
+				if t.Failed() {
+					stacks := make([]byte, 8<<20)
+					for _, g := range strings.Split(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+						if strings.Contains(g, "relayLiveTVMedia") || strings.Contains(g, "recoverLive") {
+							t.Log(g)
+						}
+					}
+				}
+			}()
+			until(t, "the request is answered", func() bool {
+				select {
+				case w = <-answered:
+					return true
+				default:
+					return false
+				}
+			})
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "#EXTINF:") {
+				t.Fatalf("playlist %d %.180s", w.Code, w.Body.String())
+			}
+			// The server that reads answers for its channel, with its database or not.
+			_, current := door.routedPlay(info.ID)
+			if answered, _ := door.askLiveWorker(ctx, current); !answered {
+				t.Fatal("the server that reads gave no answer for its channel")
+			}
+			// One without its database stops reading by itself as its place runs
+			// out, and may say so by now. One that has it goes on.
+			if silent != "door" {
+				return
+			}
+			lost := make(chan bool, 1)
+			go func() { lost <- door.lostLiveWorker(ctx, p, current) }()
+			until(t, "the server that reads is asked", func() bool {
+				select {
+				case got := <-lost:
+					if got {
+						t.Fatal("a server that answers is taken for lost")
+					}
+					return true
+				default:
+					return false
+				}
+			})
+		})
+	}
+}

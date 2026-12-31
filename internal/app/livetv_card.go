@@ -77,7 +77,9 @@ func (a *App) viewerTransport(ctx context.Context, id string, target *cluster.No
 	if target != nil {
 		return a.privateTransport(ctx, guard, *target, false)
 	}
-	piece := mediacheck.Marked(ctx)
+	// A piece, or a question one waits for, also has the server's certificate
+	// checked against the members kept from before.
+	piece := mediacheck.Marked(ctx) || ctx.Value(runningLiveTV{}) != nil
 	if piece {
 		ctx = forRunningLiveTV(ctx)
 	}

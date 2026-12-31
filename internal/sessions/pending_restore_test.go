@@ -167,14 +167,28 @@ func TestRecordedPlayIsAskedForAgain(t *testing.T) {
 	record("jellyfin", "film-broken", "", broken, lapsed)
 	ask("film-broken", "grant", http.StatusNotFound)
 
-	// A server that may not take over denies a record that has not moved.
-	record("jellyfin", "film-kept", "", film("film-kept"), lapsed)
-	record("live", "tune-kept", "kept", live("kept"), lapsed)
-	plays.BeginDrain()
-	ask("film-kept", "grant", http.StatusNotFound)
-	ask("kept", "grant", http.StatusNotFound)
+	// A server that may not take over denies a record that has not moved. The
+	// app is told to ask again only if another server could.
+	exec(`UPDATE cluster_nodes SET caps='{}' WHERE id='door'`)
+	record("jellyfin", "film-barred", "", film("film-barred"), lapsed)
+	record("live", "tune-barred", "barred", live("barred"), lapsed)
+	for _, id := range []string{"film-barred", "barred"} {
+		ask(id, "grant", http.StatusNotFound)
+	}
+	exec(`INSERT INTO cluster_nodes(id,name,started_at,last_seen,incarnation,caps) VALUES('other','other',?,?,'boot','{"playTakeover":true}')`, now.UnixMilli(), now.UnixMilli())
+	for _, id := range []string{"film-barred", "barred"} {
+		ask(id, "grant", http.StatusServiceUnavailable)
+	}
+	exec(`DELETE FROM cluster_nodes WHERE id='other'`)
 
-	// A closed broker restores nothing.
-	b.Close(ctx)
-	ask("held", "grant", http.StatusNotFound)
+	// A draining server, then a closed one: another is about to have the play.
+	plays.BeginDrain()
+	for _, gone := range []func(){func() {}, func() { b.Close(ctx) }} {
+		gone()
+		for _, id := range []string{"film-barred", "barred"} {
+			ask(id, "guessed", http.StatusNotFound)
+			ask(id, "grant", http.StatusServiceUnavailable)
+		}
+		ask("nobody", "grant", http.StatusNotFound)
+	}
 }

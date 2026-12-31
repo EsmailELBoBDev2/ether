@@ -132,7 +132,7 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	}
 	defer unlock()
 	b.mu.Lock()
-	present := b.sessions[id] != nil
+	present := b.sessions[id] != nil && !b.closed
 	b.mu.Unlock()
 	if present {
 		return nil
@@ -201,13 +201,14 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	if err = b.restoreRefusal(ctx, viewer, s); err != nil {
 		return err
 	}
-	// Told only to who may have it: another server's lease still runs.
-	if p.Pending {
+	// Told only to who may have it: another server's lease still runs, or
+	// this one is on its way out.
+	if p.Pending || b.leaving() {
 		return errPlayPending
 	}
 	claimed, err := store.Claim(ctx, p)
 	if err != nil {
-		return movedSince(ctx, store, p, err)
+		return b.claimError(ctx, p, err)
 	}
 	p = claimed
 	defer func(claim playstate.PlayRecord) {

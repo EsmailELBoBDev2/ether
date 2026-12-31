@@ -355,6 +355,34 @@ func (s *PlayStore) writeUnsaved() {
 	}
 }
 
+// Elsewhere reports a running server, not this one, that may take a play over.
+func (s *PlayStore) Elsewhere(ctx context.Context) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,incarnation FROM cluster_nodes WHERE id<>? AND draining=0 AND CAST(caps AS jsonb)->>'playTakeover'='true'`, s.node)
+	if err != nil {
+		return false, err
+	}
+	var others [][2]string
+	for rows.Next() {
+		var other [2]string
+		if err = rows.Scan(&other[0], &other[1]); err != nil {
+			break
+		}
+		others = append(others, other)
+	}
+	if err = errors.Join(err, rows.Close(), rows.Err()); err != nil {
+		return false, err
+	}
+	for _, other := range others {
+		if s.Live == nil {
+			return true, nil
+		}
+		if live, err := s.Live(ctx, other[0], other[1]); err != nil || live {
+			return live, err
+		}
+	}
+	return false, nil
+}
+
 // Claim changes the owner and the public directory in one transaction.
 // An unresponsive peer is not evidence that its lease has ended.
 func (s *PlayStore) Claim(ctx context.Context, p PlayRecord) (PlayRecord, error) {

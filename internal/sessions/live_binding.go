@@ -112,6 +112,12 @@ func (b *Broker) restoreLiveRecord(ctx context.Context, id string, access *front
 	if pub.Multiview != nil {
 		s.multiviewGroup, s.multiviewTile = pub.Multiview.GroupID, pub.Multiview.Tile
 	}
+	if b.leaving() {
+		if err = b.restoreRefusal(ctx, v, s); err != nil {
+			return err
+		}
+		return errPlayPending
+	}
 	unlock, err := b.gates.Acquire(ctx, "broker/restore/"+id)
 	if err != nil {
 		return err
@@ -132,7 +138,7 @@ func (b *Broker) restoreLiveRecord(ctx context.Context, id string, access *front
 	}
 	rec, err = store.Claim(ctx, latest)
 	if err != nil {
-		return movedSince(ctx, store, latest, err)
+		return b.claimError(ctx, latest, err)
 	}
 	defer func() {
 		if result != nil {

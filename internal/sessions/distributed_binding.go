@@ -126,6 +126,34 @@ func movedSince(ctx context.Context, plays *playstate.PlayStore, seen playstate.
 	return err
 }
 
+// leaving reports a server that takes no more plays. Another is about to have
+// the ones it gave up.
+func (b *Broker) leaving() bool {
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	return closed || b.deps.Plays != nil && b.deps.Plays.Draining()
+}
+
+// claimError is what a failed claim of seen means to its app. A denial of the
+// record as it was read is final only where no server can take the play.
+func (b *Broker) claimError(ctx context.Context, seen playstate.PlayRecord, err error) error {
+	if err = movedSince(ctx, b.deps.Plays, seen, err); !errors.Is(err, playstate.ErrDenied) {
+		return err
+	}
+	if b.leaving() {
+		return errPlayPending
+	}
+	elsewhere, lookErr := b.deps.Plays.Elsewhere(ctx)
+	if lookErr != nil {
+		return lookErr
+	}
+	if elsewhere {
+		return errPlayPending
+	}
+	return err
+}
+
 // restoreRefusal is mediaRefusal for a play being restored. A check nobody
 // answered is passed on; a refusal is ErrUnauthorized.
 func (b *Broker) restoreRefusal(ctx context.Context, viewer *core.Viewer, s *brokerSession) error {
@@ -152,10 +180,9 @@ func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, acces
 	present := b.sessions[id] != nil
 	closed := b.closed
 	b.mu.Unlock()
-	if closed {
-		return core.ErrNotAvailable
-	}
-	if present {
+	// A closing server restores nothing, but still says of a recorded play that
+	// it is to be asked for again.
+	if present && !closed {
 		return nil
 	}
 	if b.deps.Plays != nil && protocol != "" {
@@ -167,6 +194,9 @@ func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, acces
 		if err := b.restoreLiveBinding(ctx, id, access, grant, protocol); err != core.ErrNotFound {
 			return err
 		}
+	}
+	if closed {
+		return core.ErrNotAvailable
 	}
 	storage, ok := b.deps.DistributedHLS.(neutralBindingStore)
 	if !ok {

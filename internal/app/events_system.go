@@ -137,6 +137,9 @@ func (a *App) wireSystemEvents() {
 	}
 	if a.state != nil {
 		a.closers = append(a.closers, a.state.SubscribeWithReadContext(context.Background(), a.onStateEvent))
+		if a.resolver != nil {
+			a.closers = append(a.closers, a.state.Subscribe(a.endViewerChoice))
+		}
 	}
 	if a.playback != nil {
 		a.closers = append(a.closers, a.playback.Subscribe(a.onPlaybackEventForAuth))
@@ -710,6 +713,20 @@ func (a *App) onSafetyPolicyUpdated(userID int64, p safety.Policy) {
 		BlockedGenresCount: len(p.BlockedGenres),
 		Actor:              "owner",
 	}, events.WithSource("safety"))
+}
+
+// endViewerChoice ends a title's hand pick with its viewing.
+func (a *App) endViewerChoice(ev state.Event) {
+	switch ev.Kind {
+	case state.EventCompleted, state.EventScrobble, state.EventUnscrobble:
+	default:
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := a.resolver.EndViewerChoice(ctx, ev.UserID, ev.Key, ev.At); err != nil {
+		a.log.Warn("a finished title kept its version pick", "title", ev.Key, "err", err)
+	}
 }
 
 func (a *App) onStateEvent(ctx context.Context, ev state.Event) {

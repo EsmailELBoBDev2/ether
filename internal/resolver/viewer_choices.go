@@ -291,6 +291,18 @@ func (s *Service) saveViewerChoice(ctx context.Context, vc ViewerChoice) error {
 	return nil
 }
 
+// EndViewerChoice drops a title's pick once the film or episode is finished or
+// marked: a hand pick goes with the viewer to resume, and a clean title starts
+// at Auto again. The show preference stays. A mark older than the pick, as an
+// imported history has, ends nothing.
+func (s *Service) EndViewerChoice(ctx context.Context, userID int64, key core.RatingKey, at time.Time) error {
+	if vc, ok := s.ViewerChoiceFor(userID, key); !ok || vc.Scope != "title" || vc.ChosenAt.Truncate(time.Second).After(at) {
+		return nil
+	}
+	_, err := s.ClearViewerChoice(ctx, userID, &core.Title{Key: key}, "title")
+	return err
+}
+
 // ClearViewerChoice removes a viewer's remembered version choice for a title
 // and/or its show. scope is "all" (default), "title", or "show".
 func (s *Service) ClearViewerChoice(ctx context.Context, userID int64, title *core.Title, scope string) (bool, error) {

@@ -364,21 +364,34 @@ func (a *App) workerLiveSessions(ctx context.Context, u *core.User, local []fron
 }
 
 // releaseAwayLine asks the other servers to end what this device watches there on a
-// line of account, which this server found full.
-func (a *App) releaseAwayLine(ctx context.Context, user int64, caps core.ClientCaps, account string, pressed time.Time) (released bool) {
+// line of account, which this server found full. They are asked at once: one that
+// has just died holds up no channel change.
+func (a *App) releaseAwayLine(ctx context.Context, user int64, caps core.ClientCaps, account string, pressed time.Time) bool {
 	kept := a.members.Load()
 	if kept == nil || a.cluster == nil {
 		return false
 	}
+	ctx, done := context.WithTimeout(ctx, 2*time.Second)
+	defer done()
 	self := a.cluster.Self().ID
+	answers := make(chan bool, len(kept.nodes))
+	asked := 0
 	for _, n := range kept.nodes {
 		if n.ID == self || !liveRelayMember(n) || !a.canContactLiveOwner(n) {
 			continue
 		}
-		ended, _ := callLiveTVWorker[bool](ctx, a, "release-line", liveTVWorkRequest{ViewerID: user, Caps: caps, Line: account, Choices: &liveTuneOptions{Pressed: pressed}, target: &n})
-		released = released || ended
+		asked++
+		go func() {
+			released, _ := callLiveTVWorker[bool](ctx, a, "release-line", liveTVWorkRequest{ViewerID: user, Caps: caps, Line: account, Choices: &liveTuneOptions{Pressed: pressed}, target: &n})
+			answers <- released
+		}()
 	}
-	return released
+	for range asked {
+		if <-answers {
+			return true
+		}
+	}
+	return false
 }
 
 // Called after local admission commits, including on a newly returned card.

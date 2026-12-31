@@ -415,45 +415,97 @@ func TestTVAppsTrackChosenOnListedReleaseKeepsItsLanguage(t *testing.T) {
 	}
 }
 
-// Plex for Android on a television chooses the Media for a plain Watch by its
-// facts and sends it like a pick: it took a copy Ether held ready over Auto.
-// No other row may carry facts before the viewer picks it.
-func TestAndroidTVWatchHasOnlyAutoToChoose(t *testing.T) {
-	const device = "android-tv-watch"
-	f, _, resolver := configuredVariantFixture(t)
-	plan := testVariantLists()[fightClub.Key][:2]
-	plan[0].ID = core.KindAutoVersionID
-	plan[1].Availability = core.VersionInstant
-	if plan[1].Info.Video() == nil {
-		t.Fatalf("the ready version needs facts for this test: %+v", plan[1].Info)
-	}
-	f.srv.setVariants(&configuredFakeVariants{fakeVariantResolver: resolver, plan: plan})
-	path := "/library/metadata/" + fightClub.Key.String()
-	for _, stage := range []struct{ method, path string }{
-		{http.MethodGet, path},
-		{http.MethodPost, "/playQueues?type=video&uri=" + url.QueryEscape(path)},
+// A Plex app takes a version by its file facts and sends it like a pick. So on
+// every screen an app starts from, before anything plays, only Auto is
+// described, for the episode pressed and for the ones the queue plays next.
+// The TV apps built on the web player cannot take a row without facts: their
+// rows carry Auto's.
+func TestPlexAppIsGivenOnlyAutoToChoose(t *testing.T) {
+	const onlyAuto, autoFacts, ownFacts = "only Auto described", "Auto's facts on every row", "own facts"
+	episode := "/library/metadata/" + bbE1.Key.String()
+	show := "/library/metadata/" + breakingBad.Key.String()
+	for _, app := range []struct{ product, platform, want string }{
+		{"Plex for Android (TV)", "Android", onlyAuto},
+		{"Plex for Android (Mobile)", "Android", onlyAuto},
+		{"Plex for iOS", "iOS", onlyAuto},
+		{"Plex for Apple TV", "tvOS", onlyAuto},
+		{"Plex for Roku", "Roku", onlyAuto},
+		{"Plex for Windows", "Windows", onlyAuto},
+		{"Plex HTPC", "Linux", onlyAuto},
+		{"Plex Web", "Chrome", onlyAuto},
+		{"Plex for a new device", "Other", onlyAuto},
+		{"Plex for LG", "webOS", autoFacts},
+		{"Plex for Samsung", "Tizen", autoFacts},
+		{"Plezy", "Android", ownFacts},
 	} {
-		req := httptest.NewRequest(stage.method, stage.path, nil)
-		req.Header.Set("X-Plex-Token", ownerToken)
-		req.Header.Set("X-Plex-Client-Identifier", device)
-		req.Header.Set("X-Plex-Product", "Plex for Android (TV)")
-		req.Header.Set("X-Plex-Platform", "Android")
-		req.Header.Set("Accept", "application/json")
-		rec := httptest.NewRecorder()
-		f.srv.ServeHTTP(rec, req)
-		media := configuredResponseMedia(t, rec, fightClub.Key)
-		if len(media) != 2 || !bool(media[0].Selected) || media[0].Height == 0 {
-			t.Fatalf("%s: want Auto described and selected, plus one version: %+v", stage.method, media)
-		}
-		other := media[1]
-		described := other.Height > 0
-		for _, p := range other.Part {
-			for _, stream := range p.Stream {
-				described = described || int64(stream.StreamType) == 1
+		t.Run(app.product, func(t *testing.T) {
+			f := newFixture()
+			t.Cleanup(func() { f.srv.Close() })
+			plan := append([]core.ReleaseVariant(nil), testVariantLists()[fightClub.Key][:2]...)
+			plan[0].ID = core.KindAutoVersionID
+			plan[1].Availability = core.VersionInstant
+			f.srv.setVariants(&configuredFakeVariants{fakeVariantResolver: &fakeVariantResolver{}, plan: plan})
+			for _, stage := range []struct {
+				method, path string
+				items        int
+			}{
+				{http.MethodGet, episode, 1},
+				{http.MethodPost, "/playQueues?type=video&continuous=1&uri=" + url.QueryEscape(episode), 2},
+				{http.MethodPost, "/playQueues?type=video&continuous=1&uri=" + url.QueryEscape(show), 2},
+			} {
+				req := httptest.NewRequest(stage.method, stage.path, nil)
+				req.Header.Set("X-Plex-Token", ownerToken)
+				req.Header.Set("X-Plex-Client-Identifier", "only-auto")
+				req.Header.Set("X-Plex-Product", app.product)
+				req.Header.Set("X-Plex-Platform", app.platform)
+				req.Header.Set("Accept", "application/json")
+				rec := httptest.NewRecorder()
+				f.srv.ServeHTTP(rec, req)
+				var body struct {
+					MediaContainer struct {
+						Metadata []struct {
+							RatingKey string `json:"ratingKey"`
+							Media     []struct {
+								wireMedia
+								VideoCodec string `json:"videoCodec"`
+							}
+						}
+					}
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					t.Fatalf("%s %s: %d %v", stage.method, stage.path, rec.Code, err)
+				}
+				if got := len(body.MediaContainer.Metadata); got != stage.items {
+					t.Fatalf("%s %s: %d items, want %d", stage.method, stage.path, got, stage.items)
+				}
+				for _, item := range body.MediaContainer.Metadata {
+					where := stage.method + " " + stage.path + " item " + item.RatingKey
+					if len(item.Media) != 2 || item.Media[0].Height == 0 {
+						t.Fatalf("%s: want Auto described plus one version: %+v", where, item.Media)
+					}
+					auto, other := item.Media[0], item.Media[1]
+					described := other.Height > 0
+					for _, p := range other.Part {
+						for _, stream := range p.Stream {
+							described = described || int64(stream.StreamType) == 1
+						}
+					}
+					switch app.want {
+					case onlyAuto:
+						if described {
+							t.Errorf("%s: the app can take the other row by itself: %+v", where, other)
+						}
+					case autoFacts:
+						if other.Height != auto.Height || other.VideoCodec != auto.VideoCodec {
+							t.Errorf("%s: the other row %dp %s beside Auto's %dp %s", where, other.Height, other.VideoCodec, auto.Height, auto.VideoCodec)
+						}
+					case ownFacts:
+						if other.Height == auto.Height {
+							t.Errorf("%s: a pick there needs the row's own facts: %+v", where, other)
+						}
+					}
+				}
 			}
-		}
-		if described {
-			t.Errorf("%s: the app can take the other row by itself: %+v", stage.method, other)
-		}
+		})
 	}
 }

@@ -144,22 +144,31 @@ func TestViewersStayOnAChannelThatMoves(t *testing.T) {
 	c.OwnerStreamSources = true
 	c.StreamSources[0].URL = provider.URL + "/three"
 	c.StreamURL = c.StreamSources[0].URL
+	converter := func() core.HLSSession {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.hls
+	}
+	before, old := converter(), grantOf(s, input)
 	if _, err := s.SaveChannel(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	if grant := grantOf(s, input); grant == nil || !grant.needsStreamRenewal(s.clockNow()) {
+	// Asked of the grant from before the save: the relay may have replaced it.
+	if old == nil || !old.needsStreamRenewal(s.clockNow()) {
 		t.Fatal("the owner's new address waits")
 	}
 	if viewer.isClosed() || liveSessionByID(s, joined.ID) == nil {
 		t.Fatal("a save took the picture away")
 	}
-	now, src, still := p.storedInput(ctx, input)
-	if err := p.switchSource(ctx, input, now, src, false); !still || err != nil {
-		t.Fatalf("still an input: %t, %v", still, err)
-	}
-	if got := input.inputURL; !strings.HasSuffix(got, "/three") || grantOf(s, input).needsStreamRenewal(s.clockNow()) {
-		t.Fatalf("the owner's address: %s", got)
-	}
+	// The relay renews its input by itself. A switch from here would run beside
+	// that one, and each would take the other's grant away.
+	waitFor(t, "the owner's address is opened", func() bool {
+		input.mu.Lock()
+		at := input.inputURL
+		input.mu.Unlock()
+		grant, now := grantOf(s, input), converter()
+		return strings.HasSuffix(at, "/three") && grant != nil && !grant.needsStreamRenewal(s.clockNow()) && now != nil && now != before
+	})
 
 	c.Enabled = false
 	if _, err := s.SaveChannel(ctx, c); err != nil {

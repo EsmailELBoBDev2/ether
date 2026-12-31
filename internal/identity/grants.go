@@ -465,6 +465,17 @@ func (g *Grants) ValidateGrantReference(ctx context.Context, surface, reference 
 	return err
 }
 
+// DeviceSignedIn reports whether the viewer holds a working sign-in to the
+// surface from the device.
+func (g *Grants) DeviceSignedIn(ctx context.Context, viewerID int64, surface, deviceID string) (bool, error) {
+	var found int
+	err := g.authenticationReader().QueryRowContext(ctx, `SELECT 1 FROM identity_grants WHERE viewer_id=? AND device_id=? AND surface=? AND revoked=0 AND expires>? LIMIT 1`, viewerID, deviceID, surface, g.now().UnixMilli()).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // GrantReferenceExpiry validates a reference without extending the underlying
 // grant and returns its current absolute expiry.
 func (g *Grants) GrantReferenceExpiry(ctx context.Context, surface, reference string, viewerID int64) (time.Time, error) {

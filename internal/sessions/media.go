@@ -1877,6 +1877,11 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		http.NotFound(w, r)
 		return
 	}
+	if len(parts) == 4 && parts[2] == "subtitles" {
+		if id, grant, ok := b.succeedingSubtitle(r.Context(), protocol, parts[0], parts[1]); ok {
+			parts[0], parts[1] = id, grant
+		}
+	}
 	// A redirect's hop address lands on any server too. Only the one that has
 	// the play knows the hop.
 	if b.routePiece(w, r, parts[0], protocol) {

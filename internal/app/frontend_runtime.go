@@ -152,7 +152,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		}
 	}()
 
-	r.broker, err = a.newSessionBroker(r.events)
+	r.broker, err = a.newSessionBroker(r.events, grants)
 	if err != nil {
 		return nil, err
 	}

@@ -307,6 +307,11 @@ func (c *brokerCluster) receiveRetired(data []byte) {
 	}
 	c.broker.mu.Lock()
 	defer c.broker.mu.Unlock()
+	// A server hears its own announcements. Its record of a play it retired
+	// says more than the announcement does and stays.
+	if _, ours := c.broker.retired[r.ID]; ours {
+		return
+	}
 	if len(c.broker.retired) >= 4096 {
 		for key := range c.broker.retired {
 			delete(c.broker.retired, key)

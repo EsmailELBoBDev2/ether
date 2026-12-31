@@ -121,8 +121,12 @@ type BrokerDeps struct {
 	Progress             ProgressWriter
 	SourceHistory        SourceHistoryWriter
 	ActiveViewer         func(context.Context, int64) (*core.Viewer, error)
-	CanPlay              func(*core.Viewer, bool, time.Time) bool
-	PlaybackAccessError  func(*core.Viewer, bool, time.Time) error
+	// DeviceSignedIn reports whether the viewer is still signed in to the
+	// surface on the device. Without it no ended session's subtitle address
+	// answers.
+	DeviceSignedIn      func(context.Context, int64, frontend.Protocol, string) (bool, error)
+	CanPlay             func(*core.Viewer, bool, time.Time) bool
+	PlaybackAccessError func(*core.Viewer, bool, time.Time) error
 	// CurrentPlay rechecks a running item without imposing bedtime.
 	CurrentPlay func(context.Context, *core.Viewer, bool, time.Time) (*core.Viewer, error)
 	// FreshPlay re-reads fenced policy before admission. ErrPolicyUnconfirmed
@@ -334,10 +338,14 @@ type retiredSession struct {
 	deviceID string
 	item     core.RatingKey
 	until    time.Time
-	// grant and replacedAt are set only when a newer playback on the same
-	// device superseded the session; see replacedMedia.
-	grant      string
+	// replacedAt is set only when a newer playback on the same device
+	// superseded the session; see replacedMedia.
 	replacedAt time.Time
+	// grant is kept for a superseded session. A Jellyfin or Emby one keeps it,
+	// and the revision of the file that played, however it ended: its subtitle
+	// addresses outlive it; see succeedingSubtitle.
+	grant      string
+	sourceETag string
 }
 
 // Broker coordinates playback admission for every protocol, including Plex.

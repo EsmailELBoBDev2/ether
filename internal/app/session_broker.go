@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/extras"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/compactids"
+	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	playlimits "github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -33,7 +34,7 @@ func (a *App) buildSessionEvents(context.Context, config.Config) error {
 	return nil
 }
 
-func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, error) {
+func (a *App) newSessionBroker(events *sessions.EventBus, grants *identity.Grants) (*sessions.Broker, error) {
 	deviceIDs, err := compactids.New(a.db)
 	if err != nil {
 		return nil, err
@@ -72,6 +73,9 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 		discCacheDir = filepath.Join(a.cache.Directory(), "disc-menus")
 	}
 	return sessions.NewBroker(sessions.BrokerDeps{Plays: a.playStore(), SurfacePolicy: sessionPolicy,
+		DeviceSignedIn: func(ctx context.Context, viewerID int64, surface core.Protocol, deviceID string) (bool, error) {
+			return grants.DeviceSignedIn(ctx, viewerID, string(surface), deviceID)
+		},
 		// The answer to a Play doesn't need the number, and a new one is a write.
 		// It waits beside the answer when something holds the database.
 		PublishDeviceID: func(_ context.Context, deviceID string) {

@@ -1007,9 +1007,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}
 		hs, err = remote.StartDistributedHLS(startCtx, viewer.ID, s.playID, revision, request)
 		if (err != nil || hs == nil) && b.canFallbackLocally() && ctx.Err() == nil {
-			if b.deps.Logger != nil {
-				b.deps.Logger.Warn("remote transcode start failed; falling back to local transcoder", "session", id, "err", err)
-			}
+			b.logRemoteRefusal(id, err)
 			if fb, ok := remote.(distributedLocalFallback); ok {
 				fb.AbandonForLocalFallback(id)
 			}

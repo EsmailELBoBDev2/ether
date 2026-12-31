@@ -16,6 +16,9 @@ func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
 	return m.DistributedRefusal(req) == ""
 }
 
+// DistributedConverting is how many videos this server converts right now.
+func (m *Manager) DistributedConverting() int { return m.EncodingCount() }
+
 // DistributedRefusal names what keeps this converter from req, "" when nothing does.
 func (m *Manager) DistributedRefusal(req core.HLSRequest) string {
 	return m.distributedRefusal(m.hardware(), req)

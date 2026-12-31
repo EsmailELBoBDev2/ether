@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -71,9 +72,14 @@ func TestFilmCardDoesNotRetryADeadPort(t *testing.T) {
 	defer srv.Close()
 	endpoint = srv.URL
 	ports.Probed(card.NodeID, card.Boot, endpoint, time.Now(), true)
-	for _, id := range []string{"hung", "skip"} {
-		if _, _, _, _, err := rt.selectTarget(ctx, fullServerVideoTranscodeRequest(id), front); err == nil || attempts.Load() != 2 || ports.Ready(card.NodeID, card.Boot, endpoint) {
-			t.Fatalf("hung admission %q, attempts %d, error %v", id, attempts.Load(), err)
+	// A card that takes the request and does not answer is asked a second time,
+	// and then left alone like a dead one. Either way the answer says why.
+	for _, want := range []struct{ id, why string }{
+		{"hung", "server two: no answer in time, asked twice"},
+		{"skip", "server two: its private port has not answered a check"},
+	} {
+		if _, _, _, _, err := rt.selectTarget(ctx, fullServerVideoTranscodeRequest(want.id), front); err == nil || !strings.Contains(err.Error(), want.why) || attempts.Load() != 3 || ports.Ready(card.NodeID, card.Boot, endpoint) {
+			t.Fatalf("hung admission %q, attempts %d, error %v", want.id, attempts.Load(), err)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -121,6 +122,18 @@ func localConversionReason(remote DistributedHLS, q core.HLSRequest, rungsStayLo
 		return ""
 	}
 	return "not supported by remote encoders"
+}
+
+// logRemoteRefusal records why a conversion that was offered to another server
+// runs on this one. That this server is the best placed is no warning.
+func (b *Broker) logRemoteRefusal(id string, err error) {
+	switch {
+	case b.deps.Logger == nil:
+	case errors.Is(err, core.ErrConvertedHere):
+		b.deps.Logger.Info("video conversion kept on this node", "session", id, "reason", core.ErrConvertedHere)
+	default:
+		b.deps.Logger.Warn("remote transcode start failed; falling back to local transcoder", "session", id, "err", err)
+	}
 }
 
 // logLocalConversion records why a video conversion runs on this node when

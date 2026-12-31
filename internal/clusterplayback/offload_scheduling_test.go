@@ -192,13 +192,17 @@ func TestFullServerOffloadSchedulingAndSelfExclusion(t *testing.T) {
 		FullServerOffload: true,
 	}
 
+	encoders := map[int]*scoredFixtureEncoder{}
 	startWorker := func(idx int, id nodewire.Identity, hw string, accepting, busy func() bool) *Runtime {
 		opts := base
 		opts.Self = id
 		opts.Guard = guards[idx]
 		opts.LocalAccepting = accepting
 		opts.LocalBusy = busy
-		opts.Encoder = &scoredFixtureEncoder{fixtureEncoder: &fixtureEncoder{}, hardware: hw}
+		encoder := &scoredFixtureEncoder{fixtureEncoder: &fixtureEncoder{}, hardware: hw}
+		encoders[idx] = encoder
+		opts.Encoder = encoder
+		opts.LocalConverting = encoder.DistributedConverting
 		rt, err := NewRuntime(opts)
 		if err != nil {
 			t.Fatal(err)
@@ -282,6 +286,34 @@ func TestFullServerOffloadSchedulingAndSelfExclusion(t *testing.T) {
 	if _, _, _, _, err := nodeA.selectTarget(counted, req, nodeAID); err != nil || calls.Load() != 1 {
 		t.Fatalf("two cards: %d connections, %v", calls.Load(), err)
 	}
+
+	// A server with no card takes the card that converts fewest.
+	encoders[1].converting.Store(2)
+	encoders[2].converting.Store(1)
+	if target, _, _, _, err = nodeA.selectTarget(ctx, req, nodeAID); err != nil || target.NodeID != nodeCID.NodeID {
+		t.Fatalf("the less busy card: %+v %v", target, err)
+	}
+	// A server with room on its own card keeps the film while no other card
+	// converts fewer, a tie included, and gives it away once one does.
+	nodeBBusy.Store(false)
+	for _, other := range []int32{2, 3} {
+		encoders[1].converting.Store(2)
+		encoders[2].converting.Store(other)
+		if _, _, _, _, err = nodeB.selectTarget(ctx, req, nodeBID); !errors.Is(err, ErrKeptHere) {
+			t.Fatalf("own card 2, other %d: %v", other, err)
+		}
+	}
+	encoders[2].converting.Store(1)
+	if target, _, _, _, err = nodeB.selectTarget(ctx, req, nodeBID); err != nil || target.NodeID != nodeCID.NodeID {
+		t.Fatalf("own card 2, other 1: %+v %v", target, err)
+	}
+	// With nothing to convert itself there is nobody to ask.
+	encoders[1].converting.Store(0)
+	calls.Store(0)
+	if _, _, _, _, err = nodeB.selectTarget(counted, req, nodeBID); !errors.Is(err, ErrKeptHere) || calls.Load() != 0 {
+		t.Fatalf("own card free: %d connections, %v", calls.Load(), err)
+	}
+	encoders[2].converting.Store(0)
 
 	// 5. Node B drops out immediately when Eligible returns denied (e.g. switch
 	// turned off or hardware encoder stopped working): node A shifts to node C.

@@ -79,9 +79,7 @@ func (b *Broker) StartSegmentedHLS(ctx context.Context, viewer *core.User, playI
 					return hs, nil
 				}
 				if b.canFallbackLocally() && ctx.Err() == nil {
-					if b.deps.Logger != nil {
-						b.deps.Logger.Warn("remote transcode start failed; falling back to local transcoder", "session", publicID, "err", err)
-					}
+					b.logRemoteRefusal(publicID, err)
 					if fb, ok := remote.(distributedLocalFallback); ok {
 						fb.AbandonForLocalFallback(publicID)
 					}

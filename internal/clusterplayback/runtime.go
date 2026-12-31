@@ -86,10 +86,12 @@ type Options struct {
 	// FullServerOffload enables full-server video-only remote transcode offload
 	// (remux/copy/audio-only stays local, self-targeting is skipped, and an
 	// accepting node with free local capacity handles its own viewers locally).
-	FullServerOffload      bool
-	WorkerPorts            *nodewire.WorkerPorts
-	LocalAccepting         func() bool
-	LocalBusy              func() bool
+	FullServerOffload bool
+	WorkerPorts       *nodewire.WorkerPorts
+	LocalAccepting    func() bool
+	LocalBusy         func() bool
+	// LocalConverting is how many videos this server converts right now.
+	LocalConverting        func() int
 	LocalRecovery          LocalRecovery
 	OnTranscodeNodeChanged func(playID, sessionID, nodeID string)
 }

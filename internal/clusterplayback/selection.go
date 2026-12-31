@@ -14,6 +14,9 @@ import (
 var (
 	ErrNoEligibleTarget  = errors.New("clusterplayback: no eligible transcode target")
 	ErrTargetUnavailable = errors.New("clusterplayback: target preflight unavailable")
+	// ErrKeptHere is the ordinary case of no eligible target: this server
+	// converts the film itself, because no other one converts fewer.
+	ErrKeptHere = fmt.Errorf("%w: %w", ErrNoEligibleTarget, core.ErrConvertedHere)
 )
 
 // SelectionError describes only pre-reservation observations. It contains no
@@ -23,6 +26,25 @@ type SelectionError struct {
 	Eligible, Exhausted, Unsupported, Unavailable int
 	// Reason is the rule that kept the request off the last unsupported target.
 	Reason string
+	// Missed is why each target that could not be asked gave no answer.
+	Missed []Missed
+}
+
+// Missed is one server that could not be asked, and why, in words that carry no
+// address or transport text.
+type Missed struct{ Node, Why string }
+
+// unanswered is why a server could not be asked.
+type unanswered string
+
+func (unanswered) Unwrap() error   { return ErrDenied }
+func (u unanswered) Error() string { return string(u) }
+
+func (e *SelectionError) missed(node string, err error) {
+	e.Unavailable++
+	why := unanswered("it could not be asked")
+	errors.As(err, &why)
+	e.Missed = append(e.Missed, Missed{Node: node, Why: string(why)})
 }
 
 // unsupported is ErrUnsupported with the rule that says so.
@@ -58,6 +80,9 @@ func (e *SelectionError) Error() string {
 	s := fmt.Sprintf("%s (eligible=%d exhausted=%d unsupported=%d unavailable=%d)", e.Unwrap(), e.Eligible, e.Exhausted, e.Unsupported, e.Unavailable)
 	if e.Reason != "" {
 		s += ": " + e.Reason
+	}
+	for _, m := range e.Missed {
+		s += "; server " + m.Node + ": " + m.Why
 	}
 	return s
 }

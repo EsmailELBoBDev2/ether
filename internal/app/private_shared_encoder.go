@@ -85,6 +85,15 @@ func (a *App) localEncoderLimit() int {
 	return max(0, a.cfg.Get().Transcode.MaxTranscodes)
 }
 
+// localVideoEncoderCount is how many videos this server converts, for its own
+// viewers and for other servers.
+func (a *App) localVideoEncoderCount() int {
+	if a.transcoder == nil {
+		return 0
+	}
+	return a.transcoder.EncodingCount()
+}
+
 func (a *App) localVideoEncoderBusy() bool {
 	if a.cfg == nil || a.transcoder == nil {
 		return false
@@ -132,6 +141,16 @@ type sharedRemoteEncoder struct {
 	newWorkerFunc   func(cfg config.Config) (remoteWorkerBackend, error)
 	onSlotChange    func()
 	onPreemptNotify func(sessionID string)
+	convertingFunc  func() int
+}
+
+// DistributedConverting is how many videos this server converts, for its own
+// viewers and for other servers.
+func (s *sharedRemoteEncoder) DistributedConverting() int {
+	if s.convertingFunc == nil {
+		return 0
+	}
+	return s.convertingFunc()
 }
 
 func (s *sharedRemoteEncoder) setPreemptNotify(fn func(sessionID string)) {
@@ -163,7 +182,8 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 			}
 			return a.cfg.Read()
 		},
-		acceptingFunc: a.localAcceptingRemoteTranscodes,
+		acceptingFunc:  a.localAcceptingRemoteTranscodes,
+		convertingFunc: a.localVideoEncoderCount,
 		onSlotChange: func() {
 			if beat, ok := a.cluster.(interface{ Beat() }); ok {
 				beat.Beat()

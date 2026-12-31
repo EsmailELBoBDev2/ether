@@ -70,6 +70,7 @@ func (a *App) buildClusterPlaybackOptionsWithGuard(p *deploymentRuntime, ledger 
 			o.WorkerPorts = &p.workerPorts
 			o.LocalAccepting = a.localAcceptingRemoteTranscodes
 			o.LocalBusy = a.localVideoEncoderBusy
+			o.LocalConverting = a.localVideoEncoderCount
 		}
 		// A film goes on here when the server that converts it is lost and no
 		// other one is there, however the cluster was set up.

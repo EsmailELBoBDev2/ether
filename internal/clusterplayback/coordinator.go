@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/remotetranscode"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"log/slog"
+	"math"
 	"net/http"
 	"time"
 )
@@ -157,8 +158,8 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	if !r.Supports(q) {
 		return nil, remotetranscode.ErrUnsupported
 	}
-	if !r.fullServerAllowsOffload(q) {
-		return nil, ErrNoEligibleTarget
+	if err := r.stays(q); err != nil {
+		return nil, err
 	}
 	if q.RecoveryStart != nil && (q.RecoveryStart.Audio == nil || q.RecoveryStart.Audio.SourceRevision != revision) {
 		// A transported expectation cannot substitute another immutable source.
@@ -439,8 +440,8 @@ func (r *Runtime) placementCandidates(ctx context.Context) ([]placementCandidate
 }
 
 func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest, excluded map[string]bool, source nodewire.Identity, candidates []placementCandidate) (placement.Target, []placement.Claim, remotetranscode.Capabilities, string, error) {
-	if !r.fullServerAllowsOffload(q) {
-		return placement.Target{}, nil, remotetranscode.Capabilities{}, "", ErrNoEligibleTarget
+	if err := r.stays(q); err != nil {
+		return placement.Target{}, nil, remotetranscode.Capabilities{}, "", err
 	}
 	var e error
 	failure := &SelectionError{}
@@ -450,6 +451,9 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 	var bestEncoder string
 	var bestScore transcodeTargetScore
 	chosen := false
+	// A server whose own card has room gives the film only to one that
+	// converts fewer; otherwise the best of the others takes it.
+	own, keeps := r.ownCard()
 	for _, candidate := range candidates {
 		target, rolesJSON, scopesJSON := candidate.target, candidate.rolesJSON, candidate.scopesJSON
 		if excluded[target.NodeID] || (r.o.FullServerOffload && target.NodeID == r.o.Self.NodeID) {
@@ -475,7 +479,7 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 			var remaining int64
 			err := r.o.DB.QueryRowContext(ctx, `SELECT p.capacity-COALESCE(SUM(c.units),0) FROM placement_pools p LEFT JOIN (SELECT scope,units FROM placement_claims UNION ALL SELECT scope,units FROM placement_displaced_claims) c ON c.scope=p.scope WHERE p.scope=? AND p.role=? GROUP BY p.scope,p.capacity`, name, string(config.RoleTranscode)).Scan(&remaining)
 			if err != nil {
-				failure.Unavailable++
+				failure.missed(target.NodeID, unanswered("its free places could not be read"))
 				available = false
 				break
 			}
@@ -493,32 +497,48 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 		if !available {
 			continue
 		}
-		if r.o.FullServerOffload && excluded != nil {
-			// Carry refusals into any capacity retry for the same press.
-			excluded[target.NodeID] = true
+		// Carry refusals into any capacity retry for the same press.
+		refused := func() {
+			if r.o.FullServerOffload && excluded != nil {
+				excluded[target.NodeID] = true
+			}
 		}
-		caps, hardwareEncoder, e := r.workerCapabilities(ctx, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: target.NodeID, Boot: target.Boot}, q)
+		answer, e := r.askWorker(ctx, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: target.NodeID, Boot: target.Boot}, q)
 		if e != nil {
+			refused()
 			if errors.Is(e, remotetranscode.ErrUnsupported) {
 				failure.unsupported(e)
 			} else {
-				failure.Unavailable++
+				failure.missed(target.NodeID, e)
 			}
 			continue
 		}
+		caps, hardwareEncoder := answer.caps, answer.hardware
 		// Reencoded AAC recovery is proven only on the software encoder. This
 		// also applies to capacity retries, which pass through this selector.
 		if q.Resume != nil && !q.Decision.AudioCopy && (!encoderRecoverySupported(q, "cpu") || hardwareEncoder != "") {
 			failure.unsupported(unsupported("converted sound goes on only on a software converter"))
+			refused()
 			continue
 		}
 		if reason := unsupportedRequestReason(q, caps); reason != "" {
 			failure.unsupported(unsupported(reason))
+			refused()
 			continue
 		}
-		score := transcodeTargetScore{hardware: hardwareEncoder != "" && !q.Decision.VideoCopy && q.Info.Video() != nil, spare: spare, local: target.NodeID == source.NodeID && target.Boot == source.Boot, target: target}
-		if r.o.FullServerOffload && score.hardware {
-			return target, claims, caps, hardwareEncoder, nil
+		score := transcodeTargetScore{hardware: hardwareEncoder != "" && !q.Decision.VideoCopy && q.Info.Video() != nil, converting: math.MaxInt, spare: spare, local: target.NodeID == source.NodeID && target.Boot == source.Boot, target: target}
+		if r.o.FullServerOffload {
+			// A server that does not say how much it converts counts as the
+			// busiest one.
+			if answer.converting >= 0 {
+				score.converting = answer.converting
+			}
+			if keeps && (!score.hardware || score.converting >= own) {
+				continue
+			}
+			if score.hardware && score.converting == 0 {
+				return target, claims, caps, hardwareEncoder, nil
+			}
 		}
 		if !chosen || score.betterThan(bestScore) {
 			bestTarget, bestClaims, bestCaps, bestScore, chosen = target, claims, caps, score, true
@@ -531,6 +551,9 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 	if chosen {
 		return bestTarget, bestClaims, bestCaps, bestEncoder, nil
 	}
+	if keeps && failure.Unavailable == 0 {
+		return placement.Target{}, nil, remotetranscode.Capabilities{}, "", ErrKeptHere
+	}
 	return placement.Target{}, nil, remotetranscode.Capabilities{}, "", failure
 }
 
@@ -538,15 +561,19 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 // candidates; remaining capacity is the bottleneck across all required scopes.
 // Reserve still rechecks capacity atomically, including displaced claims.
 type transcodeTargetScore struct {
-	hardware bool
-	spare    int64
-	local    bool
-	target   placement.Target
+	hardware   bool
+	converting int // videos it converts now, of a full server that says
+	spare      int64
+	local      bool
+	target     placement.Target
 }
 
 func (s transcodeTargetScore) betterThan(other transcodeTargetScore) bool {
 	if s.hardware != other.hardware {
 		return s.hardware
+	}
+	if s.converting != other.converting {
+		return s.converting < other.converting
 	}
 	if s.spare != other.spare {
 		return s.spare > other.spare

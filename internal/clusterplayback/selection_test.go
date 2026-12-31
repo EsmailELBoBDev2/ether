@@ -21,12 +21,14 @@ import (
 
 type scoredFixtureEncoder struct {
 	*fixtureEncoder
-	hardware  string
-	incapable bool
+	hardware   string
+	incapable  bool
+	converting atomic.Int32 // videos it says it converts
 }
 
 func (e *scoredFixtureEncoder) SupportsDistributedRequest(core.HLSRequest) bool   { return !e.incapable }
 func (e *scoredFixtureEncoder) DistributedHardwareEncoder(core.HLSRequest) string { return e.hardware }
+func (e *scoredFixtureEncoder) DistributedConverting() int                        { return int(e.converting.Load()) }
 
 func TestTranscodePlacementScoresVerifiedHardwareAndCapacity(t *testing.T) {
 	for _, tc := range []struct {

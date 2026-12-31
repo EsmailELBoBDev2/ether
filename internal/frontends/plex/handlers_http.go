@@ -4,12 +4,25 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
+
+// noteAsked records what a Plex app asked for at each decision and start: the
+// same app asks for HLS or for one continuous stream, and nothing else logs
+// which. The query is left out; it carries the token.
+func (s *Server) noteAsked(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		pr, q := FromContext(r.Context()), r.URL.Query()
+		s.log.Info("plex app asked", "path", r.URL.Path, "protocol", q.Get("protocol"), "extension", strings.TrimPrefix(path.Ext(r.URL.Path), "."),
+			"session", q.Get("session"), "product", pr.Product, "version", pr.Version, "platform", pr.Platform, "platformVersion", pr.PlatformVersion)
+		next(w, r)
+	}
+}
 
 // handleStartHTTP is /video/:/transcode/universal/start (no extension):
 // Plex for Mac / Desktop's protocol=http Matroska stream.

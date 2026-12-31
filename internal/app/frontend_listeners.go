@@ -752,7 +752,9 @@ func withCatalogueRevision(next http.Handler, prepare func(context.Context) (con
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		// A server without its change feed asks the database here. A probe is
+		// answered without it.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead || startup.Probe(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

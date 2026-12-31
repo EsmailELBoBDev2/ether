@@ -50,11 +50,11 @@ const savesKept = 256
 // while they can't reach the database. Such a question stores nothing and waits for none.
 const PlacesPath = "/ether/api/cluster/places"
 
-// probes reports a question about this server itself: whether it lives, and whether a
+// Probe reports a question about this server itself: whether it lives, and whether a
 // balancer may send it apps. It knows both without the database, and what plays goes on
 // without it. An answer of the outage would have a balancer empty itself and a server
 // restarted in the middle of its plays.
-func probes(r *http.Request) bool {
+func Probe(r *http.Request) bool {
 	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
 		(r.URL.Path == "/ether/api/ready" || r.URL.Path == "/ether/api/health")
 }
@@ -152,7 +152,7 @@ func (d *DatabaseOutage) Down() bool {
 }
 
 func (d *DatabaseOutage) Serve(next http.Handler, w http.ResponseWriter, r *http.Request) {
-	if d == nil || probes(r) {
+	if d == nil || Probe(r) {
 		next.ServeHTTP(w, r)
 		return
 	}

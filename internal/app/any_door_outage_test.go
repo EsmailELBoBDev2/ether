@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/url"
@@ -100,9 +101,13 @@ func TestConversionThroughDatabaseOutage(t *testing.T) {
 	}
 }
 
+// probe asks as a balancer does. An answer that comes only once the database is
+// back is none: the balancer has taken the server out by then.
 func probe(t *testing.T, address string) int {
 	t.Helper()
-	r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, address, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

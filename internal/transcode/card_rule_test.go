@@ -131,7 +131,7 @@ func TestBackgroundWorkGivesWayOnACard(t *testing.T) {
 		t.Fatalf("%d jobs, want %d; the limit is %d", len(jobs), number, m.VideoEncoderLimit())
 	}
 	// Somebody sits behind a film of another server: it keeps its place, too.
-	release, err := m.AcquireRemoteSlot(t.Context(), nil)
+	release, err := m.AcquireRemoteSlot(t.Context(), "", nil)
 	if err != nil {
 		t.Fatalf("another server's film has no place: %v", err)
 	}

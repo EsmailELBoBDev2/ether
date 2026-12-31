@@ -28,12 +28,13 @@ func TestFilmCardDoesNotRetryADeadPort(t *testing.T) {
 	allow := func(context.Context, nodewire.Identity, config.NodeRole) error { return nil }
 	var ports nodewire.WorkerPorts
 	endpoint := "https://127.0.0.1:1"
-	rt, err := NewRuntime(Options{WorkerPorts: &ports,
+	options := Options{WorkerPorts: &ports,
 		SurfacePolicy: testSessionPolicy, Delivery: testDeliveryPolicy(), DB: db, Placement: ledger,
 		Capacity: 16, ClockBoundKnown: true, ClockSkew: time.Millisecond, Eligible: allow, MemberRole: allow,
 		Endpoint: func(context.Context, nodewire.Identity) (string, error) { return endpoint, nil },
 		Self:     front, Guard: guards[0], FullServerOffload: true,
-	})
+	}
+	rt, err := NewRuntime(options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,5 +82,20 @@ func TestFilmCardDoesNotRetryADeadPort(t *testing.T) {
 		if _, _, _, _, err := rt.selectTarget(ctx, fullServerVideoTranscodeRequest(want.id), front); err == nil || !strings.Contains(err.Error(), want.why) || attempts.Load() != 3 || ports.Ready(card.NodeID, card.Boot, endpoint) {
 			t.Fatalf("hung admission %q, attempts %d, error %v", want.id, attempts.Load(), err)
 		}
+	}
+
+	// A server that can convert the film itself asks once, and does not set the
+	// card aside for missing the short limit.
+	options.LocalAccepting = func() bool { return true }
+	options.LocalConverting = func(string, string) int { return 1 }
+	busy, err := NewRuntime(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	ports.Probed(card.NodeID, card.Boot, endpoint, time.Now(), true)
+	_, _, _, _, err = busy.selectTarget(ctx, fullServerVideoTranscodeRequest("hurried"), front)
+	if err == nil || !strings.Contains(err.Error(), "server two: no answer in time") || strings.Contains(err.Error(), "asked twice") || attempts.Load() != 4 || !ports.Ready(card.NodeID, card.Boot, endpoint) {
+		t.Fatalf("hurried admission: attempts %d, port ready %v, error %v", attempts.Load(), ports.Ready(card.NodeID, card.Boot, endpoint), err)
 	}
 }

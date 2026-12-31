@@ -137,7 +137,7 @@ func TestSingleBudgetLocalAndRemoteSlots(t *testing.T) {
 	defer localRelease()
 
 	var preempted atomic.Bool
-	remoteRelease, err := m.AcquireRemoteSlot(ctx, func() {
+	remoteRelease, err := m.AcquireRemoteSlot(ctx, "", func() {
 		preempted.Store(true)
 	})
 	if err != nil {
@@ -156,7 +156,7 @@ func TestSingleBudgetLocalAndRemoteSlots(t *testing.T) {
 	}
 
 	// A second remote slot exceeds MaxTranscodes=2 and fails immediately with ErrTooManyTranscodes.
-	if r2, err := m.AcquireRemoteSlot(ctx, nil); !errors.Is(err, ErrTooManyTranscodes) {
+	if r2, err := m.AcquireRemoteSlot(ctx, "", nil); !errors.Is(err, ErrTooManyTranscodes) {
 		if r2 != nil {
 			r2()
 		}
@@ -190,7 +190,7 @@ func TestSingleBudgetLocalAndRemoteSlots(t *testing.T) {
 		t.Fatalf("AcquireTranscodeSlot(SlotBackground): %v", err)
 	}
 	defer bgRelease()
-	remoteRelease2, err := m.AcquireRemoteSlot(ctx, nil)
+	remoteRelease2, err := m.AcquireRemoteSlot(ctx, "", nil)
 	if err != nil {
 		t.Fatalf("AcquireRemoteSlot should preempt SlotBackground: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestLocalViewerPreemptsRemoteSlotWithoutStarvation(t *testing.T) {
 		defer cancel()
 
 		preempted := make(chan struct{}, 1)
-		remoteRelease, err := m.AcquireRemoteSlot(ctx, func() {
+		remoteRelease, err := m.AcquireRemoteSlot(ctx, "", func() {
 			select {
 			case preempted <- struct{}{}:
 			default:
@@ -263,7 +263,7 @@ func TestRemoteSlotThatCannotMoveIsKept(t *testing.T) {
 		m := newTestManager(t, newFakeRunner(), config.Transcode{MaxTranscodes: 1})
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		release, err := m.AcquireRemoteSlot(ctx, nil)
+		release, err := m.AcquireRemoteSlot(ctx, "", nil)
 		if err != nil {
 			t.Fatalf("AcquireRemoteSlot: %v", err)
 		}
@@ -278,6 +278,38 @@ func TestRemoteSlotThatCannotMoveIsKept(t *testing.T) {
 	})
 }
 
+// A play's own encoder, or the place another server holds here for it, is not
+// counted when that play asks where to be converted.
+func TestConvertingCountLeavesOutOnePlay(t *testing.T) {
+	m := newTestManager(t, newFakeRunner(), config.Transcode{MaxTranscodes: 4})
+	ctx := t.Context()
+	request := transcodeRequest(t, "seeking")
+	request.ActivitySourceID = "play-1"
+	if _, err := m.StartHLS(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop("seeking")
+	release, err := m.AcquireRemoteSlot(ctx, "elsewhere", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, tc := range []struct {
+		session, play string
+		want          int
+	}{
+		{"", "", 2},
+		{"another", "play-2", 2},
+		{"seeking", "", 1},
+		{"restarted", "play-1", 1},
+		{"elsewhere", "", 1},
+	} {
+		if got := m.DistributedConverting(tc.session, tc.play); got != tc.want {
+			t.Errorf("without session %q, play %q: %d conversions, want %d", tc.session, tc.play, got, tc.want)
+		}
+	}
+}
+
 func TestLocalViewerPreemptsBackgroundBeforeRemote(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := newTestManager(t, newFakeRunner(), config.Transcode{MaxTranscodes: 2})
@@ -285,7 +317,7 @@ func TestLocalViewerPreemptsBackgroundBeforeRemote(t *testing.T) {
 		defer cancel()
 
 		var remotePreempted atomic.Bool
-		remoteRelease, err := m.AcquireRemoteSlot(ctx, func() {
+		remoteRelease, err := m.AcquireRemoteSlot(ctx, "", func() {
 			remotePreempted.Store(true)
 		})
 		if err != nil {

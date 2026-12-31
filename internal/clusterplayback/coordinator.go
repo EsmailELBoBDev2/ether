@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -453,7 +454,8 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 	chosen := false
 	// A server whose own card has room gives the film only to one that
 	// converts fewer; otherwise the best of the others takes it.
-	own, keeps := r.ownCard()
+	own, keeps := r.ownCard(q)
+	var open []openCandidate
 	for _, candidate := range candidates {
 		target, rolesJSON, scopesJSON := candidate.target, candidate.rolesJSON, candidate.scopesJSON
 		if excluded[target.NodeID] || (r.o.FullServerOffload && target.NodeID == r.o.Self.NodeID) {
@@ -494,16 +496,37 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 			claims[i] = placement.Claim{Scope: name, Units: 1}
 		}
 		// This read is advisory only; Reserve remains the atomic admission authority.
-		if !available {
-			continue
+		if available {
+			open = append(open, openCandidate{target: target, claims: claims, spare: spare})
 		}
+	}
+	// The servers are asked at the same time: one that hangs must not hold up
+	// the others, or add its wait to theirs.
+	ctx, stopAsking := context.WithCancel(ctx)
+	var asking sync.WaitGroup
+	defer func() {
+		stopAsking()
+		asking.Wait()
+	}()
+	for i := range open {
+		c := &open[i]
+		c.answered = make(chan struct{})
+		asking.Go(func() {
+			defer close(c.answered)
+			c.answer, c.err = r.askWorker(ctx, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: c.target.NodeID, Boot: c.target.Boot}, q, !keeps)
+		})
+	}
+	for i := range open {
+		c := &open[i]
+		<-c.answered
+		target, claims, spare := c.target, c.claims, c.spare
 		// Carry refusals into any capacity retry for the same press.
 		refused := func() {
 			if r.o.FullServerOffload && excluded != nil {
 				excluded[target.NodeID] = true
 			}
 		}
-		answer, e := r.askWorker(ctx, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: target.NodeID, Boot: target.Boot}, q)
+		answer, e := c.answer, c.err
 		if e != nil {
 			refused()
 			if errors.Is(e, remotetranscode.ErrUnsupported) {
@@ -555,6 +578,16 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 		return placement.Target{}, nil, remotetranscode.Capabilities{}, "", ErrKeptHere
 	}
 	return placement.Target{}, nil, remotetranscode.Capabilities{}, "", failure
+}
+
+// openCandidate is a server with free places, and what it says about one film.
+type openCandidate struct {
+	target   placement.Target
+	claims   []placement.Claim
+	spare    int64
+	answered chan struct{}
+	answer   workerAnswer
+	err      error
 }
 
 // Eligibility and exact-plan support are hard gates. Scores rank only admitted

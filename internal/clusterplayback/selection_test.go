@@ -24,11 +24,18 @@ type scoredFixtureEncoder struct {
 	hardware   string
 	incapable  bool
 	converting atomic.Int32 // videos it says it converts
+	mine       atomic.Value // the transcode session one of them belongs to
 }
 
 func (e *scoredFixtureEncoder) SupportsDistributedRequest(core.HLSRequest) bool   { return !e.incapable }
 func (e *scoredFixtureEncoder) DistributedHardwareEncoder(core.HLSRequest) string { return e.hardware }
-func (e *scoredFixtureEncoder) DistributedConverting() int                        { return int(e.converting.Load()) }
+func (e *scoredFixtureEncoder) DistributedConverting(session, _ string) int {
+	n := int(e.converting.Load())
+	if own, _ := e.mine.Load().(string); own != "" && own == session {
+		n--
+	}
+	return n
+}
 
 func TestTranscodePlacementScoresVerifiedHardwareAndCapacity(t *testing.T) {
 	for _, tc := range []struct {

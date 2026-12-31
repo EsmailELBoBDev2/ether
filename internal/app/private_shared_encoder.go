@@ -86,12 +86,13 @@ func (a *App) localEncoderLimit() int {
 }
 
 // localVideoEncoderCount is how many videos this server converts, for its own
-// viewers and for other servers.
-func (a *App) localVideoEncoderCount() int {
+// viewers and for other servers, without those of one transcode session and
+// play.
+func (a *App) localVideoEncoderCount(session, play string) int {
 	if a.transcoder == nil {
 		return 0
 	}
-	return a.transcoder.EncodingCount()
+	return a.transcoder.DistributedConverting(session, play)
 }
 
 func (a *App) localVideoEncoderBusy() bool {
@@ -136,21 +137,22 @@ type sharedRemoteEncoder struct {
 
 	cfgFunc         func() config.Config
 	acceptingFunc   func() bool
-	acquireSlotFunc func(ctx context.Context, onPreempt func()) (func(), error)
+	acquireSlotFunc func(ctx context.Context, session string, onPreempt func()) (func(), error)
 	fallbackChecker distributedSupportChecker
 	newWorkerFunc   func(cfg config.Config) (remoteWorkerBackend, error)
 	onSlotChange    func()
 	onPreemptNotify func(sessionID string)
-	convertingFunc  func() int
+	convertingFunc  func(session, play string) int
 }
 
 // DistributedConverting is how many videos this server converts, for its own
-// viewers and for other servers.
-func (s *sharedRemoteEncoder) DistributedConverting() int {
+// viewers and for other servers, without those of one transcode session and
+// play.
+func (s *sharedRemoteEncoder) DistributedConverting(session, play string) int {
 	if s.convertingFunc == nil {
 		return 0
 	}
-	return s.convertingFunc()
+	return s.convertingFunc(session, play)
 }
 
 func (s *sharedRemoteEncoder) setPreemptNotify(fn func(sessionID string)) {
@@ -194,11 +196,11 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 	if a.transcoder != nil {
 		s.fallbackChecker = a.transcoder
 	}
-	s.acquireSlotFunc = func(ctx context.Context, onPreempt func()) (func(), error) {
+	s.acquireSlotFunc = func(ctx context.Context, session string, onPreempt func()) (func(), error) {
 		if a.transcoder == nil {
 			return nil, core.ErrNotAvailable
 		}
-		return a.transcoder.AcquireRemoteSlot(ctx, onPreempt)
+		return a.transcoder.AcquireRemoteSlot(ctx, session, onPreempt)
 	}
 	s.newWorkerFunc = func(cfg config.Config) (remoteWorkerBackend, error) {
 		if a.transcoder == nil {
@@ -423,7 +425,7 @@ func (s *sharedRemoteEncoder) StartHLSOwned(ctx context.Context, req core.HLSReq
 	if req.Protocol == core.ProtocolHTTP {
 		held = nil
 	}
-	rawRelease, err = s.acquireSlotFunc(ctx, held)
+	rawRelease, err = s.acquireSlotFunc(ctx, publicSessionID, held)
 	if err != nil {
 		return nil, completedEncoderRetirement{}, err
 	}

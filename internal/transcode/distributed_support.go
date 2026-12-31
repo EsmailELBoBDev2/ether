@@ -16,8 +16,13 @@ func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
 	return m.DistributedRefusal(req) == ""
 }
 
-// DistributedConverting is how many videos this server converts right now.
-func (m *Manager) DistributedConverting() int { return m.EncodingCount() }
+// DistributedConverting is how many videos this server converts right now for
+// plays other than the named transcode session and play.
+func (m *Manager) DistributedConverting(session, play string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.encodingWithoutLocked(session, play)
+}
 
 // DistributedRefusal names what keeps this converter from req, "" when nothing does.
 func (m *Manager) DistributedRefusal(req core.HLSRequest) string {

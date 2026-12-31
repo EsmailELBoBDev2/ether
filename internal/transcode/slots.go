@@ -32,6 +32,8 @@ type transcodeSlot struct {
 	onPreempt      func()
 	released       bool
 	multiviewGroup string
+	// session is the transcode session a remote slot converts.
+	session string
 }
 
 // maxMultiviewGroupEncoders bounds concurrent encoders within a single
@@ -67,7 +69,7 @@ func invokeSlotChangeHooks(hooks []func()) {
 // offload encode. It is non-blocking, yields to waiting local viewers, preempts
 // background work if needed, and invokes onPreempt asynchronously if a local
 // viewer later preempts the remote slot. A slot without onPreempt is kept.
-func (m *Manager) AcquireRemoteSlot(ctx context.Context, onPreempt func()) (release func(), err error) {
+func (m *Manager) AcquireRemoteSlot(ctx context.Context, session string, onPreempt func()) (release func(), err error) {
 	if m == nil {
 		return nil, errors.New("transcode: manager closed")
 	}
@@ -92,7 +94,7 @@ func (m *Manager) AcquireRemoteSlot(ctx context.Context, onPreempt func()) (rele
 		return nil, err
 	}
 	_, cancel := context.WithCancel(ctx)
-	holder := &transcodeSlot{priority: SlotRemote, cancel: cancel, onPreempt: onPreempt}
+	holder := &transcodeSlot{priority: SlotRemote, cancel: cancel, onPreempt: onPreempt, session: session}
 	m.slotHolders = append(m.slotHolders, holder)
 	m.downloadEncodes++
 	m.dispatchSlotChangeLocked()

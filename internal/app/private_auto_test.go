@@ -272,7 +272,7 @@ func TestSharedRemoteEncoderBudgetAndPreemption(t *testing.T) {
 	var lastPreempt func()
 	releaseCh := make(chan struct{}, 8)
 
-	acquireSlot := func(_ context.Context, onPreempt func()) (func(), error) {
+	acquireSlot := func(_ context.Context, _ string, onPreempt func()) (func(), error) {
 		slotMu.Lock()
 		defer slotMu.Unlock()
 		if activeSlots >= 1 {

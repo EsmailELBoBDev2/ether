@@ -3,6 +3,7 @@ package clusterplayback
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
 	"sync"
@@ -193,6 +194,8 @@ func TestFullServerOffloadSchedulingAndSelfExclusion(t *testing.T) {
 	}
 
 	encoders := map[int]*scoredFixtureEncoder{}
+	// meet, while set, holds each card's answer until both have been asked.
+	var meet atomic.Pointer[meeting]
 	startWorker := func(idx int, id nodewire.Identity, hw string, accepting, busy func() bool) *Runtime {
 		opts := base
 		opts.Self = id
@@ -208,7 +211,12 @@ func TestFullServerOffloadSchedulingAndSelfExclusion(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = rt.Close() })
-		srv := httptest.NewUnstartedServer(rt.Handler())
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if m := meet.Load(); m != nil && !m.arrive(r.Context(), idx) {
+				return
+			}
+			rt.Handler().ServeHTTP(w, r)
+		}))
 		srv.TLS = guards[idx].ServerTLS()
 		srv.StartTLS()
 		t.Cleanup(srv.Close)
@@ -280,12 +288,15 @@ func TestFullServerOffloadSchedulingAndSelfExclusion(t *testing.T) {
 		t.Fatalf("busy node B overflow picked target=%+v enc=%q; want node-c / h264_videotoolbox", target, enc)
 	}
 
-	// With both cards free a positive answer ends the search.
+	// The servers are asked at the same time, so two that answer only once both
+	// have been asked both answer, and the first of two free cards is taken.
+	meet.Store(&meeting{here: map[int]chan struct{}{1: make(chan struct{}), 2: make(chan struct{})}})
+	if target, _, _, _, err = nodeA.selectTarget(ctx, req, nodeAID); err != nil || target.NodeID != nodeBID.NodeID {
+		t.Fatalf("two cards asked together: %+v %v", target, err)
+	}
+	meet.Store(nil)
 	var calls atomic.Int32
 	counted := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{ConnectStart: func(_, _ string) { calls.Add(1) }})
-	if _, _, _, _, err := nodeA.selectTarget(counted, req, nodeAID); err != nil || calls.Load() != 1 {
-		t.Fatalf("two cards: %d connections, %v", calls.Load(), err)
-	}
 
 	// A server with no card takes the card that converts fewest.
 	encoders[1].converting.Store(2)
@@ -313,7 +324,31 @@ func TestFullServerOffloadSchedulingAndSelfExclusion(t *testing.T) {
 	if _, _, _, _, err = nodeB.selectTarget(counted, req, nodeBID); !errors.Is(err, ErrKeptHere) || calls.Load() != 0 {
 		t.Fatalf("own card free: %d connections, %v", calls.Load(), err)
 	}
+
+	// A seek, or a change of quality, asks again while the play's own earlier
+	// encoder still runs. It is not a load: alone on this server the film stays.
+	encoders[1].mine.Store(req.SessionID)
+	encoders[1].converting.Store(1)
 	encoders[2].converting.Store(0)
+	calls.Store(0)
+	if _, _, _, _, err = nodeB.selectTarget(counted, req, nodeBID); !errors.Is(err, ErrKeptHere) || calls.Load() != 0 {
+		t.Fatalf("seek of the only film: %d connections, %v", calls.Load(), err)
+	}
+	// A film the other card converts stays there, beside one film here.
+	encoders[1].mine.Store("")
+	encoders[2].mine.Store(req.SessionID)
+	encoders[2].converting.Store(1)
+	if target, _, _, _, err = nodeB.selectTarget(ctx, req, nodeBID); err != nil || target.NodeID != nodeCID.NodeID {
+		t.Fatalf("seek of a film the other card converts: %+v %v", target, err)
+	}
+	// A takeover never goes back to the converter that was lost, however little
+	// it says it converts.
+	encoders[2].mine.Store("")
+	encoders[2].converting.Store(0)
+	if target, _, _, _, err = nodeB.selectTargetExcept(ctx, req, nodeCID.NodeID, nodeBID); !errors.Is(err, ErrKeptHere) {
+		t.Fatalf("takeover from the lost card: %+v %v", target, err)
+	}
+	encoders[1].converting.Store(0)
 
 	// 5. Node B drops out immediately when Eligible returns denied (e.g. switch
 	// turned off or hardware encoder stopped working): node A shifts to node C.
@@ -401,6 +436,30 @@ func TestSpecialistSchedulingUnaffectedByFullServerPolicy(t *testing.T) {
 	if target.NodeID != specID.NodeID || enc != "h264_nvenc" {
 		t.Fatalf("specialist target=%+v enc=%q; want spec-1 / h264_nvenc", target, enc)
 	}
+}
+
+// meeting is where two servers wait until each of them has been asked.
+type meeting struct {
+	mu   sync.Mutex
+	here map[int]chan struct{} // closed once that server has been asked
+}
+
+func (m *meeting) arrive(ctx context.Context, server int) bool {
+	m.mu.Lock()
+	select {
+	case <-m.here[server]:
+	default:
+		close(m.here[server])
+	}
+	m.mu.Unlock()
+	for _, other := range m.here {
+		select {
+		case <-other:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
 }
 
 type hwRampAwareEncoder struct {

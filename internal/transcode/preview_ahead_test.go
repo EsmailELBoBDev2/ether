@@ -1050,7 +1050,7 @@ func TestRoomForPreviewsAhead(t *testing.T) {
 		{"a channel that is made ready", 0, hold(SlotLivePrep), false, false},
 		{"a download", 0, hold(SlotBackground), false, true},
 		{"work for another server", 0, func(t *testing.T, m *Manager) {
-			release, err := m.AcquireRemoteSlot(t.Context(), nil)
+			release, err := m.AcquireRemoteSlot(t.Context(), "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}

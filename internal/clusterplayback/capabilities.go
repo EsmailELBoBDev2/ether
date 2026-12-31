@@ -74,8 +74,12 @@ func (r *Runtime) capabilitiesHTTP(w http.ResponseWriter, q *http.Request) {
 	if backend, ok := r.o.Encoder.(interface{ DistributedHardwareEncoder(core.HLSRequest) string }); supported && ok {
 		reply.HardwareEncoder = backend.DistributedHardwareEncoder(request)
 	}
-	if backend, ok := r.o.Encoder.(interface{ DistributedConverting() int }); ok {
-		n := backend.DistributedConverting()
+	if backend, ok := r.o.Encoder.(interface {
+		DistributedConverting(session, play string) int
+	}); ok {
+		// A server does not count the play it is asked about: its own earlier
+		// encoder would send the film away at every seek.
+		n := backend.DistributedConverting(request.SessionID, "")
 		reply.Converting = &n
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -90,14 +94,15 @@ type workerAnswer struct {
 }
 
 func (r *Runtime) workerCapabilities(ctx context.Context, id nodewire.Identity, q core.HLSRequest) (remotetranscode.Capabilities, string, error) {
-	answer, err := r.askWorker(ctx, id, q)
+	answer, err := r.askWorker(ctx, id, q, true)
 	return answer.caps, answer.hardware, err
 }
 
 // askWorker asks a server whether it can convert q. A busy server can miss the
-// short time it has, and a film that goes on here stays here, so a server that
-// answered too late is asked once more.
-func (r *Runtime) askWorker(ctx context.Context, id nodewire.Identity, q core.HLSRequest) (workerAnswer, error) {
+// short time it has, so a caller that needs the answer is patient: a server that
+// answered too late is asked once more. One that can convert the film itself is
+// not, since a person is waiting for the film.
+func (r *Runtime) askWorker(ctx context.Context, id nodewire.Identity, q core.HLSRequest, patient bool) (workerAnswer, error) {
 	var none workerAnswer
 	q.InputURL = ""
 	ep, tc, check, e := r.peer(ctx, id, CapabilitiesPath)
@@ -112,6 +117,9 @@ func (r *Runtime) askWorker(ctx context.Context, id nodewire.Identity, q core.HL
 			return none, unanswered("its private port has not answered a check")
 		}
 		dial, answer = time.Second, 2*time.Second
+	}
+	if !patient {
+		dial, answer = 500*time.Millisecond, time.Second
 	}
 	transport, e := outbound.New(ep, tc, dial, check)
 	if e != nil {
@@ -142,16 +150,24 @@ func (r *Runtime) askWorker(ctx context.Context, id nodewire.Identity, q core.HL
 		return response.StatusCode, body, err
 	}
 	status, body, e := post()
-	var late net.Error
-	if errors.As(e, &late) && late.Timeout() && ctx.Err() == nil {
+	timedOut := func(err error) bool {
+		var late net.Error
+		return errors.As(err, &late) && late.Timeout()
+	}
+	if patient && timedOut(e) && ctx.Err() == nil {
 		status, body, e = post()
 	}
 	if e != nil {
-		if ports != nil && ctx.Err() == nil {
+		// Missing the short limit alone does not set a server aside: the port
+		// checks judge it, and the next caller may have to wait for it.
+		if ports != nil && ctx.Err() == nil && (patient || !timedOut(e)) {
 			ports.Failed(id.NodeID, id.Boot, address)
 		}
-		if errors.As(e, &late) && late.Timeout() {
+		switch {
+		case timedOut(e) && patient:
 			return none, unanswered("no answer in time, asked twice")
+		case timedOut(e):
+			return none, unanswered("no answer in time")
 		}
 		return none, unanswered("the connection failed")
 	}

@@ -90,8 +90,9 @@ type Options struct {
 	WorkerPorts       *nodewire.WorkerPorts
 	LocalAccepting    func() bool
 	LocalBusy         func() bool
-	// LocalConverting is how many videos this server converts right now.
-	LocalConverting        func() int
+	// LocalConverting is how many videos this server converts right now,
+	// without those of the named transcode session and play.
+	LocalConverting        func(session, play string) int
 	LocalRecovery          LocalRecovery
 	OnTranscodeNodeChanged func(playID, sessionID, nodeID string)
 }

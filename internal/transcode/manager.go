@@ -1060,6 +1060,24 @@ func randomHex(n int) string {
 // governor clamp or a lower rung is being encoded. All encoders sharing a
 // non-empty multiviewGroup share one slot. Caller holds m.mu.
 func (m *Manager) encodingLocked(except string) int {
+	current := m.sessions[except]
+	return m.countEncodingLocked(func(life *encoderLifetime) bool {
+		// planning a replacement; admission still requires old Close
+		return except != "" && current != nil && current.encoder == life
+	}, "")
+}
+
+// encodingWithoutLocked counts the videos converted for plays other than one:
+// its own encoder, running or still draining, and a slot held here for another
+// server's start of it, are left out.
+func (m *Manager) encodingWithoutLocked(session, play string) int {
+	return m.countEncodingLocked(func(life *encoderLifetime) bool {
+		// The source is written before the ID is claimed.
+		return life.id != "" && (life.id == session || play != "" && life.sourceID == play)
+	}, session)
+}
+
+func (m *Manager) countEncodingLocked(skip func(*encoderLifetime) bool, skipSlot string) int {
 	n := 0
 	var groups map[string]struct{}
 	addGroup := func(g string) {
@@ -1077,6 +1095,9 @@ func (m *Manager) encodingLocked(except string) int {
 			continue
 		}
 		countedHolders++
+		if skipSlot != "" && h.session == skipSlot {
+			continue
+		}
 		if h.multiviewGroup != "" {
 			addGroup(h.multiviewGroup)
 			continue
@@ -1087,8 +1108,8 @@ func (m *Manager) encodingLocked(except string) int {
 		n += m.downloadEncodes - countedHolders
 	}
 	for life := range m.encoders {
-		if current := m.sessions[except]; except != "" && current != nil && current.encoder == life {
-			continue // planning a replacement; admission still requires old Close
+		if skip(life) {
+			continue
 		}
 		if life.encoding.Load() || life.runs.Load() > 0 {
 			if life.multiviewGroup != "" {

@@ -1816,6 +1816,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					if !id.exact {
 						pref, _ := m.preferredRelease(session)
 						req = session.sourceSelectionExclusions(ctx, req, pref)
+						// What this prepares, a resume takes too.
+						req.ResumePlayback = m.ResumeInProgress(ctx, u.ID, key)
 					}
 					res, err = m.deps.Resolver.Resolve(resolveCtx, req)
 					endTurn := func() {}

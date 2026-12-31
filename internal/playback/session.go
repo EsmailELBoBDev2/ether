@@ -463,6 +463,7 @@ type session struct {
 	virtualGen           *generation // generation whose layout virtual mirrors
 	gens                 int
 	openFailures         map[string]bool // failed opens in this play, guarded by mu
+	resumed              bool            // the viewer had a saved place when this began, guarded by mu
 	brokenAt             time.Time       // first failure in the current group
 	tried                []string
 	preference           string // owner's preferred release when the session opened

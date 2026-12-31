@@ -200,6 +200,7 @@ func (s *Service) readyAuto(ctx context.Context, req core.ResolveRequest, search
 	s.preferCachedUsenetPeers(attempt, req, ranked, &local)
 	rankAutoVideoCopy(ranked)
 	keepAudioFallbacksLast(ranked)
+	ranked = s.arrangeOneGamble(attempt, req, ranked, &local)
 	var baseline candidate
 	if prepared != nil {
 		baseline.rel = prepared.Release

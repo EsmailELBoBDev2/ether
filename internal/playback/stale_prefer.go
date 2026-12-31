@@ -58,6 +58,8 @@ func (s *session) sourceSelectionExclusions(ctx context.Context, req core.Resolv
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A title half watched keeps its copy, also where no resume record names it.
+	req.ResumePlayback = req.ResumePlayback || s.resumed
 	for id := range s.openFailures {
 		if id != ownerPreference && !slices.Contains(req.Exclude, id) {
 			req.Exclude = append(req.Exclude, id)

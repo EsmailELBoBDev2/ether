@@ -23,17 +23,19 @@ type candidate struct {
 	media              core.MediaInfo
 	rangeFit           int
 	hybridDV           bool
-	sourcePreferred    bool     // source routing deliberately selected this candidate as the leader
-	knownCachedHint    bool     // caller already knows this torrent candidate is cached on debrid
-	seasonEvidence     bool     // release names the requested season or episode of a named season
-	loose              bool     // a new film's copy under a name that fits only loosely
-	behind             bool     // a film's copy that counts only since the film is out for long
-	cinema             bool     // recorded in a cinema: doesn't show the film
-	identityWeak       bool     // shared title without evidence identifying this show
-	localFirst         bool     // a granted local file the owner plays before any fetched release
-	audioRequired      bool     // the profile or its release rules require an audio language
-	audioUnverified    bool     // required audio language is unverified in the release name (probe required)
-	unverifiedLangs    []string // required audio languages awaiting probe verification
+	sourcePreferred    bool       // source routing deliberately selected this candidate as the leader
+	knownCachedHint    bool       // caller already knows this torrent candidate is cached on debrid
+	seasonEvidence     bool       // release names the requested season or episode of a named season
+	loose              bool       // a new film's copy under a name that fits only loosely
+	behind             bool       // a film's copy that counts only since the film is out for long
+	cinema             bool       // recorded in a cinema: doesn't show the film
+	identityWeak       bool       // shared title without evidence identifying this show
+	localFirst         bool       // a granted local file the owner plays before any fetched release
+	audioRequired      bool       // the profile or its release rules require an audio language
+	heard              audioHeard // what is known of the wanted audio
+	nextInLine         bool       // the copy already found right, see oneGamble
+	audioUnverified    bool       // required audio language is unverified in the release name (probe required)
+	unverifiedLangs    []string   // required audio languages awaiting probe verification
 	belowScore         bool
 	counted            int
 	fallback           bool
@@ -348,6 +350,10 @@ func (s *Service) resolutionSkipping(key core.RatingKey, cands []candidate, winn
 		alternates = append(alternates, alt)
 	}
 	slices.SortStableFunc(alternates, func(a, b alternate) int {
+		// Recovery from a gamble goes straight to the copy already found right.
+		if order := comparePreferred(cands[a.index].nextInLine, cands[b.index].nextInLine); order != 0 {
+			return order
+		}
 		if preferEdition && a.cutRank != b.cutRank {
 			return a.cutRank - b.cutRank
 		}

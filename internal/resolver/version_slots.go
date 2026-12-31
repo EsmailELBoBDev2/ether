@@ -1521,10 +1521,17 @@ func (s *Service) slotAutoWithSource(ctx context.Context, req core.ResolveReques
 			return matched[0].rel, true
 		}
 	}
+	// The menu names the copy a Play of Auto opens.
+	if titleVC == nil && showVC == nil {
+		strict = s.arrangeOneGamble(ctx, autoReq, strict, nil)
+	}
 	if req.PlayedRelease != "" && !core.IsExplicitVersionSlotSelector(req.PlayedSelector) &&
 		!(req.Client.Protocol == "vela" && (req.Client.HDR10 || req.Client.DolbyVision)) {
 		for _, c := range strict {
-			if c.rel.ID != req.PlayedRelease || weakerPlaybackPreference(c, strict[0]) {
+			// A title half watched stays on its copy. Otherwise a past Play
+			// does not hold Auto back from the better copy to be tried.
+			passed := !req.ResumePlayback && c.nextInLine && strict[0].heard == heardUnknown
+			if c.rel.ID != req.PlayedRelease || passed || weakerPlaybackPreference(c, strict[0]) {
 				continue
 			}
 			if c.deliveryDemotion != core.AutoConnectionEstimate || !slices.ContainsFunc(strict, func(other candidate) bool {

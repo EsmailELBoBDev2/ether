@@ -60,6 +60,7 @@ func (pass *resolvePass) prepareCandidates() passAnswer {
 	}
 	keepAudioFallbacksLast(pass.candidates)
 	favorSourceSize(pass.candidates)
+	pass.candidates = pass.oneGamble(pass.candidates)
 	if pass.shareWarmPick && !pass.warming && playbackSearch(pass.ctx) && pass.titleChoice == nil && pass.pin == nil && pass.showChoice == nil &&
 		!pass.forgotten && !pass.retryLibrary && !channelAvailabilityCheck(pass.ctx) && !pass.config.OptimisticStart {
 		if res := s.reuseWarmPick(pass.ctx, pass.warmKey, pass.candidates, pass.inconclusive, &pass.trace, pass.profileIdentity); res != nil {
@@ -207,6 +208,15 @@ func (pass *resolvePass) hedgeRescue() passAnswer {
 	return nextStage
 }
 
+// oneGamble arranges what this pass is about to check. A pin or a viewer's
+// own choice for the title or the show is no gamble to arrange.
+func (pass *resolvePass) oneGamble(cands []candidate) []candidate {
+	if pass.pin != nil || pass.titleChoice != nil || pass.showChoice != nil {
+		return cands
+	}
+	return pass.s.arrangeOneGamble(pass.ctx, pass.req, cands, &pass.trace)
+}
+
 // checkPrimary checks candidates of comparable quality until one plays,
 // taking more from a running search as they fail.
 func (pass *resolvePass) checkPrimary() passAnswer {
@@ -260,6 +270,7 @@ func (pass *resolvePass) checkPrimary() passAnswer {
 		rankAutoVideoCopy(batch)
 		keepAudioFallbacksLast(batch)
 		favorSourceSize(batch)
+		batch = pass.oneGamble(batch)
 		batch = groupRepostCandidates(batch)
 		pass.trace.SourcePreparationDuration += time.Since(at)
 		pass.candidates = append(pass.candidates, batch...)
@@ -345,6 +356,7 @@ func (pass *resolvePass) checkRescue() passAnswer {
 			rankAutoVideoCopy(rescueCands)
 			keepAudioFallbacksLast(rescueCands)
 			favorSourceSize(rescueCands)
+			rescueCands = pass.oneGamble(rescueCands)
 			rescueCands = groupRepostCandidates(rescueCands, pass.pinID, pass.req.Prefer)
 			pass.trace.SourcePreparationDuration += time.Since(at)
 			var rescueDowngrades []candidate

@@ -357,6 +357,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		finishPrepared := m.velaSelectionStage(ctx, s, "prepared_source")
 		resuming = auto && !s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 			m.resume != nil && m.ResumeInProgress(ctx, s.ident.userID, s.ident.key)
+		s.mu.Lock()
+		s.resumed = resuming
+		s.mu.Unlock()
 		res, cached, fromResume, probeViewer = m.preparedResolution(context.WithValue(ctx, silentWarmKey{}, &silentLead), s, profile, original, s.prefer, resuming, &warmHolds)
 		finishPrepared()
 	}

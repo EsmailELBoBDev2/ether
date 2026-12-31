@@ -37,12 +37,20 @@ func (s *Server) lookupFilm(r *http.Request, pr *Request) {
 	if !ok {
 		return
 	}
-	if e, ok := s.transcodes.table.Get(id); ok && e.Started {
-		return
-	}
 	films := s.films()
 	if films == nil {
 		return
+	}
+	// A started entry answers for itself while its encoder runs or this
+	// server holds the play. Otherwise it is what a play left behind here
+	// when another server took it over, and the record counts.
+	if e, ok := s.transcodes.table.Get(id); ok && e.Started {
+		if _, running := s.plexHLSSession(id); running {
+			return
+		}
+		if held, _ := films.PlexFilmHere(r.Context(), id, ""); held {
+			return
+		}
 	}
 	p, err := films.PlexFilm(r.Context(), id, 0, "", "", "")
 	if err != nil || p.StreamToken == "" || p.ClientID == "" {
@@ -152,15 +160,13 @@ func (s *Server) resumePart(w http.ResponseWriter, r *http.Request, pr *Request)
 	return true
 }
 
-// Use the key allocated at admission on every door, even if the first
-// timeline reached the old door just before it disappeared.
+// The key allocated at admission belongs to the play, on every server,
+// whether or not this one holds it or its holder still runs.
 func (s *Server) filmSessionKey(ctx context.Context, pr *Request, id string) int {
-	if films := s.films(); films != nil && id != "" {
-		if managed, _ := films.PlexFilmHere(ctx, id, ""); managed {
-			var key int
-			if s.cl.db.QueryRowContext(ctx, "SELECT session_key FROM plex_sessions WHERE id=? AND surface='plex' AND user_id=? AND device_id=? AND active=1", id, pr.User.ID, pr.ClientID).Scan(&key) == nil {
-				return key
-			}
+	if id != "" {
+		var key int
+		if s.cl.db.QueryRowContext(ctx, "SELECT session_key FROM plex_sessions WHERE id=? AND surface='plex' AND user_id=? AND device_id=? AND active=1 AND session_key>0", id, pr.User.ID, pr.ClientID).Scan(&key) == nil {
+			return key
 		}
 	}
 	return s.cl.allocSessionKey()

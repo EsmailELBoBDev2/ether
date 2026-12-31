@@ -365,6 +365,7 @@ func (s *Server) restartPlexHLS(ctx context.Context, pr *Request, b restartHLSBi
 		s.reportBrokerTimeline(frontend.WithTimelineStored(ctx), pr, b.Item, position, req.Info.Duration, "playing", b.ID)
 	}
 	s.saveRestartHLS(entry, hs, req)
+	s.saveFilm(ctx, entry, req, hs)
 }
 
 // A suffix or multipart range does not identify a forward playback position.

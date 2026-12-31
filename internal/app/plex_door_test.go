@@ -10,6 +10,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 func plexDoorPlay(app *balancedApp, hls bool) (id, file, playlist string, stop func()) {
@@ -17,7 +22,7 @@ func plexDoorPlay(app *balancedApp, hls bool) (id, file, playlist string, stop f
 	t.Helper()
 	id = "plex-door"
 	key := app.pair.title.Key.String()
-	app.header = http.Header{"X-Plex-Token": {"test-owner"}, "X-Plex-Client-Identifier": {"tv"}, "X-Plex-Session-Identifier": {"player"}, "X-Plex-Product": {"Plex for Apple TV"}, "Accept": {"application/json"}}
+	app.header = plexDoorHeader()
 	query := "?path=/library/metadata/" + key + "&session=" + id + "&mediaIndex=0&partIndex=0&hasMDE=1"
 	dash := os.Getenv("ETHER_TEST_PLEX_MODE") == "dash"
 	if dash {
@@ -27,6 +32,9 @@ func plexDoorPlay(app *balancedApp, hls bool) (id, file, playlist string, stop f
 		query += "&directPlay=0&directStream=0&protocol=hls&maxVideoBitrate=350"
 	} else {
 		query += "&directPlay=1&directStream=1&protocol=http"
+	}
+	if os.Getenv("ETHER_TEST_DOOR_REMOTE") != "" {
+		query = strings.Replace(query, "maxVideoBitrate=350", "maxVideoBitrate=3000", 1)
 	}
 	raw := app.call("GET", "/video/:/transcode/universal/decision"+query, "")
 	if dash {
@@ -59,9 +67,12 @@ func plexDoorPlay(app *balancedApp, hls bool) (id, file, playlist string, stop f
 
 func TestPlexDoorLoss(t *testing.T) {
 	t.Setenv("ETHER_TEST_DOOR_APP", "plex")
-	for _, mode := range []string{"drain", "part", "hls", "read", "dash", "stop"} {
+	for _, mode := range []string{"report", "restart", "progressive", "split", "remote", "drain", "part", "hls", "read", "dash", "stop"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("ETHER_TEST_PLEX_MODE", mode)
+			if mode == "remote" {
+				t.Setenv("ETHER_TEST_DOOR_REMOTE", "1")
+			}
 			if mode == "drain" {
 				t.Setenv("ETHER_TEST_DOOR_DRAIN", "1")
 			}
@@ -70,6 +81,91 @@ func TestPlexDoorLoss(t *testing.T) {
 			}
 			TestJellyfinDoorLoss(t)
 		})
+	}
+}
+
+func plexDoorHeader() http.Header {
+	return http.Header{"X-Plex-Token": {"test-owner"}, "X-Plex-Client-Identifier": {"tv"}, "X-Plex-Session-Identifier": {"player"}, "X-Plex-Product": {"Plex for Apple TV"}, "Accept": {"application/json"}}
+}
+
+func plexDoorQuery(app *balancedApp, delivery string) string {
+	return "?path=/library/metadata/" + app.pair.title.Key.String() + "&session=plex-door&mediaIndex=0&partIndex=0&hasMDE=1&directPlay=0&" + delivery
+}
+
+// plexDoorCopy starts the play as a copied HLS stream and reads its first piece.
+func plexDoorCopy(app *balancedApp) {
+	app.header = plexDoorHeader()
+	query := plexDoorQuery(app, "directStream=1&protocol=hls")
+	app.call("GET", "/video/:/transcode/universal/decision"+query, "")
+	_, segments := doorHLS(app, "/video/:/transcode/universal/start.m3u8"+query)
+	if len(segments) == 0 {
+		app.t.Fatal("no copied segments")
+	}
+	app.call("GET", segments[0], "")
+}
+
+// A progressive start on another server is the play from then on, and it
+// goes on at a third request after that server dies.
+func plexProgressiveRestart(app *balancedApp, b *App, first, other, kill func()) {
+	t := app.t
+	t.Helper()
+	lookup := func() playstate.PlayRecord {
+		t.Helper()
+		p, err := b.playStore().Lookup(t.Context(), "plex", "plex-door")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	first()
+	plexDoorCopy(app)
+	opened := lookup()
+	other()
+	query := plexDoorQuery(app, "directStream=0&protocol=http&maxVideoBitrate=350")
+	app.call("GET", "/video/:/transcode/universal/decision"+query, "")
+	if len(app.call("GET", "/video/:/transcode/universal/start"+query, "")) == 0 {
+		t.Fatal("no progressive media")
+	}
+	if p := lookup(); p.Node == b.cluster.Self().ID || p.Epoch != opened.Epoch+1 {
+		t.Fatalf("progressive start did not replace the record: epoch %d after %d", p.Epoch, opened.Epoch)
+	}
+	until(t, "first server lets go", func() bool { _, ok := b.frontends.broker.PlexSessionSource("plex-door"); return !ok })
+	kill()
+	first()
+	if len(app.call("GET", "/video/:/transcode/universal/start"+query, "")) == 0 {
+		t.Fatal("no progressive media after the loss")
+	}
+	if p := lookup(); p.Node != b.cluster.Self().ID {
+		t.Fatal("the surviving server did not take the play")
+	}
+}
+
+// plexDoorReport sends a timeline to the server that does not hold the play.
+// It neither fails nor resumes anything there.
+func plexDoorReport(app *balancedApp, b *App, id, owner string) {
+	t := app.t
+	t.Helper()
+	ctx := t.Context()
+	before, err := b.playStore().Lookup(ctx, "plex", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := app.pair.title.Key.String()
+	app.call("GET", "/:/timeline?ratingKey="+key+"&key=/library/metadata/"+key+"&time=10000&duration=65000&session="+id+"&state=paused", "")
+	viewer, err := b.users.Owner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := frontend.SessionAccess{Viewer: viewer, Protocol: "plex", Device: core.Device{ID: "tv"}}
+	if err := b.frontends.broker.Report(ctx, access, id, frontend.Timeline{State: "paused", Position: 10 * time.Second, Duration: 65 * time.Second}); err != nil {
+		t.Fatalf("timeline to the other server, owner %s: %v", owner, err)
+	}
+	after, err := b.playStore().Lookup(ctx, "plex", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, resumed := b.frontends.broker.PlexSessionSource(id); resumed || after.Node != before.Node || after.Epoch != before.Epoch {
+		t.Fatalf("a timeline resumed the play, owner %s", owner)
 	}
 }
 
@@ -93,4 +189,23 @@ func plexDASH(app *balancedApp, playlist string) ([]byte, []string) {
 		segments = append(segments, piece("media", i))
 	}
 	return app.call("GET", piece("initialization", 0), ""), segments
+}
+
+func plexActivityKey(app *balancedApp, id string) int {
+	t := app.t
+	t.Helper()
+	key := app.pair.title.Key.String()
+	app.call("GET", "/:/timeline?ratingKey="+key+"&key=/library/metadata/"+key+"&time=10000&duration=65000&session="+id+"&state=playing", "")
+	raw := app.call("GET", "/status/sessions", "")
+	var page struct {
+		MediaContainer struct{ Metadata []struct{ SessionKey string } }
+	}
+	if json.Unmarshal(raw, &page) != nil || len(page.MediaContainer.Metadata) != 1 {
+		t.Fatalf("expected a single Plex session, got %d", len(page.MediaContainer.Metadata))
+	}
+	n, err := strconv.Atoi(page.MediaContainer.Metadata[0].SessionKey)
+	if err != nil || n <= 0 {
+		t.Fatal("invalid Plex session key")
+	}
+	return n
 }

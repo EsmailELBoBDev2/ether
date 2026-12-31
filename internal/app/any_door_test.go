@@ -150,7 +150,25 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	var stop func()
 	switch protocol {
 	case "plex":
+		switch os.Getenv("ETHER_TEST_PLEX_MODE") {
+		case "progressive":
+			plexProgressiveRestart(app, b, func() { set(survivor) }, func() { set(info.URL) }, func() {
+				check(cmd.Process.Kill())
+				_ = cmd.Wait()
+				time.Sleep(time.Second)
+			})
+			return
+		case "restart":
+			// The first server plays a copy, then the app starts the same
+			// transcode ID again, converting, on the other one.
+			set(survivor)
+			plexDoorCopy(app)
+			set(info.URL)
+		case "split":
+			set(survivor)
+		}
 		id, file, playlist, stop = plexDoorPlay(app, hls)
+		set(info.URL)
 	case "vela":
 		app.header = http.Header{"Authorization": {"Bearer " + info.Token}, "X-Vela-Device-Id": {"tv"}}
 		caps := `"maxWidth":1920,"maxHeight":1080,"containers":["mp4"]`
@@ -229,31 +247,7 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	if mode == "dash" {
 		initPiece, segments = plexDASH(app, playlist)
 	} else if hls {
-
-		for depth := 0; depth < 3 && len(segments) == 0; depth++ {
-			base, err := url.Parse(playlist)
-			check(err)
-			list := string(app.call("GET", playlist, ""))
-			for line := range strings.SplitSeq(list, "\n") {
-				line = strings.TrimSpace(line)
-				if rest, ok := strings.CutPrefix(line, `#EXT-X-MAP:URI="`); ok {
-					ref, _, _ := strings.Cut(rest, `"`)
-					u, e := base.Parse(ref)
-					check(e)
-					initPiece = app.call("GET", u.RequestURI(), "")
-				}
-				if line == "" || line[0] == '#' {
-					continue
-				}
-				u, err := base.Parse(line)
-				check(err)
-				if strings.Contains(list, "#EXT-X-STREAM-INF") {
-					playlist = u.RequestURI()
-					break
-				}
-				segments = append(segments, u.RequestURI())
-			}
-		}
+		initPiece, segments = doorHLS(app, playlist)
 		if len(segments) < 6 {
 			t.Fatalf("only %d segments", len(segments))
 		}
@@ -280,6 +274,12 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	t.Logf("HLS=%v session=%s opening pid=%d survivor=%d", hls, id, cmd.Process.Pid, os.Getpid())
 	record, err := b.playStore().Lookup(ctx, protocol, id)
 	check(err)
+	if mode == "restart" {
+		if record.Node == b.cluster.Self().ID || record.Epoch != 2 {
+			t.Fatalf("the start on the other server did not replace the record: epoch %d", record.Epoch)
+		}
+		until(t, "first server lets go", func() bool { _, ok := b.frontends.broker.PlexSessionSource(id); return !ok })
+	}
 	var saved struct {
 		Generation                int64
 		Request                   core.HLSRequest
@@ -308,6 +308,15 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		}
 		set(info.URL)
 	}
+	if mode == "report" {
+		set(survivor)
+		plexDoorReport(app, b, id, "alive")
+		set(info.URL)
+	}
+	var trackKey int
+	if protocol == "plex" && mode != "stop" {
+		trackKey = plexActivityKey(app, id)
+	}
 	start := time.Now()
 	if drain {
 		check(cmd.Process.Signal(syscall.SIGTERM))
@@ -317,6 +326,11 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		_ = cmd.Wait()
 		time.Sleep(time.Second)
 		set(survivor)
+	}
+	if mode == "report" {
+		// A paused app sends timelines and no media.
+		until(t, "lease lapsed", func() bool { p, e := b.playStore().Lookup(ctx, protocol, id); return e == nil && !p.Pending })
+		plexDoorReport(app, b, id, "dead")
 	}
 	if mode == "stop" {
 		app.call("GET", "/status/sessions", "")
@@ -370,6 +384,12 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		resumed, err := b.playStore().Lookup(ctx, protocol, id)
 		check(err)
 		read(4)
+		if mode == "hls" {
+			read(5)
+		}
+		if k := plexActivityKey(app, id); k != trackKey {
+			t.Fatalf("Plex session key changed from %d to %d", trackKey, k)
+		}
 		again, err := b.playStore().Lookup(ctx, protocol, id)
 		check(err)
 		if resumed.Node != b.cluster.Self().ID || resumed.Alias != record.Alias || again.Version != resumed.Version || again.Epoch != resumed.Epoch {
@@ -393,4 +413,41 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	if _, err := b.playStore().Claim(ctx, record); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("stopped claim: %v", err)
 	}
+}
+
+// doorHLS follows a master playlist to its media pieces.
+func doorHLS(app *balancedApp, playlist string) (initPiece []byte, segments []string) {
+	t := app.t
+	t.Helper()
+	for depth := 0; depth < 3 && len(segments) == 0; depth++ {
+		base, err := url.Parse(playlist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list := string(app.call("GET", playlist, ""))
+		for line := range strings.SplitSeq(list, "\n") {
+			line = strings.TrimSpace(line)
+			if rest, ok := strings.CutPrefix(line, `#EXT-X-MAP:URI="`); ok {
+				ref, _, _ := strings.Cut(rest, `"`)
+				u, err := base.Parse(ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				initPiece = app.call("GET", u.RequestURI(), "")
+			}
+			if line == "" || line[0] == '#' {
+				continue
+			}
+			u, err := base.Parse(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(list, "#EXT-X-STREAM-INF") {
+				playlist = u.RequestURI()
+				break
+			}
+			segments = append(segments, u.RequestURI())
+		}
+	}
+	return initPiece, segments
 }

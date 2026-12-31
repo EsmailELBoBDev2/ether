@@ -136,7 +136,10 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	if err != nil {
 		return err
 	}
-	if p.Pending {
+	// Only Plex media carries an opening. Its reports and commands go to the
+	// owner or, without one, neither resume nor fail here.
+	opening, opened := ctx.Value(plexOpeningKey{}).(plexOpening)
+	if p.Pending || protocol == "plex" && !opened {
 		return core.ErrNotFound
 	}
 	defer func() {
@@ -155,9 +158,8 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	if protocol == "plex" {
 		// Plex admits its own source with the raw device ID. Compare the
 		// exact opening and credentials authorized by the adapter before claiming.
-		opening, ok := ctx.Value(plexOpeningKey{}).(plexOpening)
 		var plan frontend.PlexFilmPlan
-		if !ok || opening.film.Alias != p.Alias || json.Unmarshal(snap.Adapter, &plan) != nil || plan != opening.film.PlexFilmPlan {
+		if opening.film.Alias != p.Alias || json.Unmarshal(snap.Adapter, &plan) != nil || plan != opening.film.PlexFilmPlan {
 			return core.ErrUnauthorized
 		}
 		client = pub.Device.ID

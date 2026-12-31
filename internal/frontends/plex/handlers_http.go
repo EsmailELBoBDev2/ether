@@ -206,7 +206,7 @@ func (s *Server) handleStartHTTP(w http.ResponseWriter, r *http.Request) {
 	if restartAt := directRestartOffset(ps, p, entry, priorEntry); restartAt > 0 {
 		startAt = restartAt
 	}
-	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, frontend.HLSRequest{
+	q := frontend.HLSRequest{
 		SessionID:        p.sessionID,
 		ReleaseID:        ps.SourceReleaseID(),
 		InputURL:         s.playback().InputURL(ps.ID),
@@ -216,7 +216,8 @@ func (s *Server) handleStartHTTP(w http.ResponseWriter, r *http.Request) {
 		StartOffset:      startAt,
 		Protocol:         frontend.ProtocolHTTP,
 		CopyTimestamps:   p.copyTimestamps,
-	})
+	}
+	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, q)
 	if err != nil {
 		s.writeStartErr(w, r, pr, err)
 		return
@@ -233,6 +234,7 @@ func (s *Server) handleStartHTTP(w http.ResponseWriter, r *http.Request) {
 	s.bindTranscodeStarted(entry, dec, p.offset)
 	s.progressiveStops.clear(pr.User.ID, pr.ClientID, pr.SessionID, p.key)
 	s.notePlexEncoder(p.sessionID, frontend.StreamHTTP, dec, p.offset)
+	s.saveFilm(ctx, entry, q, hs)
 	unlockEncoder()
 	unlockOwner()
 	w, finish := frontend.TrackEncodedStream(w, r, s.playback(), ps.ID)

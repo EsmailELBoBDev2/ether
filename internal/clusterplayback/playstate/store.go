@@ -198,7 +198,9 @@ func (s *PlayStore) Save(ctx context.Context, p PlayRecord) (PlayRecord, error) 
 	var expires int64
 	if create {
 		// Plex clients choose and reuse their public transcode ID. An
-		// authenticated new opening carries a fresh lifetime nonce in Alias.
+		// authenticated new opening by the same viewer and device, with a fresh
+		// lifetime nonce in Alias, replaces the record in any state. The new
+		// epoch fences whoever held it.
 		conflict := " ON CONFLICT DO NOTHING"
 		if p.Kind == "plex" {
 			if p.Alias == "" {
@@ -208,7 +210,7 @@ func (s *PlayStore) Save(ctx context.Context, p PlayRecord) (PlayRecord, error) 
       node=excluded.node,boot=excluded.boot,alias=excluded.alias,
       epoch=clusterplayback_plays.epoch+1,version=1,stopped=0,
       deadline=excluded.deadline,expires=excluded.expires,binding=excluded.binding
-     WHERE clusterplayback_plays.stopped=1 AND clusterplayback_plays.alias<>excluded.alias
+     WHERE clusterplayback_plays.alias<>excluded.alias
        AND clusterplayback_plays.viewer=excluded.viewer AND clusterplayback_plays.device=excluded.device`
 		}
 		err = s.db.QueryRowContext(ctx, `INSERT INTO clusterplayback_plays (`+cols+`,deadline)

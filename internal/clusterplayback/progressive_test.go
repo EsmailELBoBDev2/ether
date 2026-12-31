@@ -2,7 +2,7 @@ package clusterplayback
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +11,21 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/remotetranscode"
 )
+
+// A converting server from before continuous streams were offered says so, and
+// is never given one.
+func TestContinuousStreamStaysFromAnOlderConverter(t *testing.T) {
+	h := newSingleWorkerHarness(t, true)
+	h.worker.o.WorkerCapabilities.HTTP = false
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_, err := h.front.StartPreparedHLS(ctx, 9, h.prepareLocalSource(t, ctx), continuousRequest("roku", 0))
+	if !errors.Is(err, remotetranscode.ErrUnsupported) || len(h.workerEncoder.requests) != 0 {
+		t.Fatalf("error %v, conversions on the older server %d", err, len(h.workerEncoder.requests))
+	}
+}
 
 // Plex for Roku asks for a conversion as one continuous stream.
 func continuousRequest(id string, offset time.Duration) core.HLSRequest {
@@ -90,9 +104,9 @@ func TestContinuousStreamIsConvertedByAnotherServer(t *testing.T) {
 	}
 }
 
-// A seek asks for a new stream from another time. Ending the old one ends the
-// play it read, so the next start brings a new play, and none falls back to the
-// server the app talks to.
+// A seek asks for a new stream from another time. Ending the old one leaves the
+// play it read, so the same play is converted anew, and no start falls back to
+// the server the app talks to.
 func TestContinuousStreamStartsAgainOnTheConverter(t *testing.T) {
 	h := newSingleWorkerHarness(t, true)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -115,13 +129,11 @@ func TestContinuousStreamStartsAgainOnTheConverter(t *testing.T) {
 	}()
 	defer func() { close(done); drain.Wait() }()
 	offsets := []time.Duration{0, 30 * time.Second, 10 * time.Second, 45 * time.Second}
+	prepared := h.prepareLocalSource(t, ctx)
 	for i, offset := range offsets {
 		h.front.EndContinuousStream(ctx, "roku")
-		prepared, err := h.front.PrepareSource(ctx, h.selfID, PrepareRequest{
-			Operation: fmt.Sprintf("play-%d", i), Viewer: 9, Key: core.MovieKey(1), Caps: core.ClientCaps{ClientID: "roku"}, Protocol: "hls",
-		})
-		if err != nil {
-			t.Fatalf("play %d: %v", i, err)
+		if _, alive := h.manager.Session(prepared.PlayID); !alive {
+			t.Fatalf("start %d: the seek ended the play", i)
 		}
 		session, err := h.front.StartPreparedHLS(ctx, 9, prepared, continuousRequest("roku", offset))
 		if err != nil {

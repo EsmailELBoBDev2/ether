@@ -24,15 +24,18 @@ import (
 func viewerString(id int64) string { return strconv.FormatInt(id, 10) }
 
 type ownedSource struct {
-	size                     int64
-	operations               int
-	sealed                   bool
-	route                    Route
-	handle                   nodeauthority.Handle
-	life                     core.SourceRetirement
-	playID                   string
-	grant                    nodesource.Grant
-	retiring                 bool
+	size       int64
+	operations int
+	sealed     bool
+	route      Route
+	handle     nodeauthority.Handle
+	life       core.SourceRetirement
+	playID     string
+	grant      nodesource.Grant
+	retiring   bool
+	// released ends this conversion's reading of a play that goes on: the
+	// play keeps its source.
+	released                 bool
 	binding, issuing, issued bool
 	forgetAt                 time.Time // forgetTerminal grace deadline
 }
@@ -272,7 +275,10 @@ func (r *Runtime) sourceOperation(ctx context.Context, peer nodewire.Identity, m
 		return sourceResponse{}, ErrPending
 	}
 	if m.Op == "retire" || m.Op == "status" {
-		if s.life == nil {
+		r.mu.Lock()
+		released := s.released
+		r.mu.Unlock()
+		if s.life == nil && !released {
 			return sourceResponse{}, ErrPending
 		}
 		if m.Op == "retire" {
@@ -284,12 +290,15 @@ func (r *Runtime) sourceOperation(ctx context.Context, peer nodewire.Identity, m
 					return sourceResponse{}, ErrPending
 				}
 			}
-			if r.o.Playback.RetireSource(s.playID, s.life) != nil {
+			if !released && r.o.Playback.RetireSource(s.playID, s.life) != nil {
 				return sourceResponse{}, ErrPending
 			}
 			r.mu.Lock()
 			s.sealed = true
 			r.mu.Unlock()
+		}
+		if released {
+			return sourceResponse{Retired: r.sourceJoined(s) && r.bytes.Pending(scopeForRoute(rt)) == 0}, nil
 		}
 		retired := false
 		select {

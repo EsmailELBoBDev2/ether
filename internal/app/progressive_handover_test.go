@@ -2,11 +2,17 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/playback"
 )
 
 // Plex for Roku takes a conversion as one continuous stream. The server it
@@ -70,10 +76,91 @@ func TestRokuStreamIsConvertedByTheOtherServer(t *testing.T) {
 		return func() { cancel(); resp.Body.Close() }
 	}
 	end := stream(0)
+	// A seek is one film going on: nobody else hears of an end or a new start,
+	// and it stays the one play, under its start time, in Activity.
+	film := func() *core.PlaySession {
+		t.Helper()
+		var found []*core.PlaySession
+		for _, ps := range f.a.playback.ActivitySessions() {
+			if ps.Client.ClientID == "roku" {
+				found = append(found, ps)
+			}
+		}
+		if len(found) != 1 {
+			t.Fatalf("Activity shows %d rows for the Roku", len(found))
+		}
+		return found[0]
+	}
+	first := film()
+	viewer, err := f.a.users.Owner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeline := func(state string, ms int) {
+		t.Helper()
+		resp := ask(ctx, fmt.Sprintf("/:/timeline?ratingKey=%s&state=%s&time=%d&duration=65000", f.pair.title.Key, state, ms))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("timeline %s at %dms: %d", state, ms, resp.StatusCode)
+		}
+	}
+	// What the server has written down about how far the viewer is.
+	position := func() time.Duration {
+		t.Helper()
+		if err := f.a.state.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		status, err := f.a.state.Get(ctx, viewer.ID, f.pair.title.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status.ViewOffset
+	}
+	rows := func() int {
+		t.Helper()
+		history, err := f.a.stats.History(ctx, time.Time{}, time.Now().Add(time.Hour), viewer.ID, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, play := range history {
+			if play.ClientProtocol == "plex" {
+				n++
+			}
+		}
+		return n
+	}
+	timeline("playing", 20000)
+	before, lines := position(), rows()
+	var heard sync.Map
+	quiet := f.a.playback.Subscribe(func(ev playback.Event) {
+		if ev.Session != nil && ev.Session.Client.ClientID == "roku" && (ev.Kind == "start" || ev.Kind == "stop") {
+			heard.Store(ev.Kind+" "+ev.Session.ID+" moved="+strconv.FormatBool(ev.Moved), true)
+		}
+	})
 	for _, offset := range []int{30, 10, 45} {
 		end()
 		end = stream(offset)
+		if now := film(); now.ID != first.ID || !now.StartedAt.Equal(first.StartedAt) {
+			t.Errorf("after the seek to %ds Activity shows play %s from %v, want %s from %v", offset, now.ID, now.StartedAt, first.ID, first.StartedAt)
+		}
 	}
+	if now, n := position(), rows(); now != before || n != lines {
+		t.Errorf("the seeks wrote watch state %v and %d history lines, before them %v and %d", now, n, before, lines)
+	}
+	quiet()
+	heard.Range(func(what, _ any) bool {
+		t.Errorf("a seek was announced: %s", what)
+		return true
+	})
+	timeline("playing", 50000)
+	timeline("stopped", 50000)
+	if n := rows(); n != 1 {
+		t.Errorf("%d history lines for one film with three seeks", n)
+	}
+	// The stop ended the play; the film is asked for again.
+	end()
+	end = stream(5)
 	// The owner's Roku also asks for a byte range of the running stream and then
 	// starts it again, as ether-2 logged it: the same answer as from one server.
 	ranged := ask(ctx, "/video/:/transcode/universal/start.mkv?"+query.Encode(), "Range", "bytes=606-")

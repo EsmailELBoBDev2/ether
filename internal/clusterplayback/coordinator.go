@@ -1122,9 +1122,9 @@ func (r *Runtime) finishStopped(ctx context.Context, x *execution) error {
 
 // EndContinuousStream ends a continuous stream of this session that another
 // server converts, and waits briefly for the proof. A seek starts such a stream
-// anew. Its end retires the play it reads, so the caller does this first and
-// prepares a new play; a start made in the same moment would be refused, and
-// the film converted on this server.
+// anew. The play goes on, as at a seek on one server: only this conversion's
+// reading of it ends. The caller does this first, since a start made in the
+// same moment would be refused, and the film converted on this server.
 func (r *Runtime) EndContinuousStream(ctx context.Context, id string) {
 	r.mu.Lock()
 	x := r.executions[id]
@@ -1133,6 +1133,7 @@ func (r *Runtime) EndContinuousStream(ctx context.Context, id string) {
 	if !remote {
 		return
 	}
+	r.releaseSource(ctx, id)
 	r.stop(ctx, id)
 	ctx, cancel := context.WithTimeout(ctx, predecessorWait)
 	defer cancel()
@@ -1163,6 +1164,35 @@ func (r *Runtime) EndContinuousStream(ctx context.Context, id string) {
 			return
 		case <-time.After(100 * time.Millisecond):
 		}
+	}
+}
+
+// releaseSource marks what the converter of this session reads here as released,
+// so that retiring the conversion does not end the play. A play read from
+// another server is retired with its conversion.
+func (r *Runtime) releaseSource(ctx context.Context, id string) {
+	route, err := r.route(ctx, id)
+	if err != nil || route.Source != r.o.Self || r.o.Playback == nil {
+		return
+	}
+	life, ok := r.o.Playback.SourceRetirement(route.PlayID)
+	if !ok {
+		return
+	}
+	key := sourceKey(route.Fence, route.SourceGeneration)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.sources[key]
+	if s == nil {
+		// The converter has not opened it yet, and now never does.
+		if len(r.sources) >= r.o.HistoryCapacity {
+			return
+		}
+		s = &ownedSource{route: route, playID: route.PlayID, life: life, retiring: true}
+		r.sources[key] = s
+	}
+	if s.route == route {
+		s.released = true
 	}
 }
 

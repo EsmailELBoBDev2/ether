@@ -150,8 +150,8 @@ func (s *Server) handleStartHTTP(w http.ResponseWriter, r *http.Request) {
 		settings.sourceRevision, settings.sourceRelease = expected.sourceRevision, expected.sourceRelease
 	}
 	if rejoins := ok && ps != nil && entry.started && !entry.requested.restartEncoder && entry.offset == p.offset && settings.sameSettings(expected); !rejoins {
-		// A stream that another server converts ends before a new one starts,
-		// and the play it read ends with it.
+		// A stream that another server converts ends before a new one starts.
+		// The play goes on, unless it was read from another server.
 		if ender, can := s.currentPlexEncoder().(frontend.ContinuousStreamEnder); can {
 			ender.EndContinuousStream(ctx, p.sessionID)
 		}

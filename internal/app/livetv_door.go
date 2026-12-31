@@ -127,15 +127,35 @@ func (a *App) findLive(ctx context.Context, id string) (*routedPlay, string, err
 	if a == nil || a.playStore() == nil || livetv.SessionRoute(id) == "" {
 		return p, current, nil
 	}
+	ask, answered := context.WithCancel(ctx)
+	defer answered()
+	var kept playstate.PlayRecord
 	if p != nil {
 		p.mu.Lock()
-		rec := p.record
+		kept = p.record
 		p.mu.Unlock()
-		if rec.ID == "" || a.playStore().Readable(ctx, rec) {
+		if kept.ID == "" || a.playStore().Readable(ctx, kept) {
 			return p, current, nil
 		}
+		// A request can ask before this server knows that no server reaches the
+		// database. It must not go on waiting once it does.
+		if a.playStore().Owns(kept) {
+			go func() {
+				for !a.databaseAwayForAll() {
+					select {
+					case <-ask.Done():
+						return
+					case <-time.After(250 * time.Millisecond):
+					}
+				}
+				answered()
+			}()
+		}
 	}
-	rec, err := a.playStore().Lookup(ctx, "live", id)
+	rec, err := a.playStore().Lookup(ask, "live", id)
+	if err != nil && ctx.Err() == nil && ask.Err() != nil && a.playStore().Readable(ctx, kept) {
+		return p, current, nil
+	}
 	if p == nil && errors.Is(err, core.ErrNotFound) {
 		known, e := a.playStore().Known(ctx, "live", id)
 		if e != nil {

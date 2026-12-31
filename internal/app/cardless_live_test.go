@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -258,4 +260,70 @@ func TestReleasedServerHandsItsChannelOn(t *testing.T) {
 		return len(stays.livetv.ViewingSessions()) == 1
 	})
 	o.oneLine()
+}
+
+// A door goes on with its play of a channel only so long without the database,
+// unless no server reaches it. A request that asked just before it knew that
+// goes on when it does, not when its app gives up.
+func TestDoorStopsAskingWhenNoServerHasTheDatabase(t *testing.T) {
+	var freeze func(bool)
+	o := newOneLinePair(t, pairOptions{through: func(database string) string {
+		u, err := url.Parse(database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.Host, freeze = freezableProxy(t, u.Host)
+		return u.String()
+	}})
+	ctx := t.Context()
+	home := 0
+	if livetv.ViewerRoute(o.channel, o.pair.apps[1].cluster.Self().ID) < livetv.ViewerRoute(o.channel, o.pair.apps[0].cluster.Self().ID) {
+		home = 1
+	}
+	door := o.pair.apps[1-home]
+	s := surfaceLiveTV{app: door, surface: "plex"}
+	info, err := s.TuneWithSession(ctx, o.viewer, o.channel, core.ClientCaps{ClientID: "tv"}, "tv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := door.routedPlay(info.ID)
+	if p == nil {
+		t.Fatal("the door has no play")
+	}
+	record := p.snapshotRecord()
+
+	freeze(true)
+	defer freeze(false)
+	until(t, "the door needs the database for its play", func() bool {
+		return door.dbAvail.Down() && !door.playStore().Readable(ctx, record)
+	})
+	found := make(chan error, 1)
+	go func() {
+		kept, _, err := door.findLive(ctx, info.ID)
+		if err == nil && kept != p {
+			err = errors.New("another play")
+		}
+		found <- err
+	}()
+	until(t, "the request waits for the record", func() bool {
+		stacks := make([]byte, 4<<20)
+		for _, g := range strings.Split(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+			if strings.Contains(g, "(*App).findLive") && strings.Contains(g, "(*PlayStore).Lookup") {
+				return true
+			}
+		}
+		return false
+	})
+	door.noteRound(&placeRound{asked: time.Now(), since: door.dbAvail.State().DownSince})
+	until(t, "the door goes on with its play", func() bool {
+		select {
+		case err = <-found:
+			return true
+		default:
+			return false
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

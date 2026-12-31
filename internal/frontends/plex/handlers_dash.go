@@ -185,7 +185,7 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 		firstSegmentAt = restartAt
 	}
 	plexWeb := strings.EqualFold(strings.TrimSpace(startPR.Product), "Plex Web")
-	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, frontend.HLSRequest{
+	q := frontend.HLSRequest{
 		SoftSubtitleStream:  sessionSoftSubtitle(entry, startPR, dec),
 		TextSubtitleStreams: s.plexTextTracks(startPR, ps.Info, dec),
 		SessionID:           p.sessionID,
@@ -202,7 +202,8 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 		QualityPinned:       p.opts.QualityPinned,
 		DASHOriginalQuality: plexWeb && entry.opts.MaxBitrateKbps == 0 && entry.caps.MaxBitrateKbps == 0 &&
 			entry.opts.MaxHeight == 0 && entry.opts.MaxWidth == 0 && !p.autoAdjustQuality,
-	})
+	}
+	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, q)
 	if err != nil {
 		s.writeStartErr(w, r, pr, err)
 		return
@@ -222,6 +223,7 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 	s.notePlexStartOffset(ps.ID, startupOffset)
 	s.bindTranscodeStarted(entry, dec, p.offset)
 	s.notePlexEncoder(p.sessionID, frontend.StreamDASH, dec, p.offset)
+	s.saveFilm(ctx, entry, q, hs)
 	s.noteManifestServed(p.sessionID, pr)
 	unlockEncoder()
 	unlockOwner()

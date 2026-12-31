@@ -3367,6 +3367,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	s.bindTranscodeStarted(entry, dec, p.offset)
 	s.saveRestartHLS(entry, hs, hlsRequest)
 	s.notePlexEncoder(p.sessionID, frontend.StreamHLS, dec, p.offset)
+	s.saveFilm(ctx, entry, hlsRequest, hs)
 	body := s.masterPlaylist(r, entry, hs, ps.Info, dec)
 	unlockEncoder()
 	unlockOwner()
@@ -4667,7 +4668,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusUnauthorized)
 		return
 	}
-	if s.serveRunningPart(w, r, pr) {
+	if s.serveRunningPart(w, r, pr) || s.resumePart(w, r, pr) {
 		return
 	}
 
@@ -5083,6 +5084,12 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		}
 		if ps.Resolution != nil {
 			play.admittedRelease = ps.Resolution.Release.ID
+		}
+		if films := s.films(); films != nil && r.Method == http.MethodGet {
+			plan := frontend.PlexFilmPlan{Part: r.URL.Path, Selector: play.release, Media: play.media}
+			if err := films.SavePlexFilm(ctx, play.session, ps.ID, plan, frontend.HLSRequest{}, nil); err != nil {
+				s.log.Warn("save Plex Part for recovery", "session", play.session, "err", err)
+			}
 		}
 		s.noteRunningPart(r, pr, play)
 	}

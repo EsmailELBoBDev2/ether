@@ -149,6 +149,8 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	var id, playlist, file string
 	var stop func()
 	switch protocol {
+	case "plex":
+		id, file, playlist, stop = plexDoorPlay(app, hls)
 	case "vela":
 		app.header = http.Header{"Authorization": {"Bearer " + info.Token}, "X-Vela-Device-Id": {"tv"}}
 		caps := `"maxWidth":1920,"maxHeight":1080,"containers":["mp4"]`
@@ -223,7 +225,10 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	}
 	var segments []string
 	var initPiece []byte
-	if hls {
+	mode := os.Getenv("ETHER_TEST_PLEX_MODE")
+	if mode == "dash" {
+		initPiece, segments = plexDASH(app, playlist)
+	} else if hls {
 
 		for depth := 0; depth < 3 && len(segments) == 0; depth++ {
 			base, err := url.Parse(playlist)
@@ -300,7 +305,40 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		time.Sleep(time.Second)
 		set(survivor)
 	}
+	if mode == "stop" {
+		app.call("GET", "/status/sessions", "")
+		app.call("GET", "/video/:/transcode/universal/stop?session="+id, "")
+		if _, e := b.playStore().Lookup(ctx, protocol, id); !errors.Is(e, core.ErrNotFound) {
+			t.Fatalf("stop: %v", e)
+		}
+		if _, ok := b.frontends.broker.PlexSessionSource(id); ok {
+			t.Fatal("Stop restored the play")
+		}
+		return
+	}
+	headers := app.header
+	if mode == "read" {
+		u, e := url.Parse(segments[3])
+		check(e)
+		q := u.Query()
+		q.Del("X-Ether-Stream-Token")
+		u.RawQuery = q.Encode()
+		segments[3] = u.RequestURI()
+		app.header = http.Header{"X-Plex-Client-Identifier": {"wrong"}}
+		denied := app.request(ctx, "GET", segments[3], "")
+		denied.Body.Close()
+		if denied.StatusCode < 400 {
+			t.Fatal("read capability accepted for a different device")
+		}
+		if _, ok := b.frontends.broker.PlexSessionSource(id); ok {
+			t.Fatal("unauthorized request restored the play")
+		}
+		app.header.Set("X-Plex-Client-Identifier", "tv")
+	} else if mode == "hls" {
+		app.header = nil
+	}
 	after := read(3)
+	app.header = headers
 	if drain {
 		set(survivor)
 	}
@@ -312,7 +350,18 @@ func TestJellyfinDoorLoss(t *testing.T) {
 			t.Fatalf("decode %v %s", err, out)
 		}
 	}
-	read(4)
+	if protocol == "plex" {
+		resumed, err := b.playStore().Lookup(ctx, protocol, id)
+		check(err)
+		read(4)
+		again, err := b.playStore().Lookup(ctx, protocol, id)
+		check(err)
+		if resumed.Node != b.cluster.Self().ID || resumed.Alias != record.Alias || again.Version != resumed.Version || again.Epoch != resumed.Epoch {
+			t.Fatal("second read did not reuse restored opening")
+		}
+	} else {
+		read(4)
+	}
 	var units int
 	check(b.db.QueryRowContext(ctx, `SELECT count(*) FROM playback_live_sessions WHERE kind='session'`).Scan(&units))
 	if units > 1 {

@@ -2305,7 +2305,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		if handled, err := b.stopUnloadedFilm(ctx, a, id, &t); handled {
 			return err
 		}
-		if b.deps.Plays != nil && filmProtocol(string(a.Protocol)) {
+		if b.deps.Plays != nil && (filmProtocol(string(a.Protocol)) || a.Protocol == "plex") {
 			ctx = context.WithValue(ctx, explicitStop{}, id)
 		}
 	}
@@ -2891,7 +2891,7 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 	if handled, err := b.stopUnloadedFilm(ctx, a, id, nil); handled {
 		return err
 	}
-	if b.deps.Plays != nil && filmProtocol(string(a.Protocol)) {
+	if b.deps.Plays != nil && (filmProtocol(string(a.Protocol)) || a.Protocol == "plex") {
 		ctx = context.WithValue(ctx, explicitStop{}, id)
 	}
 	if _, handled, err := b.forwardNeutralControl(ctx, a, id, "stop", frontend.Timeline{}, frontend.StreamRequest{}); handled {

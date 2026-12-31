@@ -32,10 +32,14 @@ func (s *Server) forwardedOwnerRefusal(r *http.Request, pr *Request) string {
 		return "no viewer"
 	}
 	entry, ok := s.transcodes.get(id)
+	recovering := pr.film != nil && pr.film.ID == id
+	if recovering {
+		entry, ok = filmEntry(pr.film), true
+	}
 	switch {
 	case !ok:
 		return "session unknown here"
-	case !entry.started || entry.playID == "":
+	case !entry.started || !recovering && entry.playID == "":
 		return "session not started here"
 	case entry.userID != pr.User.ID:
 		return "another viewer's session"
@@ -65,9 +69,13 @@ func (s *Server) forwardedOwnerRefusal(r *http.Request, pr *Request) string {
 	if err != nil || title == nil || title.Key != entry.key || !s.pluginAwarePlayable(ctx, viewer, title) {
 		return "title not playable for this viewer"
 	}
-	source, ok := s.playback().Session(entry.playID)
-	if !ok || source == nil || source.ID != entry.playID || source.UserID != entry.userID || source.Key != entry.key {
-		return "playback of the session is gone"
+	// A drain forwards the first request before a source exists here.
+	// ResumePlexFilm checks the sealed release and revision after the claim.
+	if !recovering {
+		source, ok := s.playback().Session(entry.playID)
+		if !ok || source == nil || source.ID != entry.playID || source.UserID != entry.userID || source.Key != entry.key {
+			return "playback of the session is gone"
+		}
 	}
 	if !s.acceptanceCurrent(r) {
 		return "sign-in no longer valid"

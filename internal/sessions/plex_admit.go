@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"strconv"
 	"time"
 
@@ -374,6 +375,23 @@ func (b *Broker) PlexSessionForPlayback(ctx context.Context, a frontend.SessionA
 		}
 		if id := match(); id != "" {
 			return id, nil
+		}
+		// A dead member is absent from remote(), but a stopped timeline must
+		// still find its exact sealed play without opening a replacement source.
+		if b.deps.Plays != nil {
+			records, err := b.deps.Plays.List(ctx, "plex", viewer.ID, a.Device.ID)
+			if err != nil {
+				return "", err
+			}
+			for _, p := range records {
+				var snap filmBinding
+				if json.Unmarshal(p.Payload, &snap) == nil && snap.Public.ID == p.ID && snap.Adapter != nil {
+					consider(snap.Public)
+				}
+			}
+			if id := match(); id != "" {
+				return id, nil
+			}
 		}
 	}
 	return "", core.ErrNotFound

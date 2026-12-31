@@ -422,7 +422,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		client.User = nil
 		fresh := !s.sessions.has(tid)
 		if fresh && s.cl != nil {
-			s.sessions.ensure(tid, s.cl.allocSessionKey())
+			s.sessions.ensure(tid, s.filmSessionKey(ctx, pr, owner.Generation))
 		}
 		armed := s.decisionArmed(pr, 0)
 		var changed bool

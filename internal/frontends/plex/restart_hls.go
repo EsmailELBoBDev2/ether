@@ -186,6 +186,9 @@ func (s *Server) loadRestartHLS(ctx context.Context, id string, viewer int64, cl
 }
 
 func (s *Server) readRestartableTranscode(r *http.Request, id string) (*transcodeEntry, bool) {
+	if p := FromContext(r.Context()).film; p != nil && p.ID == id {
+		return filmEntry(p), true
+	}
 	if e, ok := s.transcodes.get(id); ok {
 		return e, true
 	}

@@ -18,6 +18,7 @@ import (
 // Request is the parsed Plex request context: every X-Plex-* header (or its
 // query-string equivalent), paging, the output format and the remote address.
 type Request struct {
+	film             *frontend.PlexFilm // authentication facts for this media request only
 	startFallback    frontend.StartFallback
 	RowLocale        string
 	Token            string

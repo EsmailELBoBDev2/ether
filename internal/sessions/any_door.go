@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"time"
@@ -89,6 +90,9 @@ func (b *Broker) saveFilm(ctx context.Context, id string, ps *core.PlaySession, 
 	}
 	if p.Epoch == 0 {
 		p = playstate.PlayRecord{Kind: string(snapshot.Public.Protocol), ID: id, Viewer: snapshot.Public.ViewerID, Device: snapshot.Public.Device.ID}
+		if p.Kind == "plex" {
+			p.Alias = rand.Text()
+		}
 	}
 	var err error
 	p.Payload, err = json.Marshal(filmBinding{Generation: generation, neutralBinding: snapshot, Release: ps.SourceReleaseID(), Revision: sourceRevision(ps), Request: q, Variants: q.QualityVariants, FixedVelaRung: q.FixedVelaRung, StableTSOpening: q.StableTSOpening, SeekableTextSubtitles: q.SeekableTextSubtitles, SelectedSubtitle: q.SelectedSubtitle, Adapter: adapter, AdaptiveMaxBitrate: adaptiveMax})
@@ -143,10 +147,19 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	s := snap.session()
 	s.adapterPlan = snap.Adapter
 	pub := s.public
-	if protocol == "plex" && snap.Adapter == nil {
-		return core.ErrNotFound
+	client := clientKey(pub.Protocol, pub.Device)
+	if protocol == "plex" {
+		// Plex admits its own source with the raw device ID. Compare the
+		// exact opening and credentials authorized by the adapter before claiming.
+		opening, ok := ctx.Value(plexOpeningKey{}).(plexOpening)
+		var plan frontend.PlexFilmPlan
+		if !ok || opening.film.Alias != p.Alias || json.Unmarshal(snap.Adapter, &plan) != nil || plan != opening.film.PlexFilmPlan {
+			return core.ErrUnauthorized
+		}
+		client = pub.Device.ID
+		s.caps.RestartRangeStart = opening.start
 	}
-	if pub.ID != id || string(pub.Protocol) != protocol || pub.ViewerID != p.Viewer || pub.Device.ID != p.Device || s.grant == "" || snap.Binding.ID != id || snap.Binding.PlayID != s.playID || snap.Binding.Key != pub.Item || s.clientID != clientKey(pub.Protocol, pub.Device) {
+	if pub.ID != id || string(pub.Protocol) != protocol || pub.ViewerID != p.Viewer || pub.Device.ID != p.Device || s.grant == "" || snap.Binding.ID != id || snap.Binding.PlayID != s.playID || snap.Binding.Key != pub.Item || s.clientID != client {
 		return core.ErrUnauthorized
 	}
 	if access != nil {
@@ -195,7 +208,18 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	}
 	b.stampViewerTranscoding(viewer, &s.caps)
 	s.caps.RestartSourceID = s.playID
-	ps, err := b.prepareSurface(ctx, playback, viewer, pub.Item, s.caps, snap.Release, true)
+	var ps *core.PlaySession
+	if protocol == "plex" {
+		// Parts and timelines look up the device's source without a variant
+		// suffix. Use Plex's ordinary exact admission to preserve that identity.
+		exact, ok := b.deps.Playback.(core.ExactVariantPlayback)
+		if !ok {
+			return core.ErrNotAvailable
+		}
+		ps, err = exact.PrepareExactVariant(ctx, viewer, pub.Item, s.caps, snap.Release)
+	} else {
+		ps, err = b.prepareSurface(ctx, playback, viewer, pub.Item, s.caps, snap.Release, true)
+	}
 	if err != nil {
 		return err
 	}
@@ -406,7 +430,7 @@ func (s surface) PlayPlan(ctx context.Context, id, grant string, viewer int64, d
 // Authenticate against the sealed binding without acquiring a source.
 func (b *Broker) stopUnloadedFilm(ctx context.Context, a frontend.SessionAccess, id string, t *frontend.Timeline) (bool, error) {
 	store := b.deps.Plays
-	if store == nil || !filmProtocol(string(a.Protocol)) {
+	if store == nil || !filmProtocol(string(a.Protocol)) && a.Protocol != "plex" {
 		return false, nil
 	}
 	b.mu.Lock()

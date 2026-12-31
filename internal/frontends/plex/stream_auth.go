@@ -217,6 +217,10 @@ func (s *Server) authenticateSessionRead(r *http.Request, pr *Request) bool {
 		_, _ = s.readRestartableTranscode(r, id)
 	}
 	cap, ok := s.readCaps.lookup(readCapFrom(r))
+	if p := pr.film; p != nil {
+		cap = readCapability{sessionID: p.ID, clientID: p.ClientID, userID: p.ViewerID, key: p.Item}
+		ok = p.ReadToken != "" && p.ReadToken == readCapFrom(r)
+	}
 	if !ok {
 		return false
 	}

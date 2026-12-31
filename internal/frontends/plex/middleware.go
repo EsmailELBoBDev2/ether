@@ -256,6 +256,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 		pr := FromContext(r.Context())
+		s.lookupFilm(r, pr)
 		if pr.Token == "" && r.URL.Path == "/photo/:/transcode" {
 			if u, err := url.Parse(photoQueryValue(r.URL.Query(), "url")); err == nil {
 				if signedLiveLogoMatch(u) != nil {
@@ -282,6 +283,9 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				}
 				if id := transcodeSessionID(r.URL.Path); id != "" {
 					e, ok := s.transcodes.get(id)
+					if pr.film != nil {
+						e, ok = filmEntry(pr.film), true
+					}
 					if !ok {
 						// A valid local token is not permission for this stream. Only a
 						// bounded terminal transfer to its exact owner may decide access;

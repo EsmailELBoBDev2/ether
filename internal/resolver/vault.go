@@ -30,6 +30,13 @@ func reachesVaultCutoff(c candidate, p core.QualityProfile) bool {
 	return vaultCutoffEligible(c) && vaultCutoffQuality(c, p)
 }
 
+// startsUnsearched reports whether a held copy may start before any indexer
+// has answered: only at the cutoff the library's own exit requires, so that
+// a poorer copy never starts while a better one may be listed.
+func startsUnsearched(c candidate, req core.ResolveRequest, p core.QualityProfile) bool {
+	return reachesVaultCutoff(c, p) && viewerCutoffWishes(req, p)(c)
+}
+
 // vaultCutoffEligible is the cutoff's ranking flags: a release that ranked
 // as a fallback, below the score floor or with weak evidence never counts.
 func vaultCutoffEligible(c candidate) bool {

@@ -238,6 +238,12 @@ func (s *Service) readyAuto(ctx context.Context, req core.ResolveRequest, search
 			!tallestAllowed(c, req, profile, selection.Options.MaxHeight) && !s.noLargerNamed(search, c.pictureTier()) {
 			continue
 		}
+		// A prepared next episode has the guard above, the owner's file plays
+		// as it is, and once the indexers had their time what is known decides.
+		if mode&readyAhead == 0 && !hasSearch && !c.localFirst && !(isPrepared && prepared.PreparedAhead) &&
+			!startsUnsearched(c, req, profile) {
+			continue
+		}
 		// Without a complete search, give discovery a chance to find a
 		// copy before fast-starting a prepared encode or an unknown source.
 		if !hasSearch && c.autoVideo > autoVideoCopy {

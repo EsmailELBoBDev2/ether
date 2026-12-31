@@ -86,6 +86,12 @@ func (pass *resolvePass) tryReadySource() passAnswer {
 			}
 			return answered(res, nil)
 		}
+		// What is held and may not start yet still plays when no indexer
+		// answers.
+		pass.early.held = slices.Concat(pass.held, pass.library)
+		if pass.prepared != nil {
+			pass.early.held = append(pass.early.held, pass.prepared.Release)
+		}
 	}
 
 	if !pass.retryLibrary && !pass.forgotten && pass.pin == nil && pass.showChoice == nil && pass.titleChoice == nil && !pass.waitForLocal &&
@@ -354,6 +360,13 @@ func (pass *resolvePass) searchIndexers() passAnswer {
 			"duration_ms", pass.trace.SearchDuration.Milliseconds(),
 			"outcome", logredact.ErrorKind(pass.searchErr),
 		)
+	}
+	if (pass.searchErr != nil || len(pass.results) == 0 || pass.early.heldHandover()) && pass.heldCopyMayStart() {
+		// No indexer named a copy: what Ether holds plays.
+		noFiles := func(context.Context) []core.Release { return nil }
+		if res := s.resolveCachedCopyFit(pass.ctx, pass.req, pass.search, pass.profile, noFiles, &pass.trace, nil); res != nil {
+			return pass.answerHeldCopy(res)
+		}
 	}
 	if pass.searchErr != nil {
 		core.NoteSearchIncomplete(pass.ctx) // the search did not finish

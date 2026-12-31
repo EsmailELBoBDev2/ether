@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -74,9 +75,32 @@ func (h autoRuleHealth) Check(ctx context.Context, nzb []byte) (bool, error) {
 	return true, nil
 }
 
+// autoRuleIndexer streams its rows like the real indexer set, after wait.
+type autoRuleIndexer struct {
+	fakeIndexer
+	wait time.Duration
+	err  error
+}
+
+func (i *autoRuleIndexer) SearchWith(ctx context.Context, _ core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
+	select {
+	case <-time.After(i.wait):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if i.err != nil {
+		return nil, i.err
+	}
+	if arrived != nil {
+		arrived(i.releases)
+	}
+	return i.releases, nil
+}
+
 type autoRuleWorld struct {
 	t       *testing.T
 	s       *Service
+	indexer *autoRuleIndexer
 	title   *core.Title
 	better  core.Release
 	worse   core.Release
@@ -129,7 +153,8 @@ func newAutoRuleWorld(t *testing.T, slate autoRuleSlate, memory autoRuleMemory) 
 			return media, true
 		}
 	}
-	w.s = New(&fakeIndexer{releases: listed}, autoRuleHealth{&w.slow}, nil, cfg, opts)
+	w.indexer = &autoRuleIndexer{fakeIndexer: fakeIndexer{releases: listed}}
+	w.s = New(w.indexer, autoRuleHealth{&w.slow}, nil, cfg, opts)
 	t.Cleanup(func() { w.s.Close() })
 	w.s.SetLocalCacheStates(func(context.Context, []string) map[string]core.ReleaseCacheState {
 		if w.cached == 0 {
@@ -264,6 +289,42 @@ func TestAutoGuessesNeverOutrankBetterCopies(t *testing.T) {
 				synctest.Wait()
 			})
 		})
+	}
+}
+
+// A held copy below the cutoff asks the indexers first. When they fail or do
+// not answer within Play's startup budget, it plays.
+func TestAutoHeldCopyPlaysWhenNoIndexerAnswers(t *testing.T) {
+	for _, memory := range autoRuleMemories {
+		if !memory.saved {
+			continue
+		}
+		for name, tc := range map[string]struct {
+			wait  time.Duration
+			err   error
+			after time.Duration
+		}{
+			"search fails":      {wait: 300 * time.Millisecond, err: errors.New("down"), after: 300 * time.Millisecond},
+			"nobody answers":    {wait: time.Minute, after: core.PlayStartBudget},
+			"answers after 3 s": {wait: 3 * time.Second, after: 3 * time.Second},
+		} {
+			t.Run(memory.name+"/"+name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					w := newAutoRuleWorld(t, autoRuleLowerHeight, memory)
+					w.indexer.wait, w.indexer.err = tc.wait, tc.err
+					want := "worse"
+					if tc.err == nil && tc.wait < core.PlayStartBudget {
+						want = "better"
+					}
+					pressed := time.Now()
+					if got, took := w.play(memory.remembered), time.Since(pressed); got != want || took != tc.after {
+						t.Errorf("Auto played the %s copy after %s, want the %s copy after %s", got, took, want, tc.after)
+					}
+					time.Sleep(2 * time.Minute)
+					synctest.Wait()
+				})
+			})
+		}
 	}
 }
 

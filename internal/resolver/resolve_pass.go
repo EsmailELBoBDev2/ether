@@ -92,6 +92,7 @@ type resolvePass struct {
 	localFiles         []core.Release
 	waitForLocal       bool // a local file's check has not finished
 	library            []core.Release
+	held               []core.Release   // cached copies that wait for discovery
 	retryLibrary       bool             // the kept release that fit did not play
 	forgotten          bool             // this title's cached search was discarded
 	prepared           *core.Resolution // verified by an earlier request

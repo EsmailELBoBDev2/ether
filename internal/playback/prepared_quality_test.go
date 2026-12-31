@@ -1,7 +1,6 @@
 package playback
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -230,7 +229,6 @@ func TestPreparedCopyIsTheOnePlayWouldChoose(t *testing.T) {
 		film     bool
 		race     bool // Play comes while the first NZB is on its way
 		want     string
-		instead  string   // what Play takes after the preparation, if not want
 		prepared []string // what the preparation asked for
 		fetches  bool     // Play has to fetch its file
 	}{
@@ -291,8 +289,8 @@ func TestPreparedCopyIsTheOnePlayWouldChoose(t *testing.T) {
 			},
 			want:     "Boundary.Bay.S04E02.1080p.WEB-DL.H.264-ONE",
 			prepared: []string{"nzb 2-feed-720p", "search one"},
-			// The indexer rests after the failure, so that Play can't ask it either.
-			instead: "Boundary.Bay.S04E02.720p.WEB-DL.H.264-FEED",
+			// The prepared 720p is below the cutoff, so Play asks the indexer again.
+			fetches: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -327,8 +325,8 @@ func TestPreparedCopyIsTheOnePlayWouldChoose(t *testing.T) {
 			}
 			// A list may be completed behind Play. Only a file is asked for by Play alone.
 			files := slices.DeleteFunc(w.take(), func(what string) bool { return strings.HasPrefix(what, "search") })
-			if want := cmp.Or(tc.instead, tc.want); got != want || (len(files) > 0) != tc.fetches {
-				t.Errorf("after the preparation Play took %s and fetched %q; want %s, fetching %v", got, files, want, tc.fetches)
+			if got != tc.want || (len(files) > 0) != tc.fetches {
+				t.Errorf("after the preparation Play took %s and fetched %q; want %s, fetching %v", got, files, tc.want, tc.fetches)
 			}
 		})
 	}

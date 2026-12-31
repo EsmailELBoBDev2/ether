@@ -190,9 +190,7 @@ func (pass *resolvePass) tryPin() passAnswer {
 // tryCachedCopy answers Auto from a cached copy that already fits.
 func (pass *resolvePass) tryCachedCopy() passAnswer {
 	s := pass.s
-	if autoFastStart(pass.ctx, pass.req, &pass.trace, savedChoices{pin: pass.pin != nil,
-		title: func() bool { return s.viewerTitleChoiceForResolve(pass.ctx, pass.req, pass.exclude) != nil },
-		show:  func() bool { return s.viewerShowChoiceForResolve(pass.req) != nil }}) && knownCopyOnly(pass.ctx, pass.req, pass.profile) {
+	if pass.heldCopyMayStart() {
 		search := s.cachedSearchRequest(pass.title)
 		search.Sources = s.playSources(pass.profile)
 		// With a complete search held, ordinary ranking answers without
@@ -214,14 +212,27 @@ func (pass *resolvePass) tryCachedCopy() passAnswer {
 			}
 			return s.localFilesFor(ctx, search)
 		}
-		if res := s.resolveCachedCopyFit(pass.ctx, pass.req, search, pass.profile, readLocalFiles, &pass.trace); res != nil {
-			if pass.req.Prefer != "" {
-				pass.selector, pass.slotRelease = pass.req.Prefer, res.Release.ID
-			}
-			return answered(res, nil)
+		if res := s.resolveCachedCopyFit(pass.ctx, pass.req, search, pass.profile, readLocalFiles, &pass.trace, &pass.held); res != nil {
+			return pass.answerHeldCopy(res)
 		}
 	}
 	return nextStage
+}
+
+// heldCopyMayStart reports whether this is an Auto Play that a copy Ether
+// already holds may answer.
+func (pass *resolvePass) heldCopyMayStart() bool {
+	s := pass.s
+	return autoFastStart(pass.ctx, pass.req, &pass.trace, savedChoices{pin: pass.pin != nil,
+		title: func() bool { return s.viewerTitleChoiceForResolve(pass.ctx, pass.req, pass.exclude) != nil },
+		show:  func() bool { return s.viewerShowChoiceForResolve(pass.req) != nil }}) && knownCopyOnly(pass.ctx, pass.req, pass.profile)
+}
+
+func (pass *resolvePass) answerHeldCopy(res *core.Resolution) passAnswer {
+	if pass.req.Prefer != "" {
+		pass.selector, pass.slotRelease = pass.req.Prefer, res.Release.ID
+	}
+	return answered(res, nil)
 }
 
 // tryLocalFile plays a file the owner already has before searching.

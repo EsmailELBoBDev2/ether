@@ -40,7 +40,11 @@ type cachedCopyEvidence struct {
 	stored  core.Release
 }
 
-func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, readLocalFiles func(context.Context) []core.Release, trace *Trace) *core.Resolution {
+// resolveCachedCopyFit plays a copy Ether already holds. ahead is non-nil when
+// it is asked before discovery: the copy must then reach the cutoff, and ahead
+// receives the copies Ether holds. With nil no indexer has named a copy, and
+// the best held one plays whatever its quality.
+func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, readLocalFiles func(context.Context) []core.Release, trace *Trace, ahead *[]core.Release) *core.Resolution {
 	if req.Title.Type != core.TypeMovie && req.Title.Type != core.TypeEpisode {
 		return nil
 	}
@@ -167,6 +171,13 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 			ready[id] = entry
 		}
 	}
+	if ahead != nil {
+		for _, id := range ids {
+			if entry, ok := ready[id]; ok {
+				*ahead = append(*ahead, entry.release)
+			}
+		}
+	}
 	if len(ready) == 0 || attempt.Err() != nil {
 		return nil
 	}
@@ -252,7 +263,7 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 		switch {
 		case target == 0 || c.rel.Info.Height != target:
 			block = "height"
-		case compareQualityRanks(c, *best) != 0:
+		case compareQualityRanks(c, *best) != 0 || ahead != nil && !c.localFirst && !startsUnsearched(c, req, profile):
 			block = "quality"
 		case !c.videoProbed || info.Video().Codec == "" || c.sizeFit < 0 || videoOff && c.videoPenalty > 0:
 			block = "device"

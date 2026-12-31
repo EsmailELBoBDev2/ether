@@ -192,6 +192,13 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 				wantID, wantPayload := dv.ID, "stored-payload"
 				if tc.wantCopy {
 					wantID, wantPayload = hdID, "nzb:"+hdID
+					// The 1080p copy is below the cutoff: it waits for the
+					// indexers, and plays when none has answered in time.
+					if got != nil || err != nil {
+						t.Fatalf("a copy below the cutoff skipped discovery: %+v, %v", got, err)
+					}
+					time.Sleep(core.PlayStartBudget + time.Second)
+					synctest.Wait()
 				}
 				if err != nil || got == nil || got.Release.ID != wantID || string(got.NZB) != wantPayload {
 					t.Fatalf("before releasing live search got %+v, %v, want ready release %q", got, err, wantID)
@@ -232,7 +239,7 @@ func TestPreparedAutoMobileQualificationGuards(t *testing.T) {
 	}
 	probed := func(r core.Release) (core.MediaInfo, bool) {
 		video := core.StreamInfo{Type: "video", Codec: "h264", Width: 1920, Height: 1080}
-		if r.ID == dv.ID {
+		if r.ID == dv.ID || r.ID == "debrid-uhd" {
 			video = core.StreamInfo{Type: "video", Codec: "hevc", Width: 3840, Height: 2160}
 		}
 		return core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{
@@ -333,8 +340,9 @@ func TestPreparedAutoMobileQualificationGuards(t *testing.T) {
 	t.Run("debrid payload validates expiry and provider allowlist", func(t *testing.T) {
 		clock := &fakeClock{t: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)}
 		debridRel := withParsed(core.Release{
-			ID: "debrid-hd", Protocol: core.ProtocolTorrent,
-			Name: "Dune.2021.1080p.BluRay.x264-DEBRID", Size: 12000 << 20,
+			// Only a copy at the cutoff starts before discovery.
+			ID: "debrid-uhd", Protocol: core.ProtocolTorrent,
+			Name: "Dune.2021.2160p.UHD.BluRay.x265-DEBRID", Size: 40000 << 20,
 			InfoHash:     "0123456789abcdef0123456789abcdef01234567",
 			DebridCached: []string{config.DebridRealDebrid},
 		})

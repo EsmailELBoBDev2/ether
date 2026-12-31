@@ -4045,7 +4045,10 @@ func checkPartialResponse(resp *http.Response, start, end, size int64) error {
 	if err := checkContentRange(resp.Header.Get("Content-Range"), start, end, size); err != nil {
 		return err
 	}
-	if want := min(end, size-1) - start + 1; resp.ContentLength > 0 && resp.ContentLength != want {
+	// The Content-Range above is the proof of what the body holds. A host
+	// that states more there, such as the whole file's length, is mistaken,
+	// and get reads no further than the range.
+	if want := min(end, size-1) - start + 1; resp.ContentLength > 0 && resp.ContentLength < want {
 		return fmt.Errorf("debrid: partial response is %d bytes, expected %d: %w", resp.ContentLength, want, core.ErrSourceUnavailable)
 	}
 	return nil
@@ -4173,6 +4176,9 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 				body.received = p.Received
 			}
 			body.silence, body.media = silenceFrom(c), resp.StatusCode/100 == 2
+			if want := min(end, size-1) - start + 1; resp.StatusCode == http.StatusPartialContent && want > 0 && resp.ContentLength > want {
+				body.bounded, body.left = true, want
+			}
 			resp.Body = body
 			if pluginDemand && (resp.StatusCode == http.StatusPartialContent ||
 				resp.StatusCode == http.StatusOK && start == 0 && resp.ContentLength == size && !rangeErrorDocument(resp)) {
@@ -4505,6 +4511,10 @@ type stallBody struct {
 	silence  *silenceClock
 	media    bool // and no page that explains an error
 	ended    sync.Once
+	// bounded marks a range whose answer claims more bytes than were asked
+	// for: left of them remain to be read, and no more are.
+	bounded bool
+	left    int64
 }
 
 func newStallBody(rc io.ReadCloser, d time.Duration, stop context.CancelFunc, release func()) *stallBody {
@@ -4517,10 +4527,17 @@ func newStallBody(rc io.ReadCloser, d time.Duration, stop context.CancelFunc, re
 }
 
 func (b *stallBody) Read(p []byte) (int, error) {
+	if b.bounded {
+		if b.left <= 0 {
+			return 0, io.EOF
+		}
+		p = p[:min(int64(len(p)), b.left)]
+	}
 	if b.timer != nil {
 		b.timer.Reset(b.d)
 	}
 	n, err := b.rc.Read(p)
+	b.left -= int64(n)
 	if b.timer != nil {
 		b.timer.Stop()
 	}
@@ -4539,6 +4556,11 @@ func (b *stallBody) Read(p []byte) (int, error) {
 func (b *stallBody) Close() error {
 	if b.timer != nil {
 		b.timer.Stop()
+	}
+	if b.bounded {
+		// The connection still claims bytes nobody will read. Ending the
+		// request first keeps Close from draining or pooling it.
+		b.stop()
 	}
 	err := b.rc.Close()
 	b.stop()

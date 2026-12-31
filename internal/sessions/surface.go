@@ -275,6 +275,17 @@ func (s surface) Markers(ctx context.Context, a frontend.SessionAccess, id strin
 	}
 	return s.broker.Markers(ctx, a, id)
 }
+
+// TellDevice reaches players of this surface only.
+func (s surface) TellDevice(ctx context.Context, a frontend.SessionAccess, text string) {
+	if broker, ok := s.broker.(interface {
+		TellDevice(context.Context, frontend.SessionAccess, string)
+	}); ok {
+		a.Protocol = s.protocol
+		broker.TellDevice(ctx, a, text)
+	}
+}
+
 func (s surface) ServeMedia(w http.ResponseWriter, r *http.Request) {
 	if scoped, ok := s.broker.(interface {
 		ServeMediaFor(frontend.Protocol, http.ResponseWriter, *http.Request)

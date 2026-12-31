@@ -2200,14 +2200,34 @@ func (i *instance) playbackInfoFailure(w http.ResponseWriter, r *http.Request, v
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}
-	i.playbackInfoError(w, v, stage, err, r.Header.Get("Accept-Language"))
+	i.sayWhy(r, err, i.playbackInfoError(w, v, stage, err, r.Header.Get("Accept-Language")))
+}
+
+// sayWhy also shows a refusal's reason on the player that asked. Jellyfin Web
+// words a refused play from its ErrorCode alone and drops the Message, so a
+// reason that no ErrorCode tells would never be read.
+func (i *instance) sayWhy(r *http.Request, err error, reason string) {
+	var bedtime *frontend.ErrBedtime
+	if reason == "" || frontend.RecordingHoldsMessage(err) == "" && !errors.Is(err, frontend.ErrStreamLimit) && !errors.As(err, &bedtime) {
+		return
+	}
+	player, ok := i.host.Sessions.(interface {
+		TellDevice(context.Context, frontend.SessionAccess, string)
+	})
+	if !ok {
+		return
+	}
+	if viewer, _, e := i.viewer(r); e == nil && viewer != nil {
+		player.TellDevice(r.Context(), frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: i.protocol}, reason)
+	}
 }
 
 // PlaybackInfo errors must be successful protocol responses: jellyfin-web
 // reads ErrorCode only on a resolved request, and otherwise shows its generic
 // network error. Admission failures retain 503 and Retry-After so clients
 // can retry once capacity returns. Keep failure stages in server diagnostics.
-func (i *instance) playbackInfoError(w http.ResponseWriter, v *frontend.Viewer, stage string, err error, languages ...string) {
+// It returns the Message of the answer, "" when it sent none.
+func (i *instance) playbackInfoError(w http.ResponseWriter, v *frontend.Viewer, stage string, err error, languages ...string) string {
 	if i.host.Log != nil {
 		i.host.Log.Warn("PlaybackInfo failed", "protocol", i.protocol, "stage", stage, "err", err)
 	}
@@ -2217,10 +2237,10 @@ func (i *instance) playbackInfoError(w http.ResponseWriter, v *frontend.Viewer, 
 		if errors.Is(err, frontend.ErrVideoTranscodingDisabled) {
 			// Emby and the pass-through cases get the viewer's own wording too.
 			http.Error(w, frontend.VideoTranscodingOffMessage(i.host.ViewerPolicy, v), http.StatusUnprocessableEntity)
-			return
+			return ""
 		}
 		streamError(i.protocol, w, err, languages...)
-		return
+		return ""
 	}
 	code := "NoCompatibleStream"
 	if serverFull || errors.Is(err, frontend.ErrUnauthorized) {
@@ -2248,6 +2268,8 @@ func (i *instance) playbackInfoError(w http.ResponseWriter, v *frontend.Viewer, 
 		body["Message"] = reqLang.Error()
 	}
 	jsonReply(w, body)
+	message, _ := body["Message"].(string)
+	return message
 }
 
 func directFilePath(path string) bool {
@@ -2576,6 +2598,10 @@ func (i *instance) liveTuneError(w http.ResponseWriter, r *http.Request, err err
 	if detail.UpstreamStatus >= 300 || detail.Code == "source_cooldown" { // the number is for the owner, in the history
 		detail.Message = frontend.LiveTVChannelUnavailableMessage(r.Header.Get("Accept-Language"))
 	}
+	var bedtime *frontend.ErrBedtime
+	if errors.As(err, &bedtime) {
+		detail.Message = bedtime.Error()
+	}
 	var serverLimit *frontend.ServerStreamLimitError
 	serverFull := errors.As(err, &serverLimit)
 	code := "NoCompatibleStream"
@@ -2584,6 +2610,7 @@ func (i *instance) liveTuneError(w http.ResponseWriter, r *http.Request, err err
 	} else if errors.Is(err, frontend.ErrStreamLimit) {
 		code = "RateLimitExceeded"
 	}
+	i.sayWhy(r, err, detail.Message)
 	w.Header().Set("X-Ether-LiveTV-Error", detail.Code)
 	jsonReply(w, map[string]any{"MediaSources": []any{}, "PlaySessionId": "", "ErrorCode": code, "Message": detail.Message, "LiveTVErrorCode": detail.Code})
 }

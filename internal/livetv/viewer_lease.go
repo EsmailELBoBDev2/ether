@@ -37,7 +37,9 @@ func (s *Service) ViewerLogin(id string) string {
 // A recorder can join an existing relay or a broadcast without taking a
 // second grant. Keep the original lease policy while it can share inputs.
 func (s *Service) transferViewerPlaces() bool {
-	if s.alone() || s.o.Transferable != nil && !s.o.Transferable() {
+	// Use one membership sample. The placement poll can still say
+	// "alone" for five seconds after the capable peer has joined.
+	if s.o.Transferable != nil && !s.o.Transferable() || s.o.Transferable == nil && s.alone() {
 		return false
 	}
 	s.mu.Lock()

@@ -335,7 +335,7 @@ func TestViewerRestoresLongLoginBeforeSharing(t *testing.T) {
 			db := store.OpenTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				capable := true
-				s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }, Transferable: func() bool { return capable }})
+				s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return true }, Transferable: func() bool { return capable }})
 				defer s.Close()
 				l, cut := placedStream(t, s)
 				close(l.transferable)

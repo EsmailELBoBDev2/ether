@@ -181,7 +181,7 @@ func (g *Gate) tryServe(w http.ResponseWriter, r *http.Request) bool {
 		counted = false
 		g.done()
 	}
-	if outage.Down() {
+	if outage.Down() && !probes(r) {
 		media := outage.media.Load()
 		return media != nil && (*media)(*app, w, r)
 	}

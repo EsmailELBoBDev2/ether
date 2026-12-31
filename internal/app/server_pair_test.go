@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plextv"
+	"github.com/braedonsaunders/ether/internal/startup"
 )
 
 type pairOptions struct {
@@ -179,8 +180,11 @@ func (p *serverPair) startMember(t *testing.T, dir string, n int, accept bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewUnstartedServer(a.Handler())
-	holdPlayMedia(server.Config) // as the front door does
+	// As the front door does.
+	gate := &startup.Gate{Tracker: startup.NewTracker("", nil), DatabaseOutage: func() *startup.DatabaseOutage { return a.dbOutage }}
+	gate.Open(a.Handler())
+	server := httptest.NewUnstartedServer(gate)
+	holdPlayMedia(server.Config)
 	server.Start()
 	a.frontends.start(ctx, server.Listener.Addr())
 	t.Cleanup(func() {

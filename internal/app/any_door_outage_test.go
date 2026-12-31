@@ -2,6 +2,7 @@ package app
 
 import (
 	"net"
+	"net/http"
 	"net/url"
 	"sync"
 	"testing"
@@ -99,6 +100,20 @@ func TestConversionThroughDatabaseOutage(t *testing.T) {
 	}
 }
 
+func probe(t *testing.T, address string) int {
+	t.Helper()
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, address, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
 func conversionThroughOutage(t *testing.T, what string) {
 	ctx := t.Context()
 	lost := what == "converter-dies"
@@ -137,12 +152,25 @@ func conversionThroughOutage(t *testing.T, what string) {
 		<-thawed
 	} else {
 		// The app is never told of an error. A server that can't give a piece
-		// yet holds the request.
+		// yet holds the request. Nor is a balancer, or whatever restarts a server
+		// that doesn't answer: that would end the play.
+		refused := false
 		for away() && f.next < len(f.segments) {
 			f.play()
+			for _, server := range f.pair.urls {
+				refused = refused || probe(t, server+"/ether/api/bootstrap") == http.StatusServiceUnavailable
+				for _, path := range []string{"/ether/api/ready", "/ether/api/health"} {
+					if code := probe(t, server+path); code != http.StatusOK {
+						t.Fatalf("%s says %d while no server has the database", path, code)
+					}
+				}
+			}
 			time.Sleep(time.Minute / time.Duration(len(f.segments)-6))
 		}
 		<-thawed
+		if !refused {
+			t.Fatal("no server noticed that the database was away")
+		}
 		if f.next-before < 4 {
 			t.Fatalf("only %d pieces while the database was away", f.next-before)
 		}

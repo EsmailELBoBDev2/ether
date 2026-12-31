@@ -240,10 +240,15 @@ func (s *Service) Report(ctx context.Context, o Occurrence) {
 		return
 	}
 	s.recordMu.Lock()
-	opened, reopened, r, seq, err := s.record(ctx, o)
-	for try := 0; try < 3 && uniqueViolation(err) && ctx.Err() == nil; try++ {
+	var (
+		opened, reopened bool
+		r                *record
+		seq              int64
+	)
+	err := again(ctx, func() (err error) {
 		opened, reopened, r, seq, err = s.record(ctx, o)
-	}
+		return err
+	})
 	if err == nil {
 		s.noteRecoverable(r)
 	}
@@ -305,6 +310,10 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 			prior = nil
 		}
 	}
+	ref, err := nextRef(ctx, tx)
+	if err != nil {
+		return false, false, nil, 0, err
+	}
 	r, err = s.openSubjectProblem(ctx, tx, o)
 	if err != nil {
 		return false, false, nil, 0, err
@@ -343,7 +352,7 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 	switch {
 	case decision.create:
 		opened = !decision.history
-		r = &record{ID: newID(), Type: o.Type, Subject: o.Subject, Severity: sp.severity, Status: StatusOpen,
+		r = &record{ID: newID(), Ref: ref, Type: o.Type, Subject: o.Subject, Severity: sp.severity, Status: StatusOpen,
 			FirstSeen: o.At, LastSeen: o.At, Facts: map[string]string{}}
 		r.Occurrences = decision.credit
 		if len(o.logLines) > 0 {
@@ -574,7 +583,15 @@ func (s *Service) setStatusAt(ctx context.Context, id, status, by, kind, text st
 	return err
 }
 
-func (s *Service) changeStatusAt(ctx context.Context, id, status, by, kind, text string, at time.Time, match func(*record) bool) (*record, error) {
+func (s *Service) changeStatusAt(ctx context.Context, id, status, by, kind, text string, at time.Time, match func(*record) bool) (r *record, err error) {
+	err = again(ctx, func() (err error) {
+		r, err = s.changeStatusOnce(ctx, id, status, by, kind, text, at, match)
+		return err
+	})
+	return r, err
+}
+
+func (s *Service) changeStatusOnce(ctx context.Context, id, status, by, kind, text string, at time.Time, match func(*record) bool) (*record, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

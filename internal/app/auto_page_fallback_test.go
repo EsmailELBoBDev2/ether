@@ -183,20 +183,29 @@ func (f *fallbackPage) watched(ps *core.PlaySession) {
 	}
 }
 
-// opened reads the page, waits until a copy is prepared for it and reads it again.
-func (f *fallbackPage) opened(want string) string {
-	f.t.Helper()
+// caps names the app as its prepared copy is kept: Plex by the identifier it
+// sends, the other apps with their protocol in front.
+func (f *fallbackPage) caps() core.ClientCaps {
 	device := "device"
 	if f.p == "vela" || f.p == "silo" {
 		device = "dev-" + string(f.p)
 	}
-	caps := core.ClientCaps{Protocol: f.p, ClientID: frontend.PlaybackClientID(f.p, device)}
+	if f.p != "plex" {
+		device = frontend.PlaybackClientID(f.p, device)
+	}
+	return core.ClientCaps{Protocol: f.p, ClientID: device}
+}
+
+// opened reads the page, waits until a copy is prepared for it and reads it
+// again. A Plex page with saved tracks prepares nothing: it is done once it
+// names plexName.
+func (f *fallbackPage) opened(plexName string) string {
+	f.t.Helper()
 	f.c.labelAndTracks(f.p)
 	for began := time.Now(); ; time.Sleep(20 * time.Millisecond) {
 		label, _, _ := f.c.labelAndTracks(f.p)
-		// Plex keys its prepared copy by the app's own declaration.
-		_, warm, _ := f.a.playback.WarmProbeRelease(f.v, caps, pageFilm.Key)
-		if f.p == "plex" && strings.Contains(label, want) || warm == "A" || warm == "B" {
+		_, warm, _ := f.a.playback.WarmProbeRelease(f.v, f.caps(), pageFilm.Key)
+		if warm == "A" || warm == "B" || f.p == "plex" && plexName != "" && strings.Contains(label, plexName) {
 			label, _, _ = f.c.labelAndTracks(f.p)
 			return label
 		}
@@ -243,11 +252,8 @@ func TestPageNoteYieldsToPinAndFailover(t *testing.T) {
 				f := newFallbackPage(t, p)
 				f.watched(f.play("", "seed"))
 				f.restart()
-				// Plex names the measured picture, which is 720p for B too.
-				want := "1080"
-				if p == "plex" {
-					want = "720"
-				}
+				// Empty for a failover: B may die only when the page is done with it.
+				want := ""
 				if state == "pinned" {
 					want = "720"
 					if err := (&appResolverService{a: f.a}).PinRelease(t.Context(), pageFilm.Key, "A", ""); err != nil {
@@ -258,7 +264,7 @@ func TestPageNoteYieldsToPinAndFailover(t *testing.T) {
 				if state == "failover" {
 					// The fixture's B holds A's 720p picture, so only the name tells them apart.
 					f.media.dead.Store(true)
-					f.a.playback.DiscardWarm(f.v, core.ClientCaps{Protocol: p, ClientID: frontend.PlaybackClientID(p, "device")}, pageFilm.Key)
+					f.a.playback.DiscardWarm(f.v, f.caps(), pageFilm.Key)
 				}
 				ps := f.play("", "play")
 				after, _, _ := f.c.labelAndTracks(p)

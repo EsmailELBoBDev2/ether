@@ -227,6 +227,9 @@ var tierUntouchedTables = []string{
 	"markers_cache_reset", // Singleton flag for the marker cache format backfill.
 	// Sealed playback reservations name a session and generation, never a title.
 	"clusterplayback_unpublished",
+	// A sealed record per running play, gone when it ends. Its title is in the
+	// play's plex_sessions row, a touch source.
+	"clusterplayback_plays",
 	// Receipt claims are durable until expiry to enforce at-most-once
 	// interactions. The digest and action carry no title key.
 	"experience_receipt_token_claims",

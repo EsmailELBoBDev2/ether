@@ -67,8 +67,14 @@ export function LivePreview({
     },
     [viewer],
   );
-  const { video, phase, error, session, muted, quality, setAttempt, toggleMute } =
-    useLivePreview(play, tv.stopPreview, 3, `${API_BASE}/livetv/`, handleError, previewStop);
+  const { video, phase, error, session, muted, quality, setAttempt, toggleMute } = useLivePreview(
+    play,
+    tv.stopPreview,
+    3,
+    `${API_BASE}/livetv/`,
+    handleError,
+    previewStop,
+  );
   if (pinDialog) {
     const create = pinDialog === "create";
     const submit = () => {

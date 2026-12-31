@@ -27,8 +27,11 @@ export function PluginLivePreview({
     [libraryId, item.id, tabKey],
   );
   const stop = useCallback((id: string) => librariesApi.stopLive(libraryId, id), [libraryId]);
-  const { video, phase, error, session, muted, quality, setAttempt, toggleMute } =
-    useLivePreview(play, stop, 2);
+  const { video, phase, error, session, muted, quality, setAttempt, toggleMute } = useLivePreview(
+    play,
+    stop,
+    2,
+  );
   const title = session?.title || item.title;
 
   return (

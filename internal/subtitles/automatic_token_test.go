@@ -135,7 +135,7 @@ func (f *tokenService) counts() (logins, downloads int) {
 
 func (f *tokenService) row(key core.RatingKey, lang string) (status string, spent, failures int64) {
 	f.t.Helper()
-	if err := f.budget.db.QueryRowContext(f.t.Context(), `SELECT status,spent,failures FROM subtitles_auto_attempts WHERE viewer_id=1 AND rating_key=? AND language=?`,
+	if err := f.budget.db.QueryRowContext(f.t.Context(), `SELECT status,spent,failures FROM subtitles_auto_releases WHERE viewer_id=1 AND rating_key=? AND language=?`,
 		int64(key), lang).Scan(&status, &spent, &failures); err != nil {
 		f.t.Fatal(err)
 	}

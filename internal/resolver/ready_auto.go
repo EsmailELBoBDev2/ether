@@ -505,7 +505,7 @@ func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, ind
 		if cachedUsenetPrecedes(pick, lead) && i > index {
 			continue
 		}
-		if i < index && (!sameQuality(lead, pick) || cachedUsenetPrecedes(lead, pick)) || pick.rel.Score < lead.rel.Score-margin {
+		if i < index && (!sameQuality(lead, pick) || compareQualityRanks(lead, pick) < 0 || cachedUsenetPrecedes(lead, pick)) || pick.rel.Score < lead.rel.Score-margin {
 			return false
 		}
 	}

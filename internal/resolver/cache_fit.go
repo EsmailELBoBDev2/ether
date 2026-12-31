@@ -209,19 +209,30 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 	}
 	wanted := wantedAudio(profile, req.User, s.catalogLanguage())
 	subs := wantedSubtitles(req.User)
+	// A ready copy may pass only copies it ties with on the whole quality
+	// order, so the best known copy, ready or not, sets the mark.
+	var best *candidate
+	eligible := func(c candidate) bool {
+		h := c.rel.Info.Height
+		return h > 0 && (heightCap == 0 || h <= heightCap) && (c.langOK || c.audioUnverified) && s.cachedFitProfileBlock(req, profile, c) == ""
+	}
+	better := func(a, b candidate) int {
+		return cmp.Or(compareQualityRanks(a, b), cmp.Compare(b.rel.Info.Height, a.rel.Info.Height))
+	}
+	for i := range fitted {
+		if eligible(fitted[i]) && (best == nil || better(fitted[i], *best) < 0) {
+			best = &fitted[i]
+		}
+	}
 	target, tracks := 0, 0
 	preferredStereo := false
-	for _, c := range fitted {
-		h := c.rel.Info.Height
-		if h <= 0 || heightCap > 0 && h > heightCap || !c.langOK && !c.audioUnverified || s.cachedFitProfileBlock(req, profile, c) != "" {
-			continue
-		}
-		if h > target {
-			target, tracks, preferredStereo = h, 0, false
-		}
-		if h == target {
-			tracks = max(tracks, c.trackPreference)
-			preferredStereo = preferredStereo || c.preferredStereo
+	if best != nil {
+		target = best.rel.Info.Height
+		for _, c := range fitted {
+			if eligible(c) && better(c, *best) == 0 {
+				tracks = max(tracks, c.trackPreference)
+				preferredStereo = preferredStereo || c.preferredStereo
+			}
 		}
 	}
 
@@ -241,6 +252,8 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 		switch {
 		case target == 0 || c.rel.Info.Height != target:
 			block = "height"
+		case compareQualityRanks(c, *best) != 0:
+			block = "quality"
 		case !c.videoProbed || info.Video().Codec == "" || c.sizeFit < 0 || videoOff && c.videoPenalty > 0:
 			block = "device"
 		case streamScoped && !preparedMatchesRelease(prepared, c.rel):

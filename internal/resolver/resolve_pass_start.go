@@ -195,6 +195,11 @@ func (pass *resolvePass) tryCachedCopy() passAnswer {
 		show:  func() bool { return s.viewerShowChoiceForResolve(pass.req) != nil }}) && knownCopyOnly(pass.ctx, pass.req, pass.profile) {
 		search := s.cachedSearchRequest(pass.title)
 		search.Sources = s.playSources(pass.profile)
+		// With a complete search held, ordinary ranking answers without
+		// asking any indexer, and a cached copy only breaks a tie there.
+		if held, ok := s.searchEntryFor(search); ok && !held.incomplete {
+			return nextStage
+		}
 		// A file the owner has plays before any copy Ether fetched earlier.
 		mayHaveLocal := s.mayHaveLocalFileFor(pass.ctx, search)
 		if mayHaveLocal {

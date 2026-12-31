@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
@@ -374,12 +373,9 @@ func (s surface) SavePlayPlan(ctx context.Context, id string, raw []byte) error 
 		return err
 	}
 	defer unlock()
-	p, err = b.deps.Plays.Lookup(ctx, string(s.protocol), id)
-	if err != nil {
-		return err
-	}
+	p, ok = b.deps.Plays.Newest(string(s.protocol), id)
 	var binding filmBinding
-	if !b.deps.Plays.Owns(p) || json.Unmarshal(p.Payload, &binding) != nil {
+	if !ok || json.Unmarshal(p.Payload, &binding) != nil {
 		return core.ErrNotAvailable
 	}
 	binding.Adapter = raw
@@ -449,7 +445,7 @@ func (b *Broker) stopUnloadedFilm(ctx context.Context, a frontend.SessionAccess,
 		own = local.playRecord
 	}
 	b.mu.Unlock()
-	if local != nil && (own.Epoch == 0 || store.Current(ctx, own)) {
+	if local != nil && (own.Epoch == 0 || store.Readable(ctx, own)) {
 		return false, nil
 	}
 	p, err := store.Lookup(ctx, string(a.Protocol), id)
@@ -487,7 +483,8 @@ func (b *Broker) stopUnloadedFilm(ctx context.Context, a frontend.SessionAccess,
 }
 
 // playMoved says that this server no longer serves the film: another one has
-// taken it over, or may at any moment. Only the viewer can stop it then.
+// taken it over, or may at any moment. Only the viewer can stop it then. It
+// takes an answer to say so: a database that is slow or silent moves nothing.
 func (b *Broker) playMoved(ctx context.Context, protocol frontend.Protocol, id string) bool {
 	store := b.deps.Plays
 	if store == nil || !filmProtocol(string(protocol)) {
@@ -501,10 +498,17 @@ func (b *Broker) playMoved(ctx context.Context, protocol frontend.Protocol, id s
 	}
 	b.mu.Unlock()
 	if local != nil {
-		return own.Epoch > 0 && (store.Draining() || !store.Readable(ctx, own))
+		if own.Epoch == 0 {
+			return false
+		}
+		if store.Draining() || store.Lost(own) {
+			return true
+		}
+		p, err := store.Lookup(ctx, string(protocol), id)
+		return err == nil && (p.Pending || p.Epoch != own.Epoch)
 	}
 	_, err := store.Lookup(ctx, string(protocol), id)
-	return !errors.Is(err, core.ErrNotFound)
+	return err == nil
 }
 
 type explicitStop struct{}

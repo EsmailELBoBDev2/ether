@@ -2312,6 +2312,9 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 			ctx = context.WithValue(ctx, explicitStop{}, id)
 		}
 	}
+	if handled, err := b.queueFilmProgress(ctx, a, id, t); handled {
+		return err
+	}
 	if _, handled, err := b.forwardNeutralControl(ctx, a, id, "report", t, frontend.StreamRequest{}); handled {
 		return err
 	}

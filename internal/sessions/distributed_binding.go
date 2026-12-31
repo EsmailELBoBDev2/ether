@@ -84,7 +84,7 @@ func (b *Broker) saveNeutralBinding(ctx context.Context, id string, force bool) 
 }
 func (b *Broker) neutralCurrent(ctx context.Context, s *brokerSession) bool {
 	if s.playRecord.Epoch != 0 {
-		return b.deps.Plays.Current(ctx, s.playRecord)
+		return b.deps.Plays.Readable(ctx, s.playRecord)
 	}
 	if !s.distributed {
 		return true

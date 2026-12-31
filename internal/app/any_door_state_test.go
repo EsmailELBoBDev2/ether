@@ -70,7 +70,9 @@ func TestPlayTakeoverFences(t *testing.T) {
 	old, err := a.plays.Save(ctx, first)
 	check(err)
 	check(a.plays.Stop(ctx, old))
-	if _, err = a.plays.Save(ctx, first); !errors.Is(err, playstate.ErrDenied) {
+	stale := first
+	stale.Age = time.Minute
+	if _, err = a.plays.Save(ctx, stale); !errors.Is(err, playstate.ErrDenied) {
 		t.Fatal("resurrected stopped opening")
 	}
 	first.Alias = "second"
@@ -83,6 +85,24 @@ func TestPlayTakeoverFences(t *testing.T) {
 		t.Fatal("late Stop closed newer opening")
 	}
 	check(a.plays.Stop(ctx, reopened))
+	// Openings count in the order they began, not the order they are saved,
+	// also when the holder is the one that opens again.
+	given := playstate.PlayRecord{ID: "race", Kind: "plex", Viewer: pair.owner, Device: "tv", Alias: "opened", Age: time.Minute, Payload: json.RawMessage(`{}`)}
+	held, err := b.plays.Save(ctx, given)
+	check(err)
+	held.Alias, held.Age = "retry", time.Second
+	held, err = b.plays.Save(ctx, held)
+	check(err)
+	given.Alias, given.Age = "given-up", 30*time.Second
+	if _, err = a.plays.Save(ctx, given); !errors.Is(err, playstate.ErrDenied) {
+		t.Fatalf("a given-up opening replaced a newer one: %v", err)
+	}
+	given.Alias, given.Age = "next", 0
+	next, err = a.plays.Save(ctx, given)
+	check(err)
+	if next.Epoch != held.Epoch+1 {
+		t.Fatalf("epoch %d after %d", next.Epoch, held.Epoch)
+	}
 	_, err = a.db.ExecContext(ctx, "UPDATE clusterplayback_plays SET expires=1 WHERE session=?", p.ID)
 	check(err)
 	until(t, "leader swept expired tombstone", func() bool {

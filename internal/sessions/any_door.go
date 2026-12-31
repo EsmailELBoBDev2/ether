@@ -61,6 +61,7 @@ func (b *Broker) saveFilm(ctx context.Context, id string, ps *core.PlaySession, 
 	}
 	snapshot := s.snapshotBinding()
 	p := s.playRecord
+	began := s.began
 	adapter := s.adapterPlan
 	adaptiveMax := s.adaptiveMaxBitrate
 	b.mu.Unlock()
@@ -94,6 +95,10 @@ func (b *Broker) saveFilm(ctx context.Context, id string, ps *core.PlaySession, 
 		if p.Kind == "plex" {
 			p.Alias = rand.Text()
 		}
+	}
+	if p.Kind == "plex" && !began.IsZero() {
+		// The play's latest opening dates its record.
+		p.Alias, p.Age = rand.Text(), b.deps.Now().Sub(began)
 	}
 	var err error
 	p.Payload, err = json.Marshal(filmBinding{Generation: generation, neutralBinding: snapshot, Release: ps.SourceReleaseID(), Revision: sourceRevision(ps), Request: q, Variants: q.QualityVariants, FixedVelaRung: q.FixedVelaRung, StableTSOpening: q.StableTSOpening, SeekableTextSubtitles: q.SeekableTextSubtitles, SelectedSubtitle: q.SelectedSubtitle, Adapter: adapter, AdaptiveMaxBitrate: adaptiveMax})

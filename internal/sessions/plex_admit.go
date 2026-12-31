@@ -206,7 +206,7 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
 	uploadReservation.Update(plannedUploadDemand(media, dec), "", planLifetime)
-	b.plans[id] = brokerPlan{uploadReservation: uploadReservation, versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), etag: etag, external: true}
+	b.plans[id] = brokerPlan{uploadReservation: uploadReservation, versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), etag: etag, began: requested, external: true}
 	stored = true
 	b.mu.Unlock()
 	return frontend.PlayPlan{ID: id, Media: publicMedia(media), Decision: dec, VideoTranscodingOff: videoOff, ETag: etag}, nil
@@ -269,6 +269,7 @@ func (b *Broker) reusePlexSession(ctx context.Context, v *core.Viewer, req front
 	current.uploadReservation = p.uploadReservation
 	current.uploadReservation.Update(plannedUploadDemand(ps.Info, p.decision), ps.ID, planLifetime)
 	current.playID = ps.ID
+	current.began = p.began
 	playerChanged := current.playbackID != p.request.Intent.PlaybackID
 	restarted := stopID != ps.ID || playerChanged || current.decision.Kind != p.decision.Kind
 	if playerChanged {

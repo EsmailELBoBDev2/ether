@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,7 @@ type PlayRecord struct {
 	Viewer, Epoch, Version              int64
 	Expires                             time.Time
 	Payload                             json.RawMessage
+	Age                                 time.Duration // since this opening began; orders Plex openings at Save
 	wait                                time.Duration
 	Pending                             bool // another boot still has time on its lease at lookup
 }
@@ -190,6 +192,19 @@ func (s *PlayStore) Save(ctx context.Context, p PlayRecord) (PlayRecord, error) 
 	} else if !s.Owns(p) {
 		return PlayRecord{}, ErrDenied
 	}
+	// A Plex alias without a date is the nonce of a new opening. Lead it with
+	// when that opening began, by the database's clock, so that aliases order
+	// openings on every server.
+	if p.Kind == "plex" && !strings.Contains(p.Alias, ".") {
+		if p.Alias == "" {
+			return PlayRecord{}, ErrDenied
+		}
+		var began int64
+		if err := s.db.QueryRowContext(ctx, "SELECT "+now+"-CAST(? AS BIGINT)", p.Age.Milliseconds()).Scan(&began); err != nil {
+			return PlayRecord{}, err
+		}
+		p.Alias = fmt.Sprintf("%d.%s", began, p.Alias)
+	}
 	p.Version++
 	sealed, err := s.seal.Seal(p.purpose(), p.Payload)
 	if err != nil {
@@ -197,20 +212,16 @@ func (s *PlayStore) Save(ctx context.Context, p PlayRecord) (PlayRecord, error) 
 	}
 	var expires int64
 	if create {
-		// Plex clients choose and reuse their public transcode ID. An
-		// authenticated new opening by the same viewer and device, with a fresh
-		// lifetime nonce in Alias, replaces the record in any state. The new
-		// epoch fences whoever held it.
+		// Plex clients choose and reuse their public transcode ID. A later
+		// authenticated opening by the same viewer and device replaces the
+		// record in any state. The new epoch fences whoever held it.
 		conflict := " ON CONFLICT DO NOTHING"
 		if p.Kind == "plex" {
-			if p.Alias == "" {
-				return PlayRecord{}, ErrDenied
-			}
 			conflict = ` ON CONFLICT (kind,session) DO UPDATE SET
       node=excluded.node,boot=excluded.boot,alias=excluded.alias,
       epoch=clusterplayback_plays.epoch+1,version=1,stopped=0,
       deadline=excluded.deadline,expires=excluded.expires,binding=excluded.binding
-     WHERE clusterplayback_plays.alias<>excluded.alias
+     WHERE clusterplayback_plays.alias<excluded.alias
        AND clusterplayback_plays.viewer=excluded.viewer AND clusterplayback_plays.device=excluded.device`
 		}
 		err = s.db.QueryRowContext(ctx, `INSERT INTO clusterplayback_plays (`+cols+`,deadline)

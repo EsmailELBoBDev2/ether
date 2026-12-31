@@ -1956,9 +1956,8 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 			return
 		}
 		hop, hopOK := b.deliveryHops.take(b.deliveryNow(), parts[2], s.public.ID, s.public.Protocol)
-		// A player keeps reading the address it was redirected to. After a
-		// takeover that is a hop another server made for this play.
-		if !hopOK && b.deliveryHops.foreign(parts[2], s.grant, s.public.ID, s.public.Protocol, s.public.ViewerID) {
+		// After a takeover the hop may be one another server made.
+		if !hopOK && b.deliveryHops.foreign(b.deliveryNow(), parts[2], s.grant, s.public.ID, s.public.Protocol, s.public.ViewerID) {
 			hop, hopOK = directDeliveryHop{viewerID: s.public.ViewerID, playID: s.playID}, true
 		}
 		if !hopOK || hop.viewerID != s.public.ViewerID || hop.playID != s.playID || requestCarriesGrant(r, s) {

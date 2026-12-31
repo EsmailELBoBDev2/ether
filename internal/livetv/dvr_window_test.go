@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -39,6 +40,61 @@ func TestDVRRecorderYieldsLastPieceWait(t *testing.T) {
 				t.Fatalf("end-of-window %s: %s, %q, delayed %s", contender, rec.Status, data, started)
 			}
 		})
+	}
+}
+
+// The time asked for after a programme is part of its recording. A channel that
+// drops there and does not come back leaves a recording with a hole.
+func TestARecordingThatLosesItsTailSaysSo(t *testing.T) {
+	mockDVRFreeSpace(t)
+	dir := t.TempDir()
+	now, advance := dvrTestClock()
+	start := now()
+	owner := &core.User{ID: 1, IsOwner: true}
+	s := testService(t, Options{Now: now, WorkAllowed: func() bool { return false }, DVR: func() DVRSettings { return DVRSettings{Dir: dir} },
+		InputUser: func(context.Context) (*core.User, error) { return owner, nil }})
+	channel, err := s.SaveChannel(t.Context(), Channel{ID: "first", Name: "First", Number: "1", Enabled: true, Kind: "iptv", StreamURL: "http://example.invalid/first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := dvr.Job{ID: "lost-tail", UserID: owner.ID, PostPad: 10 * time.Minute, Programme: dvr.Programme{
+		ID: "programme", ChannelID: channel.ID, Title: "Programme", Start: start, End: start.Add(4 * time.Second),
+	}}
+	if err := s.recorder.store.InsertJob(t.Context(), &job); err != nil {
+		t.Fatal(err)
+	}
+	r := &dvrRecorder{d: s.recorder, job: job, userID: owner.ID, waitFor: advance}
+	s.recorder.mu.Lock()
+	s.recorder.active[job.ID] = r
+	s.recorder.mu.Unlock()
+	defer claimDVRFixture(t, r)()
+	tl := newOwnedTimeline("dvr lost tail fixture", s.logger(), now, 0, nil)
+	tl.target, tl.lastPDT = 2*time.Second, start
+	tl.mu.Lock()
+	for i := range 3 { // the whole programme and a little more
+		tl.publishLocked(&ownedSegment{data: fmt.Appendf(nil, "piece-%d|", i), dur: 2 * time.Second, ext: "ts"}, start.Add(time.Duration(i+1)*2*time.Second))
+	}
+	tl.mu.Unlock()
+	tuned := false
+	s.recorder.tune = func(ctx context.Context, _ *core.User, _ string, caps core.ClientCaps, _ string) (SessionInfo, error) {
+		if tuned {
+			return SessionInfo{}, errors.New("the provider is gone")
+		}
+		tuned = true
+		ss := &session{info: SessionInfo{ID: "recording", UserID: owner.ID, Channel: channel, StartedAt: now()},
+			user: *owner, caps: caps, ready: true, ctx: ctx, last: now(), owned: &ownedLease{tl: tl, release: func() {}}}
+		s.mu.Lock()
+		s.sessions[ss.info.ID] = ss
+		s.mu.Unlock()
+		return ss.info, nil
+	}
+	r.run(t.Context())
+	rec, err := s.recorder.store.RecordingForJob(t.Context(), job.ID)
+	if err != nil {
+		t.Fatalf("%v: %+v", err, r.job)
+	}
+	if rec.Status != dvr.JobPartial || rec.Gaps != 1 || rec.DurationMS != 6000 {
+		t.Fatalf("%s, %d gaps, %d ms", rec.Status, rec.Gaps, rec.DurationMS)
 	}
 }
 

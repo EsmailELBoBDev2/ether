@@ -715,6 +715,14 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 	}
 	r.running.Store(prog.duration > 0)
 	defer closeSession()
+	// A stream that dropped left a hole where the pieces go on, and they count
+	// it. Where none follow, the hole is all of the rest.
+	dropped := false
+	defer func() {
+		if dropped && r.windowEnd().Sub(prog.capture.End) > dvrClockPrecision {
+			prog.gaps++
+		}
+	}()
 	refusal := "" // of the last try, said once
 	var blockedSince time.Time
 	mediaCtx := ctx
@@ -851,8 +859,8 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			}
 			if failures >= 3 || now.Sub(lastNew) > dvrStall {
 				if ctx.Err() == nil {
-					// Whether anything is missing shows in the pieces that follow.
 					prog.lastErr = "the stream stopped: " + err.Error()
+					dropped = prog.bytes > 0
 				}
 				closeSession()
 				continue
@@ -948,7 +956,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			}
 			*prog = next
 			lastSeq, lastSpan, lastMap, haveLast = seg.n, seg.span, seg.init, true
-			lastNew, failures = s.o.Now(), 0
+			lastNew, failures, dropped = s.o.Now(), 0, false
 			r.running.Store(true)
 		}
 		if ending && !prog.capture.End.Before(end) {
@@ -959,6 +967,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				return nil
 			}
 			prog.lastErr = "the stream stalled"
+			dropped = prog.bytes > 0
 			closeSession()
 			continue
 		}

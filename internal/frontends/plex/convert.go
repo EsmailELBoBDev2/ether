@@ -1220,7 +1220,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			req.PlayedSelector = resumed.selector
 			relCopy := resumed.rel
 			req.PlayedReleaseRecord = &relCopy
-			if withStreams && s.state() != nil {
+			if (withStreams || pageState != nil) && s.state() != nil {
 				if pageState != nil {
 					req.ResumePlayback = pageState[t.Key].ViewOffset > 0
 				} else {

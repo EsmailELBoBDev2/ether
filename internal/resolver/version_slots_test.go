@@ -218,7 +218,7 @@ func TestConfiguredVersionSlots(t *testing.T) {
 // Menu labels, reservation and admission must share the same Auto identity as
 // discovery changes, whether Auto is fresh, remembered, or owner-pinned.
 func TestVersionSlotSourceAgreement(t *testing.T) {
-	for _, mode := range []string{"fresh", "remembered", "pinned"} {
+	for _, mode := range []string{"fresh", "remembered", "played", "pinned"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg := testCfg()
 			cfg.Quality.Rules = nil
@@ -235,6 +235,11 @@ func TestVersionSlotSourceAgreement(t *testing.T) {
 			req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
 			primeSearchCache(t, svc, req.Client)
 			if mode == "remembered" {
+				// Half watched: a new start would take the better copy.
+				req.PlayedRelease, req.ResumePlayback = "hd", true
+			}
+			// Watched before: a new start takes the better copy, as Play does.
+			if mode == "played" {
 				req.PlayedRelease = "hd"
 			}
 			if mode == "pinned" {
@@ -249,11 +254,16 @@ func TestVersionSlotSourceAgreement(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantAuto := "high"
-			if mode != "fresh" {
+			if mode == "remembered" || mode == "pinned" {
 				wantAuto = "hd"
 			}
 			if versions[0].Release.ID != wantAuto {
 				t.Fatalf("Auto = %s, want %s", versions[0].Release.ID, wantAuto)
+			}
+			if mode == "played" {
+				if got, err := svc.Resolve(ctx, req); err != nil || got.Release.ID != wantAuto {
+					t.Fatalf("Play opened %+v, err %v; the menu named %s", got, err, wantAuto)
+				}
 			}
 			for _, version := range versions {
 				if version.Release.ID == version.ID {
@@ -266,7 +276,7 @@ func TestVersionSlotSourceAgreement(t *testing.T) {
 					t.Fatalf("menu %s (%s) admitted %+v: %v", version.Label, version.Release.ID, got, err)
 				}
 			}
-			if mode != "fresh" && versions[1].Release.ID != "high" {
+			if (mode == "remembered" || mode == "pinned") && versions[1].Release.ID != "high" {
 				t.Fatalf("4K source consumed by Auto: %+v", versions[1])
 			}
 		})

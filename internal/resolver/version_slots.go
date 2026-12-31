@@ -1534,9 +1534,10 @@ func (s *Service) slotAutoWithSource(ctx context.Context, req core.ResolveReques
 	if req.PlayedRelease != "" && !core.IsExplicitVersionSlotSelector(req.PlayedSelector) &&
 		!(req.Client.Protocol == "vela" && (req.Client.HDR10 || req.Client.DolbyVision)) {
 		for _, c := range strict {
-			// A title half watched stays on its copy. Otherwise a past Play
-			// does not hold Auto back from the better copy to be tried.
-			passed := !req.ResumePlayback && c.nextInLine && strict[0].heard == heardUnknown
+			// A title half watched stays on its copy. On a new start a past
+			// Play holds Auto only against copies it ties with on quality, as
+			// Play does, and not against the better copy to be tried.
+			passed := !req.ResumePlayback && (compareQualityRanks(strict[0], c) < 0 || c.nextInLine && strict[0].heard == heardUnknown)
 			if c.rel.ID != req.PlayedRelease || passed || weakerPlaybackPreference(c, strict[0]) {
 				continue
 			}

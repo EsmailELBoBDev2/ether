@@ -350,16 +350,19 @@ func (a *App) askLiveWorker(ctx context.Context, id string) (answered, lost bool
 
 // lostLinelessWorker judges a server whose play holds no counted provider line,
 // so that no place can prove anything: by two refusals, its membership, or three
-// seconds without an answer.
+// seconds without an answer. Opening the channel elsewhere takes the database, and
+// one that says nothing says nothing about that server: silence counts only where
+// the members could be read.
 func (a *App) lostLinelessWorker(ctx context.Context, p *routedPlay, id string) bool {
 	ctx, done := context.WithTimeout(ctx, 3*time.Second)
 	defer done()
 	p.mu.Lock()
 	worker, boot := p.worker, p.boot
 	p.mu.Unlock()
-	var previousRefusal bool
+	var previousRefusal, known bool
 	for ctx.Err() == nil {
-		check, cancel := context.WithTimeout(ctx, time.Second)
+		// Asking about a running channel takes no database.
+		check, cancel := context.WithTimeout(forRunningLiveTV(ctx), time.Second)
 		running, err := sendLiveTVWorker[bool](check, a, "running", liveTVWorkRequest{ID: id})
 		cancel()
 		if errors.Is(err, errLiveReleased) {
@@ -377,6 +380,7 @@ func (a *App) lostLinelessWorker(ctx context.Context, p *routedPlay, id string) 
 		}
 		previousRefusal = refused
 		if nodes, e := a.cluster.Nodes(ctx); e == nil {
+			known = true
 			found := false
 			for _, n := range nodes {
 				if n.Live && worker != "" && n.ID == worker && n.Incarnation != "" && n.Incarnation != boot {
@@ -398,7 +402,7 @@ func (a *App) lostLinelessWorker(ctx context.Context, p *routedPlay, id string) 
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return errors.Is(ctx.Err(), context.DeadlineExceeded)
+	return known && errors.Is(ctx.Err(), context.DeadlineExceeded)
 }
 
 const liveRecoveryBudget = livetv.LoginPlaceFor + 15*time.Second
@@ -752,7 +756,7 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, in live
 // A playlist error ends playback in some players even with Retry-After.
 // Leave the list unchanged until the first discontinuity on the new worker.
 // Pieces have no cached bytes and use the player's fragment retry budget.
-func (p *routedPlay) pendingReply(w http.ResponseWriter, r *http.Request, action string, in liveTVMediaRequest, allowed func() bool) bool {
+func (p *routedPlay) pendingReply(w http.ResponseWriter, r *http.Request, action string, in liveTVMediaRequest, allowed func() error) bool {
 	p.mu.Lock()
 	pending, last := (p.opening != nil || !p.replayUntil.IsZero()) && !p.stopped && p.current == in.ID, p.last
 	if !p.replayUntil.IsZero() && !time.Now().Before(p.replayUntil) {
@@ -767,7 +771,12 @@ func (p *routedPlay) pendingReply(w http.ResponseWriter, r *http.Request, action
 		if last == nil || last.Action != action || last.Surface != in.Surface || last.Base != in.Base {
 			return false
 		}
-		if !allowed() {
+		if err := allowed(); err != nil {
+			if temporaryIdentityStoreFailure(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+				errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.PlaybackPolicyUnavailable) {
+				// Nobody could say, which is no refusal: the app asks again.
+				return false
+			}
 			http.NotFound(w, r)
 			return true
 		}
@@ -875,17 +884,18 @@ func (a *App) serveRoutedPlay(w http.ResponseWriter, r *http.Request, action str
 			pw.holder = a.livetv.ViewerLogin(id)
 		}
 	} else if err := a.relayRoutedMedia(pw, r, action, in, p); err != nil {
-		if p.pendingReply(w, r, action, in, func() bool {
-			ctx := core.WithLiveApp(r.Context(), in.Surface)
+		if p.pendingReply(w, r, action, in, func() error {
+			ctx, done := context.WithTimeout(core.WithLiveApp(r.Context(), in.Surface), liveReplyBudget(true, true))
+			defer done()
 			viewer, err := a.liveTVViewer(ctx, in.ViewerID, in.Delegated)
 			if err != nil {
-				return false
+				return err
 			}
 			l := sessionLive{app: a, service: a.livetv, cached: a.catalog.CachedGet}
 			if p.tune.Direct != nil {
-				return l.DirectAllowed(ctx, viewer, p.tune.Direct) == nil
+				return l.DirectAllowed(ctx, viewer, p.tune.Direct)
 			}
-			return l.Allowed(ctx, viewer, p.tune.ID) == nil
+			return l.Allowed(ctx, viewer, p.tune.ID)
 		}) {
 			return nil
 		}

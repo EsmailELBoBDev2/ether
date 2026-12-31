@@ -40,8 +40,10 @@ type oneLinePair struct {
 	t       *testing.T
 	pair    *serverPair
 	channel string
-	viewer  *core.User
-	leave   [2]func() // ends a server's Live TV placement
+	// channels are all of the source's, channel the first of them.
+	channels []string
+	viewer   *core.User
+	leave    [2]func() // ends a server's Live TV placement
 
 	// Connections to the provider's channel, of a lineStream account.
 	open, most atomic.Int32
@@ -54,32 +56,45 @@ type lineOptions struct {
 	single bool
 	// stream gives the channel as one endless connection, not as a list of pieces.
 	stream bool
+	// channels is how many the source has; one if zero.
+	channels int
+	// lineless makes channel one that was added by its address alone, which counts
+	// against no provider's lines.
+	lineless bool
 }
 
 // answerEachOther gives the servers addresses at which they reach each other, with
 // the gate for an absent database, as under App.Run. The setting is the cluster's,
 // so each advertises both; only the server a question names answers it.
-func (o *oneLinePair) answerEachOther() {
+func (o *oneLinePair) answerEachOther() (doors []string) {
 	t := o.t
 	t.Helper()
-	var doors []string
-	for _, app := range o.pair.apps {
+	apps := o.pair.apps[:]
+	for _, app := range apps {
 		door := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { app.dbOutage.Serve(app.Handler(), w, r) }))
 		t.Cleanup(door.Close)
 		doors = append(doors, door.URL)
 	}
-	if err := o.pair.apps[0].cfg.Update(func(c *config.Config) error { c.Plex.CustomURLs = doors; return nil }); err != nil {
+	if err := apps[0].cfg.Update(func(c *config.Config) error { c.Plex.CustomURLs = doors; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	until(t, "each server knows where the other answers", func() bool {
-		for n, app := range o.pair.apps {
-			other := app.placeServers.Load()
-			if other == nil || len(*other) != 1 || !slices.Contains((*other)[0].Addrs, doors[1-n]) {
+	until(t, "each server knows where the others answer", func() bool {
+		for n, app := range apps {
+			others := app.placeServers.Load()
+			if others == nil || len(*others) != len(apps)-1 {
 				return false
+			}
+			for m, other := range apps {
+				if m != n && !slices.ContainsFunc(*others, func(node cluster.Node) bool {
+					return node.ID == other.cluster.Self().ID && slices.Contains(node.Addrs, doors[m])
+				}) {
+					return false
+				}
 			}
 		}
 		return true
 	})
+	return doors
 }
 
 func newOneLinePair(t *testing.T, o ...lineOptions) *oneLinePair {
@@ -105,7 +120,11 @@ func newOneLinePair(t *testing.T, o ...lineOptions) *oneLinePair {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/player_api.php" && r.URL.Query().Get("action") == "get_live_streams":
-			fmt.Fprint(w, `[{"stream_id":1,"name":"News","stream_type":"live"}]`)
+			streams := []string{`{"stream_id":1,"name":"News","stream_type":"live"}`}
+			for n := 2; n <= options.channels; n++ {
+				streams = append(streams, fmt.Sprintf(`{"stream_id":%d,"name":"News %d","stream_type":"live"}`, n, n))
+			}
+			fmt.Fprintf(w, "[%s]", strings.Join(streams, ","))
 		case r.URL.Path == "/player_api.php" && r.URL.Query().Get("action") != "":
 			fmt.Fprint(w, `[]`)
 		case r.URL.Path == "/player_api.php":
@@ -165,10 +184,28 @@ func newOneLinePair(t *testing.T, o ...lineOptions) *oneLinePair {
 	if _, err := a.livetv.ImportSource(ctx, livetv.Source{ID: "limited", Name: "Limited", Auth: &livetv.SourceAuth{Type: "xtream", Server: up.URL, Username: "u", Password: "p"}, LoginPool: !options.single, TuneGapSeconds: -1}); err != nil {
 		t.Fatal(err)
 	}
+	if options.lineless {
+		if _, err := a.livetv.SaveChannel(ctx, livetv.Channel{Name: "Aerial", Number: "900", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/aerial.ts"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	b.livetv.LineupWritten(ctx)
 	list, err := a.livetv.Channels(ctx)
-	if err != nil || len(list) != 1 {
-		t.Fatal("expected one channel", len(list), err)
+	if options.lineless {
+		out.channels = []string{""}
+		list = slices.DeleteFunc(list, func(c livetv.Channel) bool {
+			if c.Name != "Aerial" {
+				return false
+			}
+			out.channels[0] = c.ID
+			return true
+		})
+	}
+	if err != nil || len(list) != max(options.channels, 1) {
+		t.Fatal("expected the source's channels", len(list), err)
+	}
+	for _, c := range list {
+		out.channels = append(out.channels, c.ID)
 	}
 	viewer, err := a.users.Owner(ctx)
 	if err != nil {
@@ -188,7 +225,7 @@ func newOneLinePair(t *testing.T, o ...lineOptions) *oneLinePair {
 		}
 		return true
 	})
-	out.pair, out.channel, out.viewer, out.leave = p, list[0].ID, viewer, leave
+	out.pair, out.channel, out.viewer, out.leave = p, out.channels[0], viewer, leave
 	return out
 }
 

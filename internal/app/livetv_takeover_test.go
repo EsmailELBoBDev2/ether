@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -790,7 +791,7 @@ func TestLiveTakeoverPendingReply(t *testing.T) {
 	pw.buf.Reset()
 	pw.buf.WriteString("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:8\n#EXTINF:4,\n/worker/8.ts\n")
 	p.playlist(p.current, "playlist", in, pw)
-	allowed := func() bool { return true }
+	allowed := func() error { return nil }
 	w := httptest.NewRecorder()
 	if !p.pendingReply(w, r, "playlist", in, allowed) || w.Code != 200 || !strings.Contains(w.Body.String(), "/public/9.ts") || w.Header().Get("X-Ether-Live-Media-Sequence") != "9" || w.Header().Get("X-Ether-Live-Window-Start") != "3.500" {
 		t.Fatal(w.Code, w.Header(), w.Body.String())
@@ -799,6 +800,14 @@ func TestLiveTakeoverPendingReply(t *testing.T) {
 		t.Helper()
 		if p.pendingReply(httptest.NewRecorder(), r, "playlist", in, allowed) {
 			t.Fatal("replayed scoped list", in)
+		}
+	}
+	// A check that nobody could answer is no refusal; a refusal is one.
+	for err, status := range map[error]int{context.DeadlineExceeded: 0, sql.ErrConnDone: 0, core.ErrUnauthorized: http.StatusNotFound} {
+		w := httptest.NewRecorder()
+		answered := p.pendingReply(w, r, "playlist", in, func() error { return err })
+		if answered != (status != 0) || answered && w.Code != status || !answered && (w.Body.Len() != 0 || len(w.Header()) != 0) {
+			t.Fatal(err, answered, w.Code, w.Header(), w.Body.String())
 		}
 	}
 	other := in

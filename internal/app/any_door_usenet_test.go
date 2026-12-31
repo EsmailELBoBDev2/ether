@@ -1,19 +1,15 @@
 package app
 
 import (
-	"crypto/rand"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"testing"
 
-	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/usenet/nntptest"
 )
@@ -24,9 +20,10 @@ const (
 	doorNNTPEnv    = "ETHER_TEST_DOOR_NNTP"
 )
 
-// The door-loss film on real sources. The server that takes it over has the
-// film's record from the database and no NZB file of its own: the vault's copy
-// is what it opens, so an indexer that no longer answers doesn't end the film.
+// The door-loss film on real sources, on servers that joined with a token. The
+// server that takes it over has the film's record from the database and no NZB
+// file of its own: the vault's copy is what it opens, so an indexer that no
+// longer answers doesn't end the film.
 func TestATakenOverFilmNeedsNoIndexer(t *testing.T) {
 	t.Setenv(doorUsenetEnv, "silent indexer")
 	TestJellyfinDoorLoss(t)
@@ -92,59 +89,6 @@ func doorSources(t *testing.T) func(*config.Config) {
 	return func(c *config.Config) {
 		c.Usenet.Providers = []config.UsenetProvider{{ID: "p", Name: "p", Host: "127.0.0.1", Port: port, Connections: 8, Enabled: true}}
 		c.Indexers = []config.Indexer{{ID: "news", Name: "News", URL: indexer, APIKey: "test-key", Enabled: true}}
-	}
-}
-
-// doorDeployment sets both servers up as a chart does. What they share (the
-// certificate authority and the cluster key) lies in the test's folder, which
-// both processes read.
-func doorDeployment(dir, database string) func(*testing.T, string, int) string {
-	return func(t *testing.T, data string, member int) string {
-		t.Helper()
-		shared := filepath.Join(dir, "shared")
-		if member == 0 {
-			if err := os.MkdirAll(shared, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			privateIssuerFiles(t, shared)
-			key := make([]byte, 32)
-			_, _ = rand.Read(key)
-			for name, value := range map[string][]byte{"cluster.key": key, "database.url": []byte(database)} {
-				if err := os.WriteFile(filepath.Join(shared, name), value, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		// The settings are only ever opened with the cluster's key.
-		if _, err := config.ReadCredentialKey(data); os.IsNotExist(err) {
-			key, err := os.ReadFile(filepath.Join(shared, "cluster.key"))
-			if err == nil {
-				err = os.MkdirAll(data, 0o700)
-			}
-			if err == nil {
-				err = config.InstallCredentialKey(data, key)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		ca, caKey := filepath.Join(shared, "issuer.crt"), filepath.Join(shared, "issuer.key")
-		private, probe := strconv.Itoa(freePort(t)), strconv.Itoa(freePort(t))
-		raw, err := json.Marshal(clusterconfig.Deployment{
-			Capacity: 8, ClockBoundKnown: true, ClockSkewMillis: 2000, ResourceScope: fmt.Sprintf("member-%d", member), Bootstrap: member == 0,
-			Roles: config.NodeRoles{config.RoleServer, config.RoleSource, config.RoleTranscode, config.RoleDelivery, config.RoleBackground}, InternalAddress: "https://127.0.0.1:" + private,
-			PrivateListen: "127.0.0.1:" + private, ProbeListen: "127.0.0.1:" + probe,
-			DatabaseURLFile: filepath.Join(shared, "database.url"), ClusterKeyFile: filepath.Join(shared, "cluster.key"),
-			CAFile: ca, CAKeyFile: caKey, RootsFile: ca,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(shared, fmt.Sprintf("deployment-%d.json", member))
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return path
 	}
 }
 

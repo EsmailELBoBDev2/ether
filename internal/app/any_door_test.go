@@ -88,7 +88,6 @@ func TestJellyfinDoorLoss(t *testing.T) {
 			usenet = startDoorUsenet(t, p.media)
 		}
 		p.sources = doorSources(t)
-		p.deployment = doorDeployment(dir, p.database)
 	}
 	if child {
 		// A door that codes differently from the one that takes over.

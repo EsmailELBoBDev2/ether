@@ -741,6 +741,10 @@ func (a *App) activateAutoPrivateRuntime(ctx context.Context, p *deploymentRunti
 			a.receiveVelaDownload(w, r, peer)
 			return
 		}
+		if p.vaultHandler != nil && strings.HasPrefix(r.URL.Path, "/private/vault/") {
+			p.vaultHandler.ServeHTTP(w, r)
+			return
+		}
 		if sourceAdmin != nil && r.URL.Path == "/cluster/runtime/source-admin" {
 			sourceAdmin.ServeHTTP(w, r)
 			return

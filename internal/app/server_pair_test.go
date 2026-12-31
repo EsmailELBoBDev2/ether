@@ -50,9 +50,6 @@ type serverPair struct {
 	// sources, when set, configures real indexers and Usenet providers in
 	// place of the fixture media.
 	sources func(*config.Config)
-	// deployment, when set, writes a member's deployment file: the servers then
-	// reach each other over their private connection, as a chart sets them up.
-	deployment func(t *testing.T, dir string, member int) string
 }
 
 func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
@@ -134,9 +131,6 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 func (p *serverPair) startMember(t *testing.T, dir string, n int, accept bool) {
 	t.Helper()
 	ctx := t.Context()
-	if p.deployment != nil {
-		t.Setenv("ETHER_DEPLOYMENT_FILE", p.deployment(t, dir, n))
-	}
 	cfg, err := config.Open(dir)
 	if err != nil {
 		t.Fatal(err)

@@ -53,7 +53,7 @@ type carriedSessions struct {
 func (c *carriedSessions) begin(session string) (end func(), ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.all >= carriedRequests || c.count[session] >= carriedPerSession {
+	if c.all >= carriedRequests || session != "" && c.count[session] >= carriedPerSession {
 		return nil, false
 	}
 	if c.count == nil {
@@ -170,7 +170,8 @@ func (a *App) receiveSessionRequest(w http.ResponseWriter, r *http.Request, peer
 	}
 	protocol, session := frontend.Protocol(r.Header.Get(sessionRequestProtocol)), r.Header.Get(sessionRequestID)
 	original, err := clusterplayback.CarriedRequest(r)
-	if err != nil || protocol == "" || session == "" {
+	// A play that is only being started has no ID yet.
+	if err != nil || protocol == "" {
 		http.Error(w, "scope", http.StatusBadRequest)
 		return
 	}

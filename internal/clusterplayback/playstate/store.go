@@ -85,20 +85,36 @@ func (s *PlayStore) Owns(p PlayRecord) bool {
 func (s *PlayStore) BeginDrain()    { s.draining.Store(true) }
 func (s *PlayStore) Draining() bool { return s.draining.Load() }
 
-// Release gives up just this boot's plays. The next request need not wait
-// for a heartbeat timeout. A released row cannot be renewed or modified.
-func (s *PlayStore) Release(ctx context.Context) error {
+// Release gives up just this boot's plays and names them. The next request
+// need not wait for a heartbeat timeout. A released row cannot be renewed or
+// modified.
+func (s *PlayStore) Release(ctx context.Context) ([]string, error) {
 	if s == nil {
-		return nil
+		return nil, nil
 	}
 	s.mu.Lock()
 	running := s.running
 	s.mu.Unlock()
 	if !running {
-		return nil
+		return nil, nil
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE clusterplayback_plays SET deadline=0 WHERE node=? AND boot=? AND stopped=0 AND deadline>0`, s.node, s.boot)
-	return err
+	rows, err := s.db.QueryContext(ctx, `UPDATE clusterplayback_plays SET deadline=0 WHERE node=? AND boot=? AND stopped=0 AND deadline>0 RETURNING kind,session,alias`, s.node, s.boot)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var kind, id, alias string
+		if err = rows.Scan(&kind, &id, &alias); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+		if kind == "live" && alias != "" {
+			ids = append(ids, alias)
+		}
+	}
+	return ids, rows.Err()
 }
 
 func (s *PlayStore) Close() {

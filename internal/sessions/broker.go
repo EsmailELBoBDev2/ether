@@ -3311,7 +3311,7 @@ func (b *Broker) Close(ctx context.Context) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.shutdownTimeout)
 	defer cancel()
 	if b.deps.Plays != nil {
-		if err := b.deps.Plays.Release(cleanupCtx); err != nil && b.deps.OnEventError != nil {
+		if _, err := b.deps.Plays.Release(cleanupCtx); err != nil && b.deps.OnEventError != nil {
 			b.deps.OnEventError(err)
 		}
 	}

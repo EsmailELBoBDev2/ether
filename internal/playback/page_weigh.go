@@ -190,9 +190,22 @@ func (m *Manager) weighPlayed(ctx context.Context, id identity, user *core.User,
 	}
 	select {
 	case kept := <-answer:
-		if kept {
-			return stays()
+		if !kept {
+			return ""
 		}
+		// What stayed is what the page had prepared, which may be another copy
+		// than the one played last.
+		var held *core.Resolution
+		m.mu.Lock()
+		if e := m.warm[id]; e != nil && isDone(e.done) {
+			held = e.res
+		}
+		m.mu.Unlock()
+		if held != nil && held.Release.ID != res.Release.ID {
+			m.recordAuto(ctx, core.ResolveRequest{Title: title, Client: caps, User: &viewer}, held)
+			return ""
+		}
+		return stays()
 	case <-ctx.Done():
 	}
 	return ""

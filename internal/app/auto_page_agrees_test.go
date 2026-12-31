@@ -25,6 +25,9 @@ type pageMedia struct {
 	both atomic.Bool
 	lost atomic.Bool // B's payload cannot be fetched
 	dead atomic.Bool // B cannot be opened
+	// B is a REMUX of A's height, so the probe, which measures every copy
+	// alike, leaves it the better one.
+	remux atomic.Bool
 }
 
 func (m *pageMedia) Search(ctx context.Context, q core.SearchRequest) ([]core.Release, error) {
@@ -35,6 +38,9 @@ func (m *pageMedia) Search(ctx context.Context, q core.SearchRequest) ([]core.Re
 	b := rs[0]
 	b.ID, b.GUID, b.ContentID = "B", "B", "nzb:B"
 	b.Name, b.Info.Height = q.Title+".2000.1080p.WEB-DL.H264.AAC", 1080
+	if m.remux.Load() {
+		b.Name, b.Info.Height, b.Info.Source = q.Title+".2000.720p.BluRay.REMUX.H264.AAC", 720, core.SourceRemux
+	}
 	return append(rs, b), nil
 }
 

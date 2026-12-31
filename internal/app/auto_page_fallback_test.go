@@ -282,3 +282,27 @@ func TestPageNoteYieldsToPinAndFailover(t *testing.T) {
 		}
 	}
 }
+
+// Copy B is found after A was watched to the end. The opened page still names
+// B after it has weighed the two, and Play opens B.
+func TestPageKeepsTheBetterCopyFoundSinceItWasPlayed(t *testing.T) {
+	for _, p := range []core.Protocol{"jellyfin", "emby", "silo", "vela", "plex"} {
+		t.Run(string(p), func(t *testing.T) {
+			f := newFallbackPage(t, p)
+			f.watched(f.play("", "seed"))
+			f.media.remux.Store(true)
+			f.restart()
+			f.opened("")
+			// The page reads that follow the weighing, over two seconds.
+			for range 20 {
+				time.Sleep(100 * time.Millisecond)
+				if label, _, _ := f.c.labelAndTracks(f.p); !strings.Contains(strings.ToLower(label), "remux") {
+					t.Fatal("the page names the copy played before: ", label)
+				}
+			}
+			if ps := f.play("", "play"); ps.Resolution.Release.ID != "B" {
+				t.Fatal("the page names B, yet Play opened ", ps.Resolution.Release.ID)
+			}
+		})
+	}
+}

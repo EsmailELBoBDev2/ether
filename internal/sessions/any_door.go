@@ -212,18 +212,7 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	}
 	b.stampViewerTranscoding(viewer, &s.caps)
 	s.caps.RestartSourceID = s.playID
-	var ps *core.PlaySession
-	if protocol == "plex" {
-		// Parts and timelines look up the device's source without a variant
-		// suffix. Use Plex's ordinary exact admission to preserve that identity.
-		exact, ok := b.deps.Playback.(core.ExactVariantPlayback)
-		if !ok {
-			return core.ErrNotAvailable
-		}
-		ps, err = exact.PrepareExactVariant(ctx, viewer, pub.Item, s.caps, snap.Release)
-	} else {
-		ps, err = b.prepareSurface(ctx, playback, viewer, pub.Item, s.caps, snap.Release, true)
-	}
+	ps, err := b.reopenFilm(ctx, playback, viewer, pub, s.caps, snap.Release)
 	if err != nil {
 		return err
 	}
@@ -333,6 +322,46 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	lease.sessions++
 	lease.owned = true
 	return nil
+}
+
+// reopenFilm opens a film's release the way its plan first did. The key says
+// which way: the viewer's own files, plugin items and finished recordings are
+// not in the catalogue, and their source checks the viewer's access again.
+func (b *Broker) reopenFilm(ctx context.Context, playback core.SurfaceScopedPlayback, viewer *core.Viewer, pub frontend.Session, caps core.ClientCaps, release string) (*core.PlaySession, error) {
+	plex := pub.Protocol == "plex"
+	if !b.isKindKey(pub.Item) || b.deps.KindSource == nil {
+		if !plex {
+			return b.prepareSurface(ctx, playback, viewer, pub.Item, caps, release, true)
+		}
+		// Parts and timelines look up the device's source without a variant
+		// suffix. Use Plex's ordinary exact admission to preserve that identity.
+		exact, ok := b.deps.Playback.(core.ExactVariantPlayback)
+		if !ok {
+			return nil, core.ErrNotAvailable
+		}
+		return exact.PrepareExactVariant(ctx, viewer, pub.Item, caps, release)
+	}
+	kinds, ok := b.deps.Playback.(core.KindPlayback)
+	if !ok {
+		return nil, core.ErrNotAvailable
+	}
+	ctx = core.WithSearchClient(core.WithLiveApp(ctx, string(pub.Protocol)), caps.ClientID)
+	in, err := b.deps.KindSource(ctx, viewer, pub.Item)
+	if err != nil {
+		return nil, err
+	}
+	if in == nil || in.Title == nil || in.Title.Key != pub.Item || b.titleUnreleased(ctx, in.Title) {
+		return nil, core.ErrNotFound
+	}
+	ctx = core.WithKindStereoPolicy(ctx, core.KindStereoPolicy{Client: caps})
+	if in.AwaitSource != nil {
+		if ctx, err = in.AwaitSource(ctx); err != nil {
+			return nil, err
+		}
+	}
+	// Plex's own admission of these has no variant suffix either.
+	in.PreferSourceID, in.Exact, in.DeferSupersession = release, true, !plex
+	return kinds.PrepareKind(ctx, viewer, *in, caps)
 }
 
 // The adapter owns its client plan, the broker owns the sealed record.

@@ -285,6 +285,12 @@ func TestDrainFollowsAPlayToTheServerThatTookIt(t *testing.T) {
 
 func openDoorFilm(t *testing.T, pair *serverPair) (*balancedApp, string, string) {
 	t.Helper()
+	return openDoorItem(t, pair, pair.title.Key)
+}
+
+// openDoorItem has the Jellyfin app convert one item.
+func openDoorItem(t *testing.T, pair *serverPair, key core.RatingKey) (*balancedApp, string, string) {
+	t.Helper()
 	ctx := t.Context()
 	a := pair.apps[0]
 	check := func(err error) {
@@ -298,7 +304,7 @@ func openDoorFilm(t *testing.T, pair *serverPair) (*balancedApp, string, string)
 	token, err := grants.Issue(ctx, pair.owner, nil, "jellyfin", core.Device{ID: "tv"})
 	check(err)
 	client := &balancedApp{t: t, pair: pair, header: http.Header{"Authorization": {fmt.Sprintf(`MediaBrowser Client="TV", DeviceId="tv", Token=%q`, token)}}}
-	guid := ids.RatingKeyGUID(pair.title.Key)
+	guid := ids.RatingKeyGUID(key)
 	body := `{"IsPlayback":true,"EnableDirectPlay":false,"EnableDirectStream":false,"EnableTranscoding":true,"DeviceProfile":{"MaxStreamingBitrate":150000,"TranscodingProfiles":[{"Container":"ts","Type":"Video","VideoCodec":"h264","AudioCodec":"aac","Protocol":"hls","Context":"Streaming"}]}}`
 	var plan struct {
 		PlaySessionID string

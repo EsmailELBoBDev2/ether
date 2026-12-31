@@ -850,10 +850,8 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			}
 			if failures >= 3 || now.Sub(lastNew) > dvrStall {
 				if ctx.Err() == nil {
+					// Whether anything is missing shows in the pieces that follow.
 					prog.lastErr = "the stream stopped: " + err.Error()
-					if prog.duration > 0 {
-						prog.gaps++
-					}
 				}
 				closeSession()
 				continue
@@ -960,9 +958,6 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				return nil
 			}
 			prog.lastErr = "the stream stalled"
-			if prog.duration > 0 {
-				prog.gaps++
-			}
 			closeSession()
 			continue
 		}
@@ -1323,8 +1318,9 @@ func (r *dvrRecorder) call(ctx context.Context, id, path string, serve func(http
 	w := &dvrResponse{header: http.Header{}}
 	s := r.d.s
 	keeper := mediacheck.Keeper{
-		Down:  func() bool { return r.databaseAway() || s.o.Database.Down() },
-		Alone: func() bool { return !s.clustered() }, Now: s.o.Now, Window: LoginPlaceFor,
+		Down: func() bool { return r.databaseAway() || s.o.Database.Down() },
+		// While the guard on its job holds, no other server can have the recording.
+		Alone: func() bool { return !s.clustered() || r.hold != nil && r.hold.mayRead() }, Now: s.o.Now, Window: LoginPlaceFor,
 		Reach: s.o.DB.PingContext,
 	}
 	if !keeper.Serve(http.HandlerFunc(serve), w, req, &r.piece, id, false) {

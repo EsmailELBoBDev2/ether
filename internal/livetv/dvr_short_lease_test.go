@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -349,6 +351,45 @@ func TestARecordingSaysWhatItCouldNotHold(t *testing.T) {
 	})
 	if j, err := a.recorder.store.Job(t.Context(), job.ID); err != nil || j.Status != dvr.JobPartial || j.Reason != dvrAwayTooLong {
 		t.Errorf("finished as %s %q, %v", j.Status, j.Reason, err)
+	}
+}
+
+// Without the database nobody can say again that its owner may record. For as long as the
+// job is held that ends nothing; without the job the last yes counts for a while only.
+func TestARecordingReadsOnWhileItsJobIsHeld(t *testing.T) {
+	now, advance := dvrTestClock()
+	away := store.NewAvailability(now)
+	s := recordingServer(t, store.OpenTest(t), "a", t.TempDir(), Options{Now: now, Database: away})
+	reads := func(r *dvrRecorder) error {
+		_, err := r.call(t.Context(), "recording", "/piece", func(w http.ResponseWriter, q *http.Request) {
+			if err := mediacheck.Check(q.Context(), "may record", func(context.Context) error {
+				if away.Down() {
+					return sql.ErrConnDone
+				}
+				return nil
+			}); err != nil {
+				http.Error(w, "refused", http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte("piece"))
+		})
+		return err
+	}
+	job := &loginLease{}
+	job.guard.Store(&lineGuard{time.Now().Add(time.Hour)})
+	held, other := &dvrRecorder{d: s.recorder, hold: job}, &dvrRecorder{d: s.recorder}
+	for _, r := range []*dvrRecorder{held, other} {
+		if err := reads(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	away.Fail(sql.ErrConnDone)
+	advance(t.Context(), LoginPlaceFor+time.Second)
+	if err := reads(held); err != nil {
+		t.Errorf("the job is held, and its recording was refused: %v", err)
+	}
+	if reads(other) == nil {
+		t.Error("nothing says any more that this recording is its own")
 	}
 }
 

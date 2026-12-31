@@ -208,6 +208,43 @@ func TestARecordingKeepsItsLineOverABreak(t *testing.T) {
 	}
 }
 
+// A recording that has to open its channel again counts the hole that leaves, once.
+func TestARecordingThatOpensItsChannelAgainCountsOneGap(t *testing.T) {
+	media, stream := strictMedia(t)
+	mockDVRFreeSpace(t)
+	p := newStrictProvider(t, stream, 1, http.StatusForbidden, 0)
+	dir := t.TempDir()
+	owner := &core.User{ID: 1, IsOwner: true}
+	media.DVR = func() DVRSettings { return DVRSettings{Dir: dir} }
+	media.InputUser = func(context.Context) (*core.User, error) { return owner, nil }
+	s := strictService(t, media, p, 1, false)
+	watching, err := s.Tune(t.Context(), owner, strictChannel(t, s, "C1"), strictCaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer playsList(t.Context(), s, watching.ID, owner.ID)()
+	written, recording := recordsNow(t, s, "C1")
+	id, size := recording(), written()
+	if err := s.Stop(t.Context(), id, owner); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the recording opens the channel again", func() bool { now := recording(); return now != "" && now != id })
+	waitFor(t, "the recording goes on", func() bool { return written() > size })
+	s.recorder.mu.Lock()
+	var job string
+	for id := range s.recorder.active {
+		job = id
+	}
+	s.recorder.mu.Unlock()
+	rec, err := s.recorder.store.RecordingForJob(t.Context(), job)
+	if err != nil || rec.Gaps > 1 {
+		t.Errorf("one hole, and the recording counts %d (%v)", rec.Gaps, err)
+	}
+	if asked, _ := p.count("/1.ts"); asked != 1 {
+		t.Errorf("the provider was asked %d times", asked)
+	}
+}
+
 // A viewer may have one stream, and records the channel they watch: that is one stream. It
 // is shared once, whichever of the two came first, and stays with the one that goes on.
 func TestARecordingAndItsViewerShareOnePlace(t *testing.T) {

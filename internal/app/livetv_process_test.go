@@ -107,10 +107,25 @@ func runLiveProcess(t *testing.T, mode string) {
 		check(err)
 		list, err := a.livetv.Channels(ctx)
 		check(err)
-		if len(list) != 1 {
-			t.Fatal("expected one channel", len(list))
+		// This server is the one that reads the channel, and the one lost.
+		nodes, err := a.cluster.Nodes(ctx)
+		check(err)
+		other := ""
+		for _, n := range nodes {
+			if n.ID != a.cluster.Self().ID {
+				other = n.ID
+			}
 		}
-		req := frontend.PlanRequest{Protocol: "jellyfin", Channel: list[0].ID, Viewer: owner, Device: dev, Caps: core.ClientCaps{ClientID: frontend.PlaybackClientID("jellyfin", dev.ID)}}
+		channel := ""
+		for _, c := range list {
+			if livetv.ViewerRoute(c.ID, a.cluster.Self().ID) < livetv.ViewerRoute(c.ID, other) {
+				channel = c.ID
+			}
+		}
+		if channel == "" {
+			t.Fatal("no channel of this server among", len(list))
+		}
+		req := frontend.PlanRequest{Protocol: "jellyfin", Channel: channel, Viewer: owner, Device: dev, Caps: core.ClientCaps{ClientID: frontend.PlaybackClientID("jellyfin", dev.ID)}}
 		broker := a.frontends.broker
 		plan, err := broker.Plan(ctx, req)
 		check(err)
@@ -119,7 +134,7 @@ func runLiveProcess(t *testing.T, mode string) {
 		path, err := broker.StartStream(ctx, frontend.SessionAccess{Viewer: owner, Device: dev, Protocol: req.Protocol}, pub.ID, frontend.StreamRequest{Format: frontend.StreamHLS})
 		check(err)
 		grant, resource, _ := strings.Cut(strings.TrimPrefix(path, "/sessions/media/"+pub.ID+"/"), "/")
-		item, err := ids.StringGUID(ids.Channel, list[0].ID)
+		item, err := ids.StringGUID(ids.Channel, channel)
 		check(err)
 		master := "/jellyfin/Videos/" + item + "/master.m3u8?" + url.Values{"MediaGrant": {grant}, "PlaySessionId": {pub.ID}, "MediaResource": {resource}}.Encode()
 		publish("opened", opened{master, pub.ID, item})
@@ -146,7 +161,12 @@ func runLiveProcess(t *testing.T, mode string) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/player_api.php" && r.URL.Query().Get("action") == "get_live_streams":
-			fmt.Fprint(w, `[{"stream_id":1,"name":"X","stream_type":"live"}]`)
+			// Enough that each of two servers is the home of some.
+			list := make([]string, 16)
+			for i := range list {
+				list[i] = fmt.Sprintf(`{"stream_id":%d,"name":"X%d","stream_type":"live"}`, i+1, i+1)
+			}
+			fmt.Fprintf(w, "[%s]", strings.Join(list, ","))
 			return
 		case r.URL.Path == "/player_api.php" && r.URL.Query().Get("action") != "":
 			fmt.Fprint(w, `[]`)

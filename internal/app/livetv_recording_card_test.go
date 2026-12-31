@@ -62,10 +62,18 @@ func TestLiveCardRecordingFirst(t *testing.T) {
 		t.Error("lone server changed")
 	}
 	nodes[0].Caps.HardwareEncoderWorking = false
-	if a.placeRecordings(nodes) {
-		t.Error("servers without a card changed")
+	if !a.placeRecordings(nodes) {
+		t.Error("servers without a card don't put a recording with its viewer")
 	}
 	nodes[0].Caps.HardwareEncoderWorking = true
+	if takesLiveTune(nodes, nodes[1]) {
+		t.Error("a server without a card takes a tune beside one with")
+	}
+	nodes[0].Draining = true
+	if !takesLiveTune(nodes, nodes[1]) {
+		t.Error("nobody takes a tune while the card drains")
+	}
+	nodes[0].Draining = false
 	st := dvr.NewStore(base.db, clock)
 	job := dvr.Job{UserID: 1, Programme: dvr.Programme{ChannelID: channels[0].ID, Start: now, End: now.Add(time.Hour)}}
 	if err := st.InsertJob(ctx, &job); err != nil {

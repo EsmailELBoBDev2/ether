@@ -237,13 +237,11 @@ func TestLiveCardTunePieceAndStop(t *testing.T) {
 		return first.Tune(ctx, viewer, channels[0].ID, caps, "client")
 	}
 	working := nodes[1]
-	for _, reason := range []string{"no card", "old worker", "draining", "full", "offline", "alone"} {
+	for _, reason := range []string{"old worker", "draining", "full", "offline", "alone"} {
 		nodes[1] = working
 		switch reason {
 		case "alone":
 			nodes = nodes[:1]
-		case "no card":
-			nodes[1].Caps.HardwareEncoderWorking = false
 		case "old worker":
 			nodes[1].Caps = cluster.Caps{HardwareEncoderWorking: true, Transcode: true, LiveTVWorker: true, LiveTVPlacement: true}
 		case "full":

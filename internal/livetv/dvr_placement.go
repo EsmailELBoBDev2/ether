@@ -29,7 +29,7 @@ const recorderPreference = 2 * time.Second
 type RecorderPreference uint8
 
 const (
-	PreferRecorderCard     RecorderPreference = iota // existing inputs first, then an idle card
+	PreferRecorderCard     RecorderPreference = iota // existing inputs first, then where the next viewer goes
 	RequireRecorderInput                             // same channel or its sole provider line
 	RequireRecorderChannel                           // moving a partial requires the exact channel
 )

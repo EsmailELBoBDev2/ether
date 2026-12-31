@@ -38,7 +38,7 @@ func TestLostChannelIsNeverEndedByItsOldServer(t *testing.T) {
 		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n/a.ts\n#EXTINF:4,\n/b.ts\n")
 	}))
 	defer up.Close()
-	ch, err := a.livetv.SaveChannel(ctx, livetv.Channel{ID: "lost", Name: "Lost", Number: "3", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/index.m3u8"})
+	ch, err := a.livetv.SaveChannel(ctx, livetv.Channel{ID: homedOn("lost", a, b), Name: "Lost", Number: "3", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/index.m3u8"})
 	if err != nil {
 		t.Fatal(err)
 	}

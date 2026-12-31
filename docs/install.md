@@ -903,6 +903,10 @@ whichever node the app reached. While that node is away or has no room, the othe
 nodes do it themselves. There is nothing to switch on. To keep a node's card to
 itself, set `ETHER_ACCEPT_REMOTE_TRANSCODES=false` on that node.
 
+Without a card, the nodes still share Live TV: each channel is read by one node,
+so everyone watching it, and a recording of it, use one provider line, whichever
+node each app reached.
+
 Any two nodes have a private connection to each other, with or without a card:
 it is how one node hands a request to the node that plays, and how playback
 survives the loss of a node. A node on its own does not create an internal

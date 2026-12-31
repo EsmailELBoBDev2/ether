@@ -32,7 +32,7 @@ func TestLiveBrokerChangesDoor(t *testing.T) {
 		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n/a.ts\n#EXTINF:4,\n/b.ts\n")
 	}))
 	defer up.Close()
-	ch, err := a.livetv.SaveChannel(ctx, livetv.Channel{ID: "broker", Name: "Broker", Number: "2", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/index.m3u8"})
+	ch, err := a.livetv.SaveChannel(ctx, livetv.Channel{ID: homedOn("broker", a, b), Name: "Broker", Number: "2", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/index.m3u8"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +92,13 @@ func TestLiveBrokerChangesDoor(t *testing.T) {
 	until(t, "peer accepting live plays", func() bool { return b.playStore().Enabled() })
 	// The frontend projection, like the grant, survives a playlist write.
 	req.Protocol = "vela"
+	// The next play is opened on the second server, on a channel it reads.
+	theirs, err := b.livetv.SaveChannel(ctx, livetv.Channel{ID: homedOn("broker", b, a), Name: "Theirs", Number: "4", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/index.m3u8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.livetv.LineupWritten(ctx)
+	req.Channel = theirs.ID
 	req.Caps.ClientID = frontend.PlaybackClientID(req.Protocol, device.ID)
 	plan, err = b.frontends.broker.Plan(ctx, req)
 	if err != nil {

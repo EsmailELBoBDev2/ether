@@ -20,7 +20,6 @@ func (a *App) placeRecordings(nodes []cluster.Node) bool {
 	}
 	self := a.cluster.Self().ID
 	here := false
-	card := false
 	servers := 0
 	for _, n := range nodes {
 		if n.Live && n.Caps.Roles.FullServer() {
@@ -30,13 +29,12 @@ func (a *App) placeRecordings(nodes []cluster.Node) bool {
 				return false
 			}
 			here = here || n.ID == self
-			card = card || liveCard(n)
 		}
 	}
-	return here && card && servers > 1
+	return here && servers > 1
 }
 
-// Prefer the actual channel, then its only line, then the same card the
+// Prefer the actual channel, then its only line, then the same server the
 // next viewer would use. Include viewers newer than the last heartbeat.
 func (a *App) preferredRecorder(ctx context.Context, id string, preference livetv.RecorderPreference) string {
 	if !a.autoLiveRelay() {
@@ -72,7 +70,7 @@ func (a *App) preferredRecorder(ctx context.Context, id string, preference livet
 			score = 1
 		case preference != livetv.RequireRecorderChannel && account != "" && slices.Contains(n.Caps.LiveTVInputs, account):
 			score = 2
-		case preference == livetv.PreferRecorderCard && liveCard(n) && !n.Caps.LiveTVEncoderBusy:
+		case preference == livetv.PreferRecorderCard && takesLiveTune(nodes, n):
 			score = 3
 		default:
 			continue

@@ -39,7 +39,7 @@ func TestLiveChannelAcrossDoors(t *testing.T) {
 		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:17\n#EXTINF:4,\n/a.ts\n#EXTINF:4,\n/b.ts\n")
 	}))
 	defer up.Close()
-	ch, err := a.livetv.SaveChannel(ctx, livetv.Channel{ID: "across", Name: "Across", Number: "1", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/index.m3u8"})
+	ch, err := a.livetv.SaveChannel(ctx, livetv.Channel{ID: homedOn("across", a, b), Name: "Across", Number: "1", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/index.m3u8"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestLiveSilentCoordinatorAndExpiry(t *testing.T) {
 		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n/a.ts\n#EXTINF:4,\n/b.ts\n")
 	}))
 	defer up.Close()
-	ch, err := a.livetv.SaveChannel(ctx, livetv.Channel{ID: "silent", Name: "Silent", Number: "3", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/index.m3u8"})
+	ch, err := a.livetv.SaveChannel(ctx, livetv.Channel{ID: homedOn("silent", a, b), Name: "Silent", Number: "3", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/index.m3u8"})
 	if err != nil {
 		t.Fatal(err)
 	}

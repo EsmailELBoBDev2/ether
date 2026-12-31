@@ -2,7 +2,10 @@ package sessions
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,8 +25,23 @@ type plainSeal struct{}
 func (plainSeal) Seal(_ string, raw []byte) (string, error)      { return string(raw), nil }
 func (plainSeal) Unseal(_ string, sealed string) ([]byte, error) { return []byte(sealed), nil }
 
-// A play that is recorded is never "not found" to its app, however its record
-// waits or moves while another server restores it.
+// Only a play that is pending or moved, or a database that did not answer, is
+// asked for again. An app would ask for ever after any other error.
+func TestOnlyAnUnansweredRestoreIsAskedAgain(t *testing.T) {
+	for _, err := range []error{errPlayPending, errPlayMoved, context.DeadlineExceeded, driver.ErrBadConn, core.PlaybackPolicyUnavailable} {
+		if !askAgain(err) {
+			t.Errorf("%v is not asked again", err)
+		}
+	}
+	for _, err := range []error{nil, core.ErrNotFound, core.ErrUnauthorized, core.ErrNotAvailable, playstate.ErrDenied, core.PlaybackViewerMissing, core.PlaybackViewerInactive, sql.ErrNoRows} {
+		if askAgain(err) {
+			t.Errorf("%v is asked again", err)
+		}
+	}
+}
+
+// A play that can be restored shortly is never "not found" to its app, however
+// its record waits or moves. Every other answer is final.
 func TestRecordedPlayIsAskedForAgain(t *testing.T) {
 	url := os.Getenv(store.TestPostgresEnv)
 	if url == "" {
@@ -51,7 +69,11 @@ func TestRecordedPlayIsAskedForAgain(t *testing.T) {
 	// The viewer is looked up between the restore's first look at a record
 	// and its wait for the lease.
 	var meanwhile func()
+	var answer error // what the lookup says instead of the viewer
 	active := func(_ context.Context, id int64) (*core.Viewer, error) {
+		if answer != nil {
+			return nil, answer
+		}
 		if run := meanwhile; run != nil {
 			meanwhile = nil
 			run()
@@ -86,9 +108,12 @@ func TestRecordedPlayIsAskedForAgain(t *testing.T) {
 		p.Channel = "channel"
 		return map[string]any{"Broker": liveBrokerBinding{Public: p, Grant: "grant", ClientID: client}}
 	}
-	film := filmBinding{neutralBinding: neutralBinding{Version: 1, Public: public("film"), ClientID: client, PlayID: "source", Grant: "grant"}}
-	film.Public.Item = core.MovieKey(1)
-	film.Binding.ID, film.Binding.PlayID, film.Binding.Key = "film", "source", film.Public.Item
+	film := func(id string) filmBinding {
+		f := filmBinding{neutralBinding: neutralBinding{Version: 1, Public: public(id), ClientID: client, PlayID: "source", Grant: "grant"}}
+		f.Public.Item = core.MovieKey(1)
+		f.Binding.ID, f.Binding.PlayID, f.Binding.Key = id, "source", f.Public.Item
+		return f
+	}
 
 	ask := func(id, grant string, want int) {
 		t.Helper()
@@ -104,7 +129,7 @@ func TestRecordedPlayIsAskedForAgain(t *testing.T) {
 
 	// Another server's lease still runs.
 	record("live", "tune-held", "held", live("held"), later)
-	record("jellyfin", "film", "", film, later)
+	record("jellyfin", "film", "", film("film"), later)
 	for _, id := range []string{"held", "film"} {
 		ask(id, "guessed", http.StatusNotFound)
 		ask(id, "grant", http.StatusServiceUnavailable)
@@ -115,4 +140,41 @@ func TestRecordedPlayIsAskedForAgain(t *testing.T) {
 	record("live", "tune-moved", "moved", live("moved"), time.Now().Add(100*time.Millisecond).UnixMilli())
 	meanwhile = func() { exec(`UPDATE clusterplayback_plays SET version=version+1 WHERE session='tune-moved'`) }
 	ask("moved", "grant", http.StatusOK)
+
+	// A film whose record moves under its claim.
+	lapsed := now.Add(-time.Minute).UnixMilli()
+	record("jellyfin", "film-moved", "", film("film-moved"), lapsed)
+	meanwhile = func() { exec(`UPDATE clusterplayback_plays SET version=version+1 WHERE session='film-moved'`) }
+	ask("film-moved", "grant", http.StatusServiceUnavailable)
+
+	// The database does not answer, then says the viewer is deleted.
+	answer = context.DeadlineExceeded
+	for _, id := range []string{"held", "film"} {
+		ask(id, "grant", http.StatusServiceUnavailable)
+	}
+	answer = sql.ErrNoRows
+	for _, id := range []string{"held", "film"} {
+		ask(id, "grant", http.StatusNotFound)
+	}
+	if _, err := b.viewer(ctx, &core.Viewer{ID: 2}); !errors.Is(err, core.PlaybackViewerMissing) {
+		t.Errorf("a deleted viewer is %v", err)
+	}
+	answer = nil
+
+	// A binding this release cannot use.
+	broken := film("film-broken")
+	broken.Version = 2
+	record("jellyfin", "film-broken", "", broken, lapsed)
+	ask("film-broken", "grant", http.StatusNotFound)
+
+	// A server that may not take over denies a record that has not moved.
+	record("jellyfin", "film-kept", "", film("film-kept"), lapsed)
+	record("live", "tune-kept", "kept", live("kept"), lapsed)
+	plays.BeginDrain()
+	ask("film-kept", "grant", http.StatusNotFound)
+	ask("kept", "grant", http.StatusNotFound)
+
+	// A closed broker restores nothing.
+	b.Close(ctx)
+	ask("held", "grant", http.StatusNotFound)
 }

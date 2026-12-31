@@ -100,16 +100,40 @@ func (b *Broker) neutralCurrent(ctx context.Context, s *brokerSession) bool {
 // report or a command it is not this server's; media is asked for again.
 var errPlayPending = fmt.Errorf("%w: %w", core.ErrNotFound, playstate.ErrPending)
 
-// unasked reports an error that is no answer about the play or the viewer, such
-// as a database that was slow.
-func unasked(err error) bool {
-	return err != nil && !errors.Is(err, core.ErrNotFound) && !errors.Is(err, core.ErrUnauthorized)
+// errPlayMoved is a record that changed while it was being restored.
+var errPlayMoved = fmt.Errorf("%w: the record moved", errPlayPending)
+
+// askAgain reports a restore that can succeed shortly: the play is pending or
+// moved, or the database did not answer. Every other error is an answer, and an
+// app told to ask again after one would ask for ever.
+func askAgain(err error) bool {
+	return errors.Is(err, playstate.ErrPending) || policyUnanswered(err)
 }
 
-// askAgain reports a failed restore of a play that may well exist. Only one
-// that does not, or is not the asker's, is "not found" to an app.
-func askAgain(err error) bool {
-	return errors.Is(err, playstate.ErrPending) || unasked(err)
+// movedSince turns the denial of a record that has changed since it was read
+// into errPlayMoved. A denial of the same record stands.
+func movedSince(ctx context.Context, plays *playstate.PlayStore, seen playstate.PlayRecord, err error) error {
+	if !errors.Is(err, playstate.ErrDenied) {
+		return err
+	}
+	now, lookErr := plays.Lookup(ctx, seen.Kind, seen.ID)
+	if lookErr != nil {
+		return lookErr
+	}
+	if now.Epoch != seen.Epoch || now.Version != seen.Version {
+		return errPlayMoved
+	}
+	return err
+}
+
+// restoreRefusal is mediaRefusal for a play being restored. A check nobody
+// answered is passed on; a refusal is ErrUnauthorized.
+func (b *Broker) restoreRefusal(ctx context.Context, viewer *core.Viewer, s *brokerSession) error {
+	err := b.mediaRefusal(ctx, viewer, s)
+	if err == nil || askAgain(err) {
+		return err
+	}
+	return core.ErrUnauthorized
 }
 
 // claimRestored moves a restored play's row to this server.
@@ -176,13 +200,16 @@ func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, acces
 		return core.ErrUnauthorized
 	}
 	viewer, err := b.deps.ActiveViewer(ctx, p.ViewerID)
+	if askAgain(err) {
+		return err
+	}
 	if err != nil || viewer == nil || viewer.ID != p.ViewerID {
 		return core.ErrUnauthorized
 	}
 	s := snapshot.session()
 	s.distributed, s.restored = true, true
-	if !b.currentMediaPolicy(ctx, viewer, s) {
-		return core.ErrUnauthorized
+	if err = b.restoreRefusal(ctx, viewer, s); err != nil {
+		return err
 	}
 	if !storage.NeutralSessionCurrent(ctx, id) && !(media && b.neutralMediaCurrent(ctx, s)) {
 		return core.ErrNotAvailable

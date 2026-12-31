@@ -47,11 +47,10 @@ func (b *Broker) restoreLiveBinding(ctx context.Context, id string, access *fron
 		err := b.restoreLiveRecord(ctx, id, access, grant, protocol)
 		// The record moved while this looked at it: a last write of the old
 		// server, or another server's claim. Look again.
-		moved := errors.Is(err, playstate.ErrDenied)
-		if moved && looked < 2 {
+		if errors.Is(err, errPlayMoved) && looked < 2 {
 			continue
 		}
-		if moved || errors.Is(err, playstate.ErrPending) {
+		if errors.Is(err, playstate.ErrPending) {
 			return errPlayPending
 		}
 		return err
@@ -100,7 +99,7 @@ func (b *Broker) restoreLiveRecord(ctx context.Context, id string, access *front
 		}
 	}
 	v, err := b.deps.ActiveViewer(ctx, rec.Viewer)
-	if unasked(err) {
+	if askAgain(err) {
 		return err
 	}
 	if err != nil || v == nil || v.ID != rec.Viewer {
@@ -124,16 +123,16 @@ func (b *Broker) restoreLiveRecord(ctx context.Context, id string, access *front
 	if present {
 		return nil
 	}
-	rec, err = store.Wait(ctx, rec)
+	latest, err := store.Wait(ctx, rec)
 	if err != nil {
-		return err
+		return movedSince(ctx, store, rec, err)
 	}
-	if rec.Pending {
+	if latest.Pending {
 		return playstate.ErrPending
 	}
-	rec, err = store.Claim(ctx, rec)
+	rec, err = store.Claim(ctx, latest)
 	if err != nil {
-		return err
+		return movedSince(ctx, store, latest, err)
 	}
 	defer func() {
 		if result != nil {
@@ -142,8 +141,8 @@ func (b *Broker) restoreLiveRecord(ctx context.Context, id string, access *front
 			_ = store.Yield(op, rec)
 		}
 	}()
-	if !b.currentMediaPolicy(ctx, v, s) {
-		return core.ErrUnauthorized
+	if err = b.restoreRefusal(ctx, v, s); err != nil {
+		return err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

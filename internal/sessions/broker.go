@@ -561,6 +561,10 @@ func (b *Broker) viewer(ctx context.Context, v *core.Viewer) (*core.Viewer, erro
 	if errors.As(err, &refusal) {
 		return nil, err
 	}
+	// No row is an answer: the viewer has been deleted.
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, core.PlaybackViewerMissing
+	}
 	if err != nil && !errors.Is(err, core.ErrUnauthorized) {
 		return nil, core.PlaybackPolicyUnavailable
 	}

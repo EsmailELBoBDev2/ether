@@ -192,20 +192,24 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 		return core.ErrUnauthorized
 	}
 	viewer, err := b.deps.ActiveViewer(ctx, p.Viewer)
-	if unasked(err) {
+	if askAgain(err) {
 		return err
 	}
-	if err != nil || viewer == nil || !b.currentMediaPolicy(ctx, viewer, s) {
+	if err != nil || viewer == nil {
 		return core.ErrUnauthorized
+	}
+	if err = b.restoreRefusal(ctx, viewer, s); err != nil {
+		return err
 	}
 	// Told only to who may have it: another server's lease still runs.
 	if p.Pending {
 		return errPlayPending
 	}
-	p, err = store.Claim(ctx, p)
+	claimed, err := store.Claim(ctx, p)
 	if err != nil {
-		return err
+		return movedSince(ctx, store, p, err)
 	}
+	p = claimed
 	defer func(claim playstate.PlayRecord) {
 		if result != nil {
 			op, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)

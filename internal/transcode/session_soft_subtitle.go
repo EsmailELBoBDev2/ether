@@ -3,6 +3,7 @@ package transcode
 import (
 	"bytes"
 	"errors"
+	"hash/maphash"
 	"io"
 	"net/http"
 	"os"
@@ -12,6 +13,46 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/subtitles"
 )
+
+// runLines passes the text of successive encoder runs on by whole lines. A later
+// run reads the source from before where the one it replaces had got to, so a
+// line an earlier run sent is not sent again. Lines alike within one run are the
+// track's own.
+type runLines struct {
+	part      []byte
+	seed      maphash.Seed
+	had, this map[uint64]int // by line: the most an earlier run had, and this one has
+}
+
+// next forgets the unfinished line of a run that another replaces.
+func (l *runLines) next() {
+	for line, n := range l.this {
+		l.had[line] = max(l.had[line], n)
+	}
+	clear(l.this)
+	l.part = nil
+}
+
+// take returns the whole lines data completes that the app doesn't have.
+func (l *runLines) take(data []byte) (out []byte) {
+	l.part = append(l.part, data...)
+	for {
+		end := bytes.IndexByte(l.part, '\n') + 1
+		if end == 0 {
+			return out
+		}
+		line := l.part[:end]
+		l.part = l.part[end:]
+		if bytes.HasPrefix(line, []byte("Dialogue:")) {
+			id := maphash.Bytes(l.seed, line)
+			l.this[id]++
+			if l.this[id] <= l.had[id] {
+				continue
+			}
+		}
+		out = append(out, line...)
+	}
+}
 
 // ServeSoftSubtitle attaches to the ASS output of the active encoder. The
 // output belongs to the run, not the HTTP request, so retries do not open a
@@ -58,6 +99,7 @@ func (s *Session) ServeSoftSubtitle(w http.ResponseWriter, req *http.Request, in
 	var seq int
 	var header []byte
 	stripHeader := plain
+	lines := runLines{seed: maphash.MakeSeed(), had: map[uint64]int{}, this: map[uint64]int{}}
 	buf := make([]byte, 32<<10)
 	for {
 		s.mu.Lock()
@@ -75,6 +117,7 @@ func (s *Session) ServeSoftSubtitle(w http.ResponseWriter, req *http.Request, in
 				file = nil
 			}
 			seq = r.seq
+			lines.next()
 			header = nil
 			stripHeader = plain
 		}
@@ -112,14 +155,16 @@ func (s *Session) ServeSoftSubtitle(w http.ResponseWriter, req *http.Request, in
 					header = nil
 					stripHeader = false
 				}
-				if len(data) == 0 {
-					continue
+				if data = lines.take(data); len(data) > 0 {
+					if _, e := w.Write(data); e != nil {
+						return true
+					}
+					if flusher != nil {
+						flusher.Flush()
+					}
 				}
-				if _, e := w.Write(data); e != nil {
-					return true
-				}
-				if flusher != nil {
-					flusher.Flush()
+				if len(lines.part) > 1<<20 {
+					return cut()
 				}
 				continue
 			}
@@ -135,6 +180,7 @@ func (s *Session) ServeSoftSubtitle(w http.ResponseWriter, req *http.Request, in
 			return cut()
 		}
 		if done {
+			_, _ = w.Write(lines.part)
 			return true
 		}
 		select {

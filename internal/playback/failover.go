@@ -5267,11 +5267,33 @@ func (m *Manager) keptResumeResolution(ctx context.Context, userID int64, key co
 	}
 	nzb, err := m.resume.readResumeNZB(ctx, rec)
 	if err != nil {
-		m.log.Warn("stored nzb unreadable; resolving afresh", "release", rec.releaseID, "err", err)
-		return nil
+		// The record is shared between servers, its file is not: the server
+		// that wrote it may be another one, or gone. Only when no living server
+		// keeps the NZB does the title resolve afresh.
+		if nzb = m.keptVaultNZB(ctx, rec); nzb == nil {
+			m.log.Warn("stored nzb unreadable; resolving afresh", "release", rec.releaseID, "err", err)
+			return nil
+		}
 	}
 	m.log.Debug("loaded stored release for playback consideration", "key", key, "release", rec.release.Name)
 	return &core.Resolution{Title: key, ProfileIdentity: rec.profile, Release: rec.release, NZB: nzb, HealthVerified: rec.healthVerified, ResolvedAt: rec.updatedAt, VersionSelector: rec.versionSelector}
+}
+
+// keptVaultNZB is the vault's NZB of a remembered release, or nil. The vault
+// rebuilds the XML, so its bytes differ from the lost file's while the film
+// they describe is the same. The next save writes them down here.
+func (m *Manager) keptVaultNZB(ctx context.Context, rec *resumeRecord) []byte {
+	if m.deps.KeptNZB == nil || rec.release.Protocol != "" && rec.release.Protocol != core.ProtocolUsenet {
+		return nil
+	}
+	nzb, err := m.deps.KeptNZB(ctx, rec.release)
+	if err != nil || len(nzb) == 0 {
+		return nil
+	}
+	// Under the record's name, so another look reads it from memory.
+	m.resume.rememberNZB(rec.nzbHash, nzb)
+	m.log.InfoContext(ctx, "stored nzb read from the vault", "release", rec.releaseID)
+	return nzb
 }
 
 // saveResume remembers the release now serving a session.

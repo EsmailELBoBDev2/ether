@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,9 @@ func TestASilentServerIsAskedOnce(t *testing.T) {
 			}
 			lib := local.(*library)
 			asked := 0
-			wrapped, closeCluster := WithCluster(ctx, lib, clusterbus.NewHub().Node("a"), nil, nil)
+			hub := clusterbus.NewHub()
+			hub.Node("b")
+			wrapped, closeCluster := WithCluster(ctx, lib, hub.Node("a"), nil, nil)
 			t.Cleanup(closeCluster)
 			s := wrapped.(*clusteredStore)
 			s.peer = func(_ context.Context, id string, _ Key, _ []byte) ([]byte, error) {
@@ -158,5 +161,45 @@ func TestEachServerKeepsItsOwnFile(t *testing.T) {
 	play("a")
 	if downloads != 3 {
 		t.Fatalf("%d downloads after a lost its folder, want one more", downloads)
+	}
+}
+
+// A server that has left the cluster isn't asked for a file, so it costs no wait. The
+// living one that keeps the same file is.
+func TestAGoneHolderIsNotAsked(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	local, err := Open(ctx, Options{Dir: dir, DB: store.OpenTest(t), NodeID: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := local.(*library)
+	hub := clusterbus.NewHub()
+	hub.Node("b")
+	hub.Node("c")
+	wrapped, closeCluster := WithCluster(ctx, lib, hub.Node("a"), nil, nil)
+	t.Cleanup(closeCluster)
+	s := wrapped.(*clusteredStore)
+	var asked []string
+	s.peer = func(_ context.Context, id string, _ Key, _ []byte) ([]byte, error) {
+		asked = append(asked, id)
+		return nil, ErrPayloadMissing
+	}
+	key, err := lib.Put(ctx, PutRequest{NZB: []byte(fixture), Release: core.Release{IndexerID: "ix", ID: "r", Name: "The.Matrix.1999.2160p.mkv"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// b kept the file first, and c keeps a copy of it.
+	for _, q := range []string{`UPDATE vault_releases SET holders='b'`, `INSERT INTO vault_copies(key,node,pack,off,len,crc) SELECT key,'c',pack,off,len,crc FROM vault_releases`} {
+		if _, err := lib.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "packs")); err != nil {
+		t.Fatal(err)
+	}
+	lib.DropCache()
+	hub.Kill("b")
+	if _, err := s.Get(ctx, key); !errors.Is(err, ErrPayloadMissing) || !slices.Equal(asked, []string{"c"}) {
+		t.Fatalf("read: %v, asked %v, want only the living holder", err, asked)
 	}
 }

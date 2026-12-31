@@ -3323,6 +3323,13 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 		return nil, false, err
 	}
 	defer vault.Hold(c.vault, c.nzbHoldIDs(r)...)()
+	if core.KeptNZBOnly(ctx) {
+		body, err := c.keptNZB(ctx, r)
+		if body == nil && err == nil {
+			err = vault.ErrPayloadMissing
+		}
+		return body, false, err
+	}
 	if core.WarmingUsesKnownSources(ctx) && !core.PreparationDownload(ctx) {
 		body, err := c.keptNZB(ctx, r)
 		if body != nil {

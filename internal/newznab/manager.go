@@ -866,7 +866,7 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 			return nil, vault.ErrPayloadMissing
 		}
 		rec, err := m.opts.Vault.Get(ctx, key)
-		if errors.Is(err, vault.ErrPayloadMissing) {
+		if errors.Is(err, vault.ErrPayloadMissing) && !core.KeptNZBOnly(ctx) {
 			return m.recoverVaultNZB(ctx, key)
 		}
 		if err != nil {

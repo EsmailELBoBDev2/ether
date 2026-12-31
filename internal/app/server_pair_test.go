@@ -47,6 +47,12 @@ type serverPair struct {
 	database, ffmpeg, ffprobe string
 	joins                     string // the address a server that joins reaches PostgreSQL by
 	direct                    string
+	// sources, when set, configures real indexers and Usenet providers in
+	// place of the fixture media.
+	sources func(*config.Config)
+	// deployment, when set, writes a member's deployment file: the servers then
+	// reach each other over their private connection, as a chart sets them up.
+	deployment func(t *testing.T, dir string, member int) string
 }
 
 func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
@@ -128,6 +134,9 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 func (p *serverPair) startMember(t *testing.T, dir string, n int, accept bool) {
 	t.Helper()
 	ctx := t.Context()
+	if p.deployment != nil {
+		t.Setenv("ETHER_DEPLOYMENT_FILE", p.deployment(t, dir, n))
+	}
 	cfg, err := config.Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -153,6 +162,9 @@ func (p *serverPair) startMember(t *testing.T, dir string, n int, accept bool) {
 		for i := range c.Quality.Profiles {
 			c.Quality.Profiles[i].MinSizeMBPerMin, c.Quality.Profiles[i].MaxSizeMBPerMin = 0, 0
 		}
+		if p.sources != nil {
+			p.sources(c)
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -162,11 +174,15 @@ func (p *serverPair) startMember(t *testing.T, dir string, n int, accept bool) {
 		logs = os.Stderr
 	}
 	logger := slog.New(slog.NewTextHandler(logs, nil)).With("server", n)
-	a, err := New(ctx, Options{
-		DataDir: dir, Logger: logger, FixtureMedia: &operabilityMedia{tmdb: 999, relID: "pair-fixture", body: p.media, direct: p.direct},
+	options := Options{
+		DataDir: dir, Logger: logger,
 		plextvHTTP: &http.Client{Transport: fakePlexTVTransport{}},
 		diskUsage:  func() (int64, int64, error) { return 1 << 40, 1 << 39, nil },
-	})
+	}
+	if p.sources == nil {
+		options.FixtureMedia = &operabilityMedia{tmdb: 999, relID: "pair-fixture", body: p.media, direct: p.direct}
+	}
+	a, err := New(ctx, options)
 	if err != nil {
 		t.Fatal(err)
 	}

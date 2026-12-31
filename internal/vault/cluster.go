@@ -266,8 +266,11 @@ func (s *clusteredStore) Get(ctx context.Context, k Key) (*Record, error) {
 	if e != nil {
 		return nil, e
 	}
+	// A server that is gone isn't asked, so a dead holder costs no wait. When
+	// membership can't be read, every holder is asked.
+	live, liveErr := s.node.LiveNodes(ctx)
 	for _, id := range holders {
-		if id == s.node.NodeID() || s.rests(id) {
+		if id == s.node.NodeID() || liveErr == nil && !live[id] || s.rests(id) {
 			continue
 		}
 		frame, e := s.peer(ctx, id, k, nil)

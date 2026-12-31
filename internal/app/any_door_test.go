@@ -82,6 +82,14 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	var err error
 	p.media, err = os.ReadFile(movie)
 	check(err)
+	var usenet *doorUsenet
+	if os.Getenv(doorUsenetEnv) != "" {
+		if !child {
+			usenet = startDoorUsenet(t, p.media)
+		}
+		p.sources = doorSources(t)
+		p.deployment = doorDeployment(dir, p.database)
+	}
 	if child {
 		// A door that codes differently from the one that takes over.
 		p.ffmpeg = cmp.Or(os.Getenv("ETHER_TEST_DOOR_FFMPEG"), p.ffmpeg)
@@ -334,6 +342,10 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	var trackKey int
 	if protocol == "plex" && mode != "stop" {
 		trackKey = plexActivityKey(app, id)
+	}
+	if usenet != nil {
+		usenet.beforeLoss(t, b)
+		defer usenet.afterLoss(t)
 	}
 	start := time.Now()
 	if drain {

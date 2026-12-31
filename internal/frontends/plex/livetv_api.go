@@ -1210,6 +1210,9 @@ func (s *Server) handleLiveTune(w http.ResponseWriter, r *http.Request) {
 	caps := liveTuneCaps(s.clientCaps(pr))
 	if strings.EqualFold(pr.Platform, "Roku") {
 		dropUnlistedDolby(&caps, legacyAudioDecoders(pr.ClientCapabilities))
+		if n := legacyAudioChannels(pr.ClientCapabilities, "aac"); n > 0 {
+			caps.AudioLimits = append(slices.Clone(caps.AudioLimits), frontend.AudioLimit{Codec: "aac", Name: "audio.channels", Type: "upperBound", Value: n})
+		}
 	}
 	info, err := s.svc().liveTV.TuneWithSession(r.Context(), pr.User, id, caps, pr.SessionID)
 	if err != nil {

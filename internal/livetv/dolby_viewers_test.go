@@ -19,7 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-// A player that takes no Dolby sound gets an AC-3 channel with AAC and its picture
+// A player that takes no Dolby sound gets an AC-3 channel with stereo AAC and its picture
 // copied, from the connection that runs already. Whoever watches beside it and takes
 // Dolby keeps it, whether that one came first or second.
 func TestOneChannelWithAndWithoutDolby(t *testing.T) {
@@ -69,7 +69,9 @@ func withAndWithoutDolby(t *testing.T, devices []string) {
 	tune := func(device string) SessionInfo {
 		t.Helper()
 		caps := core.ClientCaps{ClientID: device, Protocol: "plex", Product: "Plex for Roku", Platform: "Roku", VideoCodecs: []string{"h264", "hevc"}, AudioCodecs: []string{"aac", "mp3"}, HLSContainers: []string{"mpegts"}}
-		if device != "stick" {
+		if device == "stick" {
+			caps.AudioLimits = []core.AudioLimit{{Codec: "aac", Name: "audio.channels", Type: "upperBound", Value: 2}}
+		} else {
 			caps.AudioCodecs = []string{"aac", "ac3", "eac3", "mp3"}
 		}
 		info, err := s.Tune(t.Context(), viewer, channel.ID, caps)
@@ -145,7 +147,7 @@ func withAndWithoutDolby(t *testing.T, devices []string) {
 	ss.mu.Lock()
 	producer := ss.owned.relay
 	ss.mu.Unlock()
-	if _, dec := producer.reopenPlan(mediaFormat{known: true, video: "h264", audio: []audioFormat{{codec: "ac3", channels: 6, rate: 48000}}}); dec.AudioCopy || dec.AudioCodec != "aac" || !dec.VideoCopy {
+	if _, dec := producer.reopenPlan(mediaFormat{known: true, video: "h264", audio: []audioFormat{{codec: "ac3", channels: 6, rate: 48000}}}); dec.AudioCopy || dec.AudioCodec != "aac" || dec.AudioChannels != 2 || !dec.VideoCopy {
 		t.Errorf("after the source changed: %+v", dec)
 	}
 	if n := connections.Load(); n != 1 {

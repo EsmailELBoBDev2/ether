@@ -166,6 +166,7 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	if r.o.Decide == nil || viewer <= 0 || revision == "" {
 		return nil, ErrDenied
 	}
+	r.endPredecessor(ctx, viewer, q.SessionID)
 	r.mu.Lock()
 	prior := r.executions[q.SessionID]
 	if !r.closed && prior != nil && prior.retired && !prior.busy && prior.hasOutput() && !prior.outputReleased {
@@ -339,6 +340,55 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	}
 	return &controlledSession{Session: x.session, r: r, sessionID: rt.Fence.Session}, nil
 }
+
+// predecessorWait is how long a new start waits for the proof that the
+// conversion it replaces has ended.
+const predecessorWait = 5 * time.Second
+
+// endPredecessor ends a conversion of the viewer's session that another server
+// still runs, as when the app starts again behind a balancer, and waits briefly
+// for its proof. Without it the new start would fall back to this server's own
+// encoder and leave the worker's graphics card idle. What it cannot end in time
+// the start below still refuses.
+func (r *Runtime) endPredecessor(ctx context.Context, viewer int64, id string) {
+	r.mu.Lock()
+	x := r.executions[id]
+	here := x != nil && !x.reusable()
+	r.mu.Unlock()
+	if here {
+		return
+	}
+	old, err := r.o.Placement.Lookup(ctx, id)
+	if err != nil || old.Retired {
+		return
+	}
+	route, err := r.route(ctx, id)
+	if err != nil || route.Viewer != viewer || route.Fence != old.Fence {
+		return
+	}
+	h, err := r.readOperationGate(ctx, operationKey{r.o.Self.Cluster, id, route.Fence.Generation})
+	if err != nil || h.Gate.Binding.Route.Fence != route.Fence || r.o.MemberRole(ctx, r.o.Self, config.RoleServer) != nil {
+		return
+	}
+	if h.Gate.Seal == nil {
+		if _, err = r.recordOperationSeal(ctx, h.Gate.Binding, operationSeal{Actor: r.o.Self, Reason: sealCancellation}); err != nil {
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, predecessorWait)
+	defer cancel()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+		if old, err = r.o.Placement.Lookup(ctx, id); err != nil || old.Retired {
+			return
+		}
+	}
+}
+
 func (r *Runtime) selectTarget(ctx context.Context, q core.HLSRequest, source nodewire.Identity) (placement.Target, []placement.Claim, remotetranscode.Capabilities, string, error) {
 	return r.selectTargetExcept(ctx, q, "", source)
 }

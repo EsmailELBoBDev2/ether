@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -46,6 +47,7 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		dir = t.TempDir()
 	}
 	movie := filepath.Join(dir, "movie.mp4")
+	var slow func(time.Duration)
 	ready := filepath.Join(dir, "ready")
 	p := &serverPair{title: core.Title{Key: core.MovieKey(999), Type: core.TypeMovie, IDs: core.IDs{TMDB: 999}, Title: "Pair Fixture", Year: 2000, Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}}
 	p.ffmpeg, _ = exec.LookPath("ffmpeg")
@@ -63,6 +65,12 @@ func TestJellyfinDoorLoss(t *testing.T) {
 			film = "testsrc2=size=1920x1080:rate=24"
 		}
 		p.database = clusterSchemaURL(t)
+		if os.Getenv("ETHER_TEST_DOOR_SLOW") != "" {
+			u, err := url.Parse(p.database)
+			check(err)
+			u.Host, slow = slowProxy(t, u.Host)
+			p.database = u.String()
+		}
 		out, err := exec.CommandContext(ctx, p.ffmpeg, "-v", "error", "-f", "lavfi", "-i", film, "-f", "lavfi", "-i", "sine=frequency=440", "-t", "65", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-movflags", "+faststart", movie).CombinedOutput()
 		if err != nil {
 			t.Fatalf("fixture: %v %s", err, out)
@@ -351,6 +359,10 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		return
 	}
 	headers := app.header
+	if slow != nil {
+		slowDoorLoss(app, slow, segments[3])
+		return
+	}
 	if mode == "read" {
 		u, e := url.Parse(segments[3])
 		check(e)
@@ -482,4 +494,42 @@ func (a *App) reachesConverter(ctx context.Context, node string) bool {
 		}
 	}
 	return false
+}
+
+// The database answers, but every step late, when the door is gone. The app is
+// told to ask again, never that the film is gone, and it goes on once the
+// database answers in time.
+func TestFilmOnASlowDatabaseSurvivesItsDoor(t *testing.T) {
+	t.Setenv("ETHER_TEST_DOOR_SLOW", "1")
+	TestJellyfinDoorLoss(t)
+}
+
+func slowDoorLoss(app *balancedApp, slow func(time.Duration), piece string) {
+	t := app.t
+	t.Helper()
+	ask := func() int {
+		resp := app.request(t.Context(), http.MethodGet, piece, "")
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("piece: %d %.60q", resp.StatusCode, body)
+		return resp.StatusCode
+	}
+	slow(600 * time.Millisecond)
+	if status := ask(); status != http.StatusServiceUnavailable && status != http.StatusOK {
+		t.Fatalf("a slow database ended the film: %d", status)
+	}
+	slow(0)
+	for {
+		switch status := ask(); status {
+		case http.StatusOK:
+			return
+		case http.StatusServiceUnavailable:
+			time.Sleep(time.Second)
+		default:
+			t.Fatalf("the film did not go on: %d", status)
+		}
+	}
 }

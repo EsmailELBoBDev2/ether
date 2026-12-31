@@ -62,12 +62,18 @@ func (b *Broker) restoreLiveRecord(ctx context.Context, id string, access *front
 	if store == nil || b.deps.Live == nil {
 		return core.ErrNotFound
 	}
+	ctx, watch := watchRestore(ctx)
+	defer func() { result = watch.judge(ctx, result) }()
 	rec, err := store.Lookup(ctx, "live", id)
 	if err != nil {
 		return err
 	}
 	if rec.Alias != id || id == "" {
 		return core.ErrNotFound
+	}
+	watch.again = func(ctx context.Context) error {
+		_, err := store.Lookup(ctx, "live", id)
+		return err
 	}
 	var data struct{ Broker liveBrokerBinding }
 	if json.Unmarshal(rec.Payload, &data) != nil {

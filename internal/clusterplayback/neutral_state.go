@@ -110,6 +110,9 @@ func (r *Runtime) LoadNeutralBinding(ctx context.Context, id string) ([]byte, er
 		return nil, ErrDenied
 	}
 	rec, err := r.o.Placement.Lookup(ctx, id)
+	if store.IsTemporary(err) {
+		return nil, err
+	}
 	if err != nil || rec.Retired || !rec.Authority {
 		return nil, ErrDenied
 	}
@@ -121,6 +124,9 @@ func (r *Runtime) LoadNeutralBinding(ctx context.Context, id string) ([]byte, er
 		return nil, err
 	}
 	route, err := r.route(ctx, id)
+	if store.IsTemporary(err) {
+		return nil, err
+	}
 	if err != nil || route.Viewer != viewer || len(sealed) > 2*maxAdmissionBytes {
 		return nil, ErrDenied
 	}

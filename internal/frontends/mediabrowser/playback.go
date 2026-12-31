@@ -2499,9 +2499,13 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 	// Only this authenticated request for a specific film may reopen it.
 	if sessionID == "" && explicitSession && channel == "" {
 		if resume, ok := i.host.Sessions.(interface {
-			ResumeFile(context.Context, frontend.SessionAccess, string, frontend.RatingKey) (frontend.Session, bool)
+			ResumeFile(context.Context, frontend.SessionAccess, string, frontend.RatingKey) (frontend.Session, error)
 		}); ok && staticFile {
-			if restored, ok := resume.ResumeFile(r.Context(), access, requestedSession, key); ok {
+			restored, err := resume.ResumeFile(r.Context(), access, requestedSession, key)
+			if frontend.WritePlaybackPending(w, err, r.Header.Get("Accept-Language")) {
+				return
+			}
+			if err == nil {
 				sessionID = requestedSession
 				sessions = append(sessions, restored)
 			}

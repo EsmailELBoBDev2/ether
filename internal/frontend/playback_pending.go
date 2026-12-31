@@ -81,6 +81,8 @@ func PlaybackPending(err error, languages ...string) (code, message string, seco
 	case gettingReady:
 		// HTTP Retry-After carries whole seconds.
 		code, seconds = "preparation_pending", 1
+	case errors.Is(err, core.ErrPlayPending):
+		return SessionServerGoneCode, core.ErrSessionOwnerGone.Error(), 2
 	case errors.Is(err, core.ErrEncoderPending):
 		return "encoder_pending", "Waiting for the previous stream to stop…", 1
 	default:

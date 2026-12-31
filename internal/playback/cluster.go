@@ -632,7 +632,7 @@ func (r *registry) admit(ctx context.Context, user *core.User, id identity, clai
 	}
 	if r.m.deps.Availability.Down() {
 		if claim.replaces != "" {
-			return core.ErrNotAvailable
+			return fmt.Errorf("%w: %w", core.ErrNotAvailable, store.ErrAway)
 		}
 		// Known outage: fail open at once rather than wait on the database.
 		r.warn("cluster-wide stream limit check skipped (database unreachable); admitting", errors.New("database unreachable"))

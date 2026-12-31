@@ -62,7 +62,7 @@ func (s surface) Film(ctx context.Context, id string, viewer int64, device, play
 	if id != "" {
 		p, err := b.deps.Plays.Lookup(ctx, "plex", id)
 		if err != nil {
-			return out, err
+			return out, unanswered(err)
 		}
 		if p.ID != id {
 			return out, core.ErrNotFound
@@ -75,7 +75,7 @@ func (s surface) Film(ctx context.Context, id string, viewer int64, device, play
 		var err error
 		records, err = b.deps.Plays.List(ctx, "plex", viewer, device)
 		if err != nil {
-			return out, err
+			return out, unanswered(err)
 		}
 	}
 	for _, p := range records {

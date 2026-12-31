@@ -1860,7 +1860,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	if !isDirectHop {
 		restoreErr = b.restoreNeutralBindingMode(filmResource(r.Context(), r.URL.Path), parts[0], access, parts[1], string(protocol), true)
 	} else if caps.DirectRequestHeadersSafe(r, protocol) {
-		lostHop = b.restoreByHop(r.Context(), parts[0], parts[2], protocol)
+		lostHop, restoreErr = b.restoreByHop(r.Context(), parts[0], parts[2], protocol)
 	}
 	b.mu.Lock()
 	live, ok := b.sessions[parts[0]]
@@ -1892,7 +1892,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	}
 	b.mu.Unlock()
 	if !ok {
-		if access == nil {
+		if access == nil && !errors.Is(restoreErr, errRestoreLate) {
 			if d, yes := b.deps.DistributedHLS.(interface {
 				ForwardMedia(http.ResponseWriter, *http.Request, string, string) bool
 			}); yes && d.ForwardMedia(w, r, parts[0], string(protocol)) {

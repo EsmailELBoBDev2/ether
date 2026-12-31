@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type neutralBindingStore interface {
@@ -98,7 +99,7 @@ func (b *Broker) neutralCurrent(ctx context.Context, s *brokerSession) bool {
 
 // errPlayPending is a recorded play that is not ready on this server. To a
 // report or a command it is not this server's; media is asked for again.
-var errPlayPending = fmt.Errorf("%w: %w", core.ErrNotFound, playstate.ErrPending)
+var errPlayPending = fmt.Errorf("%w: %w: %w", core.ErrNotFound, playstate.ErrPending, core.ErrPlayPending)
 
 // errPlayMoved is a record that changed while it was being restored.
 var errPlayMoved = fmt.Errorf("%w: the record moved", errPlayPending)
@@ -175,7 +176,7 @@ func (b *Broker) claimRestored(ctx context.Context, id string) bool {
 func (b *Broker) restoreNeutralBinding(ctx context.Context, id string, access *frontend.SessionAccess, grant, protocol string) error {
 	return b.restoreNeutralBindingMode(ctx, id, access, grant, protocol, false)
 }
-func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, access *frontend.SessionAccess, grant, protocol string, media bool) error {
+func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, access *frontend.SessionAccess, grant, protocol string, media bool) (result error) {
 	b.mu.Lock()
 	present := b.sessions[id] != nil
 	closed := b.closed
@@ -202,9 +203,18 @@ func (b *Broker) restoreNeutralBindingMode(ctx context.Context, id string, acces
 	if !ok {
 		return core.ErrNotFound
 	}
+	ctx, watch := watchRestore(ctx)
+	defer func() { result = watch.judge(ctx, result) }()
 	raw, err := storage.LoadNeutralBinding(ctx, id)
+	if store.IsTemporary(err) {
+		return err
+	}
 	if err != nil {
 		return core.ErrNotFound
+	}
+	watch.again = func(ctx context.Context) error {
+		_, err := storage.LoadNeutralBinding(ctx, id)
+		return err
 	}
 	var snapshot neutralBinding
 	if len(raw) > 256<<10 || json.Unmarshal(raw, &snapshot) != nil || snapshot.Version != 1 {

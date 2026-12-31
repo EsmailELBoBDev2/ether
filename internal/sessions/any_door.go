@@ -137,6 +137,9 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	if present {
 		return nil
 	}
+	ctx, watch := watchRestore(ctx)
+	// Judged last, after what a failed restore gives back.
+	defer func() { result = watch.judge(ctx, result) }()
 	p, err := store.Lookup(ctx, protocol, id)
 	if err != nil {
 		return err
@@ -146,6 +149,10 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 	opening, opened := ctx.Value(plexOpeningKey{}).(plexOpening)
 	if protocol == "plex" && !opened {
 		return core.ErrNotFound
+	}
+	watch.again = func(ctx context.Context) error {
+		_, err := store.Lookup(ctx, protocol, id)
+		return err
 	}
 	defer func() {
 		if result != nil && !errors.Is(result, playstate.ErrPending) && b.deps.Logger != nil {
@@ -642,24 +649,28 @@ func (b *Broker) detachLostFilms(ctx context.Context) {
 
 // ResumeFile is only for a named original-file request. Listings must
 // never open a source, even when an old directory row is still visible.
-func (s surface) ResumeFile(ctx context.Context, a frontend.SessionAccess, id string, item core.RatingKey) (frontend.Session, bool) {
+func (s surface) ResumeFile(ctx context.Context, a frontend.SessionAccess, id string, item core.RatingKey) (frontend.Session, error) {
 	b, ok := s.broker.(*Broker)
 	if !ok || b.deps.Plays == nil || a.Protocol != s.protocol || !b.maybeSessionID(id, a.Protocol) {
-		return frontend.Session{}, false
+		return frontend.Session{}, core.ErrNotFound
 	}
+	ctx, watch := watchRestore(ctx)
 	p, err := b.deps.Plays.Lookup(ctx, string(a.Protocol), id)
+	if err != nil {
+		return frontend.Session{}, watch.judge(ctx, err)
+	}
 	var snap filmBinding
-	if err != nil || a.Viewer == nil || a.Viewer.ID != p.Viewer || a.Device.ID == "" || a.Device.ID != p.Device || json.Unmarshal(p.Payload, &snap) != nil || snap.Public.StaticRead || snap.Format != frontend.StreamDirect || snap.Public.Item != item {
-		return frontend.Session{}, false
+	if a.Viewer == nil || a.Viewer.ID != p.Viewer || a.Device.ID == "" || a.Device.ID != p.Device || json.Unmarshal(p.Payload, &snap) != nil || snap.Public.StaticRead || snap.Format != frontend.StreamDirect || snap.Public.Item != item {
+		return frontend.Session{}, core.ErrNotFound
 	}
 	a.Item = item
 	if err = b.restoreFilm(ctx, id, &a, "", p.Kind); err != nil {
-		return frontend.Session{}, false
+		return frontend.Session{}, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if current := b.sessions[id]; current != nil && current.format == frontend.StreamDirect && current.public.ViewerID == p.Viewer && current.public.Item == item && current.public.Device.ID == p.Device {
-		return current.public, true
+		return current.public, nil
 	}
-	return frontend.Session{}, false
+	return frontend.Session{}, core.ErrNotFound
 }

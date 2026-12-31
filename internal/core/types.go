@@ -467,6 +467,9 @@ func (e *PinnedReleaseError) Unwrap() error {
 	return e.Cause
 }
 
+// ErrPlayPending is a play that another server cannot take over yet: ask again.
+var ErrPlayPending = errors.New("the play cannot be taken over yet")
+
 // ErrSessionOwnerGone is a playback session whose server does not answer, and
 // ErrNoSessionPeer means that the servers of a cluster have no private
 // connection to each other.

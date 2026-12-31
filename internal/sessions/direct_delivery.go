@@ -81,36 +81,37 @@ func (s *directDeliveryHopStore) foreign(now time.Time, token, grant, sessionID 
 }
 
 // restoreByHop takes a film over for the hop address its lost server gave out.
-// It reports a hop that is good for a play which exists, restored or not.
-func (b *Broker) restoreByHop(ctx context.Context, id, token string, protocol frontend.Protocol) bool {
+// It reports a hop that is good for a play which exists, restored or not, and
+// why it was not.
+func (b *Broker) restoreByHop(ctx context.Context, id, token string, protocol frontend.Protocol) (bool, error) {
 	b.mu.Lock()
 	present := b.sessions[id] != nil
 	b.mu.Unlock()
 	if present {
-		return false
+		return false, nil
 	}
-	grant, ok := b.hopGrant(ctx, id, token, protocol)
-	if ok {
-		_ = b.restoreFilm(ctx, id, nil, grant, string(protocol))
+	grant, ok, err := b.hopGrant(ctx, id, token, protocol)
+	if !ok {
+		return false, err
 	}
-	return ok
+	return true, b.restoreFilm(ctx, id, nil, grant, string(protocol))
 }
 
 // hopGrant checks a hop another server made for a film, and returns the grant
 // that the film's record holds.
-func (b *Broker) hopGrant(ctx context.Context, id, token string, protocol frontend.Protocol) (string, bool) {
+func (b *Broker) hopGrant(ctx context.Context, id, token string, protocol frontend.Protocol) (string, bool, error) {
 	if b.deps.Plays == nil || !b.maybeSessionID(id, protocol) {
-		return "", false
+		return "", false, nil
 	}
 	p, err := b.deps.Plays.Lookup(ctx, string(protocol), id)
 	if err != nil {
-		return "", false
+		return "", false, unanswered(err)
 	}
 	var snap filmBinding
 	if json.Unmarshal(p.Payload, &snap) != nil || !b.deliveryHops.foreign(b.deliveryNow(), token, snap.Grant, id, protocol, p.Viewer) {
-		return "", false
+		return "", false, nil
 	}
-	return snap.Grant, true
+	return snap.Grant, true, nil
 }
 
 // HopGrant lets an adapter resume its plan from a lost server's hop address,
@@ -120,7 +121,7 @@ func (s surface) HopGrant(ctx context.Context, id, token string) string {
 	if !ok {
 		return ""
 	}
-	grant, _ := b.hopGrant(ctx, id, token, s.protocol)
+	grant, _, _ := b.hopGrant(ctx, id, token, s.protocol)
 	return grant
 }
 

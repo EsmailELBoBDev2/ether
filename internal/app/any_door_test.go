@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,6 +96,16 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		stop, done := signal.NotifyContext(ctx, syscall.SIGTERM)
 		defer done()
 		check(os.WriteFile(ready+".member", nil, 0600))
+		if os.Getenv("ETHER_TEST_DOOR_REMOTE") != "" {
+			// The other process adds the converting server now. A film is
+			// converted there only once this server has reached its port.
+			for deadline := time.Now().Add(time.Minute); !a.reachesConverter(ctx); time.Sleep(50 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("this server never reached the converting server")
+				}
+			}
+			check(os.WriteFile(ready+".converter", nil, 0600))
+		}
 		if drain {
 			<-stop.Done()
 			a.beginDoorDrain()
@@ -133,7 +144,14 @@ func TestJellyfinDoorLoss(t *testing.T) {
 		p.apps[0] = b
 		p.addConversionServer(t)
 		p.apps[0] = nil
-		time.Sleep(5500 * time.Millisecond)
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+			if _, err := os.Stat(ready + ".converter"); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the opening server never reached the converting server")
+			}
+		}
 	}
 	var door atomic.Pointer[url.URL]
 	set := func(raw string) { u, err := url.Parse(raw); check(err); door.Store(u) }
@@ -450,4 +468,22 @@ func doorHLS(app *balancedApp, playlist string) (initPiece []byte, segments []st
 		}
 	}
 	return initPiece, segments
+}
+
+// reachesConverter reports whether this server can give a film to a server that
+// only converts: its own playback link stands, and that server's port has
+// answered.
+func (a *App) reachesConverter(ctx context.Context) bool {
+	nodes, err := a.cluster.Nodes(ctx)
+	if err != nil || a.deployment.getPlayback() == nil {
+		return false
+	}
+	for _, n := range nodes {
+		var roles string
+		if a.db.QueryRowContext(ctx, `SELECT roles FROM placement_targets WHERE node=?`, n.ID).Scan(&roles) == nil && strings.Contains(roles, "transcode") && !strings.Contains(roles, "server") &&
+			a.deployment.workerPorts.Ready(n.ID, n.Incarnation, n.InternalAddress) {
+			return true
+		}
+	}
+	return false
 }

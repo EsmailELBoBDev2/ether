@@ -169,6 +169,7 @@ func (s *Session) IndependentSegments() bool { return s.segmentsIndependent }
 type sessionInput struct {
 	releaseID              string
 	silenceAudio           bool // one replacement run only; later live reconnects retry source audio
+	soundEnd               soundEnd
 	textSubtitleStreams    []int
 	textSubtitleSource     string
 	seekableTextSubtitles  bool

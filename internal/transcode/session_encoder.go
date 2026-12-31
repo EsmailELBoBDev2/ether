@@ -995,6 +995,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		FastStart:            rp.fastStart || s.relayCutEncode,
 		Rate:                 rp.rate,
 	}
+	s.fillSoundLocked(&spec, &rp, seg)
 	spec.tryUnmeasuredSoftware = s.tryUnmeasuredSoftware
 	if s.adaptiveHLS {
 		spec.AdaptiveHLS = true

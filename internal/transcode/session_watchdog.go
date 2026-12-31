@@ -54,7 +54,7 @@ func (w *runWatchdog) check(s *Session, r *run) {
 		age < burnPreloadGrace && r.burnInput.flowing(now, r.started, readTimeout)
 	decodeFlowing := r.decodeCorruption != nil && timeout > 0 && r.decodeInput.flowing(now, timeout)
 	startup := s.isDASH() && !s.liveInput && !s.closed && s.cur == r && !r.finished && !r.stopped &&
-		!r.stalled && !r.paused && r.hw && !s.forceCPU && !s.inputFailed && r.produced == 0 && budget > 0
+		!r.stalled && !r.paused && r.hw && !s.forceCPU && !s.inputFailed && r.produced == 0 && budget > 0 && !r.pictureReady()
 	deviceFailed := false
 	if startup {
 		if w.startupCheckedAt.IsZero() {

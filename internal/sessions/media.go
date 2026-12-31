@@ -1840,17 +1840,21 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		return
 	}
 	isDirectHop := len(parts) == 4 && parts[1] == "direct" && parts[2] != "" && parts[3] == "file"
-	if isDirectHop {
-		if r.Method != http.MethodGet ||
-			r.URL.RawQuery != "" || r.URL.ForceQuery || strings.Contains(wireURI(r), "?") {
-			http.NotFound(w, r)
-			return
-		}
-	} else {
-		if b.routePiece(w, r, parts[0], protocol) {
-			return
-		}
+	if isDirectHop && (r.Method != http.MethodGet ||
+		r.URL.RawQuery != "" || r.URL.ForceQuery || strings.Contains(wireURI(r), "?")) {
+		http.NotFound(w, r)
+		return
+	}
+	// A redirect's hop address lands on any server too. Only the one that has
+	// the play knows the hop.
+	if b.routePiece(w, r, parts[0], protocol) {
+		return
+	}
+	lostHop := false
+	if !isDirectHop {
 		_ = b.restoreNeutralBindingMode(filmResource(r.Context(), r.URL.Path), parts[0], access, parts[1], string(protocol), true)
+	} else if caps.DirectRequestHeadersSafe(r, protocol) {
+		lostHop = b.restoreByHop(r.Context(), parts[0], parts[2], protocol)
 	}
 	b.mu.Lock()
 	live, ok := b.sessions[parts[0]]
@@ -1903,6 +1907,12 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 				return
 			}
 		}
+		if lostHop {
+			// The hop is good but the play can't be taken over right now.
+			frontend.SetSessionServerGone(w)
+			http.Error(w, core.ErrSessionOwnerGone.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		b.logMasterFailure(r, parts[0], "session unavailable")
 		http.NotFound(w, r)
 		return
@@ -1946,6 +1956,11 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 			return
 		}
 		hop, hopOK := b.deliveryHops.take(b.deliveryNow(), parts[2], s.public.ID, s.public.Protocol)
+		// A player keeps reading the address it was redirected to. After a
+		// takeover that is a hop another server made for this play.
+		if !hopOK && b.deliveryHops.foreign(parts[2], s.grant, s.public.ID, s.public.Protocol, s.public.ViewerID) {
+			hop, hopOK = directDeliveryHop{viewerID: s.public.ViewerID, playID: s.playID}, true
+		}
 		if !hopOK || hop.viewerID != s.public.ViewerID || hop.playID != s.playID || requestCarriesGrant(r, s) {
 			b.logMasterFailure(r, s.public.ID, "media delivery hop denied")
 			http.NotFound(w, r)

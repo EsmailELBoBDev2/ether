@@ -1,7 +1,13 @@
 package sessions
 
 import (
+	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"path"
@@ -37,22 +43,90 @@ type directDeliveryHop struct {
 // Consuming the hop token before answering with the external source URL ensures
 // a player that ignores Referrer-Policy never exposes the live session grant
 // (only an already-spent hop token).
+//
+// The token is also signed with the play's grant, which every server holding
+// the play's sealed record has: the hop of a lost server can be told from a
+// made-up one. A server's own hops stay single-use.
 type directDeliveryHopStore struct {
 	mu      sync.Mutex
 	byToken map[string]directDeliveryHop
+	issuer  string // names this server's hops
 	seq     uint64
 }
 
-func (s *directDeliveryHopStore) mint(now time.Time, sessionID string, protocol frontend.Protocol, viewerID int64, playID string) string {
+func hopSignature(grant, issuer, nonce, sessionID string, protocol frontend.Protocol, viewerID int64) string {
+	mac := hmac.New(sha256.New, []byte(grant))
+	fmt.Fprintf(mac, "direct-hop\n%s\n%s\n%s\n%s\n%d", issuer, nonce, sessionID, protocol, viewerID)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// foreign reports a hop that another server made for exactly this play.
+func (s *directDeliveryHopStore) foreign(token, grant, sessionID string, protocol frontend.Protocol, viewerID int64) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || grant == "" {
+		return false
+	}
+	s.mu.Lock()
+	own := parts[0] == s.issuer
+	s.mu.Unlock()
+	return !own && hmac.Equal([]byte(parts[2]), []byte(hopSignature(grant, parts[0], parts[1], sessionID, protocol, viewerID)))
+}
+
+// restoreByHop takes a film over for the hop address its lost server gave out.
+// It reports a hop that is good for a play which exists, restored or not.
+func (b *Broker) restoreByHop(ctx context.Context, id, token string, protocol frontend.Protocol) bool {
+	b.mu.Lock()
+	present := b.sessions[id] != nil
+	b.mu.Unlock()
+	if present {
+		return false
+	}
+	grant, ok := b.hopGrant(ctx, id, token, protocol)
+	if ok {
+		_ = b.restoreFilm(ctx, id, nil, grant, string(protocol))
+	}
+	return ok
+}
+
+// hopGrant checks a hop another server made for a film, and returns the grant
+// that the film's record holds.
+func (b *Broker) hopGrant(ctx context.Context, id, token string, protocol frontend.Protocol) (string, bool) {
+	if b.deps.Plays == nil || !b.maybeSessionID(id, protocol) {
+		return "", false
+	}
+	p, err := b.deps.Plays.Lookup(ctx, string(protocol), id)
+	if err != nil {
+		return "", false
+	}
+	var snap filmBinding
+	if json.Unmarshal(p.Payload, &snap) != nil || !b.deliveryHops.foreign(token, snap.Grant, id, protocol, p.Viewer) {
+		return "", false
+	}
+	return snap.Grant, true
+}
+
+// HopGrant lets an adapter resume its plan from a lost server's hop address,
+// which carries no grant.
+func (s surface) HopGrant(ctx context.Context, id, token string) string {
+	b, ok := s.broker.(*Broker)
+	if !ok {
+		return ""
+	}
+	grant, _ := b.hopGrant(ctx, id, token, s.protocol)
+	return grant
+}
+
+func (s *directDeliveryHopStore) mint(now time.Time, sessionID string, protocol frontend.Protocol, viewerID int64, playID, grant string) string {
 	if s == nil || sessionID == "" || viewerID == 0 || playID == "" {
 		return ""
 	}
-	token := rand.Text()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.byToken == nil {
-		s.byToken = map[string]directDeliveryHop{}
+		s.byToken, s.issuer = map[string]directDeliveryHop{}, rand.Text()[:12]
 	}
+	nonce := rand.Text()
+	token := s.issuer + "." + nonce + "." + hopSignature(grant, s.issuer, nonce, sessionID, protocol, viewerID)
 	for key, hop := range s.byToken {
 		if !hop.expires.After(now) {
 			delete(s.byToken, key)
@@ -149,7 +223,7 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 			if _, ok := deliverer.MediaRedirect(r.Context(), s.playID, s.caps.Remote, true, r.Header.Get("Range")); !ok {
 				return false
 			}
-			hopToken := b.deliveryHops.mint(b.deliveryNow(), s.public.ID, s.public.Protocol, s.public.ViewerID, s.playID)
+			hopToken := b.deliveryHops.mint(b.deliveryNow(), s.public.ID, s.public.Protocol, s.public.ViewerID, s.playID, s.grant)
 			if hopToken == "" {
 				return false
 			}

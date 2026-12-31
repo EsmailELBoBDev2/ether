@@ -14,6 +14,10 @@ type planKeeper interface {
 	PlayPlan(context.Context, string, string, int64, string) ([]byte, error)
 }
 
+type hopKeeper interface {
+	HopGrant(context.Context, string, string) string
+}
+
 type keptPlan struct {
 	Scope, Device, ChannelID, TitleID, Handle, ReleaseName, Origin string
 	Viewer                                                         int64

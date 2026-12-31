@@ -26,6 +26,7 @@ type pairOptions struct {
 	accept  bool   // the servers convert for each other
 	film    string // ffmpeg's test picture; empty: a small one
 	seconds int
+	direct  string // the film also has this provider address, and apps are redirected to it
 }
 
 // serverPair is a cluster of two full servers on one PostgreSQL schema, with
@@ -38,6 +39,7 @@ type serverPair struct {
 	owner int64
 
 	database, ffmpeg, ffprobe string
+	direct                    string
 }
 
 func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
@@ -60,7 +62,7 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 		t.Fatalf("generate media: %v %s", err, out)
 	}
 	p := &serverPair{title: core.Title{Key: core.MovieKey(999), Type: core.TypeMovie, IDs: core.IDs{TMDB: 999}, Title: "Pair Fixture", Year: 2000, Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}}
-	p.database, p.ffmpeg, p.ffprobe = pgURL, ffmpeg, ffprobe
+	p.database, p.ffmpeg, p.ffprobe, p.direct = pgURL, ffmpeg, ffprobe, o.direct
 	if p.media, err = os.ReadFile(file); err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +111,9 @@ func (p *serverPair) startMember(t *testing.T, dir string, n int, accept bool) {
 		c.Plex.Token = "test-owner"
 		c.Plex.RemoteAccess = false
 		c.Server.DefaultStreamLimit = 8
+		if p.direct != "" {
+			c.Server.MediaDelivery = config.DeliveryRedirect
+		}
 		c.Server.InternalAddress = "https://127.0.0.1"
 		c.Server.PrivatePort = 0
 		c.Transcode.FFmpegPath, c.Transcode.FFprobePath = p.ffmpeg, p.ffprobe
@@ -128,7 +133,7 @@ func (p *serverPair) startMember(t *testing.T, dir string, n int, accept bool) {
 	}
 	logger := slog.New(slog.NewTextHandler(logs, nil)).With("server", n)
 	a, err := New(ctx, Options{
-		DataDir: dir, Logger: logger, FixtureMedia: &operabilityMedia{tmdb: 999, relID: "pair-fixture", body: p.media},
+		DataDir: dir, Logger: logger, FixtureMedia: &operabilityMedia{tmdb: 999, relID: "pair-fixture", body: p.media, direct: p.direct},
 		plextvHTTP: &http.Client{Transport: fakePlexTVTransport{}},
 		diskUsage:  func() (int64, int64, error) { return 1 << 40, 1 << 39, nil },
 	})

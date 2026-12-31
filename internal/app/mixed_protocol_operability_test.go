@@ -37,6 +37,7 @@ type operabilityMedia struct {
 	tmdb   int64
 	relID  string
 	search int
+	direct string
 }
 
 func (m *operabilityMedia) Name() string { return "operability fixture" }
@@ -67,7 +68,7 @@ func (m *operabilityMedia) Open(_ context.Context, releaseID string, nzb []byte)
 	if releaseID != m.relID || string(nzb) == "" {
 		return nil, core.ErrNotFound
 	}
-	return &operabilitySource{id: releaseID, body: m.body}, nil
+	return &operabilitySource{id: releaseID, body: m.body, direct: m.direct}, nil
 }
 func (m *operabilityMedia) Prefetch(context.Context, string, []byte, int64, int64) error { return nil }
 func (m *operabilityMedia) opensOf(id string) int {
@@ -83,8 +84,13 @@ func (m *operabilityMedia) opensOf(id string) int {
 }
 
 type operabilitySource struct {
-	id   string
-	body []byte
+	id     string
+	body   []byte
+	direct string
+}
+
+func (s *operabilitySource) DirectURL() (core.DirectSourceLink, bool) {
+	return core.DirectSourceLink{URL: s.direct, Provider: "fixture"}, s.direct != ""
 }
 
 func (s *operabilitySource) ReadAt(p []byte, off int64) (int, error) {

@@ -1741,7 +1741,12 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 	i.mu.Unlock()
 	scopes, has := i.host.Identity.(frontend.GrantScopes)
 	if ok && s == nil && has {
-		grant, _, _ := strings.Cut(tail, "/")
+		grant, rest, _ := strings.Cut(tail, "/")
+		// A redirect's hop carries no grant. After a takeover the play has it.
+		if hops, yes := i.host.Sessions.(hopKeeper); yes && grant == "direct" {
+			token, _, _ := strings.Cut(rest, "/")
+			grant = hops.HopGrant(r.Context(), id, token)
+		}
 		s = i.resumePlan(r.Context(), id, grant, 0, "", "")
 	}
 	if !ok || s == nil || !has {

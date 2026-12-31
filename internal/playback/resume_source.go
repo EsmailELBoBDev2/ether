@@ -92,19 +92,6 @@ func (m *Manager) ownFileSince(ctx context.Context, user *core.User, key core.Ra
 	return known && sameCut(watched.Duration, facts.Duration)
 }
 
-// ResumesCopy reports that Play goes on with the copy of a half watched title, also
-// where ResumedVersionForTitle knows too little of that copy to describe it.
-func (m *Manager) ResumesCopy(ctx context.Context, user *core.User, title *core.Title, caps core.ClientCaps) bool {
-	if user == nil || user.ID <= 0 || title == nil || !m.ResumeInProgress(ctx, user.ID, title.Key) {
-		return false
-	}
-	point, err := m.resumePointForTitle(ctx, user, title.Key, title, false)
-	if err != nil || point == nil || point.Release.ID == "" {
-		return false
-	}
-	return !m.ownFileSince(ctx, user, title.Key, title, caps, point)
-}
-
 // ownFileToResume is the owner's own file for a film that was begun on a copy
 // from the net, because the file came later or could not be read then. The film
 // goes on there at the same place. The copy goes on when the file is another

@@ -2,6 +2,8 @@ package app
 
 import (
 	"bytes"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,11 +27,8 @@ func newLocalPage(t *testing.T, p core.Protocol, online int64, minSizeMBPerMin f
 	t.Helper()
 	f := &localPage{fallbackPage: &fallbackPage{t: t, dir: t.TempDir(), p: p,
 		media: &pageMedia{operabilityMedia: &operabilityMedia{tmdb: online, relID: "A", body: make([]byte, 8<<20)}}}, files: t.TempDir()}
-	f.a, f.v, f.c = openPageApp(t, f.dir, f.media, p)
+	f.open()
 	t.Cleanup(func() { f.a.Close() })
-	if p == "plex" {
-		f.c.headers["X-Plex-Client-Profile-Extra"] = "add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec=h264,hevc&audioCodec=aac)+add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.height&value=2160)"
-	}
 	// The limits for copies on the net do not shut out a file the owner has.
 	if err := f.a.cfg.Update(func(c *config.Config) error {
 		for i := range c.Quality.Profiles {
@@ -49,6 +48,20 @@ func newLocalPage(t *testing.T, p core.Protocol, online int64, minSizeMBPerMin f
 	}
 	f.root = created.ID
 	return f
+}
+
+// open starts the server; again after Close it knows only what it has stored.
+func (f *localPage) open() {
+	f.t.Helper()
+	f.a, f.v, f.c = openPageApp(f.t, f.dir, f.media, f.p)
+	if f.p == "plex" {
+		// A TV app: its press of Play already prepares the copy.
+		for name, value := range map[string]string{"Product": "Plex for Android (TV)", "Version": "2026.24.1", "Platform-Version": "14",
+			"Device": "Google TV Streamer", "Model": "kirkwood", "Provides": "client,player,pubsub-player,controller"} {
+			f.c.headers["X-Plex-"+name] = value
+		}
+		f.c.headers["X-Plex-Client-Profile-Extra"] = "add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec=h264,hevc&audioCodec=aac)+add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.height&value=2160)"
+	}
 }
 
 func (f *localPage) change(name string, op localmedia.Op) {
@@ -168,6 +181,17 @@ func (f *localPage) prepared() {
 	}
 }
 
+// play starts the film as the app does: Plex makes a play queue first, and that press
+// already prepares the copy.
+func (f *localPage) play(row, session string) *core.PlaySession {
+	f.t.Helper()
+	if f.p == "plex" {
+		uri := url.QueryEscape("server://" + f.a.cfg.Get().Server.MachineIdentifier + "/com.plexapp.plugins.library/library/metadata/" + pageFilm.Key.String())
+		f.c.call(http.MethodPost, "/playQueues?type=video&uri="+uri, "")
+	}
+	return f.fallbackPage.play(row, session)
+}
+
 // leave ends the play where the viewer stopped: at the very start, or in the middle of the film.
 func (f *localPage) leave(ps *core.PlaySession, at time.Duration) {
 	f.t.Helper()
@@ -249,6 +273,8 @@ func TestPageStaysOnTheCopyOfAHalfWatchedFilm(t *testing.T) {
 					if _, err := f.a.db.ExecContext(t.Context(), "DELETE FROM playback_probe"); err != nil {
 						t.Fatal(err)
 					}
+					f.a.Close()
+					f.open()
 				}
 				var label string
 				for range 3 {

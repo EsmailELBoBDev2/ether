@@ -235,6 +235,7 @@ func (m *Manager) autoMovedOn(ctx context.Context, user *core.User, key core.Rat
 	if !core.IsAutoVersionSelector(played.VersionSelector) {
 		return false
 	}
+	m.dropReplacedWarm(ctx, user, key)
 	var profile string
 	now := m.now()
 	m.mu.Lock()

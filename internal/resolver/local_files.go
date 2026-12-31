@@ -240,6 +240,25 @@ func (s *Service) OwnFileSince(ctx context.Context, req core.ResolveRequest, pla
 	return s.firstLocalFile(core.WithLocalResponse(ctx), s.withClientDeliveryBudget(req), search, dec.profile, files), false
 }
 
+// OwnFilesReplace reports that Play no longer opens held, a copy prepared earlier: it
+// was a library file that is gone, or Auto takes another file from a library now.
+func (s *Service) OwnFilesReplace(ctx context.Context, req core.ResolveRequest, held *core.Resolution) bool {
+	if req.Title == nil || held == nil || s.indexer == nil {
+		return false
+	}
+	if req.User != nil {
+		ctx = core.WithCatalogViewer(ctx, req.User)
+	}
+	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
+	req.Client = s.playbackRankingCaps(dec.caps)
+	ahead, gone := s.localFileAhead(core.WithLocalResponse(ctx), s.withClientDeliveryBudget(req), s.cachedSearchRequest(req.Title), dec.profile, held.Release)
+	if gone || ahead.ID == "" || !core.IsAutoVersionSelector(held.VersionSelector) || preparedMatchesRelease(held, ahead) {
+		return gone
+	}
+	pin, _ := s.pinForResolve(ctx, req)
+	return pin == nil
+}
+
 // ResolveOwnFile is the owner's own file for an Auto play, or nil when there is
 // none that fits. It asks nobody else.
 func (s *Service) ResolveOwnFile(ctx context.Context, req core.ResolveRequest) *core.Resolution {

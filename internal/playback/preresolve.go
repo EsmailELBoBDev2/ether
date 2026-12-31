@@ -128,6 +128,9 @@ type warmEntry struct {
 	detailOnly bool
 	// stored marks a source taken from the viewer's last playback; mu.
 	stored bool
+	// ownFiles is Resolver.OwnFilesCount when the copy was last known to be the one
+	// that Play opens; mu.
+	ownFiles uint64
 	// successor is the page's entry that took this one's place because its
 	// source stayed. It is set before done closes; mu.
 	successor *warmEntry
@@ -1035,6 +1038,7 @@ func (m *Manager) hasExactPlayMetadata(ctx context.Context, id identity, user *c
 			return true
 		}
 	}
+	m.dropReplacedWarm(ctx, user, key)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.findWarmEntryLocked(context.Background(), user, caps, key, m.now())
@@ -1226,7 +1230,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	}
 	offer := core.PlaybackVersionOfferDetails(requestCtx, id.variant)
 	reweigh := opts.Reweigh != nil || tap && !id.exact && m.PlayReweighs(requestCtx, user, key)
-	now := m.now()
+	m.dropReplacedWarm(requestCtx, user, key)
+	now, ownFiles := m.now(), m.ownFilesCount()
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -1483,7 +1488,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	if playProbe && previous == 0 && core.ExplicitPlay(requestCtx) {
 		markPlay()
 	}
-	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), held: make(chan struct{}), foreground: fg, play: markPlay, playProbe: playProbe, plexTap: tap, promoted: promoted, openingPrefetch: prefetchBytes > 0, started: now, expires: now.Add(preResolveTTL)}
+	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), held: make(chan struct{}), foreground: fg, play: markPlay, playProbe: playProbe, plexTap: tap, promoted: promoted, openingPrefetch: prefetchBytes > 0, started: now, expires: now.Add(preResolveTTL), ownFiles: ownFiles}
 	if tap {
 		// The queue can stop waiting before we publish the source for Play.
 		// Its deadline only limits the extra wait for Matroska track headers.
@@ -2957,6 +2962,63 @@ func (m *Manager) DiscardWarm(user *core.User, caps core.ClientCaps, key core.Ra
 	m.mu.Unlock()
 }
 
+type ownFileWatcher interface {
+	OwnFilesCount() uint64
+	OwnFilesReplace(context.Context, core.ResolveRequest, *core.Resolution) bool
+}
+
+func (m *Manager) ownFilesCount() uint64 {
+	if own, ok := m.deps.Resolver.(ownFileWatcher); ok {
+		return own.OwnFilesCount()
+	}
+	return 0
+}
+
+// dropReplacedWarm drops what is prepared of key for this viewer when the owner's
+// files have changed since and Play opens another copy now. Nothing is looked up as
+// long as no file has changed.
+func (m *Manager) dropReplacedWarm(ctx context.Context, user *core.User, key core.RatingKey) {
+	own, ok := m.deps.Resolver.(ownFileWatcher)
+	if !ok || user == nil || key.IsPluginKey() || m.deps.Catalog == nil {
+		return
+	}
+	count := own.OwnFilesCount()
+	type prepared struct {
+		id  identity
+		e   *warmEntry
+		res *core.Resolution
+	}
+	var check []prepared
+	m.mu.Lock()
+	for id, e := range m.warm {
+		if id.userID == user.ID && id.key == key && e.ownFiles != count && e.res != nil && isDone(e.done) {
+			check = append(check, prepared{id, e, e.res})
+		}
+	}
+	m.mu.Unlock()
+	if len(check) == 0 {
+		return
+	}
+	title, err := m.deps.Catalog.Get(ctx, key)
+	if err != nil || title == nil {
+		return
+	}
+	viewer := m.effectiveResolveUser(ctx, *user)
+	for _, p := range check {
+		replaced := own.OwnFilesReplace(ctx, core.ResolveRequest{Title: title, Client: p.e.caps, User: &viewer}, p.res)
+		if ctx.Err() != nil {
+			return
+		}
+		m.mu.Lock()
+		if m.warm[p.id] == p.e && replaced {
+			m.removeWarmLocked(p.id)
+		} else {
+			p.e.ownFiles = count
+		}
+		m.mu.Unlock()
+	}
+}
+
 // WarmProbeInfo returns the probed media info of a completed warm-up for
 // this user/client/key, for metadata/play-queue rendering before Play
 // (core.WarmProber). It never blocks on a warm-up still in flight and never
@@ -2973,6 +3035,7 @@ func (m *Manager) PlayPick(ctx context.Context, user *core.User, caps core.Clien
 	if user == nil || caps.ClientID == "" {
 		return core.MediaInfo{}, false, false
 	}
+	m.dropReplacedWarm(ctx, user, key)
 	m.mu.Lock()
 	e := m.findWarmEntryLocked(ctx, user, caps, key, m.now())
 	var picked time.Time
@@ -3074,6 +3137,7 @@ func (m *Manager) WarmSourceTrackFacts(ctx context.Context, user *core.User, cap
 	if user == nil || caps.ClientID == "" {
 		return core.Release{}, time.Time{}, false
 	}
+	m.dropReplacedWarm(ctx, user, key)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.findWarmEntryLocked(ctx, user, caps, key, m.now())
@@ -3087,6 +3151,7 @@ func (m *Manager) warmProbeRelease(ctx context.Context, user *core.User, caps co
 	if user == nil || caps.ClientID == "" {
 		return core.MediaInfo{}, "", false
 	}
+	m.dropReplacedWarm(ctx, user, key)
 	now := m.now()
 	m.mu.Lock()
 	e := m.findWarmEntryLocked(ctx, user, caps, key, now)

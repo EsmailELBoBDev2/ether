@@ -129,6 +129,13 @@ func (s *Service) forgetOwnFiles(title core.RatingKey) {
 	}
 }
 
+// OwnFilesCount changes with every change of any of the owner's files.
+func (s *Service) OwnFilesCount() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ownFiles
+}
+
 // OwnFilesRevision changes with the owner's files, for a title also when one of its
 // own is measured. What a page or a version list keeps about it holds for one revision.
 func (s *Service) OwnFilesRevision(title *core.Title) uint64 {

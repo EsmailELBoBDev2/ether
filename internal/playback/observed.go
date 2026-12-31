@@ -50,14 +50,49 @@ func (m *Manager) ResumedVersionForTitle(ctx context.Context, user *core.User, t
 }
 
 func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.RatingKey, known *core.Title, caps core.ClientCaps) (core.MediaInfo, core.Release, string, bool) {
-	if user == nil || user.ID <= 0 {
+	rp := m.resumedPoint(ctx, user, key, known, caps)
+	if rp == nil {
 		return core.MediaInfo{}, core.Release{}, "", false
+	}
+	info, described, _ := m.resumedFacts(ctx, user.ID, key, rp, caps)
+	if !described || m.ownFileSince(ctx, user, key, known, caps, rp) {
+		return core.MediaInfo{}, core.Release{}, "", false
+	}
+	return info, rp.Release, rp.VersionSelector, true
+}
+
+// AddResume names in req the copy played last where Play goes on with it, and returns
+// what is known of its tracks. A half watched title keeps its copy also when that is
+// nothing.
+func (m *Manager) AddResume(ctx context.Context, req *core.ResolveRequest) core.MediaInfo {
+	if req.User == nil || req.Title == nil {
+		return core.MediaInfo{}
+	}
+	key := req.Title.Key
+	rp := m.resumedPoint(ctx, req.User, key, req.Title, req.Client)
+	if rp == nil {
+		return core.MediaInfo{}
+	}
+	info, described, goesOn := m.resumedFacts(ctx, req.User.ID, key, rp, req.Client)
+	halfWatched := goesOn && m.ResumeInProgress(ctx, req.User.ID, key)
+	if !described && !halfWatched || m.ownFileSince(ctx, req.User, key, req.Title, req.Client, rp) {
+		return core.MediaInfo{}
+	}
+	played := rp.Release
+	req.PlayedRelease, req.PlayedSelector, req.PlayedReleaseRecord, req.ResumePlayback = played.ID, rp.VersionSelector, &played, halfWatched
+	return info
+}
+
+// resumedPoint is the copy played last when a new Play may still open it.
+func (m *Manager) resumedPoint(ctx context.Context, user *core.User, key core.RatingKey, known *core.Title, caps core.ClientCaps) *ResumePoint {
+	if user == nil || user.ID <= 0 {
+		return nil
 	}
 	// A list often has no resume at all for most of its cards. Only
 	// resolve the current library profile after finding a remembered release.
 	point, err := m.resumePointForTitle(ctx, user, key, known, false)
 	if err != nil || point == nil {
-		return core.MediaInfo{}, core.Release{}, "", false
+		return nil
 	}
 	profile := m.selectReadProfile(ctx, caps, user, key)
 	rp, err := m.resumeForProfile(ctx, user, key, known, caps, point, profile)
@@ -74,45 +109,38 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 			rp, err = m.resumeForProfile(ctx, user, key, known, rcaps, point, remote)
 		}
 	}
-	if err != nil || rp == nil || rp.Release.ID == "" || rp.payloadHash() == "" || m.releaseNeedsStallVerification(key, rp.Release.ID) {
-		return core.MediaInfo{}, core.Release{}, "", false
+	if err != nil || rp == nil || rp.Release.ID == "" || rp.payloadHash() == "" || m.releaseNeedsStallVerification(key, rp.Release.ID) ||
+		m.autoMovedOn(ctx, user, key, caps, rp) {
+		return nil
 	}
-	if m.autoMovedOn(ctx, user, key, caps, rp) {
-		return core.MediaInfo{}, core.Release{}, "", false
+	return rp
+}
+
+// resumedFacts is what is known of the tracks of rp. usable is false when they show
+// that this device can no longer play it.
+func (m *Manager) resumedFacts(ctx context.Context, userID int64, key core.RatingKey, rp *ResumePoint, caps core.ClientCaps) (info core.MediaInfo, described, usable bool) {
+	facts := m.persistedProbeInfoHash(ctx, userID, key, rp.Release.ID, rp.payloadHash())
+	if facts != nil && facts.releaseID == rp.Release.ID && !facts.info.Estimated && facts.info.HasPlayableMedia() && len(facts.info.Streams) != 0 {
+		described = rememberedInfoCodecCurrent(facts.info, caps)
+		info = facts.info
+		info.Keyframes, info.KeyframesSource = nil, ""
+		return info, described, described
 	}
-	facts := m.persistedProbeInfoHash(ctx, user.ID, key, rp.Release.ID, rp.payloadHash())
-	if facts == nil || facts.releaseID != rp.Release.ID || facts.info.Estimated || !facts.info.HasPlayableMedia() || len(facts.info.Streams) == 0 {
-		// Check active/prepared sessions for this viewer + title + release as well.
-		m.mu.Lock()
-		for _, s := range m.sessions {
-			if s == nil || s.closed || s.ident.userID != user.ID || s.ident.key != key {
-				continue
-			}
-			if g := s.current(); g != nil && g.releaseID() == rp.Release.ID {
-				if sanitized, ok := persistedProbeFacts(g.infoSnapshot()); ok && rememberedInfoCodecCurrent(sanitized, caps) {
-					m.mu.Unlock()
-					sanitized.Keyframes = nil
-					sanitized.KeyframesSource = ""
-					if m.ownFileSince(ctx, user, key, known, caps, rp) {
-						return core.MediaInfo{}, core.Release{}, "", false
-					}
-					return sanitized, rp.Release, rp.VersionSelector, true
-				}
+	// Check active/prepared sessions for this viewer + title + release as well.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.sessions {
+		if s == nil || s.closed || s.ident.userID != userID || s.ident.key != key {
+			continue
+		}
+		if g := s.current(); g != nil && g.releaseID() == rp.Release.ID {
+			if sanitized, ok := persistedProbeFacts(g.infoSnapshot()); ok && rememberedInfoCodecCurrent(sanitized, caps) {
+				sanitized.Keyframes, sanitized.KeyframesSource = nil, ""
+				return sanitized, true, true
 			}
 		}
-		m.mu.Unlock()
-		return core.MediaInfo{}, core.Release{}, "", false
 	}
-	if !rememberedInfoCodecCurrent(facts.info, caps) {
-		return core.MediaInfo{}, core.Release{}, "", false
-	}
-	if m.ownFileSince(ctx, user, key, known, caps, rp) {
-		return core.MediaInfo{}, core.Release{}, "", false
-	}
-	info := facts.info
-	info.Keyframes = nil
-	info.KeyframesSource = ""
-	return info, rp.Release, rp.VersionSelector, true
+	return core.MediaInfo{}, false, true
 }
 
 type preloadedBlocksKey struct{}

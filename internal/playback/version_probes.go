@@ -1532,15 +1532,7 @@ func (m *Manager) versionProbeRequest(ctx context.Context, user *core.User, titl
 		User:   user,
 		Client: caps,
 	}
-	if _, rel, sel, ok := m.ResumedVersionForTitle(ctx, user, title, caps); ok {
-		req.PlayedRelease = rel.ID
-		req.PlayedSelector = sel
-		relCopy := rel
-		req.PlayedReleaseRecord = &relCopy
-		req.ResumePlayback = m.ResumeInProgress(ctx, user.ID, title.Key)
-	} else {
-		req.ResumePlayback = m.ResumesCopy(ctx, user, title, caps)
-	}
+	m.AddResume(ctx, &req)
 	return req
 }
 

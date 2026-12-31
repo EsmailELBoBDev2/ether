@@ -387,7 +387,10 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	iosLocalAuto := streams && pr.versionItemKey == t.Key && plexIOSClient(pr) &&
 		configuredAuto && versions[0].Release.GrantedLocalFile() && !hasResumed &&
 		!versions[0].Remembered && pin.admittedRelease == ""
-	mobileAutoOnly := (mobileDetail || mobileQueue || iosLocalAuto) && (ps == nil && !pin.frozen || ps != nil && ps.PreparedOnly) &&
+	// Plex for Android on a television ranks the same facts: it took a copy
+	// Ether held ready, at 5.8 Mbps, over Auto's 82 Mbps one.
+	tvWatch := streams && !batchDetail && plexAndroidTVClient(pr) && (pr.catalogueDetailKey == t.Key || pr.versionFlowKey == t.Key)
+	mobileAutoOnly := (mobileDetail || mobileQueue || tvWatch || iosLocalAuto) && (ps == nil && !pin.frozen || ps != nil && ps.PreparedOnly) &&
 		selected == int64(t.Key) && len(versions) > 1 && configuredAuto
 	usedFiles := make(map[string]bool, len(versions))
 	appleTV := plexAppleTVClient(pr)

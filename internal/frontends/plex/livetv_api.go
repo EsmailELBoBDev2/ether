@@ -1207,7 +1207,11 @@ func (s *Server) handleLiveTune(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := c.ID
-	info, err := s.svc().liveTV.TuneWithSession(r.Context(), pr.User, id, liveTuneCaps(s.clientCaps(pr)), pr.SessionID)
+	caps := liveTuneCaps(s.clientCaps(pr))
+	if strings.EqualFold(pr.Platform, "Roku") {
+		dropUnlistedDolby(&caps, legacyAudioDecoders(pr.ClientCapabilities))
+	}
+	info, err := s.svc().liveTV.TuneWithSession(r.Context(), pr.User, id, caps, pr.SessionID)
 	if err != nil {
 		s.log.Warn("live tune response failed", append([]any{"channel", id, "client", pr.ClientID, "product", pr.Product}, frontend.DiagnoseLiveTV("tune", err).LogAttrs...)...)
 		s.writeLiveTuneError(w, r, err)
@@ -1217,6 +1221,21 @@ func (s *Server) handleLiveTune(w http.ResponseWriter, r *http.Request) {
 	s.noteLiveTimeline(info.ID, pr, "buffering", 0)
 	s.writeLiveSubscription(w, r, info)
 }
+
+// dropUnlistedDolby is for a channel tuned by Plex for Roku, which lists AC-3 and
+// E-AC-3 among its audio decoders only while its output decodes them: what it leaves
+// out of its list is converted. Other apps leave them out for other reasons, and a
+// tune without a list says nothing.
+func dropUnlistedDolby(c *frontend.ClientCaps, decoders []string) {
+	if len(decoders) == 0 {
+		return
+	}
+	// The list may be the registry's own, which every client of the kind shares.
+	c.AudioCodecs = slices.DeleteFunc(slices.Clone(c.AudioCodecs), func(codec string) bool {
+		return (codec == "ac3" || codec == "eac3") && !slices.Contains(decoders, codec)
+	})
+}
+
 func (s *Server) handleLiveSessions(w http.ResponseWriter, r *http.Request) {
 	infos := s.svc().liveTV.Sessions(r.Context(), FromContext(r.Context()).User)
 	md := []model.Metadata{}

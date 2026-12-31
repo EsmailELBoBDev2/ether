@@ -37,6 +37,19 @@ func TestPlexWebFilmIsConvertedByTheOtherServer(t *testing.T) {
 		}
 		tracks = append(tracks, path)
 	}
+	// A card and a processor do not encode alike, and the player keeps the
+	// init of whoever encoded the first piece. Here the converter is x264 with
+	// its fastest setting, which codes differently from the doors'.
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	other := filepath.Join(dir, "ffmpeg")
+	script := "#!/bin/sh\nfor a in \"$@\"; do shift; [ \"$a\" = veryfast ] && a=ultrafast; set -- \"$@\" \"$a\"; done\nexec " + ffmpeg + " \"$@\"\n"
+	if err := os.WriteFile(other, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ETHER_TEST_CONVERTER_FFMPEG", other)
 	f := newConvertedFilm(t, pairOptions{seconds: seconds, tracks: tracks})
 	f.stop()
 	ctx := t.Context()
@@ -120,18 +133,24 @@ func TestPlexWebFilmIsConvertedByTheOtherServer(t *testing.T) {
 	}
 	const session, sound = "/video/:/transcode/universal/session/web/0/", "/video/:/transcode/universal/session/web/1/"
 	var header, soundHeader []byte
+	// decodes reads every frame of stream, as strict as a player is not.
 	decodes := func(t *testing.T, stream []byte, output ...string) bool {
 		t.Helper()
-		decode := exec.CommandContext(ctx, f.pair.ffmpeg, append([]string{"-hide_banner", "-loglevel", "error", "-i", "pipe:0"}, output...)...)
+		decode := exec.CommandContext(ctx, f.pair.ffmpeg, append([]string{"-hide_banner", "-loglevel", "error", "-xerror", "-err_detect", "explode", "-i", "pipe:0"}, output...)...)
 		decode.Stdin = bytes.NewReader(stream)
+		var errors bytes.Buffer
+		decode.Stderr = &errors
 		out, err := decode.Output()
-		return err == nil && len(out) > 0
+		if errors.Len() > 0 {
+			t.Logf("decoding: %.600s", errors.String())
+		}
+		return err == nil && errors.Len() == 0 && len(out) > 0
 	}
 	// picture takes piece n of the video and of the sound and decodes both.
 	picture := func(t *testing.T, n int) {
 		t.Helper()
 		piece := get(t, session+strconv.Itoa(n)+".m4s")
-		if !decodes(t, append(bytes.Clone(header), piece...), "-frames:v", "1", "-f", "rawvideo", "pipe:1") {
+		if !decodes(t, append(bytes.Clone(header), piece...), "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1") {
 			t.Fatalf("piece %d holds no picture", n)
 		}
 		if !decodes(t, append(bytes.Clone(soundHeader), get(t, sound+strconv.Itoa(n)+".m4s")...), "-f", "s16le", "pipe:1") {

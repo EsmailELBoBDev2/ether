@@ -514,6 +514,10 @@ func localRecoveryRequest(base core.HLSRequest) core.HLSRequest {
 	q.Continuous = false
 	q.FirstSegmentAt = 0
 	q.Decision.ColdSourceOpening = false
+	// The player goes on with the lost server's init, and a card and a
+	// processor do not encode alike. An opening kept from here has no
+	// parameter sets in its pieces.
+	q.InitElsewhere, q.ReplaySource = true, ""
 	return q
 }
 

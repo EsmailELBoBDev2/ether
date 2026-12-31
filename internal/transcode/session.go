@@ -172,6 +172,7 @@ type sessionInput struct {
 	textSubtitleStreams    []int
 	textSubtitleSource     string
 	seekableTextSubtitles  bool
+	initElsewhere          bool       // the player holds another server's init
 	burn                   *burnTrack // the text track burned into the picture
 	softSubtitleStream     *int
 	softSubtitleInputIndex int

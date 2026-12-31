@@ -154,6 +154,10 @@ type HLSRequest struct {
 	RestartSegment  *int          `json:"-"`
 	Ramp            HLSRamp       `json:",omitzero"`
 	Resume          *HLSResume    `json:",omitempty"`
+	// InitElsewhere: the player holds the init segment of another encoder, which
+	// this one takes the film over from, so every keyframe of fMP4 video has
+	// to carry its own parameter sets.
+	InitElsewhere bool `json:"-"`
 	// RecoveryStart is trusted composition only; nil preserves legacy behavior.
 	RecoveryStart *RecoveryStart `json:",omitempty"`
 

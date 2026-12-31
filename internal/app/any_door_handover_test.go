@@ -45,6 +45,10 @@ func TestConvertingServerProcess(t *testing.T) {
 		c.Server.InternalAddress = "https://127.0.0.1"
 		c.Server.PrivatePort = 0
 		c.Transcode.FFmpegPath, _ = exec.LookPath("ffmpeg")
+		// A test that wants another kind of encoder here than at the doors.
+		if other := os.Getenv("ETHER_TEST_CONVERTER_FFMPEG"); other != "" {
+			c.Transcode.FFmpegPath = other
+		}
 		c.Transcode.FFprobePath, _ = exec.LookPath("ffprobe")
 		c.Transcode.HWAccel = "none"
 		return nil

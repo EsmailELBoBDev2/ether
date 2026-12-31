@@ -2359,6 +2359,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	s.textSubtitleStreams = append([]int(nil), req.TextSubtitleStreams...)
 	s.textSubtitleSource = req.TextSubtitleSource
 	s.seekableTextSubtitles = req.SeekableTextSubtitles
+	s.initElsewhere = req.InitElsewhere
 	if s.textSubtitleSource == "" {
 		s.textSubtitleSource = req.ReleaseID
 	}

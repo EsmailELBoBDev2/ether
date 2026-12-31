@@ -512,7 +512,7 @@ func (s *Service) directRequest(hc *http.Client, req *http.Request, p Payload) (
 		release()
 		return nil, err
 	}
-	resp.Body = &providerBody{ReadCloser: resp.Body, release: release}
+	resp.Body = &providerBody{ReadCloser: core.ProviderBody(req.Context(), resp.Body), release: release}
 	return resp, nil
 }
 

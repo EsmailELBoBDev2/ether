@@ -913,10 +913,12 @@ func (s *Service) borrowLine(ctx context.Context, c Channel, src StreamSource, s
 			return "", nil, nil, err
 		}
 		if lease != nil {
+			// Called under the pool's lock, which done needs.
+			if !s.stopWith(lease, func() { go stop() }) {
+				drop()
+				return "", nil, nil, ErrProviderBusy
+			}
 			lease.served.Store(true) // its end is a stream's end (releaseLogin)
-			s.loginPool.mu.Lock()
-			lease.onLost = func() { go stop() } // called under the pool's lock, which done needs
-			s.loginPool.mu.Unlock()
 			raw, headers = lease.raw, lease.headers
 		}
 	}

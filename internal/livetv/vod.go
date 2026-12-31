@@ -144,7 +144,7 @@ func (s *Service) vodClient(src Source, background bool) xtream.Client {
 			release()
 			return nil, err
 		}
-		return &vodBody{ReadCloser: rc, release: release}, nil
+		return &vodBody{ReadCloser: core.ProviderBody(requestCtx, rc), release: release}, nil
 	}}
 }
 
@@ -1168,9 +1168,11 @@ func (s *Service) reserveVODProvider(ctx context.Context, id string, limit int, 
 		if lease == nil {
 			return nil, ErrProviderBusy
 		}
-		s.loginPool.mu.Lock()
-		lease.onLost = core.ProviderLeaseCancel(ctx)
-		s.loginPool.mu.Unlock()
+		if !s.stopWith(lease, core.ProviderLeaseCancel(ctx)) {
+			s.releaseLogin(lease)
+			return nil, ErrProviderBusy
+		}
+		core.GuardProviderReads(ctx, lease.mayRead)
 		var once sync.Once
 		accepted = true
 		return func() {

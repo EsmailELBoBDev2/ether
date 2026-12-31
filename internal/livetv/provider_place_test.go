@@ -172,7 +172,7 @@ func TestLoginPlaceRunsOutBeforeAClaim(t *testing.T) {
 	if !until().Equal(before) {
 		t.Error("the holder counts on a place that wasn't saved")
 	}
-	if slot, _, err := s.claimLoginSlot(t.Context(), l.source, l.login, "second", nil, 1, 0, LoginPlaceFor); err != nil || slot >= 0 {
+	if slot, _, _, err := s.claimLoginSlot(t.Context(), l.source, l.login, "second", nil, 1, 0, LoginPlaceFor); err != nil || slot >= 0 {
 		t.Fatalf("the only connection went to a second stream: %d, %v", slot, err)
 	}
 	if !until().After(before) {

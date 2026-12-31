@@ -6,12 +6,15 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"net/http"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -56,7 +59,7 @@ func TestReadLiveLine(t *testing.T) {
 					// A server that starts anew says nothing of who still reads.
 					peer := testService(t, Options{DB: db, Node: "peer", Alone: func() bool { return false }})
 					defer peer.Close()
-					slot, _, err := peer.claimLoginSlot(ctx, l.source, l.login, "peer.second", nil, 1, 0, shortPlaceFor)
+					slot, _, _, err := peer.claimLoginSlot(ctx, l.source, l.login, "peer.second", nil, 1, 0, shortPlaceFor)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -158,7 +161,7 @@ func TestReadLiveLostAck(t *testing.T) {
 			t.Fatal(renewErr, connErr)
 		}
 		conn.Close()
-		slot, _, e := peer.claimLoginSlot(ctx, l.source, l.login, "peer.second", nil, 1, 0, shortPlaceFor)
+		slot, _, _, e := peer.claimLoginSlot(ctx, l.source, l.login, "peer.second", nil, 1, 0, shortPlaceFor)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -186,11 +189,19 @@ func (d slowDB) QueryContext(ctx context.Context, query string, args []driver.Na
 		return nil, ctx.Err()
 	case <-time.After(d.delay):
 	}
-	values := make([]any, len(args))
+	return answerRows(ctx, d.db, query, args)
+}
+
+func values(args []driver.NamedValue) []any {
+	out := make([]any, len(args))
 	for i, a := range args {
-		values[i] = a.Value
+		out[i] = a.Value
 	}
-	rows, err := d.db.QueryContext(ctx, query, values...)
+	return out
+}
+
+func answerRows(ctx context.Context, q store.Querier, query string, args []driver.NamedValue) (driver.Rows, error) {
+	rows, err := q.QueryContext(ctx, query, values(args)...)
 	if err != nil {
 		return nil, err
 	}
@@ -211,6 +222,64 @@ func (d slowDB) QueryContext(ctx context.Context, query string, args []driver.Na
 		out.rows = append(out.rows, row)
 	}
 	return out, rows.Err()
+}
+
+// lateCommit keeps what it is told and says so late.
+type lateCommit struct {
+	db    *sql.DB
+	delay time.Duration
+}
+
+func (d lateCommit) Connect(context.Context) (driver.Conn, error) {
+	return &lateConn{lateCommit: d}, nil
+}
+func (lateCommit) Driver() driver.Driver { return nil }
+
+type lateConn struct {
+	lateCommit
+	tx *sql.Tx
+}
+
+func (c *lateConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("not in this test") }
+func (c *lateConn) Close() error                        { return nil }
+func (c *lateConn) Begin() (driver.Tx, error)           { return nil, errors.New("not in this test") }
+func (c *lateConn) BeginTx(ctx context.Context, _ driver.TxOptions) (driver.Tx, error) {
+	tx, err := c.db.BeginTx(ctx, nil)
+	c.tx = tx
+	return c, err
+}
+
+func (c *lateConn) Commit() error {
+	err := c.tx.Commit()
+	c.tx = nil
+	time.Sleep(c.delay)
+	return err
+}
+
+func (c *lateConn) Rollback() error {
+	err := c.tx.Rollback()
+	c.tx = nil
+	return err
+}
+
+type queryExec interface {
+	store.Querier
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (c *lateConn) on() queryExec {
+	if c.tx != nil {
+		return c.tx
+	}
+	return c.db
+}
+
+func (c *lateConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	return answerRows(ctx, c.on(), query, args)
+}
+
+func (c *lateConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	return c.on().ExecContext(ctx, query, values(args)...)
 }
 
 type readRows struct {
@@ -283,5 +352,133 @@ func TestALateShortWriteKeepsTheLongPlace(t *testing.T) {
 	}
 	if got := l.guard.Load().until; got.Before(guard) || guard.Sub(asked) < LoginPlaceFor-placeGuardMargin {
 		t.Errorf("the guard went from %v to %v after the write", guard.Sub(asked), got.Sub(asked))
+	}
+}
+
+// handedOver runs then when the claim's caller asks for its cancel, which is
+// after the lease is held and before the lease has it.
+type handedOver struct {
+	context.Context
+	then func()
+}
+
+func (c handedOver) Value(key any) any {
+	c.then()
+	return c.Context.Value(key)
+}
+
+func TestALeaseLostBeforeItsReaderIsRefused(t *testing.T) {
+	s := testService(t, Options{Node: "worker", Alone: func() bool { return false }})
+	src := Source{ID: "pool", LoginPool: true, Auth: &SourceAuth{Type: "xtream", Server: "https://panel.example", Username: "one", Password: "secret"},
+		Account: &ProviderAccount{Status: "Active", MaxConnections: 1}}
+	s.setSourceEntry(src.ID, authEntry{pool: &src, limit: 1, at: time.Now()})
+	held := func() (l *loginLease) {
+		s.loginPool.mu.Lock()
+		defer s.loginPool.mu.Unlock()
+		for _, live := range s.loginPool.live {
+			l = live
+		}
+		return l
+	}
+	places := func() (n int) {
+		if err := s.o.DB.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM livetv_login_slots").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	passed := handedOver{core.WithProviderLeaseCancel(ctx, cancel), func() {
+		if l := held(); l != nil {
+			pastGuard(l)
+		}
+	}}
+	if release, err := s.reserveVODProvider(passed, src.ID, 1, false); !errors.Is(err, ErrProviderBusy) {
+		if release != nil {
+			release()
+		}
+		t.Fatal("handed out a line that nobody can stop reading:", err)
+	}
+	if held() != nil || places() != 0 {
+		t.Fatal("kept a refused line")
+	}
+
+	// The reader asks as well: a frozen process reads before its timers run.
+	reading := core.WithProviderLeaseCancel(ctx, cancel)
+	release, err := s.reserveVODProvider(reading, src.ID, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	raw := strings.NewReader("film")
+	body := core.ProviderBody(reading, io.NopCloser(raw))
+	if n, err := body.Read(make([]byte, 1)); n != 1 || err != nil {
+		t.Fatal("a held line does not read:", n, err)
+	}
+	pastGuard(held())
+	if n, err := body.Read(make([]byte, 1)); n != 0 || err == nil || raw.Len() != 3 || ctx.Err() == nil {
+		t.Fatal("read on a line past its guard:", n, err)
+	}
+}
+
+func TestASlowClaimStillGivesAWorkingTune(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		t.Skip("virtual clock uses the in-memory database")
+	}
+	for _, tc := range []string{"waits for the lock", "hears of the commit late"} {
+		t.Run(tc, func(t *testing.T) {
+			db := store.OpenTest(t)
+			synctest.Test(t, func(t *testing.T) {
+				s := testService(t, Options{DB: db, Node: "worker", Alone: func() bool { return false }, Transferable: func() bool { return true }})
+				defer s.Close()
+				synctest.Wait()
+				src := Source{ID: "pool", LoginPool: true, Auth: &SourceAuth{Type: "xtream", Server: "https://panel.example", Username: "one", Password: "secret"},
+					Account: &ProviderAccount{Status: "Active", MaxConnections: 1}}
+				s.setSourceEntry(src.ID, authEntry{pool: &src, at: time.Now()})
+				var conn *sql.Conn
+				if tc == "waits for the lock" {
+					var err error
+					if conn, err = db.Conn(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					late := sql.OpenDB(lateCommit{db: db, delay: 5 * time.Second})
+					defer late.Close()
+					s.loginPool.mu.Lock()
+					s.o.DB = late
+					s.loginPool.mu.Unlock()
+				}
+				got := make(chan *loginLease, 1)
+				go func() {
+					l, err := s.leaseLogin(t.Context(), src.ID, "https://panel.example/live/one/secret/1.ts", http.Header{})
+					if err != nil {
+						t.Error(err)
+					}
+					got <- l
+				}()
+				if conn != nil {
+					time.Sleep(5 * time.Second)
+					conn.Close()
+				}
+				l := <-got
+				if l == nil {
+					return
+				}
+				defer s.releaseLogin(l)
+				synctest.Wait()
+				if !l.mayRead() {
+					t.Fatal("the tune was lost at birth")
+				}
+				if left := time.Until(savedPlace(t, db, l.holder)); left != shortPlaceFor {
+					t.Fatal("the place does not count from its write:", left)
+				}
+				time.Sleep(10 * time.Second)
+				synctest.Wait()
+				if !l.mayRead() {
+					t.Fatal("the tune did not last")
+				}
+			})
+		})
 	}
 }

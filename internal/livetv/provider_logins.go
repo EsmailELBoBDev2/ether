@@ -609,12 +609,11 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 		if err := s.askHolders(ctx, source, slotLogin, asked); err != nil {
 			return nil, nil, err
 		}
-		holder, claimed, span := s.newHolder(), time.Now(), s.placeSpan(ctx)
-		slot, reported, err := s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged, span)
+		holder, span := s.newHolder(), s.placeSpan(ctx)
+		slot, reported, claimed, err := s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged, span)
 		if err == nil && slot < 0 && reported {
 			if a = s.recheckLogin(ctx, src, source, candidate, a); a != nil {
-				claimed = time.Now()
-				slot, _, err = s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged, span)
+				slot, _, claimed, err = s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged, span)
 			} else if !accountUsableAt(p.newest(account, nil), now) {
 				ended, other = append(ended, candidate.ID), other-1
 			}
@@ -623,6 +622,18 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 			return nil, nil, err
 		}
 		if slot >= 0 {
+			// A slow database can answer with much of the guard gone: write the
+			// place again before anything is read on it.
+			if time.Since(claimed) > (span-placeGuardMargin)/2 {
+				claimed = time.Now()
+				held, err := s.extendPlaces(ctx, s.o.DB, []string{holder}, span)
+				if err != nil {
+					return nil, nil, err
+				}
+				if !slices.Contains(held, holder) {
+					continue
+				}
+			}
 			label := providerLoginLabel(src, candidate)
 			// Several accounts can share the same host or masked prefix.
 			number := 0
@@ -650,30 +661,31 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 // cannot both consume the last slot when some capacity is reserved.
 //
 // full tells that only the provider's own count left no slot. The place is
-// written for span.
-func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder string, account *ProviderAccount, limit, unmanaged int, span time.Duration) (slot int, full bool, err error) {
+// written for span and counts from claimed: after the wait for the lock, and no
+// later than the row.
+func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder string, account *ProviderAccount, limit, unmanaged int, span time.Duration) (slot int, full bool, claimed time.Time, err error) {
 	tx, err := s.o.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return -1, false, err
+		return -1, false, claimed, err
 	}
 	defer tx.Rollback()
 	if err := store.LockKey(ctx, store.DialectOf(s.o.DB), tx, "livetv-login:"+source+":"+login); err != nil {
-		return -1, false, err
+		return -1, false, claimed, err
 	}
 	now := time.Now()
 	if s.o.Node != "" && store.DialectOf(s.o.DB) == store.Postgres {
 		ms, err := store.ClockMillis(ctx, store.Postgres, tx)
 		if err != nil {
-			return -1, false, err
+			return -1, false, claimed, err
 		}
 		now = time.UnixMilli(ms)
 	}
 	renewed, err := s.renewRunOut(ctx, tx, source, login, now)
 	if err != nil {
-		return -1, false, err
+		return -1, false, claimed, err
 	}
 	if err := s.renewPromised(ctx, tx, source, login); err != nil {
-		return -1, false, err
+		return -1, false, claimed, err
 	}
 	commit := func() error {
 		err := tx.Commit()
@@ -690,26 +702,31 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 		checkedAt = account.CheckedAt.UnixMilli()
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN claimed_ms>0 AND claimed_ms<? THEN 1 END) FROM livetv_login_slots WHERE source_id=? AND login_id=? AND until_ms>?`, checkedAt, source, login, now.UnixMilli()).Scan(&ours, &reportedOurs); err != nil {
-		return -1, false, err
+		return -1, false, claimed, err
 	}
 	// A claim made after the panel check cannot be part of its count.
 	if ours+max(unmanaged, reported-reportedOurs) >= limit {
-		return -1, ours+unmanaged < limit, commit()
+		return -1, ours+unmanaged < limit, claimed, commit()
+	}
+	claimed = time.Now()
+	end, until := "?", claimed.Add(span).UnixMilli()
+	if s.o.Node != "" && store.DialectOf(s.o.DB) == store.Postgres {
+		end, until = store.ClockMillisSQL(store.Postgres)+"+?", span.Milliseconds()
 	}
 	for slot = 0; slot < limit; slot++ {
-		result, err := tx.ExecContext(ctx, `INSERT INTO livetv_login_slots(source_id,login_id,slot,holder,until_ms,claimed_ms) VALUES(?,?,?,?,?,?) ON CONFLICT(source_id,login_id,slot) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until_ms,claimed_ms=excluded.claimed_ms WHERE livetv_login_slots.until_ms<=?`, source, login, slot, holder, now.Add(span).UnixMilli(), now.UnixMilli(), now.UnixMilli())
+		result, err := tx.ExecContext(ctx, `INSERT INTO livetv_login_slots(source_id,login_id,slot,holder,until_ms,claimed_ms) VALUES(?,?,?,?,`+end+`,?) ON CONFLICT(source_id,login_id,slot) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until_ms,claimed_ms=excluded.claimed_ms WHERE livetv_login_slots.until_ms<=?`, source, login, slot, holder, until, now.UnixMilli(), now.UnixMilli())
 		if err != nil {
-			return -1, false, err
+			return -1, false, claimed, err
 		}
 		n, err := result.RowsAffected()
 		if err != nil {
-			return -1, false, err
+			return -1, false, claimed, err
 		}
 		if n != 0 {
-			return slot, false, commit()
+			return slot, false, claimed, commit()
 		}
 	}
-	return -1, false, commit()
+	return -1, false, claimed, commit()
 }
 
 func (s *Service) alone() bool { return s.o.Alone == nil || s.o.Alone() }

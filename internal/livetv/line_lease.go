@@ -122,6 +122,21 @@ func (s *Service) guardDue(l *loginLease) {
 	}
 }
 
+// stopWith gives the lease the way to stop its reader. A lease that was lost
+// before there was one is refused: nobody would stop what it starts.
+func (s *Service) stopWith(l *loginLease, stop context.CancelFunc) bool {
+	if !l.mayRead() {
+		return false
+	}
+	s.loginPool.mu.Lock()
+	defer s.loginPool.mu.Unlock()
+	if l.lost.Load() {
+		return false
+	}
+	l.onLost = stop
+	return true
+}
+
 // mayRead reports whether this server may still read on the line, and closes its
 // connections when it may not. The read side asks too: after a process was
 // frozen the timer may not have run yet.

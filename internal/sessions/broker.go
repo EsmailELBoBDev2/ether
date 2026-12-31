@@ -3012,19 +3012,27 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 }
 
 func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retireEncoder bool) error {
+	// A hand-off leaves the play to another server, and ends nothing that the
+	// apps or that server share.
 	handoff := false
-	if s.playRecord.Epoch > 0 {
-		b.mu.Lock()
-		handoff = b.closed || b.deps.Plays.Lost(s.playRecord)
-		b.mu.Unlock()
-	}
 	if s.playRecord.Epoch > 0 && ctx.Value(explicitStop{}) == s.public.ID {
 		if err := b.deps.Plays.Stop(ctx, s.playRecord); err != nil {
 			return err
 		}
-	} else if s.playRecord.Epoch > 0 && !handoff {
-		if err := b.deps.Plays.Retire(ctx, s.playRecord); err != nil && !errors.Is(err, playstate.ErrDenied) {
-			return err
+	} else if s.playRecord.Epoch > 0 {
+		b.mu.Lock()
+		closing, lost := b.closed, b.deps.Plays.Lost(s.playRecord)
+		b.mu.Unlock()
+		// A play lost because somebody stopped it, on any server, has no record
+		// left. This server is then the one that announces the end.
+		if lost && !closing {
+			_, err := b.deps.Plays.Lookup(ctx, s.playRecord.Kind, s.playRecord.ID)
+			lost = !errors.Is(err, core.ErrNotFound)
+		}
+		if handoff = closing || lost; !handoff {
+			if err := b.deps.Plays.Retire(ctx, s.playRecord); err != nil && !errors.Is(err, playstate.ErrDenied) {
+				return err
+			}
 		}
 	}
 	if err := b.retireAudio(ctx, s); err != nil {

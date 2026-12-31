@@ -224,6 +224,34 @@ func TestQuietAppCannotStopAMovedFilm(t *testing.T) {
 	}
 }
 
+// A stop taken at a server that never loaded the play, such as the owner ending
+// it from there, is announced by the server that plays it.
+func TestStopOnAnotherServerIsAnnounced(t *testing.T) {
+	pair := newServerPair(t)
+	a, b := pair.apps[0], pair.apps[1]
+	ctx := t.Context()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	until(t, "capable peer", func() bool { _, _ = a.cluster.Nodes(ctx); return a.plays.Enabled() })
+	client, id, path := openDoorFilm(t, pair)
+	client.call("GET", path, "")
+	v, err := b.users.Owner(ctx)
+	check(err)
+	events, err := a.frontends.broker.Events(ctx, frontend.EventScope{Owner: true, Viewer: v})
+	check(err)
+	check(b.frontends.broker.Stop(ctx, frontend.SessionAccess{Protocol: "jellyfin", Owner: true, Viewer: v}, id))
+	for event := range events {
+		if event.Type == "SessionStopped" && event.SessionID == id {
+			return
+		}
+	}
+	t.Fatal("the server that plays the film never announced its end")
+}
+
 func openDoorFilm(t *testing.T, pair *serverPair) (*balancedApp, string, string) {
 	t.Helper()
 	ctx := t.Context()

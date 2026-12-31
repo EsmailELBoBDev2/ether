@@ -306,6 +306,16 @@ type loginPool struct {
 	promised map[string]time.Time   // places of other servers, until when
 }
 
+// initLocked makes the maps. Caller holds mu.
+func (p *loginPool) initLocked() {
+	if p.live == nil {
+		p.live = map[string]*loginLease{}
+		p.failed = map[string]time.Time{}
+		p.full = map[string]time.Duration{}
+		p.claiming = map[string]chan struct{}{}
+	}
+}
+
 // newest is what the provider last said of a sign-in.
 func (p *loginPool) newest(login string, imported *ProviderAccount) *ProviderAccount {
 	p.mu.Lock()
@@ -427,6 +437,7 @@ type loginLease struct {
 	due       time.Time // the next renewal
 	recorders int       // recordings that keep it between two starts
 	failing   bool      // a run of failed renewals is told once
+	job       *jobHold  // set for the place of a recording job, not of a line (job_place.go)
 }
 
 // LoginPlaceFor is how long a stream's place at its provider is kept without
@@ -457,12 +468,7 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 	p.know(source, e)
 	for {
 		p.mu.Lock()
-		if p.live == nil {
-			p.live = map[string]*loginLease{}
-			p.failed = map[string]time.Time{}
-			p.full = map[string]time.Duration{}
-			p.claiming = map[string]chan struct{}{}
-		}
+		p.initLocked()
 		if l := p.live[key]; l != nil && !l.lost.Load() {
 			l.refs++
 			p.mu.Unlock()

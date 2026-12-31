@@ -546,6 +546,9 @@ type Options struct {
 	AskPlaces func(ctx context.Context, node string, holders []string) []string
 	// Transferable reports whether another full server can recover a viewer.
 	Transferable func() bool
+	// ShortRecordings reports that every server that may claim a recording keeps
+	// its job by the short lease, and one of them is there.
+	ShortRecordings func() bool
 	// AskRenewal asks the other servers to write this server's places for span
 	// while it can't. wrote is the length one of them wrote for those it names;
 	// zero with places named means that none reaches the database and all of them

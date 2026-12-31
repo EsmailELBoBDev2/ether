@@ -133,7 +133,7 @@ func (s *Service) renewPromised(ctx context.Context, tx *sql.Tx, source, login s
 	s.loginPool.mu.Unlock()
 	for holder, until := range promised {
 		left := time.Until(until)
-		if left <= 0 {
+		if left <= 0 || jobGeneration(holder) != "" {
 			continue
 		}
 		end, at := s.placeEnd(left)

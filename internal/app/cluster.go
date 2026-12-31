@@ -212,6 +212,7 @@ func (a *App) nodeCaps() cluster.Caps {
 	legacy, direct, routes := a.egress.snapshot()
 	caps := cluster.Caps{
 		PlayTakeover:           a.plays != nil,
+		ShortRecordings:        a.plays != nil,
 		LiveTVPlacement:        true,
 		Weight:                 cfg.Server.ClusterWeight,
 		EgressIP:               legacy,

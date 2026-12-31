@@ -19,8 +19,9 @@ import (
 
 const (
 	// shortPlaceFor is how far ahead a place is written while another server can
-	// take the stream over and no recording is on it: the line is free soon after
-	// its server dies. Otherwise it is LoginPlaceFor.
+	// take the stream over: the line is free soon after its server dies. A
+	// recording needs every server that may claim it to keep it that short too
+	// (shortJobs). Otherwise it is LoginPlaceFor.
 	shortPlaceFor     = 6 * time.Second
 	shortRenewEvery   = time.Second
 	longRenewEvery    = 10 * time.Second
@@ -43,7 +44,13 @@ func (s *Service) placeSpan(ctx context.Context) time.Duration {
 	// Transferable is one membership sample. The placement poll can still say
 	// "alone" for five seconds after a capable peer has joined.
 	takeover := s.o.Node != "" && (s.o.Transferable != nil && s.o.Transferable() || s.o.Transferable == nil && !s.alone())
-	if !takeover || recorderOf(ctx) != nil {
+	if !takeover {
+		return LoginPlaceFor
+	}
+	if s.shortJobs() {
+		return shortPlaceFor
+	}
+	if recorderOf(ctx) != nil {
 		return LoginPlaceFor
 	}
 	// A recorder can join an existing relay or a broadcast without taking a
@@ -77,6 +84,7 @@ func (s *Service) holdPlace(l *loginLease, claimed time.Time, span time.Duration
 	l.ctx, l.cancel = context.WithCancel(s.serviceContext())
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.initLocked()
 	l.ends, l.due = claimed.Add(span), claimed.Add(renewEvery(span))
 	l.timer = time.AfterFunc(span, func() { s.guardDue(l) })
 	l.unhook = context.AfterFunc(l.ctx, func() {
@@ -155,7 +163,11 @@ func (l *loginLease) mayRead() bool {
 }
 
 func (s *Service) loseLine(l *loginLease, taken bool) {
-	s.logger().Warn("live stream ended: its provider connection was lost", "source", l.source, "taken", taken)
+	if l.job != nil {
+		s.logger().Warn("recording stopped here: this server could not keep its job", "channel", l.job.channel, "taken", taken)
+	} else {
+		s.logger().Warn("live stream ended: its provider connection was lost", "source", l.source, "taken", taken)
+	}
 	s.fenceLogin(l)
 }
 
@@ -209,8 +221,8 @@ func (s *Service) renewPlaces(ctx context.Context) {
 			return
 		}
 		p.mu.Unlock()
-		for span, leases := range s.duePlaces(time.Now().Add(shortRenewEvery / 2)) {
-			go s.renewRound(ctx, leases, span)
+		for round, leases := range s.duePlaces(time.Now().Add(shortRenewEvery / 2)) {
+			go s.renewRound(ctx, leases, round.span)
 		}
 	}
 }
@@ -218,31 +230,43 @@ func (s *Service) renewPlaces(ctx context.Context) {
 // renewNow writes all places at once and returns when that is done or failed.
 func (s *Service) renewNow(ctx context.Context) {
 	var rounds sync.WaitGroup
-	for span, leases := range s.duePlaces(time.Time{}) {
-		rounds.Go(func() { s.renewRound(ctx, leases, span) })
+	for round, leases := range s.duePlaces(time.Time{}) {
+		rounds.Go(func() { s.renewRound(ctx, leases, round.span) })
 	}
 	rounds.Wait()
 }
 
-// duePlaces are the streams due by then, all of them for a zero time, by the
-// length to write.
-func (s *Service) duePlaces(by time.Time) map[time.Duration][]*loginLease {
+// placeKind is what one write takes. Lines and jobs are written apart: a job's row is
+// locked for as long as a piece of its recording is written, and no line waits for that.
+type placeKind struct {
+	span time.Duration
+	job  bool
+}
+
+// duePlaces are the streams and recordings due by then, all of them for a zero time, by
+// what one write takes.
+func (s *Service) duePlaces(by time.Time) map[placeKind][]*loginLease {
 	p := &s.loginPool
-	here := s.placeSpan(context.Background())
+	here, jobs, short := s.placeSpan(context.Background()), s.jobSpan(), s.shortJobs()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	out := map[time.Duration][]*loginLease{}
+	out := map[placeKind][]*loginLease{}
 	now := time.Now()
 	for _, l := range p.live {
 		if l.lost.Load() || !by.IsZero() && l.due.After(by) {
 			continue
 		}
-		span := here
-		if l.recorders > 0 { // a recording keeps it between two starts
-			span = LoginPlaceFor
+		kind := placeKind{span: here}
+		if l.job != nil {
+			if l.job.writing.Load() > 0 { // that renews it, and holds the row
+				continue
+			}
+			kind = placeKind{span: jobs, job: true}
+		} else if l.recorders > 0 && !short { // a recording keeps it between two starts
+			kind.span = LoginPlaceFor
 		}
-		l.due = now.Add(renewEvery(span))
-		out[span] = append(out[span], l)
+		l.due = now.Add(renewEvery(kind.span))
+		out[kind] = append(out[kind], l)
 	}
 	return out
 }
@@ -327,6 +351,9 @@ func (s *Service) placesWritten(leases []*loginLease, held []string, start time.
 		if p.live[l.key] != l || l.lost.Load() {
 			continue
 		}
+		if l.job != nil && l.job.leaving.Load() && !slices.Contains(held, l.holder) {
+			continue
+		}
 		// A guard that passed has ended the reading; no answer brings it back.
 		if !slices.Contains(held, l.holder) || !open && !l.guard.Load().valid(time.Now()) {
 			lost = append(lost, l)
@@ -392,6 +419,9 @@ func (s *Service) extendPlaces(ctx context.Context, q store.Querier, holders []s
 	if len(holders) == 0 {
 		return nil, nil
 	}
+	if jobGeneration(holders[0]) != "" { // one write is all lines or all jobs
+		return s.extendJobs(ctx, holders, span)
+	}
 	end, at := s.placeEnd(span)
 	args := []any{at}
 	for _, holder := range holders {
@@ -418,6 +448,9 @@ func (s *Service) extendPlaces(ctx context.Context, q store.Querier, holders []s
 func (s *Service) RenewViewerPlaces(ctx context.Context, node string, holders []string, span time.Duration) ([]string, time.Duration, error) {
 	if span != shortPlaceFor {
 		span = LoginPlaceFor
+		if len(holders) > 0 && jobGeneration(holders[0]) != "" {
+			span = dvrLeaseFor
+		}
 	}
 	holders = slices.DeleteFunc(slices.Clone(holders), func(h string) bool { return node == "" || holderNode(h) != node })
 	held, err := s.extendPlaces(ctx, s.o.DB, holders, span)

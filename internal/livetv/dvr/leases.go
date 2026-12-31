@@ -167,8 +167,9 @@ WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`
 		return ErrLeaseLost
 	}
 	if renew > 0 {
-		if _, err := tx.ExecContext(ctx, `UPDATE livetv_dvr_leases SET until_ms=? WHERE job_id=?`,
-			now+renew.Milliseconds(), lease.JobID); err != nil {
+		// An end only moves forward: whoever confirmed a later one relies on it.
+		if _, err := tx.ExecContext(ctx, `UPDATE livetv_dvr_leases SET until_ms=? WHERE job_id=? AND until_ms<?`,
+			now+renew.Milliseconds(), lease.JobID, now+renew.Milliseconds()); err != nil {
 			return err
 		}
 	}
@@ -178,4 +179,52 @@ WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`
 		}
 	}
 	return tx.Commit()
+}
+
+// ExtendLeases moves the end of each named attempt that nobody has replaced to span from
+// now by the database's clock, never to an earlier one, and names those.
+func ExtendLeases(ctx context.Context, db *sql.DB, generations []string, span time.Duration) ([]string, error) {
+	if len(generations) == 0 {
+		return nil, nil
+	}
+	latest := "MAX"
+	if store.DialectOf(db) == store.Postgres {
+		latest = "GREATEST"
+	}
+	end := latest + "(until_ms," + store.ClockMillisSQL(store.DialectOf(db)) + "+?)"
+	args := []any{span.Milliseconds()}
+	for _, generation := range generations {
+		args = append(args, generation)
+	}
+	rows, err := db.QueryContext(ctx, `UPDATE livetv_dvr_leases SET until_ms=`+end+` WHERE generation IN (`+store.Placeholders(len(generations))+`) RETURNING generation`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var held []string
+	for rows.Next() {
+		var generation string
+		if err := rows.Scan(&generation); err != nil {
+			return nil, err
+		}
+		held = append(held, generation)
+	}
+	return held, rows.Err()
+}
+
+// RunOut is the attempt at a job whose lease has ended unreleased.
+func (s *Store) RunOut(ctx context.Context, id string) (Lease, bool, error) {
+	lease := Lease{JobID: id}
+	err := s.db.QueryRowContext(ctx, `SELECT holder,generation FROM livetv_dvr_leases WHERE job_id=? AND generation<>'' AND until_ms<=`+store.ClockMillisSQL(store.DialectOf(s.db)), id).Scan(&lease.Holder, &lease.Generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Lease{}, false, nil
+	}
+	return lease, err == nil, err
+}
+
+// HeldElsewhere reports an attempt of another holder that runs, or ran out within lapse.
+func (s *Store) HeldElsewhere(ctx context.Context, holder string, lapse time.Duration) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE holder<>? AND generation<>'' AND until_ms>`+store.ClockMillisSQL(store.DialectOf(s.db))+`-?`, holder, lapse.Milliseconds()).Scan(&n)
+	return n > 0, err
 }

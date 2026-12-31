@@ -84,9 +84,14 @@ type dvrRecorder struct {
 	encoder atomic.Pointer[transcode.ChannelGrant] // its converting place while it has no session
 	login   atomic.Pointer[loginLease]             // its sign-in of a pool while it has no session
 
-	mu       sync.Mutex
-	cancel   context.CancelFunc
-	stopped  bool
+	mu      sync.Mutex
+	cancel  context.CancelFunc
+	stopped bool
+	// The lease on its job as a place (job_place.go), nil outside a cluster. lost: this
+	// server could not keep it, and neither reads nor writes any more.
+	hold *loginLease
+	lost atomic.Bool
+
 	accounts []string      // the provider accounts it asks for its line again (asks)
 	asking   chan struct{} // closed once it has
 }
@@ -130,6 +135,9 @@ func (r *dvrRecorder) run(parent context.Context) {
 	stopped := r.stopped
 	r.mu.Unlock()
 	defer cancel()
+	if r.lost.Load() {
+		return
+	}
 	defer r.d.releaseSpace(r.job.ID)
 	defer r.releaseBufferedPieces()
 	defer r.endPlaces()
@@ -160,7 +168,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 		log.Warn("dvr account lookup failed", "error", err)
 		sent := s.o.Now()
 		if err := dvrDatabaseAttempt(ctx, func(ctx context.Context) error {
-			return r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, nil)
+			return r.leased(ctx, r.d.store.WithLease, nil)
 		}); err != nil {
 			if r.stopRequested() {
 				r.cancelBeforeStart(bg)
@@ -201,6 +209,12 @@ func (r *dvrRecorder) run(parent context.Context) {
 		return ctx.Err()
 	}
 	rec, f, err := r.openChecked(bg, preflight)
+	if r.lost.Load() {
+		if f != nil {
+			_ = f.Close()
+		}
+		return
+	}
 	if err != nil {
 		if r.stopRequested() {
 			r.cancelBeforeStart(bg)
@@ -246,7 +260,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 		prog.gaps++
 	}
 	writeErr := r.pull(ctx, user, f, &rec, &prog, log)
-	if r.handedOff {
+	if r.handedOff || r.lost.Load() { // the job goes on elsewhere, or here anew
 		_ = f.Close()
 		return
 	}
@@ -341,7 +355,7 @@ func (r *dvrRecorder) waitForMedia(ctx context.Context, rec dvr.Recording) {
 
 func (r *dvrRecorder) checkpoint(ctx context.Context, rec *dvr.Recording, prog dvrProgress) error {
 	saved := *rec
-	err := r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
+	err := r.leased(ctx, r.d.store.WithLease, func(tx dvr.LeaseTx) error {
 		return saveDVRProgress(tx, &saved, prog)
 	})
 	if err == nil {
@@ -455,7 +469,7 @@ func (r *dvrRecorder) openChecked(ctx context.Context, preflight func() error) (
 		return tx.UpdateJob(&r.job)
 	}
 	if fresh {
-		err = r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
+		err = r.leased(ctx, r.d.store.WithLease, func(tx dvr.LeaseTx) error {
 			// Detach the first file and reserve the rest in one generation.
 			if earlier.ID != "" {
 				if err := interruptPart(tx, earlier); err != nil {
@@ -474,7 +488,7 @@ func (r *dvrRecorder) openChecked(ctx context.Context, preflight func() error) (
 
 	var f *os.File
 	sent := r.d.s.o.Now()
-	err = r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
+	err = r.leased(ctx, r.d.store.WithLease, func(tx dvr.LeaseTx) error {
 		var err error
 		f, err = r.openDVRFile(dir, &rec)
 		if err != nil {
@@ -921,6 +935,11 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 
 			if err := r.appendWithLease(ctx, f, rec, *prog, next, init, data); err != nil {
 				if errors.Is(err, errDVRBufferFull) {
+					if prog.lastErr != dvrAwayTooLong {
+						log.Warn("dvr cannot hold more of the programme while the database is away")
+						prog.lastErr = dvrAwayTooLong
+						prog.gaps++
+					}
 					break
 				}
 				if mediaCtx.Err() != nil && errors.Is(err, mediaCtx.Err()) {
@@ -960,6 +979,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 }
 
 const waitingForTuner = "waiting for a tuner"
+const dvrAwayTooLong = "the database was away too long to hold all of the programme"
 const noTunerAvailable = "no tuner became available"
 
 // Retry only when PostgreSQL has confirmed that the transaction rolled back.
@@ -1164,7 +1184,7 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 				// A stopped recorder can renew only its own attempt.
 				// Commit that renewal before touching the file.
 				sent := r.d.s.o.Now()
-				if err := r.d.store.RenewOwnedLease(ctx, r.lease, dvrLeaseFor, nil); err != nil {
+				if err := r.leased(ctx, r.d.store.RenewOwnedLease, nil); err != nil {
 					return err
 				}
 				r.leaseSent = sent
@@ -1176,7 +1196,7 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 					return err
 				}
 			}
-			return withLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
+			return r.leased(ctx, withLease, func(tx dvr.LeaseTx) error {
 				return publish(tx, fileIO)
 			})
 		})
@@ -1254,7 +1274,7 @@ func (r *dvrRecorder) finishOrFail(ctx context.Context, reason string) {
 }
 
 func (r *dvrRecorder) updateJob(ctx context.Context) error {
-	return r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
+	return r.leased(ctx, r.d.store.WithLease, func(tx dvr.LeaseTx) error {
 		return tx.UpdateJob(&r.job)
 	})
 }

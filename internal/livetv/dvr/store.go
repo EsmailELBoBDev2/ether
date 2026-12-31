@@ -415,9 +415,9 @@ func (s *Store) DueJobs(ctx context.Context, cutoff time.Time, limit int) ([]Job
 	return queryJobRows(ctx, s.db, `SELECT data FROM livetv_dvr_jobs
 WHERE status IN ('scheduled','conflict','recording') AND start_ms<=?
 AND start_ms-COALESCE(`+prePad+`,0)/1000000<=?
-AND NOT EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>?)
+AND NOT EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>`+store.ClockMillisSQL(dialect)+`)
 ORDER BY COALESCE(`+priority+`,0) DESC, start_ms, id LIMIT ?`,
-		cutoff.Add(maxPad).UnixMilli(), cutoff.UnixMilli(), s.now().UnixMilli(), limit)
+		cutoff.Add(maxPad).UnixMilli(), cutoff.UnixMilli(), limit)
 }
 
 func queryJobRows(ctx context.Context, db interface {

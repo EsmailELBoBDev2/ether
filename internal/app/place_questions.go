@@ -302,6 +302,23 @@ func (a *App) notePlaceServers(nodes []cluster.Node, silenceCounts bool) {
 	a.placeServers.Store(&servers)
 }
 
+// shortRecordings is livetv.Options.ShortRecordings: a server that would claim a
+// recording is there, and every one that might keeps it by the short lease.
+func (a *App) shortRecordings() bool {
+	servers := a.placeServers.Load()
+	if servers == nil || !a.playStore().Enabled() {
+		return false
+	}
+	able := false
+	for _, n := range *servers {
+		if !n.Caps.ShortRecordings && !n.Draining {
+			return false
+		}
+		able = able || n.Caps.ShortRecordings && !n.Draining
+	}
+	return able
+}
+
 // askPlaces has the places of this server promised to it while nobody reaches the
 // database. When another server does, or one doesn't answer, nothing is promised: this
 // one's streams end when their places run out, and can be started on another.

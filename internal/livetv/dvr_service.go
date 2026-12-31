@@ -102,7 +102,7 @@ func newDVRRuntime(s *Service) *dvrRuntime {
 		return nil
 	}
 	st := dvr.NewStore(s.o.DB, s.o.Now)
-	d := &dvrRuntime{s: s, store: st, holder: randomID(), wake: make(chan struct{}, 1), replan: make(chan struct{}, 1), active: map[string]*dvrRecorder{}, watchedCursor: map[string]dvr.Recording{}, reserved: map[string]int64{}}
+	d := &dvrRuntime{s: s, store: st, holder: s.newHolder(), wake: make(chan struct{}, 1), replan: make(chan struct{}, 1), active: map[string]*dvrRecorder{}, watchedCursor: map[string]dvr.Recording{}, reserved: map[string]int64{}}
 	if s.clustered() {
 		capacity := hoststat.ResolveMemoryCapacity("", hoststat.PhysicalMemory()).Effective()
 		d.bufferLimit = dvrClusterBufferLimit(capacity)
@@ -213,6 +213,10 @@ func (d *dvrRuntime) startDue(ctx context.Context) time.Duration {
 	if !d.renewOfflineClaims(ctx) {
 		return next
 	}
+	if err := d.s.keepPromisedJobs(ctx); err != nil {
+		d.s.logger().Warn("dvr jobs unavailable", "error", err)
+		return next
+	}
 	now := d.s.o.Now()
 	jobs, err := d.store.DueJobs(ctx, now.Add(dvrStartEarly), 256)
 	if err != nil {
@@ -229,11 +233,20 @@ func (d *dvrRuntime) startDue(ctx context.Context) time.Duration {
 	for _, j := range jobs {
 		start, _ := j.Window()
 		if !start.After(now.Add(dvrStartEarly)) {
+			if d.stillShown(ctx, j.ID) {
+				continue
+			}
 			if wait := d.giveRecorderTime(ctx, j, now); wait > 0 {
 				next = min(next, wait)
 				continue
 			}
 			d.startJob(ctx, j.ID)
+		}
+	}
+	// While another server records, its job is looked at as often as it is renewed.
+	if d.s.shortJobs() {
+		if held, err := d.store.HeldElsewhere(ctx, d.holder, unclaimedLapse); err == nil && held {
+			next = min(next, shortRenewEvery)
 		}
 	}
 	return next
@@ -242,7 +255,13 @@ func (d *dvrRuntime) startDue(ctx context.Context) time.Duration {
 // leaseJob reloads the job after claiming it so every scheduling decision
 // uses the window that belongs to the current attempt.
 func (d *dvrRuntime) leaseJob(ctx context.Context, id string) (dvr.Job, time.Time, time.Time, dvr.Lease, error) {
-	lease, err := d.store.ClaimLease(ctx, id, d.holder, dvrLeaseFor)
+	return d.leaseJobFor(ctx, id, dvrLeaseFor)
+}
+
+// leaseJobFor claims it for span, which is short only for a job that is then held
+// (holdJob).
+func (d *dvrRuntime) leaseJobFor(ctx context.Context, id string, span time.Duration) (dvr.Job, time.Time, time.Time, dvr.Lease, error) {
+	lease, err := d.store.ClaimLease(ctx, id, d.holder, span)
 	if err != nil {
 		return dvr.Job{}, time.Time{}, time.Time{}, dvr.Lease{}, err
 	}
@@ -271,10 +290,13 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 	d.active[id] = rec
 	d.mu.Unlock()
 
-	job, start, end, lease, err := d.leaseJob(ctx, id)
+	claimed, span := time.Now(), d.s.jobSpan()
+	job, start, end, lease, err := d.leaseJobFor(ctx, id, span)
 	done := func() {
 		retry := rec.retryRelease
-		if lease.Generation != "" && !rec.handedOff {
+		d.s.dropJob(rec.hold)
+		// A lost one is left to run out: until then it keeps the line.
+		if lease.Generation != "" && !rec.handedOff && !rec.lost.Load() {
 			release := func(ctx context.Context) error { return d.store.ReleaseClaim(ctx, lease) }
 			var err error
 			if retry {
@@ -285,6 +307,9 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 			}
 		}
 		rec.asked()
+		if rec.lost.Load() { // claimed anew here when it has run out, unless another is first
+			time.AfterFunc(shortPlaceFor, d.Wake)
+		}
 		d.mu.Lock()
 		delete(d.active, id)
 		if rec.handedOff {
@@ -306,6 +331,7 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 	rec.job, rec.lease, rec.end = job, lease, end
 	rec.userID = job.UserID
 	d.mu.Unlock()
+	d.holdJob(rec, lease, job.Programme.ChannelID, claimed, span)
 	rec.resumes(ctx)
 	now := d.s.o.Now()
 	switch {

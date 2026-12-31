@@ -63,6 +63,9 @@ var (
 // Caps are a node's capabilities.
 type Caps struct {
 	PlayTakeover bool `json:"playTakeover,omitempty"`
+	// ShortRecordings means a server keeps a recording job by the short lease: it
+	// renews it every second, and protects a running one whose server is gone.
+	ShortRecordings bool `json:"shortRecordings,omitempty"`
 	// LiveTVRelay means a full server accepts private viewer requests. Old
 	// full servers also report LiveTVWorker but cannot receive those requests.
 	LiveTVRecorder    string   `json:"liveTVRecorder,omitempty"`

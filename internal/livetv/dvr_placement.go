@@ -114,6 +114,14 @@ func (r *dvrRecorder) tryHandoff(ctx context.Context, file *os.File, rec dvr.Rec
 	// PostgreSQL delivers the wake only once the checkpoint, reason and
 	// release are visible together. A rejected wake rolls everything back.
 	var refused bool
+	if r.hold != nil { // the release is ours: no round takes it for a loss
+		r.hold.job.leaving.Store(true)
+		defer func() {
+			if !r.handedOff {
+				r.hold.job.leaving.Store(false)
+			}
+		}()
+	}
 	err := dvrDatabaseAttempt(ctx, func(ctx context.Context) error {
 		return r.d.store.WithLease(ctx, r.lease, 0, func(tx dvr.LeaseTx) error {
 			if err := saveDVRProgress(tx, &rec, prog); err != nil {

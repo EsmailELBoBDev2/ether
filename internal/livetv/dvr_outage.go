@@ -131,6 +131,12 @@ func (f *dvrAppend) replay(position int64) error {
 }
 
 func (r *dvrRecorder) checkFileLease() error {
+	if r.hold != nil { // its guard, the one that ends the reading too
+		if !r.hold.mayRead() {
+			return dvr.ErrLeaseLost
+		}
+		return nil
+	}
 	// A disconnected transaction loses its lock and any tentative renewal.
 	// Use the last committed lease before each file operation. An operation
 	// already in the kernel can still finish, as it could before buffering.
@@ -233,7 +239,7 @@ func (r *dvrRecorder) writeProgressUntil(ctx context.Context, f dvrAppendFile, r
 	write := func(retry bool) error {
 		sent = r.d.s.o.Now()
 		return dvrFileDatabaseAttempt(ctx, until, func(ctx context.Context, fileIO dvrFileStep) error {
-			return withLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
+			return r.leased(ctx, withLease, func(tx dvr.LeaseTx) error {
 				if r.buffer.expired(r.d.s.o.Now()) {
 					return errDVRWriteInterrupted
 				}
@@ -372,6 +378,11 @@ func (r *dvrRecorder) beginOutage() {
 		r.buffer.until = r.leaseSent.Add(dvrLeaseFor - dvrBufferLeaseMargin)
 		if limit := start.Add(dvrBufferFor); limit.Before(r.buffer.until) {
 			r.buffer.until = limit
+		}
+		// By the short lease the pieces are held for as long as the job is,
+		// which the other servers promise: its guard ends the holding.
+		if r.hold != nil && r.d.s.shortJobs() {
+			r.buffer.until = r.end.Add(dvrBufferFor)
 		}
 	}
 }

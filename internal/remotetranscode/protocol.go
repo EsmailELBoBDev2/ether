@@ -37,6 +37,9 @@ type Capabilities struct {
 	// TextRenditions: the worker writes text tracks of the source file beside
 	// the picture and answers for them piece by piece.
 	TextRenditions bool `json:",omitempty"`
+	// KeyframeTimes: the worker takes the source's keyframe times, which it
+	// needs to burn in a picture subtitle from the middle of a film.
+	KeyframeTimes bool `json:",omitempty"`
 	// RecoveryStart negotiates instruction transport only, never successful recovery.
 	CopyTimeline  bool `json:",omitempty"`
 	AuthoredRamp  bool `json:",omitempty"`
@@ -215,11 +218,21 @@ func supported(r core.HLSRequest) bool { return SupportsRequest(r, Supported()) 
 // SupportsRequest is side-effect-free and shared with placement preflight.
 func SupportsRequest(r core.HLSRequest, c Capabilities) bool { return UnsupportedReason(r, c) == "" }
 
+// forWorker returns r as it goes to a worker with capabilities c. A worker
+// refuses a message with a field it doesn't know.
+func forWorker(r core.HLSRequest, c Capabilities) core.HLSRequest {
+	r = transcode.ForAnotherNode(r)
+	if !c.KeyframeTimes {
+		r.Info.KeyframeTimes = nil
+	}
+	return r
+}
+
 // UnsupportedReason names the first rule that keeps r from a remote encoder
 // with capabilities c, or returns "" when r is supported. The names are
 // short, stable log values.
 func UnsupportedReason(r core.HLSRequest, c Capabilities) string {
-	r = transcode.ForAnotherNode(r)
+	r = forWorker(r, c)
 	if !transcode.ValidDistributedRamp(r) {
 		return "startup ramp"
 	}

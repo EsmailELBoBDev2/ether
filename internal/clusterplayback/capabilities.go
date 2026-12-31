@@ -127,6 +127,8 @@ func (r *Runtime) askWorker(ctx context.Context, id nodewire.Identity, q core.HL
 	}
 	defer transport.CloseIdleConnections()
 	sent := transcode.ForAnotherNode(q)
+	// The answer doesn't turn on them, and an older server would refuse them.
+	sent.Info.KeyframeTimes = nil
 	raw, e := json.Marshal(capabilityRequest{Request: sent, Keyframes: sent.Info.Keyframes})
 	if e != nil || len(raw) > remotetranscode.MaxMessage {
 		return none, unanswered("the film is described at too great a length")
@@ -198,5 +200,5 @@ func (r *Runtime) askWorker(ctx context.Context, id nodewire.Identity, q core.HL
 	return workerAnswer{caps: intersectCapabilities(caps, r.o.RemoteCapabilities), hardware: reply.HardwareEncoder, converting: converting}, nil
 }
 func intersectCapabilities(a, b remotetranscode.Capabilities) remotetranscode.Capabilities {
-	return remotetranscode.Capabilities{CopyTimeline: a.CopyTimeline && b.CopyTimeline, AuthoredRamp: a.AuthoredRamp && b.AuthoredRamp, HLS: a.HLS && b.HLS, SegmentSeek: a.SegmentSeek && b.SegmentSeek, DASH: a.DASH && b.DASH, HTTP: a.HTTP && b.HTTP, ABR: a.ABR && b.ABR, SoftSubtitles: a.SoftSubtitles && b.SoftSubtitles, Controls: a.Controls && b.Controls, Keyframes: a.Keyframes && b.Keyframes, MuxedSubtitles: a.MuxedSubtitles && b.MuxedSubtitles, BurnSubtitles: a.BurnSubtitles && b.BurnSubtitles, TextRenditions: a.TextRenditions && b.TextRenditions, Observations: a.Observations && b.Observations, RecoveryStart: a.RecoveryStart && b.RecoveryStart}
+	return remotetranscode.Capabilities{CopyTimeline: a.CopyTimeline && b.CopyTimeline, AuthoredRamp: a.AuthoredRamp && b.AuthoredRamp, HLS: a.HLS && b.HLS, SegmentSeek: a.SegmentSeek && b.SegmentSeek, DASH: a.DASH && b.DASH, HTTP: a.HTTP && b.HTTP, ABR: a.ABR && b.ABR, SoftSubtitles: a.SoftSubtitles && b.SoftSubtitles, Controls: a.Controls && b.Controls, Keyframes: a.Keyframes && b.Keyframes, MuxedSubtitles: a.MuxedSubtitles && b.MuxedSubtitles, BurnSubtitles: a.BurnSubtitles && b.BurnSubtitles, TextRenditions: a.TextRenditions && b.TextRenditions, KeyframeTimes: a.KeyframeTimes && b.KeyframeTimes, Observations: a.Observations && b.Observations, RecoveryStart: a.RecoveryStart && b.RecoveryStart}
 }

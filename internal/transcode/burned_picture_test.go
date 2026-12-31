@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -189,5 +190,64 @@ func TestBurnedPictureSubtitleShowsInARunStartedInsideIt(t *testing.T) {
 				t.Fatalf("the sound is %.3fs from the picture", off)
 			}
 		})
+	}
+}
+
+func TestForAnotherNodeSendsKeyframeTimesForABurnedPictureSubtitle(t *testing.T) {
+	// Three hours with a keyframe every second or so.
+	film := func() core.HLSRequest {
+		info := mustParse(t, "mkv_pgs.json")
+		origin := 83 * time.Millisecond
+		info.FormatStartTime, info.KeyframesSource = &origin, core.KeyframeIndexMKVCues
+		for at := origin; at < 3*time.Hour; at += 1001 * time.Millisecond {
+			info.Keyframes = append(info.Keyframes, core.KeyframePoint{Time: at, Offset: int64(at / 1000)})
+		}
+		return core.HLSRequest{Info: info, Decision: core.Decision{Kind: core.DecisionTranscode, Container: ContainerMPEGTS, VideoCodec: "h264", AudioStream: 1, SubtitleStream: 2, BurnSubtitles: true}}
+	}
+	sent := ForAnotherNode(film())
+	if sent.Info.Keyframes != nil || sent.Info.KeyframeTimes == nil {
+		t.Fatalf("index %d points, times %d bytes", len(sent.Info.Keyframes), len(sent.Info.KeyframeTimes))
+	}
+	if wire, err := json.Marshal(sent.Info.KeyframeTimes); err != nil || len(wire) > 25<<10 {
+		t.Fatalf("%d bytes on the wire: %v", len(wire), err)
+	}
+	if !distributedRequestSize(sent) {
+		t.Fatal("too long for one message")
+	}
+	// What the other server reads is the index's answer, a step early at most.
+	there := sent.Info
+	there.KeyframesSource = ""
+	for _, at := range []time.Duration{50 * time.Millisecond, time.Second, 12 * time.Second, time.Hour, 3*time.Hour - time.Second, 4 * time.Hour} {
+		want, wantOK := indexedKeyframeBefore(film().Info, at)
+		got, ok := indexedKeyframeBefore(there, at)
+		if ok != wantOK || got > want || want-got >= keyframeTimeStep {
+			t.Errorf("at %v: %v %v, the index says %v %v", at, got, ok, want, wantOK)
+		}
+	}
+	// A request read back from the store has the times and no index.
+	again := sent
+	again.Info = there
+	if got := ForAnotherNode(again).Info.KeyframeTimes; !bytes.Equal(got, sent.Info.KeyframeTimes) {
+		t.Errorf("sent on: %d bytes", len(got))
+	}
+
+	none := map[string]func(*core.HLSRequest){
+		"an index nobody verified": func(r *core.HLSRequest) { r.Info.KeyframesSource = "" },
+		"no subtitle burned in":    func(r *core.HLSRequest) { r.Decision.BurnSubtitles, r.Decision.SubtitleStream = false, -1 },
+		"a text track":             func(r *core.HLSRequest) { r.Decision.SubtitleStream = 5 },
+		"a transport stream":       func(r *core.HLSRequest) { r.Info.Container = "mpegts" },
+		"too many to send": func(r *core.HLSRequest) {
+			r.Info.Keyframes = nil
+			for at := time.Duration(0); at < 3*time.Hour; at += 100 * time.Millisecond {
+				r.Info.Keyframes = append(r.Info.Keyframes, core.KeyframePoint{Time: at})
+			}
+		},
+	}
+	for name, change := range none {
+		r := film()
+		change(&r)
+		if got := ForAnotherNode(r); got.Info.KeyframeTimes != nil || !distributedRequestSize(got) {
+			t.Errorf("%s: %d bytes sent", name, len(got.Info.KeyframeTimes))
+		}
 	}
 }

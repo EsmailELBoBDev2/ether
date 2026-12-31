@@ -187,53 +187,156 @@ Dialogue: 0,0:00:30.00,0:00:35.00,Default,,0,0,0,,MMMMMMMMMMMM
 			defer stop()
 			playlist := lines(t, master)[0]
 			pieces := lines(t, playlist)
-			// The opening pieces are shorter than the rest: take each one's
-			// start from the playlist.
-			var starts []float64
-			at := 0.0
-			for line := range strings.SplitSeq(string(get(t, http.MethodGet, playlist, "")), "\n") {
-				if rest, ok := strings.CutPrefix(line, "#EXTINF:"); ok {
-					d, err := strconv.ParseFloat(strings.TrimRight(rest, ",\r"), 64)
-					if err != nil {
-						t.Fatal(err)
-					}
-					starts = append(starts, at)
-					at += d
-				}
-			}
+			starts := pieceStarts(t, string(get(t, http.MethodGet, playlist, "")))
 			// Asking for the later place first and then going back starts one
 			// conversion near 32 s and another near 12 s, each inside a line.
 			for _, seen := range []struct{ from, ends float64 }{{32, 35}, {12, 14}} {
-				n := len(starts) - 1
-				for n > 0 && starts[n] > seen.from {
-					n--
-				}
-				start := starts[n]
-				decode := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-i", "pipe:0", "-an", "-vf", "scale=960:540", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1")
-				decode.Stdin = bytes.NewReader(get(t, http.MethodGet, pieces[n], ""))
-				picture, err := decode.Output()
+				n := pieceAt(starts, seen.from)
+				wordsUntil(t, ffmpeg, get(t, http.MethodGet, pieces[n], ""), starts[n], seen.ends)
+			}
+		})
+	}
+}
+
+// The same when another server converts, which is told of the film's keyframes
+// by their times alone, and when that server is lost in the middle of a line.
+func TestBurnedSubtitleShowsWhereAnotherServerStartsInsideIt(t *testing.T) {
+	dir := t.TempDir()
+	// Keyframes of the film are at 10.4, 31.25 and 41.7. Each falls inside a
+	// line, and more than the two seconds before the place asked for at which a
+	// run that copies the sound starts reading.
+	pictures := filepath.Join(dir, "pictures.sup")
+	if err := os.WriteFile(pictures, pgssub.Bars([2]int{0, 1}, [2]int{9, 17}, [2]int{30, 37}, [2]int{40, 47}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newConvertedFilm(t, pairOptions{film: "color=black:size=960x540:rate=24", tracks: []string{pictures}, seconds: 65})
+	f.stop()
+	ctx := t.Context()
+	converting := func() (node string) {
+		_ = f.a.db.QueryRowContext(ctx, `SELECT node FROM placement_sessions WHERE retired=0`).Scan(&node)
+		return node
+	}
+	until(t, "the earlier conversion ends", func() bool { return converting() == "" })
+	get := func(method, path, body string) []byte {
+		t.Helper()
+		f.app.next = 0
+		resp := f.app.request(ctx, method, path, body)
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode >= 300 {
+			t.Fatalf("%s: %d %v %.200s", path, resp.StatusCode, err, raw)
+		}
+		return raw
+	}
+	var plan struct {
+		MediaSources []struct{ TranscodingURL string }
+	}
+	raw := get(http.MethodPost, "/jellyfin/Items/"+f.guid+"/PlaybackInfo", `{"IsPlayback":true,"SubtitleStreamIndex":2,"StartTimeTicks":360000000,"EnableDirectPlay":false,"EnableDirectStream":false,"EnableTranscoding":true,"DeviceProfile":{"MaxStreamingBitrate":3000000,"SubtitleProfiles":[{"Format":"pgssub","Method":"Encode"}],"TranscodingProfiles":[{"Container":"ts","Type":"Video","VideoCodec":"h264","AudioCodec":"aac","Protocol":"hls","Context":"Streaming"}]}}`)
+	if err := json.Unmarshal(raw, &plan); err != nil || len(plan.MediaSources) == 0 {
+		t.Fatalf("no plan: %s", raw)
+	}
+	playlist := "/jellyfin" + plan.MediaSources[0].TranscodingURL
+	var list string
+	var pieces []string
+	for range 2 {
+		list = string(get(http.MethodGet, playlist, ""))
+		base, err := url.Parse(playlist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pieces = nil
+		for line := range strings.SplitSeq(list, "\n") {
+			if line = strings.TrimSpace(line); line != "" && line[0] != '#' {
+				child, err := base.Parse(line)
 				if err != nil {
 					t.Fatal(err)
 				}
-				const size = 960 * 540
-				frames := len(picture) / size
-				if frames < 24 {
-					t.Fatalf("piece at %.0f: %d frames", start, frames)
-				}
-				for k := range frames {
-					white := 0
-					for _, level := range picture[k*size : (k+1)*size] {
-						if level > 180 {
-							white++
-						}
-					}
-					// The film is black, so anything white in it is the subtitle.
-					at, shown := start+float64(k)/24, white > size/200
-					if at < seen.ends-0.1 && !shown || at > seen.ends+0.1 && shown {
-						t.Fatalf("at %.2fs: subtitle shown is %v", at, shown)
-					}
-				}
+				pieces = append(pieces, child.RequestURI())
 			}
-		})
+		}
+		if len(pieces) == 0 {
+			t.Fatalf("empty playlist: %.200s", list)
+		}
+		playlist = pieces[0]
+	}
+	starts := pieceStarts(t, list)
+	see := func(from, ends float64) {
+		t.Helper()
+		n := pieceAt(starts, from)
+		wordsUntil(t, f.pair.ffmpeg, get(http.MethodGet, pieces[n], ""), starts[n], ends)
+	}
+	onTheOther := func(when string) {
+		t.Helper()
+		if node := converting(); node != f.converter || f.a.localVideoEncoderCount("", "") != 0 {
+			t.Fatalf("%s: converted by %q, not the other server", when, node)
+		}
+	}
+	// The app resumes there, so the other server starts inside a line.
+	see(36, 37)
+	onTheOther("after a resume")
+	see(16, 17)
+	onTheOther("after a jump back")
+	// The converting server goes while the film is at 16; the next piece asked
+	// for is inside a line, and this server starts there.
+	f.kill()
+	see(44, 47)
+	if n := f.a.localVideoEncoderCount("", ""); n != 1 {
+		t.Fatalf("the film goes on in %d conversions here", n)
+	}
+}
+
+// pieceStarts is where each piece of a playlist begins; the opening ones are
+// shorter than the rest.
+func pieceStarts(t *testing.T, playlist string) (starts []float64) {
+	t.Helper()
+	at := 0.0
+	for line := range strings.SplitSeq(playlist, "\n") {
+		if rest, ok := strings.CutPrefix(line, "#EXTINF:"); ok {
+			d, err := strconv.ParseFloat(strings.TrimRight(rest, ",\r"), 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			starts = append(starts, at)
+			at += d
+		}
+	}
+	return starts
+}
+
+func pieceAt(starts []float64, at float64) int {
+	n := len(starts) - 1
+	for n > 0 && starts[n] > at {
+		n--
+	}
+	return n
+}
+
+// wordsUntil fails unless the piece of a black film that begins at start has
+// its subtitle in the picture until ends, and not after.
+func wordsUntil(t *testing.T, ffmpeg string, piece []byte, start, ends float64) {
+	t.Helper()
+	decode := exec.CommandContext(t.Context(), ffmpeg, "-v", "error", "-i", "pipe:0", "-an", "-vf", "scale=960:540", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1")
+	decode.Stdin = bytes.NewReader(piece)
+	picture, err := decode.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = 960 * 540
+	frames := len(picture) / size
+	if frames < 24 {
+		t.Fatalf("piece at %.0f: %d frames", start, frames)
+	}
+	for k := range frames {
+		white := 0
+		for _, level := range picture[k*size : (k+1)*size] {
+			if level > 180 {
+				white++
+			}
+		}
+		// Anything white in a black film is the subtitle.
+		at, shown := start+float64(k)/24, white > size/200
+		if at < ends-0.1 && !shown || at > ends+0.1 && shown {
+			t.Fatalf("at %.2fs: subtitle shown is %v", at, shown)
+		}
 	}
 }

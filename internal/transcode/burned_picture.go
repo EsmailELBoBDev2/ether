@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"encoding/binary"
 	"sort"
 	"time"
 
@@ -55,18 +56,68 @@ func (s runSpec) onInputClock(at, seek time.Duration) time.Duration {
 // keyframe at or before at, on. Dropping that keyframe would hold the picture
 // back to the next one, so the time is a little early.
 func indexedKeyframeBefore(info core.MediaInfo, at time.Duration) (time.Duration, bool) {
-	if !isVerifiedContainerKeyframeSource(info.KeyframesSource) {
-		return 0, false
-	}
 	// The index counts in the file's own timestamps. Where they start isn't
 	// always known; they seldom start past a second.
 	origin, margin := time.Duration(0), time.Second
 	if info.FormatStartTime != nil {
 		origin, margin = *info.FormatStartTime, 100*time.Millisecond
 	}
-	n := sort.Search(len(info.Keyframes), func(i int) bool { return info.Keyframes[i].Time-origin > at })
-	if n == 0 {
+	var found time.Duration
+	ok := false
+	if isVerifiedContainerKeyframeSource(info.KeyframesSource) {
+		n := sort.Search(len(info.Keyframes), func(i int) bool { return info.Keyframes[i].Time-origin > at })
+		if ok = n > 0; ok {
+			found = info.Keyframes[n-1].Time
+		}
+	} else {
+		// The server that sent these had checked them.
+		var next time.Duration
+		for sent := info.KeyframeTimes; ; {
+			step, n := binary.Uvarint(sent)
+			if n <= 0 {
+				break
+			}
+			sent = sent[n:]
+			next += time.Duration(step) * keyframeTimeStep
+			// The keyframe is anywhere in the step that next begins.
+			if next+keyframeTimeStep-origin > at {
+				break
+			}
+			found, ok = next, true
+		}
+	}
+	if !ok {
 		return 0, false
 	}
-	return info.Keyframes[n-1].Time - origin - margin, true
+	return found - origin - margin, true
+}
+
+// A time sent to another server is cut to keyframeTimeStep, which only moves it
+// earlier, and written as its distance from the one before: a byte for a
+// keyframe up to 1.27 s after the last, two up to 163 s. maxKeyframeTimes keeps
+// the list, a third longer as base64, well inside one message.
+const (
+	keyframeTimeStep = 10 * time.Millisecond
+	maxKeyframeTimes = 18 << 10
+)
+
+// packKeyframeTimes is a verified index as another server needs it to burn in a
+// picture subtitle. nil when there is none, or it is too long to send.
+func packKeyframeTimes(info core.MediaInfo) []byte {
+	if !isVerifiedContainerKeyframeSource(info.KeyframesSource) {
+		return nil
+	}
+	var out []byte
+	var last int64
+	for _, point := range info.Keyframes {
+		at := int64(point.Time / keyframeTimeStep)
+		if point.Time < 0 || at < last {
+			return nil
+		}
+		out = binary.AppendUvarint(out, uint64(at-last))
+		if last = at; len(out) > maxKeyframeTimes {
+			return nil
+		}
+	}
+	return out
 }

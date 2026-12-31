@@ -1526,7 +1526,10 @@ type MediaInfo struct {
 	// thousands of points (additive).
 	Keyframes       []KeyframePoint     `json:"-"`
 	KeyframesSource KeyframeIndexSource `json:"-"`
-	CopyTimeline    *CopyTimeline       `json:",omitempty"`
+	// KeyframeTimes is what a server that converts for another gets of a
+	// verified Keyframes: the times alone. See transcode.ForAnotherNode.
+	KeyframeTimes []byte        `json:"keyframeTimes,omitempty"`
+	CopyTimeline  *CopyTimeline `json:",omitempty"`
 
 	// UnmappedEpisodeTimeline marks whole-file timing for a combined episode
 	// source with no known mapping to episode-relative marker times.

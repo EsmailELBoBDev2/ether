@@ -260,6 +260,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 		prog.gaps++
 	}
 	writeErr := r.pull(ctx, user, f, &rec, &prog, log)
+	r.endPlaces()                     // capture is over: nobody may find the recording ended and its places taken
 	if r.handedOff || r.lost.Load() { // the job goes on elsewhere, or here anew
 		_ = f.Close()
 		return

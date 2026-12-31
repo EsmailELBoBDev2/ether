@@ -324,12 +324,18 @@ func TestARecordingAndItsViewerShareOnePlace(t *testing.T) {
 				if got := recording(); got != id {
 					t.Error("the recording was interrupted")
 				}
+				var job string
 				s.recorder.mu.Lock()
-				for _, r := range s.recorder.active {
+				for id, r := range s.recorder.active {
+					job = id
 					r.requestStop()
 				}
 				s.recorder.mu.Unlock()
-				waitFor(t, "the recording ends", func() bool { return recording() == "" })
+				// Its session goes first. It has ended when the recording says so.
+				waitFor(t, "the recording ends", func() bool {
+					j, err := s.recorder.store.Job(t.Context(), job)
+					return err == nil && j.Status != dvr.JobRecording
+				})
 				if !s.sessionHas(watching, func(*session) bool { return true }) {
 					t.Error("the end of the recording ended the channel of its viewer")
 				}

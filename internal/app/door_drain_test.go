@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -88,5 +89,29 @@ func TestCarriedRequestsAreCountedByPlay(t *testing.T) {
 	}
 	if begin("") || begin("three") {
 		t.Fatal("went past the server's limit")
+	}
+}
+
+// A stopping server hands to a server it can reach, and keeps its plays when it
+// can reach none.
+func TestDrainTargetMustBeReachable(t *testing.T) {
+	self := cluster.NewSolo(cluster.Local{Identity: cluster.Identity{NodeID: "self"}}, nil)
+	a := &App{cluster: self, deployment: &deploymentRuntime{}}
+	var nodes []cluster.Node
+	for _, id := range []string{"one", "two"} {
+		nodes = append(nodes, cluster.Node{ID: id, Live: true, Incarnation: "boot-" + id, InternalAddress: "https://" + id, ProtocolVersion: 1, Caps: cluster.Caps{PlayTakeover: true}})
+	}
+	for _, want := range []string{"one", "two", ""} {
+		if got := a.drainTarget(nodes); got != want {
+			t.Fatalf("hands to %q, want %q", got, want)
+		}
+		if want != "" {
+			a.deployment.workerPorts.Failed(want, "boot-"+want, "https://"+want)
+		}
+	}
+	// A restarted server is asked again.
+	nodes[0].Incarnation = "boot-again"
+	if got := a.drainTarget(nodes); got != "one" {
+		t.Fatalf("hands to %q after a restart, want one", got)
 	}
 }

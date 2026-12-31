@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
@@ -44,15 +45,7 @@ func (a *App) beginDoorDrain() {
 		if err != nil {
 			return
 		}
-		self := a.cluster.Self().ID
-		for _, n := range nodes {
-			if n.ID == self || !n.Live || n.Draining || !n.Caps.PlayTakeover || n.InternalAddress == "" || !n.RemoteCompatible(1) {
-				continue
-			}
-			if a.doorDrain.target == "" || n.ID < a.doorDrain.target {
-				a.doorDrain.target = n.ID
-			}
-		}
+		a.doorDrain.target = a.drainTarget(nodes)
 		if a.doorDrain.target == "" {
 			return
 		}
@@ -66,6 +59,23 @@ func (a *App) beginDoorDrain() {
 			a.doorDrain.released[id] = true
 		}
 	})
+}
+
+// drainTarget is the server a stopping one hands to, or none. A server whose
+// private port did not answer is none: what it is sent is lost, while this one
+// can still serve it until it has gone.
+func (a *App) drainTarget(nodes []cluster.Node) string {
+	self, target := a.cluster.Self().ID, ""
+	for _, n := range nodes {
+		if n.ID == self || !n.Live || n.Draining || !n.Caps.PlayTakeover || n.InternalAddress == "" || !n.RemoteCompatible(1) ||
+			a.deployment != nil && !a.deployment.workerPorts.CanContact(n.ID, n.Incarnation, n.InternalAddress) {
+			continue
+		}
+		if target == "" || n.ID < target {
+			target = n.ID
+		}
+	}
+	return target
 }
 
 func (a *App) carryDuringDrain(protocol frontend.Protocol, w http.ResponseWriter, r *http.Request) bool {

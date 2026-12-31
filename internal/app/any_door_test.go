@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -82,6 +83,8 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	p.media, err = os.ReadFile(movie)
 	check(err)
 	if child {
+		// A door that codes differently from the one that takes over.
+		p.ffmpeg = cmp.Or(os.Getenv("ETHER_TEST_DOOR_FFMPEG"), p.ffmpeg)
 		p.startMember(t, filepath.Join(dir, "a"), 0, true)
 		a := p.apps[0]
 		tok, _, err := clusterconfig.NewToken(ctx, a.db, a.cfg, p.database, time.Hour)
@@ -393,7 +396,7 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	}
 	t.Logf("first response after %v", time.Since(start))
 	if hls {
-		decode := exec.CommandContext(ctx, p.ffmpeg, "-v", "error", "-xerror", "-i", "pipe:0", "-f", "null", "-")
+		decode := exec.CommandContext(ctx, p.ffmpeg, "-v", "error", "-xerror", "-err_detect", "explode", "-i", "pipe:0", "-f", "null", "-")
 		decode.Stdin = bytes.NewReader(bytes.Join([][]byte{initPiece, before, after}, nil))
 		if out, err := decode.CombinedOutput(); err != nil {
 			t.Fatalf("decode %v %s", err, out)

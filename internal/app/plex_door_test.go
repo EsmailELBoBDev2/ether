@@ -73,6 +73,10 @@ func TestPlexDoorLoss(t *testing.T) {
 			if strings.HasPrefix(mode, "remote") {
 				t.Setenv("ETHER_TEST_DOOR_REMOTE", "1")
 			}
+			if mode == "dash" {
+				// The player keeps the lost door's init, so the two encode apart.
+				t.Setenv("ETHER_TEST_DOOR_FFMPEG", otherEncoder(t))
+			}
 			if mode == "drain" {
 				t.Setenv("ETHER_TEST_DOOR_DRAIN", "1")
 			}

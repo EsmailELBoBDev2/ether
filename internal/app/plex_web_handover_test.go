@@ -37,19 +37,7 @@ func TestPlexWebFilmIsConvertedByTheOtherServer(t *testing.T) {
 		}
 		tracks = append(tracks, path)
 	}
-	// A card and a processor do not encode alike, and the player keeps the
-	// init of whoever encoded the first piece. Here the converter is x264 with
-	// its fastest setting, which codes differently from the doors'.
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("requires ffmpeg")
-	}
-	other := filepath.Join(dir, "ffmpeg")
-	script := "#!/bin/sh\nfor a in \"$@\"; do shift; [ \"$a\" = veryfast ] && a=ultrafast; set -- \"$@\" \"$a\"; done\nexec " + ffmpeg + " \"$@\"\n"
-	if err := os.WriteFile(other, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ETHER_TEST_CONVERTER_FFMPEG", other)
+	t.Setenv("ETHER_TEST_CONVERTER_FFMPEG", otherEncoder(t))
 	f := newConvertedFilm(t, pairOptions{seconds: seconds, tracks: tracks})
 	f.stop()
 	ctx := t.Context()

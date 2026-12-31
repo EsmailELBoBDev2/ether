@@ -347,6 +347,8 @@ func (s *Server) restartPlexHLS(ctx context.Context, pr *Request, b restartHLSBi
 	s.transcodes.put(entry)
 	req.InputURL = playback.InputURL(ps.ID)
 	req.ResumeHint = 0
+	// The player holds the init of the encoder this one follows.
+	req.InitElsewhere = true
 	if req.RestartPosition > 0 {
 		req.RestartPosition = ps.SourcePosition(position)
 	}

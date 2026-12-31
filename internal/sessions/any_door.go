@@ -274,6 +274,8 @@ func (b *Broker) restoreFilm(ctx context.Context, id string, access *frontend.Se
 		q.QualityVariants, q.FixedVelaRung, q.StableTSOpening = snap.Variants, snap.FixedVelaRung, snap.StableTSOpening
 		q.SelectedSubtitle, q.SeekableTextSubtitles = snap.SelectedSubtitle, snap.SeekableTextSubtitles
 		q.ReplaySource = snap.Revision
+		// The player holds the init of whichever encoder wrote its first piece.
+		q.InitElsewhere = true
 		if q.Decision.EncodesVideo(ps.Info) && b.videoOff(s.caps) {
 			return core.ErrUnauthorized
 		}

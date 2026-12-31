@@ -25,6 +25,22 @@ import (
 	"github.com/braedonsaunders/ether/internal/identity"
 )
 
+// otherEncoder is an ffmpeg that codes differently from this one's, as a card
+// and a processor do: x264 with its fastest setting.
+func otherEncoder(t *testing.T) string {
+	t.Helper()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	other := filepath.Join(t.TempDir(), "ffmpeg")
+	script := "#!/bin/sh\nfor a in \"$@\"; do shift; [ \"$a\" = veryfast ] && a=ultrafast; set -- \"$@\" \"$a\"; done\nexec " + ffmpeg + " \"$@\"\n"
+	if err := os.WriteFile(other, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return other
+}
+
 // TestConvertingServerProcess is the process that only converts, for
 // newConvertedFilm. It runs until it is killed.
 func TestConvertingServerProcess(t *testing.T) {

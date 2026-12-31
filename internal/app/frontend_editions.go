@@ -203,6 +203,9 @@ func (s surfaceEditions) LookupTitlePage(ctx context.Context, req core.ResolveRe
 		ctx = core.WithUnattendedSearch(ctx)
 	}
 	req.User = s.app.withEffectiveLanguages(ctx, req.User)
+	if s.app.playback != nil && req.User != nil {
+		req.ResumePlayback = s.app.playback.ResumeInProgress(ctx, req.User.ID, req.Title.Key)
+	}
 	copies := s.app.resolver.TitlePageCopies(ctx, req, searchAll)
 	if len(copies) == 0 || ctx.Err() != nil {
 		return core.MediaInfo{}, false
@@ -217,6 +220,14 @@ func (s surfaceEditions) LookupTitlePage(ctx context.Context, req core.ResolveRe
 		}
 	}
 	return copy.Info, ctx.Err() == nil
+}
+
+// OwnFilesRevision changes with the files in the owner's libraries.
+func (s surfaceEditions) OwnFilesRevision() uint64 {
+	if s.app == nil || s.app.resolver == nil {
+		return 0
+	}
+	return s.app.resolver.OwnFilesRevision()
 }
 
 func (s surfaceEditions) RefillSearchCache(t *core.Title) <-chan struct{} {

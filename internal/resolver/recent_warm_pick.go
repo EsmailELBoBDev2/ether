@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -88,13 +89,40 @@ func (s *Service) ForgetTransientPick(title core.RatingKey, rel core.Release) {
 
 // OwnFilesChanged drops what Auto was last seen to take. A file added to or
 // gone from a library changes what Play opens, and a version list must not name
-// the copy taken before that.
+// the copy taken before that. The other nodes of a cluster do the same.
 func (s *Service) OwnFilesChanged() {
+	s.forgetOwnFiles(0)
+	s.notify("ownfiles")
+}
+
+// OwnFileMeasured is OwnFilesChanged for a file of one film or show of which more
+// is known now.
+func (s *Service) OwnFileMeasured(title core.RatingKey) {
+	if title == 0 {
+		return
+	}
+	s.forgetOwnFiles(title)
+	// A viewer may be waiting for this file.
+	go s.notify("ownfiles:" + strconv.FormatInt(int64(title), 10))
+}
+
+func (s *Service) forgetOwnFiles(title core.RatingKey) {
 	s.mu.Lock()
-	clear(s.recentAutoSelections)
+	for k := range s.recentAutoSelections {
+		if title == 0 || k.title == title || k.show == title {
+			delete(s.recentAutoSelections, k)
+		}
+	}
 	s.mu.Unlock()
+	if title == 0 {
+		s.ownFiles.Add(1)
+	}
 	s.InvalidateDetailVariants()
 }
+
+// OwnFilesRevision changes with the owner's files. What a page keeps about a title
+// holds for one revision.
+func (s *Service) OwnFilesRevision() uint64 { return s.ownFiles.Load() }
 
 func (s *Service) peekWarmPick(key warmPickKey) recentWarmPick {
 	s.mu.RLock()

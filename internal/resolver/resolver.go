@@ -575,6 +575,7 @@ type Service struct {
 	// an invalidation replaced (a local file found, a pin set) is never
 	// taken for current.
 	detailGeneration atomic.Uint64
+	ownFiles         atomic.Uint64 // OwnFilesRevision
 
 	// pinRecovery holds the pin reads that failed and wait for the one
 	// recovery in flight (recoverPins).
@@ -3532,7 +3533,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	if !inferAddonOrder && len(ordered) > 0 && core.IsAutoVersionSelector(req.Prefer) {
 		mode := rcfg.PreferDirectVersions
 		previous := ordered[0]
-		if !videoOff && !menu && playbackSearch(ctx) {
+		if !videoOff && !menu && ranksAsPlay(ctx) {
 			// Encoder capacity is checked against the measured primary at open.
 			// Audio conversion alone can break an otherwise playable tie.
 			if !copyFirst && mode != "off" && pinID == "" && mobileAuto(req.Client) &&

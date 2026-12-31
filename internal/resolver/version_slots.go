@@ -915,6 +915,9 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 				// presentResumeAuto will display.
 				auto, autoRemembered = playedRel, false
 			}
+			if file := s.newStartFile(ctx, req, profile, all); file.ID != "" {
+				auto, autoRemembered = file, false
+			}
 			if !autoRemembered && !hasOwnerPin {
 				if auto.ID != "" && auto.ID == req.PlayedRelease && req.Client.Protocol == "vela" && !core.IsExplicitVersionSlotSelector(req.PlayedSelector) {
 					autoReason = core.AutoResumeSource
@@ -1339,6 +1342,8 @@ func slotLabel(v versionSlot) string {
 
 type autoSelectionKey struct {
 	title    core.RatingKey
+	show     core.RatingKey
+	folders  string // the libraries the viewer may see
 	viewer   int64
 	client   string
 	product  string
@@ -1367,7 +1372,7 @@ func (s *Service) slotAutoSelectionKey(ctx context.Context, req core.ResolveRequ
 	req.Prefer, req.PreferredOnly = "", false
 	req.Exclude, req.ExcludeReleases = nil, nil
 	key := autoSelectionKey{
-		title: req.Title.Key, client: req.Client.ClientID, product: req.Client.Product,
+		title: req.Title.Key, show: req.Title.EpisodeShowKey(), client: req.Client.ClientID, product: req.Client.Product,
 		surface: req.Client.Protocol, profile: profile.SelectionIdentity(),
 		pin: s.pinFlightKey(req), choice: s.viewerChoiceFlightKey(ctx, req),
 		audio:    strings.Join(wantedAudio(profile, req.User, s.catalogLanguage()), ","),
@@ -1376,6 +1381,11 @@ func (s *Service) slotAutoSelectionKey(ctx context.Context, req core.ResolveRequ
 	}
 	if req.User != nil {
 		key.viewer = req.User.ID
+		if !req.User.IsOwner {
+			folders := slices.Clone(req.User.AllowedLibraries)
+			slices.Sort(folders)
+			key.folders = fmt.Sprint(folders)
+		}
 	}
 	return key
 }

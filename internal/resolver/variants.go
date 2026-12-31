@@ -148,6 +148,9 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 			autoRel, autoRemembered = picked, true
 		}
 	}
+	if file := s.newStartFile(ctx, req, profile, results); file.ID != "" {
+		autoRel, autoRemembered = file, false
+	}
 
 	var vs []core.ReleaseVariant
 	pickLangs := map[string]string{}

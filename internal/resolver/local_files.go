@@ -139,16 +139,7 @@ func (s *Service) resolveLocalFileFirst(ctx context.Context, req core.ResolveReq
 	localCtx, cancel := core.WithLocalStartupTimeout(ctx, budget, nil)
 	defer cancel()
 
-	files := slices.Clone(arr)
-	cached, _ := s.peekSearchCacheFor(search)
-	for _, r := range expandReleaseFallbacks(cached) {
-		if r.GrantedLocalFile() {
-			if strings.HasPrefix(r.GUID, "local-file:") {
-				continue // native local files come fresh from localFilesFor (viewer-scoped)
-			}
-			files = withRelease(files, r)
-		}
-	}
+	files := s.knownLocalFiles(search, arr)
 	var failed []string
 	// Do not wait on plugin discovery when a check of a mapped file or
 	// a known folder result already found a usable source.
@@ -173,6 +164,54 @@ func (s *Service) resolveLocalFileFirst(ctx context.Context, req core.ResolveReq
 		return nil, complete, failed
 	}
 	return nil, true, failed
+}
+
+// knownLocalFiles adds to native the files in mapped folders that an earlier search found.
+func (s *Service) knownLocalFiles(search core.SearchRequest, native []core.Release) []core.Release {
+	files := slices.Clone(native)
+	cached, _ := s.peekSearchCacheFor(search)
+	for _, r := range expandReleaseFallbacks(cached) {
+		if r.GrantedLocalFile() {
+			if strings.HasPrefix(r.GUID, "local-file:") {
+				continue // native local files come fresh from localFilesFor (viewer-scoped)
+			}
+			files = withRelease(files, r)
+		}
+	}
+	return files
+}
+
+// localFileAhead is the file in a library or a mapped folder that Auto plays before
+// it looks at any other copy, from what is known and without opening it. gone reports
+// that held is a library file that is no longer there for this viewer.
+func (s *Service) localFileAhead(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, held core.Release) (ahead core.Release, gone bool) {
+	native := s.localFilesFor(ctx, search)
+	gone = held.OwnLocalFile() && !slices.ContainsFunc(native, func(r core.Release) bool { return r.GUID == held.GUID })
+	return s.firstLocalFile(ctx, req, search, profile, s.knownLocalFiles(search, native)), gone
+}
+
+func (s *Service) firstLocalFile(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, files []core.Release) core.Release {
+	for _, c := range s.rankLocalFiles(ctx, req, search, profile, files, &Trace{}) {
+		if c.autoVideo != autoVideoEncode {
+			return c.rel
+		}
+	}
+	return core.Release{}
+}
+
+// newStartFile is the library file with which Auto starts a title anew, for a page
+// that names it. As on Play it comes before a version picked by hand earlier, and the
+// limits for copies on the net do not count. known is what the page has found.
+func (s *Service) newStartFile(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, known []core.Release) core.Release {
+	if req.ResumePlayback || req.Client.Download || !slices.ContainsFunc(known, core.Release.GrantedLocalFile) {
+		return core.Release{}
+	}
+	req.Prefer, req.PlayedRelease, req.PlayedSelector, req.PlayedReleaseRecord = "", "", "", nil
+	if pin, _ := s.pinForResolve(ctx, req); pin != nil {
+		return core.Release{}
+	}
+	req.Client = s.playbackRankingCaps(req.Client)
+	return s.firstLocalFile(core.WithLocalResponse(ctx), s.withClientDeliveryBudget(req), s.cachedSearchRequest(req.Title), profile, slices.Clone(known))
 }
 
 // ResolveOwnFile is the owner's own file for an Auto play, or nil when there is
@@ -200,14 +239,7 @@ func (s *Service) admitLocalFiles(ctx context.Context, req core.ResolveRequest, 
 	if len(files) == 0 || ctx.Err() != nil {
 		return nil, nil
 	}
-	files = slices.DeleteFunc(s.normalizeSearchResults(search, files), func(r core.Release) bool {
-		return !r.GrantedLocalFile()
-	})
-	ranked, _, err := s.rankCandidatesLocal(ctx, req, search, ownFileProfile(profile), files, trace, "", false)
-	if err != nil {
-		return nil, nil
-	}
-	ranked = slices.DeleteFunc(ranked, func(c candidate) bool { return !c.localFirst })
+	ranked := s.rankLocalFiles(ctx, req, search, profile, files, trace)
 	var failed []string
 	// Keep the rest of the local choices available if opening the first fails.
 	for i, c := range ranked {
@@ -229,6 +261,22 @@ func (s *Service) admitLocalFiles(ctx context.Context, req core.ResolveRequest, 
 		}
 	}
 	return nil, failed
+}
+
+// rankLocalFiles is the order in which Auto tries the owner's files. It is the one of
+// a Play whoever asks, so that a page names, and prepares, the file that will play.
+func (s *Service) rankLocalFiles(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, files []core.Release, trace *Trace) []candidate {
+	files = slices.DeleteFunc(s.normalizeSearchResults(search, files), func(r core.Release) bool {
+		return !r.GrantedLocalFile()
+	})
+	if len(files) == 0 {
+		return nil
+	}
+	ranked, _, err := s.rankCandidatesLocal(inPlayOrder(ctx), req, search, ownFileProfile(profile), files, trace, "", false)
+	if err != nil {
+		return nil
+	}
+	return slices.DeleteFunc(ranked, func(c candidate) bool { return !c.localFirst })
 }
 
 // ownFileProfile is the profile without the limits that choose among copies on

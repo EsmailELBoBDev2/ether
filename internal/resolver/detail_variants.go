@@ -72,11 +72,15 @@ type detailVariantCacheKey struct {
 	Slots                   bool
 
 	ClientDeliveryBudgetKbps int
+	Resume                   bool
+	Generation               uint64 // a menu begun before an invalidation is not found after it
 }
 
 func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots bool) ([32]byte, error) {
 	ck := detailVariantCacheKey{
 		ClientDeliveryBudgetKbps: req.ClientDeliveryBudgetKbps,
+		Resume:                   req.ResumePlayback,
+		Generation:               s.detailGeneration.Load(),
 		Title: detailVariantTitleKey{
 			MoviePublication: releasepolicy.MoviePublicationFor(req.Title, s.now()),
 			Bound:            s.boundContent(req.Title),

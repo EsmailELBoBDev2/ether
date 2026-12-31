@@ -539,6 +539,7 @@ func (s *Service) positionalMenuPool(ctx context.Context, req core.ResolveReques
 	if known {
 		local = s.nativeLocalFilesFor(ctx, req)
 	}
+	live = s.stripNativeLocalFiles(live) // local has those that are there
 	higher := s.resolverCfg().OfferHigherVersions
 	memo := len(live) == 0
 	var key [32]byte

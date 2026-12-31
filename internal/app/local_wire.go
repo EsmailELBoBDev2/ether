@@ -68,9 +68,14 @@ func (a *App) localRunner() *localmedia.Runner {
 		Gate:                      &localPlaybackGate{app: a},
 		ProbeFile:                 a.probeLocalFile,
 		ExpectedRuntime:           search.ExpectedRuntime,
-		OnScanFinished:            a.maybeMigrateArrFileReleases,
-		OnPlayed:                  a.warmLocalMarkers,
-		Logger:                    a.log,
+		AfterProbe: func(_ context.Context, _ localmedia.Root, file localmedia.File, _ localmedia.Probe) {
+			if a.resolver != nil {
+				a.resolver.OwnFileMeasured(file.TitleKey)
+			}
+		},
+		OnScanFinished: a.maybeMigrateArrFileReleases,
+		OnPlayed:       a.warmLocalMarkers,
+		Logger:         a.log,
 	})
 	a.localFilesRunner = r
 	return r

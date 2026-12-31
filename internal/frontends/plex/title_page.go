@@ -25,6 +25,17 @@ type titlePageSource interface {
 	LookupTitlePage(context.Context, frontend.ResolveRequest, bool) (frontend.MediaInfo, bool)
 }
 
+// titlePageFiles changes with the files in the owner's libraries. What was looked up
+// for a page holds until then.
+type titlePageFiles interface{ OwnFilesRevision() uint64 }
+
+func (s *Server) titlePageRevision() uint64 {
+	if files, ok := s.svc().variants.(titlePageFiles); ok {
+		return files.OwnFilesRevision()
+	}
+	return 0
+}
+
 type titlePageDevice struct {
 	viewer int64
 	device string
@@ -36,6 +47,7 @@ type titlePageLookup struct {
 	searchAll bool
 	cancel    context.CancelFunc
 	expires   time.Time
+	files     uint64 // titlePageFiles
 	info      frontend.MediaInfo
 }
 
@@ -106,7 +118,7 @@ func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool, 
 	device := titlePageDeviceFor(pr)
 	searchAll := s.cfg().Resolver.SearchAllOnTitleOpen
 	state := &s.titlePages
-	now := s.now()
+	now, files := s.now(), s.titlePageRevision()
 	state.mu.Lock()
 	if state.closed || s.ctx.Err() != nil {
 		state.mu.Unlock()
@@ -117,7 +129,7 @@ func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool, 
 			state.mu.Unlock()
 			return
 		}
-		if lookup && prev.title == t.Key && prev.searchAll == searchAll &&
+		if lookup && prev.title == t.Key && prev.searchAll == searchAll && prev.files == files &&
 			(prev.expires.IsZero() || now.Before(prev.expires)) {
 			prev.order = order
 			state.mu.Unlock()
@@ -139,7 +151,7 @@ func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool, 
 		state.pages = make(map[titlePageDevice]*titlePageLookup)
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	page := &titlePageLookup{order: order, title: t.Key, searchAll: searchAll, cancel: cancel}
+	page := &titlePageLookup{order: order, title: t.Key, searchAll: searchAll, files: files, cancel: cancel}
 	state.pages[device] = page
 	if !lookup {
 		page.expires = now.Add(titlePageMissTTL)
@@ -223,10 +235,11 @@ func (s *Server) projectTitlePageFacts(pr *Request, t *frontend.Title, md *model
 	if len(md.Media) == 0 || pr.detailTracksKnown || pr.playbackMetadata || pr.playIntentVersionKey == t.Key {
 		return
 	}
+	files := s.titlePageRevision()
 	s.titlePages.mu.Lock()
 	page := s.titlePages.pages[titlePageDeviceFor(pr)]
 	var info frontend.MediaInfo
-	if page != nil && page.title == t.Key && page.searchAll == s.cfg().Resolver.SearchAllOnTitleOpen && s.now().Before(page.expires) {
+	if page != nil && page.title == t.Key && page.files == files && page.searchAll == s.cfg().Resolver.SearchAllOnTitleOpen && s.now().Before(page.expires) {
 		info = page.info
 	}
 	s.titlePages.mu.Unlock()

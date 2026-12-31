@@ -40,6 +40,12 @@ func (s *Service) PreparedLeads(ctx context.Context, req core.ResolveRequest, pr
 	source := *prepared
 	source.ProfileIdentity, source.PreparedAhead = "", true
 	search, mode := s.cachedSearchRequest(req.Title), readyAsk
+	req = s.withClientDeliveryBudget(req)
+	// Play takes a file from a library before it looks at anything else.
+	ahead, gone := s.localFileAhead(core.WithLocalResponse(ctx), req, search, dec.profile, prepared.Release)
+	if gone || ahead.ID != "" && !preparedMatchesRelease(prepared, ahead) {
+		return false
+	}
 	var named []core.Release
 	if waited {
 		mode |= readyAhead
@@ -47,7 +53,7 @@ func (s *Service) PreparedLeads(ctx context.Context, req core.ResolveRequest, pr
 			named, _, _ = live.playSnapshot()
 		}
 	}
-	return s.readyAuto(ctx, s.withClientDeliveryBudget(req), search, dec.profile, &source, named, nil, &Trace{}, mode) != nil
+	return s.readyAuto(ctx, req, search, dec.profile, &source, named, nil, &Trace{}, mode) != nil
 }
 
 // tallestAllowed reports that no other copy could have a larger picture under this

@@ -187,10 +187,27 @@ func TestAPrivateServerIsAskedForItsPlaces(t *testing.T) {
 	asking.notePlaceServers([]cluster.Node{self, other}, true)
 	asking.liveTVWorker.Store(true)
 	close(away)
+	stays := func(want bool, when string) {
+		t.Helper()
+		if ready, _ := asking.readyCheck(ctx); ready != want {
+			t.Errorf("%s: ready for a balancer %v, want %v", when, ready, want)
+		}
+	}
+	stays(true, "nobody was asked yet")
 	asking.askPlaces(ctx)
+	stays(true, "no server reaches the database")
 	if !asking.databaseAwayForAll() {
 		t.Error("the other server was not asked, or not heard")
 	}
+	asked.dbAvail.OK()
+	asking.askPlaces(ctx)
+	stays(true, "the other one may not have noticed yet")
+	now := time.Now()
+	asking.dbAvail = store.NewAvailability(func() time.Time { return now.Add(-sameOutage) })
+	asking.dbAvail.Fail(errors.New("gone"))
+	stays(true, "a new outage, nobody was asked in it yet")
+	asking.askPlaces(ctx)
+	stays(false, "the other one still reaches the database")
 }
 
 // unreadCluster can't read the members once away is closed.

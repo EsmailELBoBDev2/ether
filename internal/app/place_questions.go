@@ -322,9 +322,10 @@ func (a *App) shortRecordings() bool {
 // askPlaces has the places of this server promised to it while nobody reaches the
 // database. When another server does, or one doesn't answer, nothing is promised: this
 // one's streams end when their places run out, and can be started on another.
+// databaseElsewhere and databaseAwayForAll go by the answers.
 func (a *App) askPlaces(ctx context.Context) {
 	servers, db := a.placeServers.Load(), a.dbAvail.State()
-	if servers == nil || len(*servers) == 0 || db.Reachable || a.liveTVAlone.Load() || !a.liveTVWorker.Load() {
+	if servers == nil || len(*servers) == 0 || db.Reachable || a.liveTVAlone.Load() {
 		return
 	}
 	places, asked := a.livetv.HeldPlaces(), time.Now()
@@ -333,7 +334,10 @@ func (a *App) askPlaces(ctx context.Context) {
 	answers := make(chan placeAnswer, len(*servers))
 	for _, n := range *servers {
 		go func() {
-			answer, _ := a.askPlaceServer(ctx, n, placeQuestion{Promise: true, Places: places})
+			answer, heard := a.askPlaceServer(ctx, n, placeQuestion{Promise: true, Places: places})
+			if heard && !answer.Away {
+				a.databaseSeen.Store(&asked)
+			}
 			answers <- answer
 		}()
 	}
@@ -389,6 +393,13 @@ func (a *App) placesPromisedAt(down time.Time) time.Time {
 
 // sameOutage is how far apart two servers may notice that the database is gone.
 const sameOutage = 10 * time.Second
+
+// databaseElsewhere reports that another server said it reaches the database, late enough
+// in this outage that it can't just not have noticed yet.
+func (a *App) databaseElsewhere() bool {
+	seen, db := a.databaseSeen.Load(), a.dbAvail.State()
+	return seen != nil && !db.Reachable && seen.Sub(db.DownSince) >= sameOutage
+}
 
 // databaseAwayForAll reports that no server reached the database a short while ago,
 // so that nobody can have changed what a viewer may see since this one lost it. What

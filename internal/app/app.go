@@ -499,6 +499,7 @@ type App struct {
 	liveTVLockWait     atomic.Bool
 	placeServers       atomic.Pointer[[]cluster.Node] // who else could use the providers' connections
 	placeRound         atomic.Pointer[placeRound]
+	databaseSeen       atomic.Pointer[time.Time]   // when another server last reached it in an outage
 	members            atomic.Pointer[keptMembers] // as last read
 	lastMembers        atomic.Pointer[[]cluster.Node]
 	placesAnswered     usedOnce

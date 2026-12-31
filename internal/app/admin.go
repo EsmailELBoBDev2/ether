@@ -788,7 +788,9 @@ func (a *App) readyCheck(context.Context) (bool, string) {
 	if a.nodeDraining() {
 		return false, "draining"
 	}
-	if a.dbAvail != nil && a.dbAvail.Down() {
+	// A balancer that takes a server out ends its plays, which go on without the
+	// database. So a server leaves only for one that has said it reaches it.
+	if a.dbAvail != nil && a.dbAvail.Down() && (!a.clustered() || a.databaseElsewhere()) {
 		return false, "database_unavailable"
 	}
 	if p := a.deployment; p != nil && !p.settings.Roles.FullServer() && !p.ready.Load() {

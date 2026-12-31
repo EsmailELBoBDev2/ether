@@ -248,7 +248,9 @@ page stays available.
 For Kubernetes, use a TCP probe against the Ether listener for liveness and,
 if used, for the startup probe. Use an HTTP readiness probe against
 `/ether/api/ready` on the console port. This removes an unready pod from
-service traffic while leaving it alive for recovery. Reach the console
+service traffic while leaving it alive for recovery. In a cluster, a pod that
+lost the database becomes unready once another server says that it still reaches
+it; until then it stays, because what plays goes on without it. Reach the console
 directly on the affected pod while its readiness probe is failing.
 
 Ether keeps a settings-only backup, `config.previous.json`, in its data

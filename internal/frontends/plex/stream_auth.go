@@ -256,16 +256,24 @@ func streamGrantURL(raw, token string) string {
 // URL templates retain their $Number$ / $RepresentationID$ placeholders.
 type manifestResponse struct {
 	http.ResponseWriter
-	body   bytes.Buffer
-	status int
+	body    bytes.Buffer
+	status  int
+	relayed bool // another server's answer, which goes out as it comes
 }
 
+func (w *manifestResponse) Relayed() { w.relayed = true }
+
 func (w *manifestResponse) WriteHeader(status int) {
-	if w.status == 0 {
+	if w.relayed {
+		w.ResponseWriter.WriteHeader(status)
+	} else if w.status == 0 {
 		w.status = status
 	}
 }
 func (w *manifestResponse) Write(b []byte) (int, error) {
+	if w.relayed {
+		return w.ResponseWriter.Write(b)
+	}
 	if w.status == 0 {
 		w.status = 200
 	}
@@ -286,6 +294,9 @@ func (s *Server) serveStreamManifest(w http.ResponseWriter, r *http.Request, id 
 	}
 	rec := &manifestResponse{ResponseWriter: w}
 	serve(rec, r)
+	if rec.relayed {
+		return
+	}
 	body := rec.body.String()
 	if rec.status == 0 {
 		rec.status = 200

@@ -126,6 +126,7 @@ func (a *App) forwardSessionRequest(w http.ResponseWriter, r *http.Request, node
 			for name := range resp.Header {
 				w.Header().Del(name) // the owner's answer counts, not what is set here already
 			}
+			frontend.TellRelayed(w)
 			return nil
 		},
 		FlushInterval: -1,

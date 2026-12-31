@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,9 +12,11 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,6 +37,9 @@ func TestLiveProcessFreeLine(t *testing.T)   { runLiveProcess(t, "free") }
 func TestLiveProcessAbsentPeer(t *testing.T) { runLiveProcess(t, "absent") }
 func TestLiveProcessExpired(t *testing.T)    { runLiveProcess(t, "expired") }
 func TestLiveProcessRestart(t *testing.T)    { runLiveProcess(t, "restart") }
+
+// The server is told to stop, as a container is: the channel goes on.
+func TestLiveProcessStop(t *testing.T) { runLiveProcess(t, "stop") }
 
 func runLiveProcess(t *testing.T, mode string) {
 	t.Setenv(config.DatabaseURLEnv, "")
@@ -117,6 +123,15 @@ func runLiveProcess(t *testing.T, mode string) {
 		check(err)
 		master := "/jellyfin/Videos/" + item + "/master.m3u8?" + url.Values{"MediaGrant": {grant}, "PlaySessionId": {pub.ID}, "MediaResource": {resource}}.Encode()
 		publish("opened", opened{master, pub.ID, item})
+		if os.Getenv("ETHER_TEST_LIVE_MODE") == "stop" {
+			stop, done := signal.NotifyContext(ctx, syscall.SIGTERM)
+			defer done()
+			publish("waiting", true)
+			<-stop.Done()
+			a.beginDoorDrain()
+			a.drainPrivate()
+			return
+		}
 		<-ctx.Done()
 		return
 	}
@@ -127,6 +142,7 @@ func runLiveProcess(t *testing.T, mode string) {
 	if mode == "free" {
 		lines = 2
 	}
+	opening := time.Now()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/player_api.php" && r.URL.Query().Get("action") == "get_live_streams":
@@ -148,6 +164,12 @@ func runLiveProcess(t *testing.T, mode string) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		if mode == "stop" {
+			// A provider whose channel goes on: one more piece every four seconds.
+			n := int(time.Since(opening) / (4 * time.Second))
+			fmt.Fprintf(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXTINF:4,\n/s%d.ts\n#EXTINF:4,\n/s%d.ts\n#EXTINF:4,\n/s%d.ts\n", n, n, n+1, n+2)
+			return
+		}
 		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:17\n#EXTINF:4,\n/a.ts\n#EXTINF:4,\n/b.ts\n")
 	}))
 	defer up.Close()
@@ -224,6 +246,14 @@ func runLiveProcess(t *testing.T, mode string) {
 	}
 	before, count, list := playlist()
 	piece(list)
+	// Another server hands the app's request to the one that plays, and what
+	// that one answers reaches the app as it is.
+	if mode != "restart" { // where the other server has stopped by now
+		set(survivor)
+		_, _, handed := playlist()
+		piece(handed)
+		set(info.URL)
+	}
 	var snap *routedPlay
 	if mode != "restart" {
 		wait("first checkpoint", func() bool {
@@ -246,6 +276,48 @@ func runLiveProcess(t *testing.T, mode string) {
 		time.Sleep(500 * time.Millisecond)
 	}
 	start := time.Now()
+	if mode == "stop" {
+		wait("waiting for the stop", func() bool { _, err := os.Stat(filepath.Join(dir, "waiting")); return err == nil })
+		start = time.Now()
+		check(cmd.Process.Signal(syscall.SIGTERM))
+		set(survivor)
+		// The list has to keep moving, and every newest piece has to be there.
+		last, moved, fresh := before, time.Now(), 0
+		for fresh < 8 {
+			res := client.request(ctx, "GET", play.Master, "")
+			raw, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			check(err)
+			_, line, ok := strings.Cut(string(raw), "#EXT-X-MEDIA-SEQUENCE:")
+			if res.StatusCode != 200 || !ok {
+				t.Fatalf("after %v: %d %.200s", time.Since(start), res.StatusCode, raw)
+			}
+			var n int
+			_, err = fmt.Sscanf(line, "%d", &n)
+			check(err)
+			n += strings.Count(string(raw), "#EXTINF:")
+			if n > last {
+				t.Logf("after %v: list ends at %d, stood %v", time.Since(start), n, time.Since(moved))
+				last, moved = n, time.Now()
+				fresh++
+				lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+				master, err := url.Parse(play.Master)
+				check(err)
+				u, err := master.Parse(lines[len(lines)-1])
+				check(err)
+				seg := client.request(ctx, "GET", u.RequestURI(), "")
+				got, err := io.ReadAll(seg.Body)
+				seg.Body.Close()
+				if err != nil || seg.StatusCode != 200 || !bytes.Equal(got, media) {
+					t.Fatalf("after %v: newest piece %d: %d, %d bytes, %v", time.Since(start), n, seg.StatusCode, len(got), err)
+				}
+			} else if time.Since(moved) > 2*time.Second && int(time.Since(moved)/time.Second) != int((time.Since(moved)-200*time.Millisecond)/time.Second) {
+				t.Logf("after %v: list still ends at %d, lines held %d", time.Since(start), n, len(b.livetv.ViewingSessions()))
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		return
+	}
 	check(cmd.Process.Kill())
 	<-exited
 	exited = nil

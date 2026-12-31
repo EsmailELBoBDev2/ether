@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -756,6 +758,22 @@ func windowKeys(ks []frontend.RatingKey, startIdx int) (window []frontend.Rating
 	}
 	hi := lo + maxExpand
 	return ks[lo:hi], lo, len(ks) - hi
+}
+
+// shuffleWindowKeys caps ks to maxExpand items drawn from the whole list and
+// returns the count of omitted ones. The drawn items keep their order, which
+// the queue restores when shuffle is turned off.
+func shuffleWindowKeys(ks []frontend.RatingKey) (window []frontend.RatingKey, omitted int) {
+	if len(ks) <= maxExpand {
+		return ks, 0
+	}
+	picked := rand.Perm(len(ks))[:maxExpand]
+	slices.Sort(picked)
+	window = make([]frontend.RatingKey, 0, maxExpand)
+	for _, at := range picked {
+		window = append(window, ks[at])
+	}
+	return window, len(ks) - maxExpand
 }
 
 // ---------------------------------------------------------------------------

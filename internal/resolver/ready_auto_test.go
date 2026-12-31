@@ -171,19 +171,33 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 						return decide(info, res)
 					},
 				})
+				type outcome struct {
+					res *core.Resolution
+					err error
+				}
+				answer := make(chan outcome, 1)
+				go func() {
+					res, err := s.RecheckPreparedAuto(ctx, core.ResolveRequest{Title: title, Client: caps},
+						&core.Resolution{Release: dv, NZB: []byte("stored-payload"), HealthVerified: true})
+					answer <- outcome{res, err}
+				}()
 				var got *core.Resolution
 				var err error
-				go func() {
-					got, err = s.RecheckPreparedAuto(ctx, core.ResolveRequest{Title: title, Client: caps},
-						&core.Resolution{Release: dv, NZB: []byte("stored-payload"), HealthVerified: true})
-				}()
-				synctest.Wait()
+				settle := func() {
+					synctest.Wait()
+					select {
+					case o := <-answer:
+						got, err = o.res, o.err
+					default:
+					}
+				}
+				settle()
 				if tc.preferredAudio {
 					if got != nil || err != nil {
 						t.Fatalf("selected wrong audio before live results: %+v, %v", got, err)
 					}
 					close(finish)
-					synctest.Wait()
+					settle()
 					if err != nil || got == nil || got.Release.ID != later.ID {
 						t.Fatalf("after live search got %+v, %v, want %q", got, err, later.ID)
 					}
@@ -198,7 +212,7 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 						t.Fatalf("a copy below the cutoff skipped discovery: %+v, %v", got, err)
 					}
 					time.Sleep(core.PlayStartBudget + time.Second)
-					synctest.Wait()
+					settle()
 				}
 				if err != nil || got == nil || got.Release.ID != wantID || string(got.NZB) != wantPayload {
 					t.Fatalf("before releasing live search got %+v, %v, want ready release %q", got, err, wantID)
@@ -207,7 +221,7 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 					t.Fatal("live results appeared in cache before the indexer answered")
 				}
 				close(finish)
-				synctest.Wait()
+				settle()
 				if results, ok := s.peekSearchCacheFor(searchRequestFor(title)); !ok || len(results) != 1 || results[0].ID != "later" {
 					t.Fatalf("background discovery did not populate the cache: %+v, hit=%t", results, ok)
 				}

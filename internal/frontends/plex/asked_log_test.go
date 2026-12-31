@@ -18,7 +18,7 @@ func TestAskedLineCarriesNoTokenTitleOrAddress(t *testing.T) {
 	r = r.WithContext(withRequest(r.Context(), &Request{Product: "Plex for Roku", Version: "9.24.16", Platform: "Roku", PlatformVersion: "16.x"}))
 	s.noteAsked(func(http.ResponseWriter, *http.Request) {})(httptest.NewRecorder(), r)
 	line := out.String()
-	for _, want := range []string{"protocol=hls", "extension=mkv", `product="Plex for Roku"`, "version=9.24.16", "platformVersion=16.x", "session=abc"} {
+	for _, want := range []string{"protocol=hls", "extension=mkv", `product="Plex for Roku"`, "version=9.24.16", "platformVersion=16.x", "appSession=abc"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("missing %s in %s", want, line)
 		}

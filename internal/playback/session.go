@@ -915,7 +915,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	}
 	if !s.viewerAt.IsZero() {
 		offset := s.viewerPosition.Milliseconds()
-		ps.ViewOffset = &offset
+		ps.ViewOffset, ps.ViewOffsetAt = &offset, s.viewerAt
 	}
 	if s.cur == nil && s.rawTicketDuration > 0 {
 		ps.Info.Duration = s.rawTicketDuration

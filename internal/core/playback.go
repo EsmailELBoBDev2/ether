@@ -533,6 +533,9 @@ type PlaySession struct {
 	// ViewOffset is the client's last reported playhead in milliseconds.
 	// Nil means no timeline has arrived; source bytes do not imply progress.
 	ViewOffset *int64 `json:"viewOffset,omitempty"`
+	// ViewOffsetAt is when that report came. A play that is opened anew keeps
+	// the position its viewer left it at until the next one.
+	ViewOffsetAt time.Time `json:"-"`
 	// PlaybackInfoRead is a file GET tied to a recent explicit PlaybackInfo
 	// request on the same binding. It is evidence of an attempt, not progress.
 	PlaybackInfoRead bool `json:"-"`

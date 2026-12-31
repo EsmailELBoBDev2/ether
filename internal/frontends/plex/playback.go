@@ -1914,7 +1914,12 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		requested: requested,
 		decision:  dec, info: ps.Info, subtitle: subtitle, caps: p.caps, opts: p.opts, offset: p.offset, updatedAt: s.now(),
 	}
-	if old, ok := s.transcodes.get(next.id); ok && old.started &&
+	old, known := s.transcodes.get(next.id)
+	next.openedAt = next.updatedAt
+	if known && old.playID == next.playID {
+		next.openedAt = old.openedAt
+	}
+	if known && old.started &&
 		old.requested.protocol == "hls" && next.requested.protocol == "hls" &&
 		old.key == next.key && old.userID == next.userID && old.clientID == next.clientID &&
 		(old.playbackID == next.playbackID || next.playbackID == "") {

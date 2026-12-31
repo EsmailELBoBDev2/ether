@@ -723,7 +723,8 @@ type Binding[R any] struct {
 	Caps        core.ClientCaps
 	Opts        core.DecideOptions
 	Offset      time.Duration
-	Started     bool // StartHLS ran
+	Started     bool      // StartHLS ran
+	OpenedAt    time.Time // when a player opened this session, zero if unknown
 	UpdatedAt   time.Time
 	// A failed Decision for this binding (FailKey, FailErr at FailedAt):
 	// the start request that follows it answers with the same error at

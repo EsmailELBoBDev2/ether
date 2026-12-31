@@ -185,7 +185,8 @@ func (c mountedClient) playCopy(a *App, v *core.User, protocol core.Protocol, so
 		}
 		c.call("POST", "/api/v2/playback/start", fmt.Sprintf(`{"protocol_version":3,"file_id":%q,"profile_id":"%d","installation_id":%q,"playback_attempt_id":%q,"client_capabilities":{"codecs_video":["h264"],"codecs_audio":["aac"],"containers":["mp4"]}}`, source, v.ID, caps.Installation, source))
 	case "vela":
-		c.call("POST", "/vela/v0/playback", fmt.Sprintf(`{"idempotencyKey":"page","titleId":%q,"client":%s}`, id, startClient))
+		// A new key each time: a repeated one answers with the start before it.
+		c.call("POST", "/vela/v0/playback", fmt.Sprintf(`{"idempotencyKey":"page-%d","titleId":%q,"client":%s}`, time.Now().UnixNano(), id, startClient))
 	default:
 		c.call("POST", "/Items/"+id+"/PlaybackInfo", fmt.Sprintf(`{"IsPlayback":true,"EnableDirectPlay":true,"MediaSourceId":%q}`, source))
 	}

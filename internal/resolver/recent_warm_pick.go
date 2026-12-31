@@ -86,6 +86,16 @@ func (s *Service) ForgetTransientPick(title core.RatingKey, rel core.Release) {
 	}
 }
 
+// OwnFilesChanged drops what Auto was last seen to take. A file added to or
+// gone from a library changes what Play opens, and a version list must not name
+// the copy taken before that.
+func (s *Service) OwnFilesChanged() {
+	s.mu.Lock()
+	clear(s.recentAutoSelections)
+	s.mu.Unlock()
+	s.InvalidateDetailVariants()
+}
+
 func (s *Service) peekWarmPick(key warmPickKey) recentWarmPick {
 	s.mu.RLock()
 	pick := s.recentWarmPicks[key]

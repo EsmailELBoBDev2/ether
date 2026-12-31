@@ -41,7 +41,7 @@ func (a *App) localMediaService() *localmedia.Service {
 		Bus:     a.clusterNode(),
 		OnAvailabilityChanged: func(core.LibraryID) {
 			if a.resolver != nil {
-				a.resolver.InvalidateDetailVariants()
+				a.resolver.OwnFilesChanged()
 			}
 		},
 		ExpandAllowedLibraries: a.expandLocalAllowedLibraries,
@@ -54,7 +54,7 @@ func (a *App) localMediaService() *localmedia.Service {
 				a.catalog.QueueLibraryMembershipRefresh(core.LocalCatalogueSource(id))
 			}
 			if a.resolver != nil {
-				a.resolver.InvalidateDetailVariants()
+				a.resolver.OwnFilesChanged()
 			}
 			if a.availability != nil {
 				a.availability.OwnFilesChanged()

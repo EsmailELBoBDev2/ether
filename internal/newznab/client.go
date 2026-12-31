@@ -475,6 +475,9 @@ func (c *Client) emit(e Event) {
 	if e.At.IsZero() {
 		e.At = c.now()
 	}
+	if (e.BudgetExhausted || e.RateLimited) && !e.SpeculativeHeld {
+		e.PausedUntil = c.slowedUntil()
+	}
 	fn(e)
 }
 

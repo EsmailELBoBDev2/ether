@@ -45,6 +45,12 @@ func quotaDescription(desc string) bool {
 			strings.Contains(lower, "exceeded") || strings.Contains(lower, "exhausted")))
 }
 
+// allowanceSpent reports an API answer that says an allowance is used up,
+// rather than that requests come too fast.
+func allowanceSpent(e *APIError) bool {
+	return quotaDescription(e.Description) || e.Code == 500 || e.Code == 501
+}
+
 func apiError(code int, desc string) error {
 	budget := code == 429 || quotaDescription(desc) || strings.Contains(strings.ToLower(desc), "too many requests")
 	return &APIError{Code: code, Description: desc, Budget: budget}

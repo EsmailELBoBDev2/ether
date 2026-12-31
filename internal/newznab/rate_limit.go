@@ -40,6 +40,7 @@ type rateLimitState struct {
 	account   cooldownAccount
 	keepUntil time.Time
 	until     time.Time // confirmed quota refusal
+	spent     bool      // until is for a used up allowance, not "slow down"
 	hintUntil time.Time // advisory header on a successful HTTP response
 	recovered time.Time
 }
@@ -116,6 +117,7 @@ func (c *Client) selectCooldownAccount() cooldownAccount {
 		c.rate.account = account
 		c.rate.keepUntil = time.Time{}
 		c.rate.until, c.rate.hintUntil, c.rate.recovered = time.Time{}, time.Time{}, time.Time{}
+		c.rate.spent = false
 	}
 	return account
 }
@@ -141,7 +143,10 @@ func (c *Client) rateLimitUntil(ctx context.Context) (time.Time, error) {
 					return err
 				})
 			}
-			c.rate.until = later(c.rate.until, stored)
+			if stored.After(c.rate.until) {
+				// Another server's pause, or one from before a restart.
+				c.rate.until, c.rate.spent = stored, false
+			}
 		}
 	}
 	until := later(c.rate.until, c.rate.hintUntil)
@@ -195,6 +200,10 @@ func (c *Client) recordRateLimit(ctx context.Context, retryAfter string, cause e
 		changed = until.After(c.rate.until)
 		until = later(until, c.rate.until)
 		c.rate.until = until
+		if changed {
+			var answer *APIError
+			c.rate.spent = errors.As(cause, &answer) && allowanceSpent(answer)
+		}
 	}
 	c.rate.mu.Unlock()
 	if changed && c.db != nil {
@@ -229,6 +238,17 @@ WHERE excluded.retry_at_ns > newznab_account_cooldowns.retry_at_ns`, account.id,
 	refused := &core.SourceCooldownError{Account: c.Name(), Until: until, Cause: errors.Join(core.ErrBudgetExhausted, cause)}
 	c.noteRefused(ctx, refused)
 	return refused
+}
+
+// slowedUntil is when a pause the indexer asked for ends, or zero.
+func (c *Client) slowedUntil() time.Time {
+	c.rate.mu.Lock()
+	defer c.rate.mu.Unlock()
+	c.selectCooldownAccount()
+	if c.rate.spent || !c.now().Before(c.rate.until) {
+		return time.Time{}
+	}
+	return c.rate.until
 }
 
 func (c *Client) accountCooldown(ctx context.Context) error {

@@ -911,7 +911,7 @@ func namedBudgetError(err error, name string) error {
 		var rateLimit *RateLimitError
 		waiting := errors.As(err, &rateLimit)
 		if errors.As(err, &api) {
-			waiting = !quotaDescription(api.Description) && api.Code != 500 && api.Code != 501
+			waiting = !allowanceSpent(api)
 		}
 		return &core.IndexerBudgetError{Names: []string{name}, Waiting: waiting, Cause: err}
 	}

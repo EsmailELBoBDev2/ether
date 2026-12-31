@@ -256,6 +256,28 @@ func TestLocalViewerPreemptsRemoteSlotWithoutStarvation(t *testing.T) {
 	})
 }
 
+// A conversion that can't go on anywhere else gives no callback to move it, and
+// keeps its place.
+func TestRemoteSlotThatCannotMoveIsKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newTestManager(t, newFakeRunner(), config.Transcode{MaxTranscodes: 1})
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		release, err := m.AcquireRemoteSlot(ctx, nil)
+		if err != nil {
+			t.Fatalf("AcquireRemoteSlot: %v", err)
+		}
+		defer release()
+		if _, viewerRelease, err := m.AcquireTranscodeSlot(ctx, SlotViewer); err == nil {
+			viewerRelease()
+			t.Fatal("a local viewer took the place of a conversion that cannot move")
+		}
+		if got := m.RemoteEncodingCount(); got != 1 {
+			t.Fatalf("RemoteEncodingCount() = %d, want 1", got)
+		}
+	})
+}
+
 func TestLocalViewerPreemptsBackgroundBeforeRemote(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := newTestManager(t, newFakeRunner(), config.Transcode{MaxTranscodes: 2})

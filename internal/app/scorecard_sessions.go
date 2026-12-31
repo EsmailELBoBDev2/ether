@@ -455,6 +455,11 @@ func (s scorecardSessionWrapper) StopSegmentedHLS(id string) bool {
 	}
 	return enc.StopSegmentedHLS(id)
 }
+func (s scorecardSessionWrapper) EndContinuousStream(ctx context.Context, id string) {
+	if ender, ok := s.embeddedScorecardSessions.(frontend.ContinuousStreamEnder); ok {
+		ender.EndContinuousStream(ctx, id)
+	}
+}
 func (s scorecardSessionWrapper) ForwardEncodedMedia(w http.ResponseWriter, r *http.Request, id string) bool {
 	fwd, ok := s.embeddedScorecardSessions.(frontend.EncodedMediaForwarder)
 	if !ok {

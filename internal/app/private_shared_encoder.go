@@ -397,7 +397,13 @@ func (s *sharedRemoteEncoder) StartHLSOwned(ctx context.Context, req core.HLSReq
 		}
 	}
 
-	rawRelease, err = s.acquireSlotFunc(ctx, onPreempt)
+	// A continuous stream can't go on anywhere else, so its place is not one
+	// that a later viewer of this server can take.
+	held := onPreempt
+	if req.Protocol == core.ProtocolHTTP {
+		held = nil
+	}
+	rawRelease, err = s.acquireSlotFunc(ctx, held)
 	if err != nil {
 		return nil, completedEncoderRetirement{}, err
 	}

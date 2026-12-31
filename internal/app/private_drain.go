@@ -66,6 +66,12 @@ func (d *autoDistributedHLS) StartDistributedHLS(ctx context.Context, viewerID i
 	return rt.StartDistributedHLS(ctx, viewerID, playID, rev, q)
 }
 
+func (d *autoDistributedHLS) EndContinuousStream(ctx context.Context, id string) {
+	if rt, ok := d.active().(frontend.ContinuousStreamEnder); ok {
+		rt.EndContinuousStream(ctx, id)
+	}
+}
+
 func (d *autoDistributedHLS) Session(id string) (core.HLSSession, bool) {
 	rt, ok := d.active().(sessions.DistributedHLS)
 	if !ok {

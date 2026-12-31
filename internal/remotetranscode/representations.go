@@ -54,7 +54,15 @@ func (s *Session) ServeInit(w http.ResponseWriter, r *http.Request, rep int) {
 func (s *Session) ServeMedia(w http.ResponseWriter, r *http.Request, rep, n int) {
 	s.serveRepresentation(w, r, message{Op: "media", Representation: rep, Segment: n})
 }
+
+// ServeHTTP passes on a continuous stream. The one request can last as long as
+// the film, so the session is in use while it is open.
 func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.streaming.Add(1)
+	defer func() {
+		s.touch()
+		s.streaming.Add(-1)
+	}()
 	s.serveRepresentation(w, r, message{Op: "http"})
 }
 

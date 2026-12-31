@@ -299,13 +299,19 @@ type Session struct {
 	terminal    error
 	stopped     bool
 	access      atomic.Int64
+	streaming   atomic.Int32 // open continuous streams
 	delivered   atomic.Bool
 	rungs       []core.HLSRung
 	independent bool
 }
 
-func (s *Session) ID() string                                { return s.id.Session }
-func (s *Session) LastAccess() time.Time                     { return time.Unix(0, s.access.Load()) }
+func (s *Session) ID() string { return s.id.Session }
+func (s *Session) LastAccess() time.Time {
+	if s.streaming.Load() > 0 {
+		return time.Now()
+	}
+	return time.Unix(0, s.access.Load())
+}
 func (s *Session) touch()                                    { s.access.Store(time.Now().UnixNano()) }
 func (s *Session) EncoderRetirement() core.EncoderRetirement { return s }
 func (s *Session) EncoderDone() <-chan struct{}              { return s.done }

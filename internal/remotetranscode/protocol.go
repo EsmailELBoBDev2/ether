@@ -24,7 +24,7 @@ var ErrUncertain = errors.New("remotetranscode: execution responsibility require
 
 // Capabilities must be consulted by placement before choosing this adapter.
 // Segment seeks use the backend's ordinary ServeSegment behavior. Source swaps,
-// probe, subtitles, DASH, HTTP Matroska, ABR and optional session controls are not supported.
+// probe, subtitles, DASH, ABR and optional session controls are not supported.
 type Capabilities struct {
 	HLS, SegmentSeek, DASH, HTTP, Probe, SourceSwap, Subtitles, ABR, SoftSubtitles, Controls, Observations, Keyframes bool
 	// MuxedSubtitles: the worker writes a selected text subtitle from the source
@@ -48,7 +48,7 @@ func NormalizeCapabilities(c Capabilities) (Capabilities, error) {
 	return c, nil
 }
 
-func Supported() Capabilities { return Capabilities{HLS: true, SegmentSeek: true} }
+func Supported() Capabilities { return Capabilities{HLS: true, SegmentSeek: true, HTTP: true} }
 
 // Identity is assigned by trusted placement, never by a public request decoder.
 // Controller and Worker are boot-scoped identities, not stable node names alone.

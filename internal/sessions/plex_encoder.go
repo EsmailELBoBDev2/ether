@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // StartSegmentedHLS is the shared universal encoder seam after the Plex adapter has
@@ -130,6 +131,14 @@ func (b *Broker) SegmentedHLSSession(id string) (core.HLSSession, bool) {
 		return nil, false
 	}
 	return b.deps.Transcoder.Session(id)
+}
+
+// EndContinuousStream ends a continuous stream that another server converts.
+func (b *Broker) EndContinuousStream(ctx context.Context, id string) {
+	remote := b.deps.DistributedHLS
+	if ender, ok := remote.(frontend.ContinuousStreamEnder); ok && ownsDistributed(remote, id) {
+		ender.EndContinuousStream(ctx, id)
+	}
 }
 
 // StopSegmentedHLS handles local and remote encoder retirement through the broker.

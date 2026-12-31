@@ -66,7 +66,7 @@ func invokeSlotChangeHooks(hooks []func()) {
 // AcquireRemoteSlot reserves a single-budget transcode slot for a remote
 // offload encode. It is non-blocking, yields to waiting local viewers, preempts
 // background work if needed, and invokes onPreempt asynchronously if a local
-// viewer later preempts the remote slot.
+// viewer later preempts the remote slot. A slot without onPreempt is kept.
 func (m *Manager) AcquireRemoteSlot(ctx context.Context, onPreempt func()) (release func(), err error) {
 	if m == nil {
 		return nil, errors.New("transcode: manager closed")
@@ -351,12 +351,10 @@ func (m *Manager) preemptBackgroundLocked() bool {
 func (m *Manager) preemptRemoteLocked() bool {
 	for i := len(m.slotHolders) - 1; i >= 0; i-- {
 		h := m.slotHolders[i]
-		if h.priority == SlotRemote && !h.released {
+		if h.priority == SlotRemote && !h.released && h.onPreempt != nil {
 			onPreempt := h.onPreempt
 			m.releaseSlotLocked(h)
-			if onPreempt != nil {
-				go onPreempt()
-			}
+			go onPreempt()
 			return true
 		}
 	}

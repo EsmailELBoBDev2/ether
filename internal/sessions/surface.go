@@ -863,6 +863,12 @@ func (s surface) StopSegmentedHLS(id string) bool {
 	return enc.StopSegmentedHLS(id)
 }
 
+func (s surface) EndContinuousStream(ctx context.Context, id string) {
+	if ender, ok := s.broker.(frontend.ContinuousStreamEnder); ok && s.policy().ExternalAdmission {
+		ender.EndContinuousStream(ctx, id)
+	}
+}
+
 func (s surface) ForwardEncodedMedia(w http.ResponseWriter, r *http.Request, id string) bool {
 	if !s.policy().ExternalAdmission {
 		return false

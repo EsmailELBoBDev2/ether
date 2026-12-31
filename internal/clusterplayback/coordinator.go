@@ -48,6 +48,7 @@ type execution struct {
 	abandonedForLocal             bool
 	movedAway                     bool // another server coordinates it now
 	givenUp                       bool // nobody can go on with it: no new try, and it ends after a running one
+	stream                        *continuousStream
 	localRecoverDone              chan struct{}
 	encoderRecoverDone            chan struct{}
 }
@@ -924,35 +925,8 @@ func (r *Runtime) Tick(ctx context.Context) error {
 			continue
 		}
 		if x.stopping {
-			if x.localRecoverDone != nil {
-				result = ErrPending
-				continue
-			}
-			if e := r.retire(ctx, x); e != nil {
+			if e := r.finishStopped(ctx, x); e != nil {
 				result = e
-			} else {
-				r.mu.Lock()
-				current := r.executions[x.route.Fence.Session]
-				if current != nil && current.route == x.route {
-					if current.localRecoverDone != nil {
-						r.mu.Unlock()
-						result = ErrPending
-						continue
-					}
-					if !current.retired {
-						current.retired = true
-						if current.done != nil {
-							close(current.done)
-						}
-					}
-				}
-				r.mu.Unlock()
-				if x.hasOutput() {
-					_ = r.closeRetiredOutput(x.route.Fence.Session, x.route.Fence)
-				}
-				if x.adapter != nil {
-					x.adapter.Close()
-				}
 			}
 			continue
 		}
@@ -1051,6 +1025,86 @@ func (r *Runtime) Tick(ctx context.Context) error {
 	r.forgetTerminal(ctx)
 	return result
 }
+
+// finishStopped frees a stopped conversion's place once the end of every
+// producer is proven. The caller holds r.control and passes a copy.
+func (r *Runtime) finishStopped(ctx context.Context, x *execution) error {
+	if x.localRecoverDone != nil {
+		return ErrPending
+	}
+	if e := r.retire(ctx, x); e != nil {
+		return e
+	}
+	r.mu.Lock()
+	current := r.executions[x.route.Fence.Session]
+	if current != nil && current.route == x.route {
+		if current.localRecoverDone != nil {
+			r.mu.Unlock()
+			return ErrPending
+		}
+		if !current.retired {
+			current.retired = true
+			if current.done != nil {
+				close(current.done)
+			}
+		}
+	}
+	r.mu.Unlock()
+	if x.hasOutput() {
+		_ = r.closeRetiredOutput(x.route.Fence.Session, x.route.Fence)
+	}
+	if x.adapter != nil {
+		x.adapter.Close()
+	}
+	return nil
+}
+
+// EndContinuousStream ends a continuous stream of this session that another
+// server converts, and waits briefly for the proof. A seek starts such a stream
+// anew. Its end retires the play it reads, so the caller does this first and
+// prepares a new play; a start made in the same moment would be refused, and
+// the film converted on this server.
+func (r *Runtime) EndContinuousStream(ctx context.Context, id string) {
+	r.mu.Lock()
+	x := r.executions[id]
+	remote := x != nil && !x.reusable() && x.localFallback == nil && x.initial != nil && x.initial.request.Protocol == core.ProtocolHTTP
+	r.mu.Unlock()
+	if !remote {
+		return
+	}
+	r.stop(ctx, id)
+	ctx, cancel := context.WithTimeout(ctx, predecessorWait)
+	defer cancel()
+	for {
+		// What Tick would do within a second, done now.
+		r.control.Lock()
+		r.mu.Lock()
+		x = r.executions[id]
+		var view execution
+		ready := x != nil && x.stopping && !x.busy && !x.reusable() && x.localFallback == nil
+		if ready {
+			view = *x
+		}
+		r.mu.Unlock()
+		if ready {
+			_ = r.finishStopped(ctx, &view)
+		}
+		r.mu.Lock()
+		x = r.executions[id]
+		done := x == nil || x.reusable()
+		r.mu.Unlock()
+		r.control.Unlock()
+		if done {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 func (r *Runtime) retire(ctx context.Context, x *execution) error {
 	// Source handovers preserve the execution fence but change the source
 	// PlayID/binding used by terminal evidence. Keep the initial admission

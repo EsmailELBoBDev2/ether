@@ -38,6 +38,10 @@ type fakeLocalFallbackSession struct {
 	lastAccess     time.Time
 }
 
+func (s *fakeLocalFallbackSession) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	_, _ = io.WriteString(w, "local-stream")
+}
+
 func newFakeLocalFallbackSession(id string) *fakeLocalFallbackSession {
 	return &fakeLocalFallbackSession{
 		id:         id,

@@ -1569,6 +1569,12 @@ type SegmentedEncoder interface {
 	StopSegmentedHLS(id string) bool
 }
 
+// ContinuousStreamEnder ends a continuous stream that another server converts,
+// before a new start replaces it. The play that stream read may end with it.
+type ContinuousStreamEnder interface {
+	EndContinuousStream(ctx context.Context, id string)
+}
+
 // MediaOwnerLiveness reports whether the playback binding still owns an output.
 type MediaOwnerLiveness interface {
 	MediaOwnerAlive() bool

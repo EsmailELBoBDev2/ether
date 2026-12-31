@@ -84,6 +84,7 @@ type fixtureEncoder struct {
 	keyframes, received []core.KeyframePoint
 	core.Transcoder
 	session *fixtureSession
+	stream  http.HandlerFunc // what a conversion in one continuous stream sends
 }
 
 func (f *fixtureEncoder) Probe(context.Context, string) (*core.MediaInfo, error) {
@@ -126,6 +127,7 @@ func (f *fixtureEncoder) StartHLSOwned(ctx context.Context, q core.HLSRequest) (
 	f.mu.Unlock()
 	s := &fixtureSession{id: q.SessionID, input: q.InputLease, done: make(chan struct{})}
 	f.mu.Lock()
+	s.stream = f.stream
 	f.session = s
 	f.mu.Unlock()
 	return s, s, nil
@@ -155,10 +157,19 @@ func (f *fixtureEncoder) Stop(string) {
 }
 
 type fixtureSession struct {
-	id    string
-	input core.EncoderInputLease
-	done  chan struct{}
-	once  sync.Once
+	id     string
+	input  core.EncoderInputLease
+	done   chan struct{}
+	once   sync.Once
+	stream http.HandlerFunc
+}
+
+func (s *fixtureSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.stream != nil {
+		s.stream(w, r)
+		return
+	}
+	_, _ = io.WriteString(w, "stream")
 }
 
 func (s *fixtureSession) ID() string            { return s.id }

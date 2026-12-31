@@ -904,7 +904,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		return "", err
 	}
 	remote := b.deps.DistributedHLS
-	distributed := remote != nil && !request.QualityRungs && len(request.TextSubtitleStreams) == 0 && remote.Supports(request)
+	// A continuous stream starts anew on every seek, and ending one on another
+	// server ends the play it read. An app here keeps one play, so its
+	// continuous stream is converted on this server.
+	distributed := remote != nil && request.Protocol != core.ProtocolHTTP && !request.QualityRungs && len(request.TextSubtitleStreams) == 0 && remote.Supports(request)
 	if !distributed {
 		b.logLocalConversion(id, remote, request, true)
 	}

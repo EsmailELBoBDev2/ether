@@ -645,6 +645,12 @@ func (r *Runtime) recoverUnbufferedLocally(ctx context.Context, x *execution) er
 		r.mu.Unlock()
 		return nil
 	}
+	if stream := current.stream; stream != nil && stream.shown.Load() {
+		// Nothing can take it over: see continuousStream.
+		r.mu.Unlock()
+		stream.lose(sessionID)
+		return nil
+	}
 	oldRoute := current.route
 	localReq := localRecoveryRequest(current.initial.request)
 	r.mu.Unlock()
@@ -1335,7 +1341,7 @@ func (s *controlledSession) ServeRungSegment(w http.ResponseWriter, q *http.Requ
 	)
 }
 
-func (s *controlledSession) ServeHTTP(w http.ResponseWriter, q *http.Request) {
+func (s *controlledSession) serveStream(w http.ResponseWriter, q *http.Request) {
 	s.serveWithLocalFallback(w, q,
 		func(rw http.ResponseWriter, r *http.Request) { s.Session.ServeHTTP(rw, r) },
 		func(local core.HLSSession, rw http.ResponseWriter, r *http.Request) {

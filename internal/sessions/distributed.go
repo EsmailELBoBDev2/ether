@@ -109,6 +109,8 @@ func localConversionReason(remote DistributedHLS, q core.HLSRequest, rungsStayLo
 		return ""
 	case rungsStayLocal && q.QualityRungs:
 		return "adaptive quality ladder"
+	case rungsStayLocal && q.Protocol == core.ProtocolHTTP:
+		return "continuous stream"
 	case len(q.TextSubtitleStreams) > 0:
 		return "text subtitles"
 	}

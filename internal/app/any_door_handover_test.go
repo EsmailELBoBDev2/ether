@@ -130,10 +130,14 @@ func newConvertedFilm(t *testing.T, o pairOptions) *convertedFilm {
 	f.converter, f.kill = startConverter(t, a, pair)
 
 	// The doors serve as App.Run does, with the gate for an absent database.
-	door := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.dbOutage.Serve(a.Handler(), w, r) }))
-	t.Cleanup(door.Close)
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { b.dbOutage.Serve(b.Handler(), w, r) }))
-	t.Cleanup(peer.Close)
+	serve := func(app *App) *httptest.Server {
+		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { app.dbOutage.Serve(app.Handler(), w, r) }))
+		holdPlayMedia(s.Config)
+		s.Start()
+		t.Cleanup(s.Close)
+		return s
+	}
+	door, peer := serve(a), serve(b)
 	f.door, f.peer, pair.urls[0] = door.URL, peer.URL, door.URL
 	// The servers ask each other about an absent database, as under App.Run.
 	n := b.cluster.Self()
@@ -238,22 +242,15 @@ func (f *convertedFilm) at(piece int) {
 	f.play()
 }
 
-// play asks for the next piece, and again when it is told to. Each ask already
-// waits as long as a server does, so a piece that never comes ends the test.
+// play asks for the next piece once. It is never told of an error: a web player
+// ends on one. A server that can't give the piece yet holds the request.
 func (f *convertedFilm) play() {
 	f.t.Helper()
 	if f.next == len(f.segments) {
 		f.t.Fatal("the film is over")
 	}
-	for asked := 1; ; asked++ {
-		status, body := f.get(f.segments[f.next])
-		if status == http.StatusOK && len(body) > 0 {
-			break
-		}
-		if status != http.StatusServiceUnavailable || asked == 8 {
-			f.t.Fatalf("segment %d: %d %.100s", f.next, status, body)
-		}
-		f.t.Logf("segment %d: asked to come back, database down=%v", f.next, f.a.dbAvail.Down())
+	if status, body := f.get(f.segments[f.next]); status != http.StatusOK || len(body) == 0 {
+		f.t.Fatalf("segment %d: %d %.100s", f.next, status, body)
 	}
 	f.next++
 }

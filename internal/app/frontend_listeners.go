@@ -222,8 +222,9 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 				m.databaseOutage.Serve(next, w, r)
 			})
 		}
-		ports = append(ports, frontendPort{address: spec.Address, prefix: spec.PathPrefix,
-			server: &http.Server{Handler: readClosingPOSTBody(handler), ConnContext: sockerr.WithConn, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second}})
+		srv := &http.Server{Handler: readClosingPOSTBody(handler), ConnContext: sockerr.WithConn, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second}
+		holdPlayMedia(srv)
+		ports = append(ports, frontendPort{address: spec.Address, prefix: spec.PathPrefix, server: srv})
 	}
 	var pending []frontendPort
 	if err == nil {

@@ -164,7 +164,9 @@ func (p *serverPair) startMember(t *testing.T, dir string, n int, accept bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(a.Handler())
+	server := httptest.NewUnstartedServer(a.Handler())
+	holdPlayMedia(server.Config) // as the front door does
+	server.Start()
 	a.frontends.start(ctx, server.Listener.Addr())
 	t.Cleanup(func() {
 		server.CloseClientConnections()

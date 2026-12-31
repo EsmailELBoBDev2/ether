@@ -76,7 +76,8 @@ func (s *Service) reusablePayload(ctx context.Context, rel core.Release) (Payloa
 }
 
 func (s *Service) matchesReusablePayload(ctx context.Context, p Payload, rel core.Release) bool {
-	if p.ReleaseID != rel.ID || ((p.Kind == config.DebridDebridge || PlayCacheOnly(ctx)) && !s.fresh(p)) {
+	// A film stored as a whole needs no link, so an old one does not count against it.
+	if p.ReleaseID != rel.ID || ((p.Kind == config.DebridDebridge || PlayCacheOnly(ctx)) && !s.fresh(p) && !s.isStored(p)) {
 		return false
 	}
 	if hash := strings.ToLower(rel.InfoHash); hash != "" && hash != p.InfoHash {

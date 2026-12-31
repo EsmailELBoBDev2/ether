@@ -1736,10 +1736,12 @@ func (s *Service) storedPayload(ctx context.Context, key string) (Payload, bool)
 			return Payload{}, false
 		}
 	}
-	if s.now().Sub(time.Unix(at, 0)) > s.opts.PayloadTTL {
+	p, err := DecodePayload([]byte(raw))
+	// An old descriptor may name a torrent the account no longer has. A film
+	// stored as a whole is not asked for there.
+	if s.now().Sub(time.Unix(at, 0)) > s.opts.PayloadTTL && (err != nil || !s.isStored(p)) {
 		return Payload{}, false
 	}
-	p, err := DecodePayload([]byte(raw))
 	if pending, ok := s.verdictWriter.payload(key); ok && pending.removes(p) {
 		return Payload{}, false
 	}
@@ -1849,20 +1851,21 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	if len(entries) == 0 {
 		return nil, ErrNoProvider
 	}
-	entries, err := s.mediaAvailableEntries(entries)
-	if err != nil {
-		return nil, err
-	}
 	hash := strings.ToLower(strings.TrimSpace(rel.InfoHash))
 	if hash == "" {
 		return nil, fmt.Errorf("debrid: torrent %q has no info hash: %w", rel.Name, core.ErrReleaseRejected)
 	}
 	key := payloadKey(rel)
+	// Reuse looks at its own account's media server, and a stored film needs none.
 	phase := time.Now()
 	reused, ok := s.reusablePayload(ctx, rel)
 	lookup = time.Since(phase)
 	if ok {
 		return reused.Encode(), nil
+	}
+	entries, err := s.mediaAvailableEntries(entries)
+	if err != nil {
+		return nil, err
 	}
 	magnet := rel.TorrentMagnet()
 	if magnet == "" {

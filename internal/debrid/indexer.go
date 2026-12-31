@@ -957,12 +957,12 @@ func (x *Indexer) fetchTorrentOnce(ctx context.Context, r core.Release) (data []
 				"descriptor", descriptor, "provider", provider, "took", time.Since(started), "success", err == nil)
 		}
 	}()
-	if err := x.svc.UnreachableRelease(r); err != nil {
-		return nil, err
-	}
 	if p, ok := x.svc.reusablePayload(ctx, r); ok {
 		reused = true
 		return p.Encode(), nil
+	}
+	if err := x.svc.UnreachableRelease(r); err != nil {
+		return nil, err
 	}
 	if err := allAccountsCoolingDown(ctx, x.svc.active()); err != nil {
 		return nil, err

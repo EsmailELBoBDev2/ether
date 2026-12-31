@@ -676,8 +676,11 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 	// payload's release id so cached head/tail blocks land where Open looks.
 	start := time.Now()
 	var open time.Duration
+	fromDisk := false // nothing was learned about the provider's copy
 	defer func() {
-		e.svc.recordVaultCheck(ctx, p, ok, resultErr)
+		if !fromDisk {
+			e.svc.recordVaultCheck(ctx, p, ok, resultErr)
+		}
 		e.log.DebugContext(ctx, "debrid health check", "release", key,
 			"open", open, "head", time.Since(start)-open, "ok", ok && resultErr == nil)
 	}()
@@ -712,6 +715,12 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 	}
 	if core.PlanReady(ctx) == nil || !core.ExplicitPlay(ctx) || !IsMP4Name(p.Name()) {
 		e.startTailPrefetch(f.ctx, f)
+	}
+	// A film that lies on the disk as a whole plays from there: a Play has no
+	// link to prove. Other checks ask about the provider's copy.
+	if held, _ := f.payload(); core.AttendedPlay(ctx) && e.isStored(f.id, held) {
+		fromDisk = true
+		return true, nil
 	}
 	// With the head already cached, a 1-byte range request still proves the
 	// link serves this file (Content-Range carries its size), so a check
@@ -822,7 +831,8 @@ func healthKey(p Payload) string {
 }
 
 // acquireFile returns the shared state for a release's file, refreshing
-// its link only when the known one is stale.
+// its link only when the known one is stale. A film that lies on the disk as a
+// whole is read from there and gets no link.
 func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []byte) (*remoteFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -909,6 +919,9 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 		f.mu.Unlock()
 		e.releaseFile(f)
 		return nil, ErrGone
+	}
+	if e.isStored(f.id, now) {
+		return f, nil
 	}
 	if _, _, err := f.link(ctx, false); err != nil {
 		f.mu.Lock()

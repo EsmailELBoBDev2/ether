@@ -3436,6 +3436,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				}
 			}
 		}
+		overPreferred := sourceBandwidthFit(sized, core.ClientCaps{MaxBitrateKbps: req.Client.SameHeightBitrateKbps}, t) < 0
+		if trace != nil && overPreferred {
+			trace.Candidates[tr].CompatibilityReason = strings.TrimPrefix(trace.Candidates[tr].CompatibilityReason+"; more than this player takes in comfortably: a smaller copy of the same height goes first", "; ")
+		}
 		starved := upscaled || lowBitrate
 		keys := keysFor(rel, starved, rc)
 		if addonOrdered && keys.addonOrder <= 0 {
@@ -3469,7 +3473,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if uses != nil {
 			behind, cinema = uses[ri].Use == releasepolicy.CopyBehind, uses[ri].Use == releasepolicy.CopyCinema
 		}
-		cands = append(cands, candidate{loose: in.loose, behind: behind, cinema: cinema, sizeFit: sizeFit, autoVideo: fit, nativePlayback: native, audioEvidence: audioSearch.Evidence(rel, probe), audioWithinQuality: req.Client.Protocol == "plex" && audioSearch.HasEvidence(), media: probe, rangeFit: ct.rangeFit, hybridDV: ct.hybridDV, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioRequired: audioRequired, heard: heard, audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, subtitlesProbed: probed, subtitlesMissing: subtitlesMissing, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{loose: in.loose, behind: behind, cinema: cinema, sizeFit: sizeFit, autoVideo: fit, nativePlayback: native, audioEvidence: audioSearch.Evidence(rel, probe), audioWithinQuality: req.Client.Protocol == "plex" && audioSearch.HasEvidence(), media: probe, rangeFit: ct.rangeFit, hybridDV: ct.hybridDV, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioRequired: audioRequired, heard: heard, audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, subtitlesProbed: probed, subtitlesMissing: subtitlesMissing, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, overPreferred: overPreferred, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	// An unknown height cannot bypass a ceiling that excludes every
 	// measured option. Only matching candidates that survived the gates
@@ -3514,7 +3518,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	if req.Client.Protocol == "vela" && pinID == "" && core.IsAutoVersionSelector(req.Prefer) {
 		markAutoDeliveryReasons(cands, t)
 	}
-	ordered := pinFirst(s.orderCandidates(cands, req.Title, trace), pinID)
+	ordered := s.orderCandidates(cands, req.Title, trace)
+	preferFittingCopies(ordered, pinID)
+	ordered = pinFirst(ordered, pinID)
 	if inferAddonOrder {
 		sort.SliceStable(ordered, func(i, j int) bool {
 			return ordered[i].keys.addonOrder < ordered[j].keys.addonOrder
@@ -3586,6 +3592,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		return last(a) - last(b)
 	})
+	if pinID == "" {
+		// The device preference above may have moved a larger copy ahead.
+		preferFittingCopies(ordered, "")
+	}
 	if pinID == "" && !inferAddonOrder && !menu {
 		ordered = s.arrangeOneGamble(ctx, req, ordered, trace)
 	}

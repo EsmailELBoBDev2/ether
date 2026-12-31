@@ -118,7 +118,7 @@ func debridHasHealthyUsenetBackup(lead, backup candidate, margin float64) bool {
 func sameStartupRankBand(a, b candidate) bool {
 	return sameTier(a, b) && samePreferenceTier(a, b) &&
 		releasepolicy.Equivalent(a.policy, b.policy) && pluginKeysEqual(a, b) &&
-		a.bandwidth == b.bandwidth && a.identityWeak == b.identityWeak && a.identityConflict == b.identityConflict &&
+		a.bandwidth == b.bandwidth && a.overPreferred == b.overPreferred && a.identityWeak == b.identityWeak && a.identityConflict == b.identityConflict &&
 		a.rel.Info.Edition == b.rel.Info.Edition && compareQualityRanks(a, b) == 0
 }
 
@@ -134,10 +134,10 @@ func graceHedge(ctx context.Context, lead, backup candidate, margin float64) boo
 	if equivalentHedge(lead, backup, margin) {
 		return true
 	}
-	if !coldPlay(ctx) || backup.bandwidth < lead.bandwidth {
+	if !coldPlay(ctx) || backup.bandwidth < lead.bandwidth || backup.overPreferred && !lead.overPreferred {
 		return false
 	}
-	backup.bandwidth = lead.bandwidth
+	backup.bandwidth, backup.overPreferred = lead.bandwidth, lead.overPreferred
 	backup.cf, backup.keys.revision, backup.hybridDV = lead.cf, lead.keys.revision, lead.hybridDV
 	return equivalentHedge(lead, backup, margin)
 }
@@ -183,7 +183,7 @@ func onlyWorsePicture(lead, backup candidate) bool {
 		lead.keys.sourceBand == backup.keys.sourceBand && lead.localFirst == backup.localFirst &&
 		lead.fallback == backup.fallback && lead.belowScore == backup.belowScore &&
 		lead.preferredStereo == backup.preferredStereo && backup.autoVideo <= lead.autoVideo &&
-		backup.bandwidth >= lead.bandwidth &&
+		backup.bandwidth >= lead.bandwidth && (lead.overPreferred || !backup.overPreferred) &&
 		(lead.starved || !backup.starved) &&
 		releasepolicy.Equivalent(lead.policy, backup.policy) && pluginKeysEqual(lead, backup)
 }

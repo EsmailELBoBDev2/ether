@@ -24,6 +24,53 @@ func sourceBandwidthFit(r core.Release, caps core.ClientCaps, title *core.Title)
 	return -1
 }
 
+// preferFittingCopies puts, among copies of one height that nothing ahead of
+// the connection fit tells apart, those the player takes in comfortably first
+// (SameHeightBitrateKbps). They only trade places with each other, so the guess
+// never costs height. keep holds its place.
+func preferFittingCopies(cands []candidate, keep string) {
+	if !slices.ContainsFunc(cands, func(c candidate) bool { return c.overPreferred }) {
+		return
+	}
+	done := make([]bool, len(cands))
+	for i := range cands {
+		if done[i] || cands[i].rel.ID == keep {
+			continue
+		}
+		var slots []int
+		var group []candidate
+		for j := i; j < len(cands); j++ {
+			if !done[j] && cands[j].rel.ID != keep && onlyFitMayTellApart(cands[i], cands[j]) {
+				done[j] = true
+				slots, group = append(slots, j), append(group, cands[j])
+			}
+		}
+		slices.SortStableFunc(group, func(a, b candidate) int {
+			switch {
+			case a.overPreferred == b.overPreferred:
+				return 0
+			case a.overPreferred:
+				return 1
+			}
+			return -1
+		})
+		for k, j := range slots {
+			cands[j] = group[k]
+		}
+	}
+}
+
+// onlyFitMayTellApart reports two copies of one height that are alike in all
+// that ranks ahead of the connection fit.
+func onlyFitMayTellApart(a, b candidate) bool {
+	return a.keys.height == b.keys.height && a.rel.Info.ResolutionTier() == b.rel.Info.ResolutionTier() &&
+		a.localFirst == b.localFirst && a.identityWeak == b.identityWeak && a.identityConflict == b.identityConflict &&
+		a.yearGuessed == b.yearGuessed && a.loose == b.loose && a.behind == b.behind &&
+		a.audioUnverified == b.audioUnverified && a.audioKnownWrong == b.audioKnownWrong &&
+		a.audioEvidenceRank() == b.audioEvidenceRank() && a.trackPreference == b.trackPreference && a.langOK == b.langOK &&
+		compareRequiredAudio(a, b) == 0 && compareFallbackRanks(a, b) == 0 && a.bandwidth == b.bandwidth
+}
+
 func (c candidate) knownVideoCopy() bool {
 	return c.videoPenalty == 0 && (c.videoProbed || c.rel.Info.VideoCodec != "")
 }

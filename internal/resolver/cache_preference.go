@@ -236,9 +236,10 @@ type cacheUsenetBand struct {
 	sourceBand    int
 	height        int
 	// The profile's whole quality order: cache swaps only copies that tie on it.
-	quality     qualityRank
-	audioHeight int
-	rangeFit    int
+	quality       qualityRank
+	audioHeight   int
+	rangeFit      int
+	overPreferred bool
 }
 
 func cacheBand(c candidate) cacheUsenetBand {
@@ -246,7 +247,7 @@ func cacheBand(c candidate) cacheUsenetBand {
 		audioEvidence: min(core.AudioUnknown, c.audioEvidence), wantedAudio: c.trackPreference > 0, langRank: c.langRank,
 		edition: c.rel.Info.Edition, stereo: c.preferredStereo, videoPenalty: c.videoPenalty, hybridDV: c.hybridDV,
 		sourceBand: c.keys.sourceBand, height: c.keys.height,
-		quality: qualityRankOf(c), rangeFit: c.rangeFit,
+		quality: qualityRankOf(c), rangeFit: c.rangeFit, overPreferred: c.overPreferred,
 	}
 	if c.audioWithinQuality {
 		b.audioHeight = c.rel.Info.ResolutionTier()
@@ -276,6 +277,8 @@ func cacheBandBlock(a, b candidate) string {
 		return "source"
 	case x.quality != y.quality || x.audioHeight != y.audioHeight || x.rangeFit != y.rangeFit:
 		return "quality"
+	case x.overPreferred != y.overPreferred:
+		return "bitrate"
 	case !sameCacheSubtitles(a, b):
 		return "subtitles"
 	default:

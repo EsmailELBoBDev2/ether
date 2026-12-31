@@ -69,10 +69,10 @@ func preferFireTVSource(caps frontend.ClientCaps) frontend.ClientCaps {
 	// A Fire TV 4K Max fetched 20–25 MB remux segments at roughly
 	// 49–84 Mbps and repeatedly emptied its buffer. Give Auto enough
 	// headroom for bitrate peaks and gaps between segment requests.
-	// Apply this only to release selection, where oversized releases
-	// remain fallbacks. The delivery decision uses the original caps.
+	// It is a guess about other Fire TVs, so it only chooses between copies
+	// of one height. The delivery decision uses the original caps.
 	if strings.EqualFold(caps.Product, "Plex for Amazon FireTV") && caps.MaxBitrateKbps == 0 && !caps.NoVideoTranscode {
-		caps.MaxBitrateKbps = 40_000
+		caps.SameHeightBitrateKbps = 40_000
 	}
 	return caps
 }

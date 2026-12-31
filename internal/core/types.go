@@ -1152,6 +1152,9 @@ func (c ClientCaps) Widens(prev ClientCaps) bool {
 	if prev.MaxBitrateKbps > 0 && (c.MaxBitrateKbps == 0 || c.MaxBitrateKbps > prev.MaxBitrateKbps) {
 		return true
 	}
+	if prev.SameHeightBitrateKbps > 0 && (c.SameHeightBitrateKbps == 0 || c.SameHeightBitrateKbps > prev.SameHeightBitrateKbps) {
+		return true
+	}
 	if prev.MaxHeight > 0 && (c.MaxHeight == 0 || c.MaxHeight > prev.MaxHeight) {
 		return true
 	}

@@ -131,6 +131,7 @@ func SameVideoTier(a, b core.ReleaseInfo) bool {
 func sameQuality(a, b candidate) bool {
 	return core.SameReleaseCut(a.rel.Info, b.rel.Info) &&
 		releaseparse.IsStereo(a.rel.Info.Stereo3D) == releaseparse.IsStereo(b.rel.Info.Stereo3D) &&
+		a.overPreferred == b.overPreferred &&
 		samePreferenceTier(a, b) && releasepolicy.Equivalent(a.policy, b.policy) && pluginKeysEqual(a, b) &&
 		sameTier(a, b) &&
 		sourceClass(a.rel.Info.Source) == sourceClass(b.rel.Info.Source)

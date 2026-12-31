@@ -3221,7 +3221,7 @@ func warmSelectionMatches(e *warmEntry, profile core.QualityProfile, caps core.C
 		e.caps.MaxHeight == caps.MaxHeight && e.caps.MaxBitrateKbps == caps.MaxBitrateKbps &&
 		e.caps.QualityRuleMaxHeight == caps.QualityRuleMaxHeight && e.caps.QualityRuleMaxBitrateKbps == caps.QualityRuleMaxBitrateKbps &&
 		e.caps.PreferredSourceHeight == caps.PreferredSourceHeight && e.caps.NoVideoTranscode == caps.NoVideoTranscode &&
-		e.caps.ExplicitMaxBitrate == caps.ExplicitMaxBitrate &&
+		e.caps.ExplicitMaxBitrate == caps.ExplicitMaxBitrate && e.caps.SameHeightBitrateKbps == caps.SameHeightBitrateKbps &&
 		e.caps.HDR10 == caps.HDR10 && e.caps.DolbyVision == caps.DolbyVision
 }
 

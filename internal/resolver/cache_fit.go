@@ -235,6 +235,18 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 			best = &fitted[i]
 		}
 	}
+	if best != nil && best.overPreferred {
+		// Of that height, a copy the player takes in comfortably sets it.
+		var fitting *candidate
+		for i, c := range fitted {
+			if eligible(c) && !c.overPreferred && onlyFitMayTellApart(c, *best) && (fitting == nil || better(c, *fitting) < 0) {
+				fitting = &fitted[i]
+			}
+		}
+		if fitting != nil {
+			best = fitting
+		}
+	}
 	target, tracks := 0, 0
 	preferredStereo := false
 	if best != nil {
@@ -263,7 +275,7 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 		switch {
 		case target == 0 || c.rel.Info.Height != target:
 			block = "height"
-		case compareQualityRanks(c, *best) != 0 || ahead != nil && !c.localFirst && !startsUnsearched(c, req, profile):
+		case compareQualityRanks(c, *best) != 0 || c.overPreferred && !best.overPreferred || ahead != nil && !c.localFirst && !startsUnsearched(c, req, profile):
 			block = "quality"
 		case !c.videoProbed || info.Video().Codec == "" || c.sizeFit < 0 || videoOff && c.videoPenalty > 0:
 			block = "device"

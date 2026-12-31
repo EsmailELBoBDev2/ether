@@ -328,6 +328,7 @@ func (p *searchPreparation) arrived(batch []core.Release) {
 		return
 	}
 	p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
+	preferFittingCopies(p.ranked, "")
 	p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked, nil)
 	rankAutoVideoCopy(p.ranked)
 	keepAudioFallbacksLast(p.ranked)
@@ -654,6 +655,7 @@ func (p *searchPreparation) readyResultsWithin(round *sourceRound, window time.D
 	}
 	if len(p.ranked) > 1 {
 		p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
+		preferFittingCopies(p.ranked, "")
 		p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked, nil)
 		rankAutoVideoCopy(p.ranked)
 		keepAudioFallbacksLast(p.ranked)

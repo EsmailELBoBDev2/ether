@@ -40,7 +40,7 @@ func startsUnsearched(c candidate, req core.ResolveRequest, p core.QualityProfil
 // vaultCutoffEligible is the cutoff's ranking flags: a release that ranked
 // as a fallback, below the score floor or with weak evidence never counts.
 func vaultCutoffEligible(c candidate) bool {
-	return !c.belowScore && !c.fallback && !c.audioUnverified && !c.identityWeak && c.policy.Fallback == 0 && c.langOK && c.bandwidth >= 0
+	return !c.belowScore && !c.fallback && !c.audioUnverified && !c.identityWeak && c.policy.Fallback == 0 && c.langOK && c.bandwidth >= 0 && !c.overPreferred
 }
 
 // vaultCutoffQuality is the cutoff's quality line.

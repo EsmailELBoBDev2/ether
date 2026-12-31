@@ -353,3 +353,72 @@ func TestAutoBitrateGuessNeverCostsHeight(t *testing.T) {
 		})
 	}
 }
+
+// autoRows is the copy the version menu names for Auto: read from the engine,
+// and from the held snapshot that detail pages serve.
+func autoRows(t *testing.T, s *Service, req core.ResolveRequest) map[string]core.Release {
+	t.Helper()
+	named := map[string]core.Release{}
+	variants, err := s.Variants(context.Background(), req, core.MaxVariants)
+	if err != nil || len(variants) == 0 {
+		t.Fatalf("Variants = %d rows, %v", len(variants), err)
+	}
+	named["version menu"] = variants[0].Release
+	local := core.WithLocalResponse(context.Background())
+	for range 2 {
+		slots, err := s.VersionSlots(local, req, core.MaxVariants, true)
+		if err != nil || len(slots) == 0 {
+			t.Fatalf("VersionSlots = %d rows, %v", len(slots), err)
+		}
+		named["held menu"] = slots[0].Release
+		synctest.Wait() // the first read starts the snapshot
+	}
+	return named
+}
+
+// A half-watched episode goes on with its own file. A choice made for this
+// title replaces that file; a preference learned from another episode of the
+// series does not.
+func TestAutoRowOfAHalfWatchedEpisodeNamesItsFile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		episode := episodeTitle()
+		episode.ShowKey = core.ShowKey(1396)
+		other := *episode
+		other.Key, other.Episode = core.EpisodeKey(1396, 1, 2), 2
+		idx := &fakeIndexer{releases: []core.Release{
+			rel("uhd3", "Boundary.Bay.S01E03.2160p.WEB-DL.DDP5.1.HEVC-GOOD", 6000),
+			rel("hd3", "Boundary.Bay.S01E03.1080p.WEB-DL.DDP5.1.H264-POOR", 2500),
+			rel("hd2", "Boundary.Bay.S01E02.1080p.WEB-DL.DDP5.1.H264-POOR", 2500),
+		}}
+		svc := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+		defer svc.Close()
+		ctx := core.WithExplicitPlay(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback))
+		req := core.ResolveRequest{Title: episode, Client: appleTVCaps(), User: &core.User{ID: 7}}
+		first, err := svc.Resolve(ctx, req)
+		if err != nil || first.Release.Info.Height != 2160 {
+			t.Fatalf("first play = %+v, %v", first, err)
+		}
+		picked, err := svc.Resolve(ctx, core.ResolveRequest{Title: &other, Client: req.Client, User: req.User})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RecordViewerChoice(t.Context(), 7, &other, picked.Release.ID, picked.Release, nil); err != nil {
+			t.Fatal(err)
+		}
+		// The preference does steer an episode that is not half watched.
+		for surface, rel := range autoRows(t, svc, req) {
+			if rel.Info.Height != 1080 {
+				t.Fatalf("before any play the %s names %s", surface, rel.Name)
+			}
+		}
+		req.PlayedRelease, req.PlayedSelector = first.Release.ID, core.KindAutoVersionID
+		req.PlayedReleaseRecord, req.ResumePlayback = &first.Release, true
+		for surface, rel := range autoRows(t, svc, req) {
+			if rel.ID != first.Release.ID {
+				t.Errorf("the %s names %s for Auto", surface, rel.Name)
+			}
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+	})
+}

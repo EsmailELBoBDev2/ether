@@ -301,19 +301,24 @@ func withoutTierlessChoices(versions []core.ReleaseVariant) []core.ReleaseVarian
 }
 
 // presentResumeAuto binds the default action to the source playback will
-// reopen. Owner pins and remembered choices still take precedence.
+// reopen. An owner pin and a choice made for this title take precedence; a
+// preference learned from other episodes of the series does not.
 func (s *Service) presentResumeAuto(ctx context.Context, req core.ResolveRequest, versions []core.ReleaseVariant) {
 	if len(versions) == 0 || !versions[0].Auto || req.Title == nil || req.Client.Download {
 		return
 	}
 	auto := &versions[0]
-	if auto.Pinned || auto.Remembered {
+	if auto.Pinned {
 		return
 	}
 	rel, ok := s.playedReleaseForSlots(req)
-	if !ok || s.VersionSourceUnavailable(req.Title.Key, rel) {
+	if !ok || s.VersionSourceUnavailable(req.Title.Key, rel) || auto.Remembered && auto.Release.ID == rel.ID {
 		return
 	}
+	if id := s.ActiveViewerChoiceRelease(ctx, req); id != "" && id != rel.ID {
+		return
+	}
+	auto.Remembered = false
 	if auto.Release.ID != rel.ID {
 		auto.Release = rel
 		auto.EditionSlot = false
@@ -903,11 +908,12 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 				// is labelled like any other release.
 				hasOwnerPin = false
 			}
-			if len(saved) > 0 && req.ResumePlayback && !autoRemembered && !hasOwnerPin && hasPlayed &&
+			if len(saved) > 0 && req.ResumePlayback && !hasOwnerPin && hasPlayed &&
+				(!autoRemembered || s.ActiveViewerChoiceRelease(ctx, req) == "") &&
 				!s.VersionSourceUnavailable(req.Title.Key, playedRel) {
 				// Fill the slots relative to the same copy that
 				// presentResumeAuto will display.
-				auto = playedRel
+				auto, autoRemembered = playedRel, false
 			}
 			if !autoRemembered && !hasOwnerPin {
 				if auto.ID != "" && auto.ID == req.PlayedRelease && req.Client.Protocol == "vela" && !core.IsExplicitVersionSlotSelector(req.PlayedSelector) {

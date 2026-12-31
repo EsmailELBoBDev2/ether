@@ -39,7 +39,7 @@ const checkingAgain = `msg="Vela Play is checking for sources again"`
 // selected in two passes. A later start of the same title by the same device
 // must still find what the first one selected: it gets the open session, or
 // after a stop the remembered selection, at the same quality limit or another.
-// Only another title is "checking for sources again".
+// Only a title that had a selection is ever "checking for sources again".
 func TestASecondStartOfTheSameTitleKnowsTheFirstOnesSelection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newBubbleHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
@@ -70,8 +70,12 @@ func TestASecondStartOfTheSameTitleKnowsTheFirstOnesSelection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := logs.drain(); strings.Count(got, checkingAgain) != 2 {
-			t.Fatalf("the first start didn't select in two passes:\n%s", got)
+		// Play's own search was started and never answered: the warm-up won.
+		h.resolver.mu.Lock()
+		calls := h.resolver.calls
+		h.resolver.mu.Unlock()
+		if got := logs.drain(); calls != 2 || strings.Contains(got, checkingAgain) {
+			t.Fatalf("first start: %d searches\n%s", calls, got)
 		}
 		if !h.m.MarkSurfaceOpened(first.ID) {
 			t.Fatal("first session not opened")
@@ -106,8 +110,9 @@ func TestASecondStartOfTheSameTitleKnowsTheFirstOnesSelection(t *testing.T) {
 			Options: core.DecideOptions{MaxBitrateKbps: 20_000, AudioStream: -1, SubtitleStream: -1},
 		})
 		logs.drain()
-		if _, err := h.m.PrepareSurface(lowerCtx, owner, movieKey, lower, "", false); err != nil {
-			t.Fatal(err)
+		limited, err := h.m.PrepareSurface(lowerCtx, owner, movieKey, lower, "", false)
+		if err != nil || !h.m.MarkSurfaceOpened(limited.ID) {
+			t.Fatal(limited, err)
 		}
 		// (This resolver can't rank a replay, so it says that; finding nothing
 		// to rank would say "no recent source selection".)
@@ -121,12 +126,23 @@ func TestASecondStartOfTheSameTitleKnowsTheFirstOnesSelection(t *testing.T) {
 			t.Fatalf("later starts of the same title searched %d times", after-searches)
 		}
 
-		// Another title, never played: the same words as for a repeat.
-		if _, err := h.m.PrepareSurface(ctx, owner, movie2, caps, "", false); err != nil {
+		// The same title once the selection has aged out: that one is checked again.
+		h.m.Stop(limited.ID)
+		h.clock.Advance(velaReplayWindow + time.Second)
+		logs.drain()
+		if _, err := h.m.PrepareSurface(lowerCtx, owner, movieKey, lower, "", false); err != nil {
 			t.Fatal(err)
 		}
 		if got := logs.drain(); !strings.Contains(got, checkingAgain) || !strings.Contains(got, `reason="no recent source selection"`) {
-			t.Fatalf("a first play of another title logged:\n%s", got)
+			t.Fatalf("an aged selection wasn't said to be checked again:\n%s", got)
+		}
+
+		// Another title, never played: nothing to check again.
+		if _, err := h.m.PrepareSurface(ctx, owner, movie2, caps, "", false); err != nil {
+			t.Fatal(err)
+		}
+		if got := logs.drain(); strings.Contains(got, checkingAgain) {
+			t.Fatalf("a first play read like a repeat:\n%s", got)
 		}
 	})
 }

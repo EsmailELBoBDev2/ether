@@ -148,7 +148,12 @@ func (m *Manager) resolveVelaReplay(ctx context.Context, s *session, profile cor
 		previous = *entry
 	}
 	m.mu.Unlock()
-	if previous.key != s.ident.key || !previous.stoppedAt.IsZero() && m.now().Sub(previous.stoppedAt) > velaReplayWindow {
+	// Nothing remembered for this title on this device: a first play has
+	// nothing to check again.
+	if previous.key != s.ident.key {
+		return nil, ""
+	}
+	if !previous.stoppedAt.IsZero() && m.now().Sub(previous.stoppedAt) > velaReplayWindow {
 		if selection.Options.MaxBitrateKbps > 0 || selection.Options.MaxHeight > 0 || selection.Options.MaxWidth > 0 {
 			return nil, "no recent source selection"
 		}

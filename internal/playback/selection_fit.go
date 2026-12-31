@@ -268,6 +268,8 @@ func (m *Manager) outgrownSession(ctx context.Context, id identity, caps core.Cl
 	current := *g.res
 	req := s.sourceSelectionExclusions(ctx, core.ResolveRequest{Title: s.title, Client: caps, User: &s.user, Prefer: prefer,
 		Exclude: slices.Clone(current.FailedReleases)}, "")
+	// A half-watched title keeps its copy only until the viewer asks for more.
+	req.ResumePlayback = false
 	next, err := checker.RecheckPreparedAuto(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), req, &current)
 	if err != nil || next == nil {
 		return nil, nil

@@ -252,6 +252,37 @@ func TestStopOnAnotherServerIsAnnounced(t *testing.T) {
 	t.Fatal("the server that plays the film never announced its end")
 }
 
+// With three servers another one than the drain's target can have taken a play
+// the closing server gave up. Its requests follow it there.
+func TestDrainFollowsAPlayToTheServerThatTookIt(t *testing.T) {
+	pair := newServerPair(t)
+	a, b := pair.apps[0], pair.apps[1]
+	ctx := t.Context()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	until(t, "capable peer", func() bool { _, _ = a.cluster.Nodes(ctx); return a.plays.Enabled() })
+	client, id, path := openDoorFilm(t, pair)
+	client.call("GET", path, "")
+	a.plays.BeginDrain()
+	_, err := a.plays.Release(ctx)
+	check(err)
+	a.doorDrain.target = "the-drain-target"
+	if got := a.drainDestination(ctx, "jellyfin", id); got != a.doorDrain.target {
+		t.Fatalf("a play nobody has taken goes to %q", got)
+	}
+	v, err := b.users.Owner(ctx)
+	check(err)
+	_, err = b.frontends.broker.StreamDecision(ctx, frontend.SessionAccess{Protocol: "jellyfin", Device: frontend.Device{ID: "tv"}, Viewer: v}, id)
+	check(err)
+	if got := a.drainDestination(ctx, "jellyfin", id); got != b.cluster.Self().ID {
+		t.Fatalf("a taken play goes to %q, want %q", got, b.cluster.Self().ID)
+	}
+}
+
 func openDoorFilm(t *testing.T, pair *serverPair) (*balancedApp, string, string) {
 	t.Helper()
 	ctx := t.Context()

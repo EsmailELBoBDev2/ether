@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"net/http"
@@ -17,8 +18,9 @@ import (
 // Readiness changes before the address moves. Keep the private listener and
 // the public handlers working during that interval. A request that starts a
 // play, or names one this server gave up, takes the normal authenticated owner
-// hop to a server that stays, a POST with its original body. Everything else
-// this server answers itself until it ends.
+// hop to a server that stays, a POST with its original body. A play another
+// server has taken goes to that server. Everything else this server answers
+// itself until it ends.
 type doorDrain struct {
 	active atomic.Bool
 	once   sync.Once
@@ -85,8 +87,11 @@ func (a *App) carryDuringDrain(protocol frontend.Protocol, w http.ResponseWriter
 	}
 	// A play is counted by its own ID; a new one only by the server-wide limit.
 	play := namedPlay(r, a.doorDrain.released)
-	if play == "" && !startsPlay(protocol, r) {
+	if play == "" && !startsPlay(protocol, r, a.frontends.broker.HasBinding) {
 		return false
+	}
+	if play != "" {
+		target = a.drainDestination(r.Context(), protocol, play)
 	}
 	if err := a.forwardSessionRequest(w, r, target, play, protocol); err != nil {
 		// Forwarding may have consumed the body. Never retry a POST locally.
@@ -98,8 +103,24 @@ func (a *App) carryDuringDrain(protocol frontend.Protocol, w http.ResponseWriter
 	return true
 }
 
+// drainDestination is the server for a play this one gave up: the one that has
+// taken it since, or else the one that takes the openings.
+func (a *App) drainDestination(ctx context.Context, protocol frontend.Protocol, play string) string {
+	for _, kind := range []string{string(protocol), "live"} {
+		if p, err := a.plays.Lookup(ctx, kind, play); err == nil {
+			if p.Pending {
+				return p.Node
+			}
+			break
+		}
+	}
+	return a.doorDrain.target
+}
+
 // startsPlay is a request with which an app of that protocol opens a new play.
-func startsPlay(protocol frontend.Protocol, r *http.Request) bool {
+// held reports a play that runs here: a Plex app starts it again under the same
+// ID to seek or to change quality, and that stays with its player.
+func startsPlay(protocol frontend.Protocol, r *http.Request, held func(string) bool) bool {
 	p := strings.ToLower(r.URL.Path)
 	post := r.Method == http.MethodPost
 	switch protocol {
@@ -110,7 +131,15 @@ func startsPlay(protocol frontend.Protocol, r *http.Request) bool {
 	case "jellyfin", "emby":
 		return strings.HasSuffix(p, "/playbackinfo") || strings.HasSuffix(p, "/livestreams/open")
 	case "plex":
-		return strings.Contains(p, "/transcode/universal/decision") || strings.Contains(p, "/transcode/universal/start") || strings.HasSuffix(p, "/tune")
+		if strings.HasSuffix(p, "/tune") {
+			return true
+		}
+		if !strings.Contains(p, "/transcode/universal/decision") && !strings.Contains(p, "/transcode/universal/start") {
+			return false
+		}
+		q := r.URL.Query()
+		id := cmp.Or(q.Get("session"), q.Get("transcodeSessionId"), r.Header.Get("X-Plex-Session-Identifier"), q.Get("X-Plex-Session-Identifier"))
+		return id == "" || !held(id)
 	}
 	return false
 }

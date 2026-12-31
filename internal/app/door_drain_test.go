@@ -31,6 +31,9 @@ func TestDrainForwardsOnlyWhatTheOtherServerCanTake(t *testing.T) {
 		{protocol: "silo", method: "POST", path: "/silo/api/v2/playback/start", body: `{}`, starts: true},
 		{protocol: "silo", method: "POST", path: "/silo/api/v2/playback/given-up/progress", body: `{}`, play: "given-up"},
 		{protocol: "plex", method: "GET", path: "/video/:/transcode/universal/decision?session=new", starts: true},
+		{protocol: "plex", method: "GET", path: "/video/:/transcode/universal/start.m3u8?session=new", starts: true},
+		{protocol: "plex", method: "GET", path: "/video/:/transcode/universal/start.m3u8?session=kept-here&offset=60"},
+		{protocol: "plex", method: "GET", path: "/video/:/transcode/universal/decision?transcodeSessionId=kept-here"},
 		{protocol: "plex", method: "GET", path: "/:/timeline?session=given-up&state=playing", play: "given-up"},
 		{protocol: "plex", method: "GET", path: "/video/:/transcode/universal/session/kept-here/base/0.ts"},
 		{protocol: "plex", method: "GET", path: "/library/parts/1/file.mkv"},
@@ -43,7 +46,8 @@ func TestDrainForwardsOnlyWhatTheOtherServerCanTake(t *testing.T) {
 		if got := namedPlay(r, released); got != c.play {
 			t.Errorf("%s %s: play %q, want %q", c.method, c.path, got, c.play)
 		}
-		if got := startsPlay(c.protocol, r); got != c.starts {
+		held := func(id string) bool { return id == "kept-here" }
+		if got := startsPlay(c.protocol, r, held); got != c.starts {
 			t.Errorf("%s %s: starts %t", c.method, c.path, got)
 		}
 		if c.method == http.MethodPost {

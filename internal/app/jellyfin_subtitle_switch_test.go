@@ -60,8 +60,9 @@ func TestJellyfinKeepsItsWordsLeavingABurnedTrackOnTheOtherServersFilm(t *testin
 	until(t, "the first conversion ends", func() bool { return converting() == 0 })
 
 	type stream struct {
-		Type, Codec string
-		Index       int
+		Type, Codec                 string
+		Index                       int
+		DeliveryMethod, DeliveryURL string
 	}
 	type answer struct {
 		PlaySessionID string
@@ -93,7 +94,11 @@ func TestJellyfinKeepsItsWordsLeavingABurnedTrackOnTheOtherServersFilm(t *testin
 	start := func(info answer) {
 		t.Helper()
 		master := "/jellyfin" + info.MediaSources[0].TranscodingURL
-		for line := range strings.SplitSeq(read(http.MethodGet, master, ""), "\n") {
+		tags := read(http.MethodGet, master, "")
+		if strings.Contains(tags, "TYPE=SUBTITLES") {
+			t.Fatal("the stream carries words the player did not ask for in it")
+		}
+		for line := range strings.SplitSeq(tags, "\n") {
 			if line = strings.TrimSpace(line); line != "" && line[0] != '#' {
 				path, _, _ := strings.Cut(master, "?")
 				read(http.MethodGet, path[:strings.LastIndex(path, "/")+1]+line, "")
@@ -104,15 +109,13 @@ func TestJellyfinKeepsItsWordsLeavingABurnedTrackOnTheOtherServersFilm(t *testin
 	}
 
 	burned := playbackInfo(track(playbackInfo(-1), "pgs").Index)
-	// The session's address of the text track, as the app's subtitle route
-	// names it while the film plays with the picture track burned in.
-	f.app.next = 0
-	resp := f.app.request(ctx, http.MethodGet, fmt.Sprintf("/jellyfin/Videos/%s/%s/Subtitles/%d/Stream.js", f.guid, f.guid, track(burned, "subrip").Index), "")
-	resp.Body.Close()
-	address := resp.Request.URL.RequestURI()
-	if !strings.HasPrefix(address, "/jellyfin/sessions/media/") || !strings.Contains(address, "/subtitles/") {
-		t.Fatalf("no session address: %d %q", resp.StatusCode, address[:strings.LastIndex(address, "/")+1])
+	// The player reads words from DeliveryUrl alone: it declared "External"
+	// and nothing else, so a track listed "Hls" has no words for it.
+	words := track(burned, "subrip")
+	if words.DeliveryMethod != "External" || !strings.HasPrefix(words.DeliveryURL, "/sessions/media/") {
+		t.Fatalf("the text track of the burned play: %q, address given: %v", words.DeliveryMethod, words.DeliveryURL != "")
 	}
+	address := "/jellyfin" + strings.Replace(words.DeliveryURL, ".vtt", ".js", 1)
 	start(burned)
 	var node string
 	if err := f.a.db.QueryRowContext(ctx, `SELECT node FROM placement_sessions WHERE retired=0`).Scan(&node); err != nil || node != f.converter {

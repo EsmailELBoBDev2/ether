@@ -198,7 +198,15 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 	if plKey == 0 && !shuffle && q.Get("continuous") == "1" && startIdx < len(keys) {
 		keys = s.watchOrderQueue(ctx, pr, keys, startIdx)
 	}
-	keys, baseOffset, tailCount := windowKeys(keys, startIdx)
+	var baseOffset, tailCount int
+	if shuffle && len(shuffleOrder) == 0 {
+		// Every episode of a long show can come up, not only the first
+		// window of them. Playlists choose their own shuffled window.
+		keys, tailCount = shuffleWindowKeys(keys)
+		startIdx = 0
+	} else {
+		keys, baseOffset, tailCount = windowKeys(keys, startIdx)
+	}
 	selectedIdx := startIdx - baseOffset
 
 	baseOffset += playlistBefore

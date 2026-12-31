@@ -556,7 +556,9 @@ func (r *Runtime) startReplacement(ctx context.Context, x *execution) error {
 	r.mu.Lock()
 	output := r.bufferedHandle(route, next.session, &bufferedOutput{headers: x.output.headers, supersededAt: -1})
 	x.previous = append(x.previous, x.output)
-	x.epoch = next.epoch
+	// The coordination is this server's again, which no attach may follow: the
+	// epochs match from here on.
+	x.epoch, x.movedAway = next.epoch, false
 	x.route = route
 	x.request = next.request
 	x.adapter = next.adapter

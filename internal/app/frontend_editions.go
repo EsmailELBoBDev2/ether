@@ -148,6 +148,7 @@ func (s surfaceEditions) addMenuResume(ctx context.Context, req *core.ResolveReq
 	}
 	info, played, selector, ok := s.app.playback.ResumedVersionForTitle(ctx, req.User, req.Title, req.Client)
 	if !ok {
+		req.ResumePlayback = s.app.playback.ResumesCopy(ctx, req.User, req.Title, req.Client)
 		return core.MediaInfo{}
 	}
 	req.PlayedRelease, req.PlayedSelector, req.PlayedReleaseRecord = played.ID, selector, &played
@@ -204,8 +205,7 @@ func (s surfaceEditions) LookupTitlePage(ctx context.Context, req core.ResolveRe
 	}
 	req.User = s.app.withEffectiveLanguages(ctx, req.User)
 	if s.app.playback != nil && req.User != nil {
-		_, _, _, resumes := s.app.playback.ResumedVersionForTitle(ctx, req.User, req.Title, req.Client)
-		req.ResumePlayback = resumes && s.app.playback.ResumeInProgress(ctx, req.User.ID, req.Title.Key)
+		req.ResumePlayback = s.app.playback.ResumesCopy(ctx, req.User, req.Title, req.Client)
 	}
 	copies := s.app.resolver.TitlePageCopies(ctx, req, searchAll)
 	if len(copies) == 0 || ctx.Err() != nil {

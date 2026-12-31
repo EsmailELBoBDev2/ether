@@ -575,9 +575,9 @@ type Service struct {
 	// an invalidation replaced (a local file found, a pin set) is never
 	// taken for current.
 	detailGeneration atomic.Uint64
-	ownFiles         atomic.Uint64 // counts for OwnFilesRevision
-	ownFilesAll      uint64        // of the last change of any file; guarded by mu
-	ownFilesOf       map[core.RatingKey]ownFilesRevision
+	ownFiles         uint64 // counts for OwnFilesRevision; guarded by mu like the next two
+	ownFilesAll      uint64 // at the last change that may concern any title
+	ownFilesOf       map[core.RatingKey]uint64
 
 	// pinRecovery holds the pin reads that failed and wait for the one
 	// recovery in flight (recoverPins).

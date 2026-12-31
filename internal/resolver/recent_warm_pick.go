@@ -107,17 +107,16 @@ func (s *Service) OwnFileMeasured(title core.RatingKey) {
 }
 
 func (s *Service) forgetOwnFiles(title core.RatingKey) {
-	now, revision := s.now(), s.ownFiles.Add(1)
 	s.mu.Lock()
-	if title == 0 {
-		s.ownFilesAll = revision
+	s.ownFiles++
+	if title == 0 || len(s.ownFilesOf) >= 4096 {
+		s.ownFilesAll = s.ownFiles
 		clear(s.ownFilesOf)
 	} else {
 		if s.ownFilesOf == nil {
-			s.ownFilesOf = make(map[core.RatingKey]ownFilesRevision)
+			s.ownFilesOf = make(map[core.RatingKey]uint64)
 		}
-		boundMap(s.ownFilesOf, 4096, func(r ownFilesRevision) bool { return !now.Before(r.expires) })
-		s.ownFilesOf[title] = ownFilesRevision{revision, now.Add(ownFilesRevisionTTL)}
+		s.ownFilesOf[title] = s.ownFiles
 	}
 	for k := range s.recentAutoSelections {
 		if title == 0 || k.title == title || k.show == title {
@@ -130,15 +129,6 @@ func (s *Service) forgetOwnFiles(title core.RatingKey) {
 	}
 }
 
-// ownFilesRevision is when more became known of one title's files. It is kept for
-// longer than any page or version list that was made before.
-type ownFilesRevision struct {
-	revision uint64
-	expires  time.Time
-}
-
-const ownFilesRevisionTTL = 15 * time.Minute
-
 // OwnFilesRevision changes with the owner's files, for a title also when one of its
 // own is measured. What a page or a version list keeps about it holds for one revision.
 func (s *Service) OwnFilesRevision(title *core.Title) uint64 {
@@ -146,7 +136,7 @@ func (s *Service) OwnFilesRevision(title *core.Title) uint64 {
 	defer s.mu.RUnlock()
 	revision := s.ownFilesAll
 	if title != nil {
-		revision = max(revision, s.ownFilesOf[title.Key].revision, s.ownFilesOf[title.ShowKey].revision)
+		revision = max(revision, s.ownFilesOf[title.Key], s.ownFilesOf[title.ShowKey])
 	}
 	return revision
 }

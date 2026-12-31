@@ -154,6 +154,20 @@ func (f *localPage) putBack(name string) {
 	f.change(name, localmedia.OpAdded)
 }
 
+// prepared opens the page and gives it the time to prepare a copy, as Jellyfin's and
+// Plex's do.
+func (f *localPage) prepared() {
+	f.t.Helper()
+	for range 25 {
+		f.c.labelAndTracks(f.p)
+		if _, _, ok := f.a.playback.WarmProbeRelease(f.v, f.caps(), pageFilm.Key); ok {
+			f.t.Log("the page has prepared a copy")
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // leave ends the play where the viewer stopped: at the very start, or in the middle of the film.
 func (f *localPage) leave(ps *core.PlaySession, at time.Duration) {
 	f.t.Helper()
@@ -206,15 +220,49 @@ func TestPageNamesWhatPlayOpensAfterTheViewerLeft(t *testing.T) {
 			for _, at := range []time.Duration{10 * time.Minute, 0} {
 				when := " after " + at.String()
 				f.leave(agree("first"+when, big), at)
-				f.c.labelAndTracks(p) // the page is open when the files change
+				f.prepared() // the page is open when the files change
 				f.remove(big)
 				f.leave(agree("gone"+when, small), at)
-				f.c.labelAndTracks(p)
+				f.prepared()
 				f.putBack(big)
 				if at > 0 {
 					f.watched(agree("half watched on the other file", small))
 				}
 				f.watched(agree("back"+when, big))
+			}
+		})
+	}
+}
+
+// A film half watched on a copy from the net stays on it when the owner's own file is
+// another cut. The page says so too, also when nothing is known of the copy's tracks.
+func TestPageStaysOnTheCopyOfAHalfWatchedFilm(t *testing.T) {
+	const other = "Test Movie (2000) Extended Bluray-2160p REMUX.mp4"
+	for _, p := range []core.Protocol{"jellyfin", "emby", "silo", "vela", "plex"} {
+		t.Run(string(p), func(t *testing.T) {
+			f := newLocalPage(t, p, 999, 0)
+			f.leave(f.play("", "net"), 10*time.Minute)
+			f.c.labelAndTracks(p)
+			f.add(other)
+			for _, when := range []string{"known", "unknown"} {
+				if when == "unknown" {
+					if _, err := f.a.db.ExecContext(t.Context(), "DELETE FROM playback_probe"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var label string
+				for range 3 {
+					label, _, _ = f.c.labelAndTracks(p)
+					time.Sleep(200 * time.Millisecond)
+				}
+				ps := f.play("", when)
+				if ps.Resolution.Release.OwnLocalFile() {
+					t.Errorf("%s: Play left the copy for %s", when, ps.Resolution.Release.Name)
+				}
+				if !strings.Contains(label, "720") {
+					t.Errorf("%s: Play goes on with %s, the page names %s", when, ps.Resolution.Release.Name, label)
+				}
+				f.leave(ps, 12*time.Minute)
 			}
 		})
 	}
@@ -226,7 +274,11 @@ func measured(name string) core.MediaInfo {
 	if strings.Contains(name, "2160p") {
 		w, h = 3840, 2160
 	}
-	return core.MediaInfo{Container: "mp4", Duration: 90 * time.Minute, Size: int64(len(name) + 8<<20), BitrateKbps: 4000,
+	length := 90 * time.Minute
+	if strings.Contains(name, "Extended") {
+		length = 110 * time.Minute
+	}
+	return core.MediaInfo{Container: "mp4", Duration: length, Size: int64(len(name) + 8<<20), BitrateKbps: 4000,
 		Streams: []core.StreamInfo{
 			{Index: 0, Type: "video", Codec: "h264", Width: w, Height: h, Default: true},
 			{Index: 1, Type: "audio", Codec: "aac", Channels: 2, Default: true, Language: "eng"},

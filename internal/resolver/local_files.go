@@ -228,9 +228,6 @@ func (s *Service) OwnFileSince(ctx context.Context, req core.ResolveRequest, pla
 	if played.OwnLocalFile() {
 		return core.Release{}, !slices.ContainsFunc(s.localFilesFor(ctx, search), func(r core.Release) bool { return r.GUID == played.GUID })
 	}
-	if !s.mayHaveLocalFileFor(ctx, search) {
-		return core.Release{}, false
-	}
 	files := slices.DeleteFunc(slices.Clone(s.localFilesFor(ctx, search)), func(r core.Release) bool { return !r.OwnLocalFile() })
 	if len(files) == 0 {
 		return core.Release{}, false

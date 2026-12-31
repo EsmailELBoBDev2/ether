@@ -23,6 +23,8 @@ func scorecardVariants(ctx context.Context, a *App, v *core.Viewer, t *core.Titl
 			relCopy := played
 			req.PlayedReleaseRecord = &relCopy
 			req.ResumePlayback = a.playback.ResumeInProgress(ctx, v.ID, t.Key)
+		} else {
+			req.ResumePlayback = a.playback.ResumesCopy(ctx, v, t, caps)
 		}
 	}
 	variants, err := a.resolver.Variants(ctx, req, core.MaxVariants)

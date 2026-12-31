@@ -1538,6 +1538,8 @@ func (m *Manager) versionProbeRequest(ctx context.Context, user *core.User, titl
 		relCopy := rel
 		req.PlayedReleaseRecord = &relCopy
 		req.ResumePlayback = m.ResumeInProgress(ctx, user.ID, title.Key)
+	} else {
+		req.ResumePlayback = m.ResumesCopy(ctx, user, title, caps)
 	}
 	return req
 }

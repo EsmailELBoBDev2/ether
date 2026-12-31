@@ -77,7 +77,7 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 	if err != nil || rp == nil || rp.Release.ID == "" || rp.payloadHash() == "" || m.releaseNeedsStallVerification(key, rp.Release.ID) {
 		return core.MediaInfo{}, core.Release{}, "", false
 	}
-	if m.autoMovedOn(ctx, user, key, caps, rp) || m.ownFileSince(ctx, user, known, caps, rp) {
+	if m.autoMovedOn(ctx, user, key, caps, rp) {
 		return core.MediaInfo{}, core.Release{}, "", false
 	}
 	facts := m.persistedProbeInfoHash(ctx, user.ID, key, rp.Release.ID, rp.payloadHash())
@@ -93,6 +93,9 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 					m.mu.Unlock()
 					sanitized.Keyframes = nil
 					sanitized.KeyframesSource = ""
+					if m.ownFileSince(ctx, user, key, known, caps, rp) {
+						return core.MediaInfo{}, core.Release{}, "", false
+					}
 					return sanitized, rp.Release, rp.VersionSelector, true
 				}
 			}
@@ -101,6 +104,9 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 		return core.MediaInfo{}, core.Release{}, "", false
 	}
 	if !rememberedInfoCodecCurrent(facts.info, caps) {
+		return core.MediaInfo{}, core.Release{}, "", false
+	}
+	if m.ownFileSince(ctx, user, key, known, caps, rp) {
 		return core.MediaInfo{}, core.Release{}, "", false
 	}
 	info := facts.info

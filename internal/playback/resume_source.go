@@ -62,12 +62,18 @@ func sameCut(a, b time.Duration) bool {
 // ownFileSince reports that Play no longer goes on with the copy played last, as
 // ownFileToResume and an open of that copy would find: it was a library file that is
 // gone, or a film begun on a copy from the net now has the owner's own file.
-func (m *Manager) ownFileSince(ctx context.Context, user *core.User, title *core.Title, caps core.ClientCaps, played *ResumePoint) bool {
+func (m *Manager) ownFileSince(ctx context.Context, user *core.User, key core.RatingKey, title *core.Title, caps core.ClientCaps, played *ResumePoint) bool {
 	own, ok := m.deps.Resolver.(interface {
 		OwnFileSince(context.Context, core.ResolveRequest, core.Release) (core.Release, bool)
 	})
-	if !ok || title == nil {
+	if !ok {
 		return false
+	}
+	if title == nil {
+		var err error
+		if title, err = m.deps.Catalog.Get(ctx, key); err != nil || title == nil {
+			return false
+		}
 	}
 	u := m.effectiveResolveUser(ctx, *user)
 	req := core.ResolveRequest{Title: title, Client: caps, User: &u}
@@ -84,6 +90,19 @@ func (m *Manager) ownFileSince(ctx context.Context, user *core.User, title *core
 	}
 	facts, known := m.deps.ExternalMediaInfo(title, file, "")
 	return known && sameCut(watched.Duration, facts.Duration)
+}
+
+// ResumesCopy reports that Play goes on with the copy of a half watched title, also
+// where ResumedVersionForTitle knows too little of that copy to describe it.
+func (m *Manager) ResumesCopy(ctx context.Context, user *core.User, title *core.Title, caps core.ClientCaps) bool {
+	if user == nil || user.ID <= 0 || title == nil || !m.ResumeInProgress(ctx, user.ID, title.Key) {
+		return false
+	}
+	point, err := m.resumePointForTitle(ctx, user, title.Key, title, false)
+	if err != nil || point == nil || point.Release.ID == "" {
+		return false
+	}
+	return !m.ownFileSince(ctx, user, title.Key, title, caps, point)
 }
 
 // ownFileToResume is the owner's own file for a film that was begun on a copy

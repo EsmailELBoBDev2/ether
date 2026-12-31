@@ -678,6 +678,34 @@ func (p *routedPlay) pendingReply(w http.ResponseWriter, r *http.Request, action
 	return true
 }
 
+func (p *routedPlay) hasList() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.last != nil
+}
+
+// liveReplyBudget is how long a media request may take to be answered. A player
+// that has a list to go on with is given up on sooner.
+func liveReplyBudget(index, haveList bool) time.Duration {
+	switch {
+	case !haveList:
+		return 6 * time.Second
+	case index:
+		return 2 * time.Second
+	}
+	// Leave room for fragment retries through a busy provider claim.
+	return 3 * time.Second
+}
+
+// untilReply ends a request to another server that has not begun its reply
+// within budget: a connected one that says nothing is waited for without end.
+func untilReply(ctx context.Context, budget time.Duration) (context.Context, func()) {
+	call, cancel := context.WithCancel(ctx)
+	silent := time.AfterFunc(budget, cancel)
+	traced := httptrace.WithClientTrace(call, &httptrace.ClientTrace{GotFirstResponseByte: func() { silent.Stop() }})
+	return traced, func() { silent.Stop(); cancel() }
+}
+
 // Count the initial wait for headers against the same deadline as recovery.
 // Joining an opening avoids another request to the unresponsive worker.
 func (a *App) relayRoutedMedia(w http.ResponseWriter, r *http.Request, action string, in liveTVMediaRequest, p *routedPlay) error {
@@ -686,16 +714,9 @@ func (a *App) relayRoutedMedia(w http.ResponseWriter, r *http.Request, action st
 		return a.relayLiveTV(w, r, path, "", &in)
 	}
 	p.mu.Lock()
-	opening, haveList := p.opening, p.last != nil
+	opening := p.opening
 	p.mu.Unlock()
-	budget := 6 * time.Second
-	if haveList {
-		// Leave room for fragment retries through a busy provider claim.
-		budget = 3 * time.Second
-		if liveIndex(action, in) {
-			budget = 2 * time.Second
-		}
-	}
+	budget := liveReplyBudget(liveIndex(action, in), p.hasList())
 	deadline := time.Now().Add(budget)
 	if opening != nil {
 		select {

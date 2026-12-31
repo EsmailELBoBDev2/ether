@@ -315,7 +315,12 @@ func (a *App) serveLiveDoor(w http.ResponseWriter, r *http.Request, action strin
 			call := in
 			call.Coordinate = true
 			call.target = &cluster.Node{ID: rec.Node, Incarnation: rec.Boot, InternalAddress: endpoint}
-			if err := a.relayLiveTV(w, r, liveTVWorkerPath+"media/"+action, "", &call); err == nil {
+			// A coordinator that says nothing is left to its lease. It can spend
+			// its own wait for the worker before it answers.
+			asked, done := untilReply(ctx, liveReplyBudget(true, p.hasList())+time.Second)
+			err := a.relayLiveTV(w, r.WithContext(asked), liveTVWorkerPath+"media/"+action, "", &call)
+			done()
+			if err == nil {
 				return nil
 			}
 		}

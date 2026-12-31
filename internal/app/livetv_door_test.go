@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -171,5 +172,80 @@ func TestLiveNewBootKeepsProviderHold(t *testing.T) {
 				t.Fatalf("boot change freed or shortened a live provider hold: %v, %d", err, remaining)
 			}
 		})
+	}
+}
+
+// A coordinator that stays connected and says nothing holds no player: the door
+// goes to the worker. A play nobody has asked for is retired with its record.
+func TestLiveSilentCoordinatorAndExpiry(t *testing.T) {
+	pair := newServerPair(t)
+	ctx := t.Context()
+	a, b := pair.apps[0], pair.apps[1]
+	for _, server := range pair.apps {
+		defer server.startLiveTVPlacement(ctx)()
+	}
+	until(t, "live placement", func() bool { return a.liveTVWorkAllowed() && b.liveTVWorkAllowed() && a.playStore().Enabled() })
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".ts") {
+			fmt.Fprint(w, "channel piece")
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n/a.ts\n#EXTINF:4,\n/b.ts\n")
+	}))
+	defer up.Close()
+	ch, err := a.livetv.SaveChannel(ctx, livetv.Channel{ID: "silent", Name: "Silent", Number: "3", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/index.m3u8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.livetv.LineupWritten(ctx)
+	viewer, err := a.users.Owner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := surfaceLiveTV{app: a, surface: "plex"}, surfaceLiveTV{app: b, surface: "plex"}
+	info, err := first.TuneWithSession(ctx, viewer, ch.ID, core.ClientCaps{ClientID: "screen"}, "tv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(s surfaceLiveTV) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.ServePlaylist(w, httptest.NewRequestWithContext(ctx, "GET", "/live/index.m3u8", nil), info.ID, viewer)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "#EXTINF:") {
+			t.Fatalf("playlist: %d %.180s", w.Code, w.Body.String())
+		}
+	}
+	read(first)
+	until(t, "playlist checkpoint", func() bool {
+		r, err := a.playStore().Lookup(ctx, "live", info.ID)
+		if err != nil {
+			return false
+		}
+		p, err := decodeLive(r)
+		return err == nil && p.last != nil
+	})
+	p, _ := a.routedPlay(info.ID)
+	// Only what goes through the coordinator waits for this lock.
+	p.mu.Lock()
+	func() {
+		defer p.mu.Unlock()
+		read(second)
+	}()
+
+	a.expireTune(p)
+	if _, err := a.playStore().Lookup(ctx, "live", info.ID); err != nil {
+		t.Fatal("expired a play that its worker still runs:", err)
+	}
+	// The worker no longer has the session, and its notice of that was lost.
+	p.mu.Lock()
+	p.current = "00000000-0000-8000-8000-" + liveRoute(a.cluster.Self())
+	p.mu.Unlock()
+	a.expireTune(p)
+	if _, err := b.playStore().Lookup(ctx, "live", info.ID); !errors.Is(err, core.ErrNotFound) {
+		t.Fatal("the record of an expired play is still renewed:", err)
+	}
+	if err := a.livetv.Stop(context.WithoutCancel(ctx), info.ID, viewer); err != nil {
+		t.Fatal(err)
 	}
 }

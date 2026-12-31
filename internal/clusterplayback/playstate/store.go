@@ -56,6 +56,7 @@ type PlayStore struct {
 	seal            Sealer
 	node, boot      string
 	enabled         atomic.Bool
+	draining        atomic.Bool
 	participated    atomic.Bool
 	mu              sync.Mutex
 	running, closed bool
@@ -75,10 +76,14 @@ func (s *PlayStore) SetEnabled(v bool) {
 	}
 	s.enabled.Store(v)
 }
-func (s *PlayStore) Enabled() bool { return s != nil && s.enabled.Load() }
+func (s *PlayStore) Enabled() bool { return s != nil && s.enabled.Load() && !s.draining.Load() }
 func (s *PlayStore) Owns(p PlayRecord) bool {
 	return s != nil && p.Node == s.node && p.Boot == s.boot && p.Epoch > 0
 }
+
+// BeginDrain closes admission immediately, before membership catches up.
+func (s *PlayStore) BeginDrain()    { s.draining.Store(true) }
+func (s *PlayStore) Draining() bool { return s.draining.Load() }
 
 // Release gives up just this boot's plays. The next request need not wait
 // for a heartbeat timeout. A released row cannot be renewed or modified.
@@ -211,6 +216,9 @@ func (s *PlayStore) Save(ctx context.Context, p PlayRecord) (PlayRecord, error) 
 // Claim changes the owner and the public directory in one transaction.
 // An unresponsive peer is not evidence that its lease has ended.
 func (s *PlayStore) Claim(ctx context.Context, p PlayRecord) (PlayRecord, error) {
+	if s.draining.Load() {
+		return PlayRecord{}, ErrDenied
+	}
 	if s.Owns(p) && s.Current(ctx, p) {
 		latest, err := s.Lookup(ctx, p.Kind, p.ID)
 		if err != nil {
@@ -287,6 +295,9 @@ func (s *PlayStore) Claim(ctx context.Context, p PlayRecord) (PlayRecord, error)
 		if n, _ := result.RowsAffected(); n == 0 && got.Kind != "live" {
 			return PlayRecord{}, core.ErrNotFound
 		}
+	}
+	if s.draining.Load() {
+		return PlayRecord{}, ErrDenied
 	}
 	if err = tx.Commit(); err != nil {
 		return PlayRecord{}, err

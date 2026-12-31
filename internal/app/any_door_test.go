@@ -350,6 +350,9 @@ func TestJellyfinDoorLoss(t *testing.T) {
 	} else if mode == "hls" {
 		app.header = nil
 	}
+	if drain && os.Getenv("ETHER_TEST_DOOR_STILL_ROUTED") == "" {
+		set(survivor)
+	}
 	after := read(3)
 	app.header = headers
 	if drain {

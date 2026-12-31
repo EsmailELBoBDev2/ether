@@ -26,6 +26,7 @@ func (a *App) beginDoorDrain() {
 	if a.plays == nil {
 		return
 	}
+	a.plays.BeginDrain()
 	a.doorDrain.active.Store(true)
 	a.doorDrain.once.Do(func() {
 		a.draining.Store(true)

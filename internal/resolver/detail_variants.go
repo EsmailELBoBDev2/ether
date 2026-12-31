@@ -73,6 +73,7 @@ type detailVariantCacheKey struct {
 
 	ClientDeliveryBudgetKbps int
 	Resume                   bool
+	OwnFiles                 uint64 // a file of the title was measured since
 	Generation               uint64 // a menu begun before an invalidation is not found after it
 }
 
@@ -80,6 +81,7 @@ func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots boo
 	ck := detailVariantCacheKey{
 		ClientDeliveryBudgetKbps: req.ClientDeliveryBudgetKbps,
 		Resume:                   req.ResumePlayback,
+		OwnFiles:                 s.OwnFilesRevision(req.Title),
 		Generation:               s.detailGeneration.Load(),
 		Title: detailVariantTitleKey{
 			MoviePublication: releasepolicy.MoviePublicationFor(req.Title, s.now()),
@@ -239,7 +241,7 @@ func (s *Service) retainDetailAuto(req core.ResolveRequest, previous, next []cor
 		return cloneDetailVariants(previous)
 	}
 	auto := next[0]
-	if !auto.Auto || auto.Pinned || auto.Remembered {
+	if !auto.Auto || auto.Pinned || auto.Remembered || auto.StartsOnFile {
 		return next
 	}
 	if auto.Release.ID == prior.Release.ID {

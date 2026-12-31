@@ -312,7 +312,11 @@ func TestOwnFilesChangeIsSeenByOtherNodes(t *testing.T) {
 	if !seen(film) {
 		t.Error("measuring an episode's file dropped what was seen of a film")
 	}
-	revision := b.OwnFilesRevision()
+	aFilm, anEpisode := &core.Title{Key: film.title}, &core.Title{Key: episode.title, ShowKey: episode.show}
+	if b.OwnFilesRevision(anEpisode) == 0 || b.OwnFilesRevision(aFilm) != 0 {
+		t.Error("measuring a file is news for the pages of its own title, and only for those")
+	}
+	revision := b.OwnFilesRevision(aFilm)
 	a.OwnFilesChanged()
-	waitUntil(t, "B forgets the film's copy", func() bool { return !seen(film) && b.OwnFilesRevision() != revision })
+	waitUntil(t, "B forgets the film's copy", func() bool { return !seen(film) && b.OwnFilesRevision(aFilm) != revision })
 }

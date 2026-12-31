@@ -59,6 +59,33 @@ func sameCut(a, b time.Duration) bool {
 	return a > 0 && b > 0 && (a-b).Abs() <= max(2*time.Second, a/100)
 }
 
+// ownFileSince reports that Play no longer goes on with the copy played last, as
+// ownFileToResume and an open of that copy would find: it was a library file that is
+// gone, or a film begun on a copy from the net now has the owner's own file.
+func (m *Manager) ownFileSince(ctx context.Context, user *core.User, title *core.Title, caps core.ClientCaps, played *ResumePoint) bool {
+	own, ok := m.deps.Resolver.(interface {
+		OwnFileSince(context.Context, core.ResolveRequest, core.Release) (core.Release, bool)
+	})
+	if !ok || title == nil {
+		return false
+	}
+	u := m.effectiveResolveUser(ctx, *user)
+	req := core.ResolveRequest{Title: title, Client: caps, User: &u}
+	file, gone := own.OwnFileSince(ctx, req, played.Release)
+	if gone || file.ID == "" || !isAutoVersionSelector(played.VersionSelector) || m.deps.ExternalMediaInfo == nil || m.deps.State == nil {
+		return gone
+	}
+	if reader, ok := m.deps.Resolver.(viewerChoiceReader); ok && reader.ActiveViewerChoiceRelease(ctx, req) != "" {
+		return false
+	}
+	watched, err := m.deps.State.Get(ctx, user.ID, title.Key)
+	if err != nil || watched.ViewOffset <= 0 {
+		return false
+	}
+	facts, known := m.deps.ExternalMediaInfo(title, file, "")
+	return known && sameCut(watched.Duration, facts.Duration)
+}
+
 // ownFileToResume is the owner's own file for a film that was begun on a copy
 // from the net, because the file came later or could not be read then. The film
 // goes on there at the same place. The copy goes on when the file is another

@@ -762,7 +762,7 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 	positional := positionalMenu(req)
 	var pool positionalPool
 	savedRows := false // the fixed rows show saved copies until a search ran
-	var autoRemembered bool
+	var autoRemembered, startsOnFile bool
 	var autoReason core.AutoSelectionReason
 	var titleVC *ViewerChoice
 	ownerPin, hasOwnerPin := s.playbackPin(ctx, req.Title.Key)
@@ -916,7 +916,7 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 				auto, autoRemembered = playedRel, false
 			}
 			if file := s.newStartFile(ctx, req, profile, all); file.ID != "" {
-				auto, autoRemembered = file, false
+				auto, autoRemembered, startsOnFile = file, false, true
 			}
 			if !autoRemembered && !hasOwnerPin {
 				if auto.ID != "" && auto.ID == req.PlayedRelease && req.Client.Protocol == "vela" && !core.IsExplicitVersionSlotSelector(req.PlayedSelector) {
@@ -1022,7 +1022,7 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 				info.SyntheticBitrate = true
 			}
 		}
-		v := core.ReleaseVariant{ID: slot.id(), Label: label, FixedLabel: onePerResolution, Auto: i == 0, Edition: r.Info.Edition, Release: r, Info: info}
+		v := core.ReleaseVariant{ID: slot.id(), Label: label, FixedLabel: onePerResolution, Auto: i == 0, StartsOnFile: i == 0 && startsOnFile, Edition: r.Info.Edition, Release: r, Info: info}
 		if labels {
 			v.Remembered = i == 0 && autoRemembered
 			if i == 0 && !placeholder {
@@ -1473,6 +1473,9 @@ func (s *Service) presentResolvedAuto(ctx context.Context, req core.ResolveReque
 		return versions
 	}
 	rel := pick.release
+	if len(versions) > 0 && versions[0].StartsOnFile && versions[0].Release.ID != rel.ID {
+		return versions // the last Play was before this file, or was resumed on another
+	}
 	if isNativeLocalFile(rel) {
 		allowed := s.nativeLocalFilesFor(ctx, req)
 		index := slices.IndexFunc(allowed, func(r core.Release) bool { return r.GUID == rel.GUID })

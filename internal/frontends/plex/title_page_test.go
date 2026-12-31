@@ -26,7 +26,7 @@ func (*titlePageTestSource) Variants(context.Context, frontend.ResolveRequest, i
 	return nil, nil
 }
 
-func (s *titlePageTestSource) OwnFilesRevision() uint64 { return s.files.Load() }
+func (s *titlePageTestSource) OwnFilesRevision(*frontend.Title) uint64 { return s.files.Load() }
 
 func (s *titlePageTestSource) RefillSearchCache(*frontend.Title) <-chan struct{} {
 	s.refills.Add(1)

@@ -77,7 +77,7 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 	if err != nil || rp == nil || rp.Release.ID == "" || rp.payloadHash() == "" || m.releaseNeedsStallVerification(key, rp.Release.ID) {
 		return core.MediaInfo{}, core.Release{}, "", false
 	}
-	if m.autoMovedOn(ctx, user, key, caps, rp) {
+	if m.autoMovedOn(ctx, user, key, caps, rp) || m.ownFileSince(ctx, user, known, caps, rp) {
 		return core.MediaInfo{}, core.Release{}, "", false
 	}
 	facts := m.persistedProbeInfoHash(ctx, user.ID, key, rp.Release.ID, rp.payloadHash())

@@ -27,11 +27,11 @@ type titlePageSource interface {
 
 // titlePageFiles changes with the files in the owner's libraries. What was looked up
 // for a page holds until then.
-type titlePageFiles interface{ OwnFilesRevision() uint64 }
+type titlePageFiles interface{ OwnFilesRevision(*frontend.Title) uint64 }
 
-func (s *Server) titlePageRevision() uint64 {
+func (s *Server) titlePageRevision(t *frontend.Title) uint64 {
 	if files, ok := s.svc().variants.(titlePageFiles); ok {
-		return files.OwnFilesRevision()
+		return files.OwnFilesRevision(t)
 	}
 	return 0
 }
@@ -118,7 +118,7 @@ func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool, 
 	device := titlePageDeviceFor(pr)
 	searchAll := s.cfg().Resolver.SearchAllOnTitleOpen
 	state := &s.titlePages
-	now, files := s.now(), s.titlePageRevision()
+	now, files := s.now(), s.titlePageRevision(t)
 	state.mu.Lock()
 	if state.closed || s.ctx.Err() != nil {
 		state.mu.Unlock()
@@ -235,7 +235,7 @@ func (s *Server) projectTitlePageFacts(pr *Request, t *frontend.Title, md *model
 	if len(md.Media) == 0 || pr.detailTracksKnown || pr.playbackMetadata || pr.playIntentVersionKey == t.Key {
 		return
 	}
-	files := s.titlePageRevision()
+	files := s.titlePageRevision(t)
 	s.titlePages.mu.Lock()
 	page := s.titlePages.pages[titlePageDeviceFor(pr)]
 	var info frontend.MediaInfo

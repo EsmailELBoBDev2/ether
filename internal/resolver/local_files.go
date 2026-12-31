@@ -214,6 +214,35 @@ func (s *Service) newStartFile(ctx context.Context, req core.ResolveRequest, pro
 	return s.firstLocalFile(core.WithLocalResponse(ctx), s.withClientDeliveryBudget(req), s.cachedSearchRequest(req.Title), profile, slices.Clone(known))
 }
 
+// OwnFileSince is what became of the copy played last since then: gone reports that it
+// was a library file that is no longer there for this viewer. For a copy from the net,
+// file is the owner's own file that Auto takes now. It opens nothing.
+func (s *Service) OwnFileSince(ctx context.Context, req core.ResolveRequest, played core.Release) (file core.Release, gone bool) {
+	if req.Title == nil || s.indexer == nil {
+		return core.Release{}, false
+	}
+	if req.User != nil {
+		ctx = core.WithCatalogViewer(ctx, req.User)
+	}
+	search := s.cachedSearchRequest(req.Title)
+	if played.OwnLocalFile() {
+		return core.Release{}, !slices.ContainsFunc(s.localFilesFor(ctx, search), func(r core.Release) bool { return r.GUID == played.GUID })
+	}
+	if !s.mayHaveLocalFileFor(ctx, search) {
+		return core.Release{}, false
+	}
+	files := slices.DeleteFunc(slices.Clone(s.localFilesFor(ctx, search)), func(r core.Release) bool { return !r.OwnLocalFile() })
+	if len(files) == 0 {
+		return core.Release{}, false
+	}
+	if pin, _ := s.pinForResolve(ctx, req); pin != nil {
+		return core.Release{}, false
+	}
+	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
+	req.Client = s.playbackRankingCaps(dec.caps)
+	return s.firstLocalFile(core.WithLocalResponse(ctx), s.withClientDeliveryBudget(req), search, dec.profile, files), false
+}
+
 // ResolveOwnFile is the owner's own file for an Auto play, or nil when there is
 // none that fits. It asks nobody else.
 func (s *Service) ResolveOwnFile(ctx context.Context, req core.ResolveRequest) *core.Resolution {

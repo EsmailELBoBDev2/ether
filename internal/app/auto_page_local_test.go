@@ -21,7 +21,7 @@ type localPage struct {
 	root  int64
 }
 
-func newLocalPage(t *testing.T, p core.Protocol, online int64) *localPage {
+func newLocalPage(t *testing.T, p core.Protocol, online int64, minSizeMBPerMin float64) *localPage {
 	t.Helper()
 	f := &localPage{fallbackPage: &fallbackPage{t: t, dir: t.TempDir(), p: p,
 		media: &pageMedia{operabilityMedia: &operabilityMedia{tmdb: online, relID: "A", body: make([]byte, 8<<20)}}}, files: t.TempDir()}
@@ -33,7 +33,7 @@ func newLocalPage(t *testing.T, p core.Protocol, online int64) *localPage {
 	// The limits for copies on the net do not shut out a file the owner has.
 	if err := f.a.cfg.Update(func(c *config.Config) error {
 		for i := range c.Quality.Profiles {
-			c.Quality.Profiles[i].MinSizeMBPerMin = 1
+			c.Quality.Profiles[i].MinSizeMBPerMin = minSizeMBPerMin
 		}
 		return nil
 	}); err != nil {
@@ -101,7 +101,7 @@ func TestPageNamesTheBetterLocalFileAsPlayOpensIt(t *testing.T) {
 	const small, big = "Test Movie (2000) Bluray-1080p REMUX.mp4", "Test Movie (2000) Bluray-2160p REMUX.mp4"
 	for _, p := range []core.Protocol{"jellyfin", "emby", "silo", "vela", "plex"} {
 		t.Run(string(p), func(t *testing.T) {
-			f := newLocalPage(t, p, 999)
+			f := newLocalPage(t, p, 999, 1)
 			var last *core.PlaySession
 			agree := func(when, want string, marks ...string) {
 				t.Helper()
@@ -141,6 +141,81 @@ func TestPageNamesTheBetterLocalFileAsPlayOpensIt(t *testing.T) {
 			}
 			f.change(big, localmedia.OpAdded)
 			agree("back", big, "=4K", "=4k", "=2160", "· 4K")
+		})
+	}
+}
+
+// putBack is a file that was gone and is there again.
+func (f *localPage) putBack(name string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.files, name), append([]byte(name), bytes.Repeat([]byte("x"), 8<<20)...), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+	f.change(name, localmedia.OpAdded)
+}
+
+// leave ends the play where the viewer stopped: at the very start, or in the middle of the film.
+func (f *localPage) leave(ps *core.PlaySession, at time.Duration) {
+	f.t.Helper()
+	f.a.playback.Stop(ps.ID)
+	if at > 0 {
+		if err := f.a.state.Progress(f.t.Context(), f.v.ID, pageFilm.Key, at, 90*time.Minute, "stopped"); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if err := f.a.state.Flush(f.t.Context()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// A viewer looks into a film and leaves. The copy played last is what the page goes on
+// with only where Play does: not when its file is gone, not when the film starts anew,
+// and not when the owner's own file takes over a film begun on a copy from the net.
+func TestPageNamesWhatPlayOpensAfterTheViewerLeft(t *testing.T) {
+	const small, big = "Test Movie (2000) Bluray-1080p REMUX.mp4", "Test Movie (2000) Bluray-2160p REMUX.mp4"
+	marks := map[string][]string{small: {"1080"}, big: {"=4K", "=4k", "=2160", "· 4K"}}
+	for _, p := range []core.Protocol{"jellyfin", "emby", "silo", "vela", "plex"} {
+		t.Run(string(p), func(t *testing.T) {
+			f := newLocalPage(t, p, 999, 0)
+			agree := func(when, want string) *core.PlaySession {
+				t.Helper()
+				var label string
+				for range 3 {
+					label, _, _ = f.c.labelAndTracks(p)
+					time.Sleep(200 * time.Millisecond)
+				}
+				ps := f.play("", strings.ReplaceAll(when, " ", "-"))
+				if ps.Resolution.Release.Name != want {
+					t.Errorf("%s: Play opened %s, want %s", when, ps.Resolution.Release.Name, want)
+				}
+				if !slices.ContainsFunc(marks[want], func(m string) bool { return strings.Contains(label, m) }) {
+					t.Errorf("%s: Play opens %s, the page names %s", when, ps.Resolution.Release.Name, label)
+				}
+				// The film arrives at the player.
+				if note := f.a.resolver.PrepareDeliveredAutoNote(t.Context(), core.ResolveRequest{Title: &pageFilm, Client: ps.Client, User: f.v}, ps.Resolution); note != nil {
+					note()
+				}
+				return ps
+			}
+			begun := f.play("", "net")
+			f.leave(begun, 10*time.Minute)
+			f.c.labelAndTracks(p)
+			f.add(big)
+			f.watched(agree("the own file takes over", big))
+			f.add(small)
+			for _, at := range []time.Duration{10 * time.Minute, 0} {
+				when := " after " + at.String()
+				f.leave(agree("first"+when, big), at)
+				f.c.labelAndTracks(p) // the page is open when the files change
+				f.remove(big)
+				f.leave(agree("gone"+when, small), at)
+				f.c.labelAndTracks(p)
+				f.putBack(big)
+				if at > 0 {
+					f.watched(agree("half watched on the other file", small))
+				}
+				f.watched(agree("back"+when, big))
+			}
 		})
 	}
 }

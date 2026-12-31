@@ -1551,7 +1551,7 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	perftrace.CataloguePhase(r.Context(), "season_children")
-	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), key), v, device(r), key, q)
+	page, err := i.listChildren(frontend.WithColdDetail(r.Context(), key), r, v, key, q)
 	if err != nil {
 		writeShowLookupError(w, r, err)
 		return
@@ -1973,7 +1973,11 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		if key.Kind() == frontend.KindShow && q.Recursive && len(q.Types) == 1 && q.Types[0] == frontend.TypeEpisode {
 			i.seriesPlayQuery(r, v, &q)
 		}
-		page, err = i.host.Experience.Children(r.Context(), v, device(r), key, q)
+		if countOnly {
+			page, err = i.host.Experience.Children(r.Context(), v, device(r), key, q)
+		} else {
+			page, err = i.listChildren(r.Context(), r, v, key, q)
+		}
 		if key.Kind() == frontend.KindCollection && err == nil {
 			detail, e := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: v, Device: device(r), Key: key})
 			if e == nil && detail.Collection != nil && detail.Collection.RankedTop10 {
@@ -2371,7 +2375,7 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 			}
 			sq := q
 			sq.Types, sq.Recursive, sq.Season = nil, false, nil
-			page, cerr := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), seasonKey), v, device(r), seasonKey, sq)
+			page, cerr := i.listChildren(frontend.WithColdDetail(r.Context(), seasonKey), r, v, seasonKey, sq)
 			if cerr != nil {
 				if errors.Is(cerr, frontend.ErrNotFound) {
 					i.page(w, r, v, frontend.Page{}, q.Offset)
@@ -2412,7 +2416,7 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 		ctx, pending = frontend.WithPendingEpisodeList(ctx, key)
 		ctx = frontend.WithCompleteEpisodeList(ctx, key)
 	}
-	page, err := i.host.Experience.Children(ctx, v, device(r), key, q)
+	page, err := i.listChildren(ctx, r, v, key, q)
 	if errors.Is(err, frontend.ErrDetailPending) {
 		w.Header().Set("Cache-Control", "no-store")
 		i.pageWithVersion(w, r, v, frontend.Page{}, q.Offset, q.StartAt, version)

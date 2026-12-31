@@ -52,16 +52,6 @@ func (s *Service) transferViewerPlaces() bool {
 	return true
 }
 
-// RetireViewerLogin only matches the original random holder, never a reused
-// slot. The caller has confirmed the worker boot has ended.
-func (s *Service) RetireViewerLogin(ctx context.Context, node, holder string) error {
-	if node == "" || holderNode(holder) != node {
-		return nil
-	}
-	_, err := s.o.DB.ExecContext(ctx, "DELETE FROM livetv_login_slots WHERE holder=?", holder)
-	return err
-}
-
 type viewerGuard struct {
 	s     *Service
 	until time.Time

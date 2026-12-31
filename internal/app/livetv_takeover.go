@@ -218,13 +218,8 @@ func (a *App) lostLiveWorker(ctx context.Context, p *routedPlay, id string) bool
 	ctx, done := context.WithTimeout(ctx, 3*time.Second)
 	defer done()
 	p.mu.Lock()
-	worker, boot, holder := p.worker, p.boot, p.holder
+	worker, boot := p.worker, p.boot
 	p.mu.Unlock()
-	retire := func() {
-		if holder != "" && a.playStore().Current(ctx, p.snapshotRecord()) {
-			_ = a.livetv.RetireViewerLogin(ctx, worker, holder)
-		}
-	}
 	var previousRefusal bool
 	for ctx.Err() == nil {
 		check, cancel := context.WithTimeout(ctx, time.Second)
@@ -245,7 +240,8 @@ func (a *App) lostLiveWorker(ctx context.Context, p *routedPlay, id string) bool
 			found := false
 			for _, n := range nodes {
 				if n.Live && worker != "" && n.ID == worker && n.Incarnation != "" && n.Incarnation != boot {
-					retire()
+					// Membership changes where we can tune. It says
+					// nothing about who still reads a provider line.
 					return true
 				}
 				if n.Live && liveRoute(n) == livetv.SessionRoute(id) {

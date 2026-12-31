@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clusterplayback/playstate"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv"
 )
@@ -125,5 +126,49 @@ func TestLiveChannelAcrossDoors(t *testing.T) {
 	}
 	if a.livetv.Running(info.ID) {
 		t.Fatal("legacy worker kept running")
+	}
+}
+
+// A fresh worker boot makes the old address unusable, even if a paused
+// process still owns a login. Recovery may only use normal slot admission.
+func TestLiveNewBootKeepsProviderHold(t *testing.T) {
+	pair := newServerPair(t)
+	a, b := pair.apps[0], pair.apps[1]
+	ctx := t.Context()
+	until(t, "takeover peer", func() bool { return a.playStore().Enabled() })
+	worker := b.cluster.Self()
+	old := "00000000-0000-8000-8000-" + livetv.ViewerRoute(worker.ID, "previous-boot")
+	rec, err := a.playStore().Save(ctx, playstate.PlayRecord{Kind: "live", ID: old, Viewer: pair.owner, Device: "tv", Payload: []byte("{}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.playStore().Stop(ctx, rec)
+	for _, tc := range []struct {
+		name string
+		hold time.Duration
+	}{{"renewing viewer", 6 * time.Second}, {"recording sharing the line", livetv.LoginPlaceFor}} {
+		t.Run(tc.name, func(t *testing.T) {
+			holder := worker.ID + ".still-held"
+			p := &routedPlay{id: old, current: old, worker: worker.ID, boot: "previous-boot", holder: holder, record: rec}
+			until := time.Now().Add(tc.hold).UnixMilli()
+			if _, err := b.db.ExecContext(ctx, "INSERT INTO livetv_login_slots(source_id,login_id,slot,holder,until_ms) VALUES (?,?,0,?,?)", tc.name, "primary", holder, until); err != nil {
+				t.Fatal(err)
+			}
+			defer b.db.ExecContext(ctx, "DELETE FROM livetv_login_slots WHERE source_id=?", tc.name)
+			if tc.hold != livetv.LoginPlaceFor {
+				held, err := b.livetv.RenewViewerPlaces(ctx, worker.ID, []string{holder})
+				if err != nil || len(held) != 1 {
+					t.Fatal("old holder did not renew", err)
+				}
+			}
+			if !a.lostLiveWorker(ctx, p, old) {
+				t.Fatal("previous boot still routable")
+			}
+			var remaining int64
+			err := b.db.QueryRowContext(ctx, "SELECT until_ms FROM livetv_login_slots WHERE source_id=? AND holder=?", tc.name, holder).Scan(&remaining)
+			if err != nil || remaining < until-1000 {
+				t.Fatalf("boot change freed or shortened a live provider hold: %v, %d", err, remaining)
+			}
+		})
 	}
 }

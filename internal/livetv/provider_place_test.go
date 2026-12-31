@@ -285,9 +285,6 @@ func TestThawedViewerChecksHolderBeforeReading(t *testing.T) {
 	if n, err := body.Read(make([]byte, 1)); n != 0 || err == nil || raw.Len() != len("must not read") || cut.Err() == nil {
 		t.Fatal("the old worker read after its line was taken")
 	}
-	if err := s.RetireViewerLogin(t.Context(), "worker", l.holder); err != nil {
-		t.Fatal(err)
-	}
 	var holder string
 	if err := s.o.DB.QueryRowContext(t.Context(), "SELECT holder FROM livetv_login_slots").Scan(&holder); err != nil || holder != "other.new" {
 		t.Fatalf("removed replacement holder: %q %v", holder, err)

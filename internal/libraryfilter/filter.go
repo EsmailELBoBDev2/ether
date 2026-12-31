@@ -1596,7 +1596,8 @@ func (f *Filter) CatchCountsSQL() (string, []any) {
 
 // BindCatalogue compiles compound conditions using the catalogue's indexed
 // browse compiler. It returns a copy; shared policies remain immutable.
-func (f *Filter) BindCatalogue(compile func(core.Filter) (string, []any, error), evaluate func(context.Context, string, []any, *core.Title) bool, bindLibrary func(core.LibraryID, string) (string, []any, func(context.Context, *core.Title) bool)) (*Filter, error) {
+// evaluator makes the single-title check of one compiled predicate.
+func (f *Filter) BindCatalogue(compile func(core.Filter) (string, []any, error), evaluator func(string, []any) func(context.Context, *core.Title) bool, bindLibrary func(core.LibraryID, string) (string, []any, func(context.Context, *core.Title) bool)) (*Filter, error) {
 	if f == nil {
 		return f, nil
 	}
@@ -1619,7 +1620,7 @@ func (f *Filter) BindCatalogue(compile func(core.Filter) (string, []any, error),
 			}
 			c.predicateSQL = q
 			c.predicateArgs = a
-			c.predicateMatch = func(ctx context.Context, t *core.Title) bool { return evaluate(ctx, q, a, t) }
+			c.predicateMatch = evaluator(q, a)
 		}
 		c.children = append([]condition(nil), c.children...)
 		for i, child := range c.children {

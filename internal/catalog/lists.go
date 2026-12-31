@@ -2292,6 +2292,7 @@ func (c *Catalog) byExternalID(ctx context.Context, source, id string, typ core.
 
 // Apply the same release rule to remote lists and cached responses as SQL reads.
 func (c *Catalog) releasedTitles(ctx context.Context, items []core.Title) []core.Title {
+	ctx = c.judgeTogether(ctx, items)
 	out := make([]core.Title, 0, len(items))
 	for _, t := range items {
 		if !t.Adult && t.IsReleased(c.now()) && c.visibleFor(ctx, c.visibilityFor(ctx), &t) {

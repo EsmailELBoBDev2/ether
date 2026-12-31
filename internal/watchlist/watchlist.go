@@ -543,7 +543,7 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 // policyFor reads u's policy evidence for titles once, so the checks of
 // those titles on the returned context read none.
 func (s *Service) policyFor(ctx context.Context, u *core.User, titles []core.Title) context.Context {
-	if s.o.PreparePolicy == nil || s.o.Allowed == nil || u == nil || u.IsOwner || len(titles) == 0 {
+	if s.o.PreparePolicy == nil || s.o.Allowed == nil || u == nil || len(titles) == 0 {
 		return ctx
 	}
 	return s.o.PreparePolicy(ctx, u, titles)

@@ -1567,7 +1567,7 @@ func (e *Engine) policyFor(ctx context.Context, user *core.User, titles []core.T
 	if e.opts.Allowed == nil {
 		return nil
 	}
-	if e.opts.PreparePolicy != nil && user != nil && !user.IsOwner && len(titles) != 0 {
+	if e.opts.PreparePolicy != nil && user != nil && len(titles) != 0 {
 		ctx = e.opts.PreparePolicy(ctx, user, titles)
 	}
 	return func(t *core.Title) bool { return e.opts.Allowed(ctx, user, t) }

@@ -236,6 +236,7 @@ func (c *Catalog) FilterVisibility(ctx context.Context, ts []core.Title) []core.
 		}
 	}
 	ts = out
+	ctx = c.judgeTogether(ctx, ts)
 	// Remote search summaries omit countries, and may omit genres. They also
 	// omit certification (movieToTitle / tvToTitle). Read the distinct
 	// candidates together, keeping their original positions in idx.
@@ -546,17 +547,7 @@ func (c *Catalog) bindCataloguePredicates(ctx context.Context, f *libraryfilter.
 			where = "1=1"
 		}
 		return where, args, err
-	}, func(ctx context.Context, q string, args []any, t *core.Title) bool {
-		if t == nil || t.Key == 0 {
-			return false
-		}
-		// Direct lookup decisions use one indexed point read, on the
-		// request's context. Browse, counts and facets evaluate the complete
-		// policy in their existing SQL statement.
-		var count int
-		err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t WHERE t.key=? AND (`+q+`)`, append([]any{int64(t.Key)}, args...)...).Scan(&count)
-		return err == nil && count > 0
-	}, bindLibrary)
+	}, c.ruleMatcher, bindLibrary)
 }
 
 // CompileLibraryRules validates library writes using the same bound predicates
@@ -569,6 +560,7 @@ func (c *Catalog) CompileLibraryRules(ctx context.Context, rules []core.LibraryE
 // candidate window. Strict rules with incomplete metadata share one
 // indexed detail check per batch instead of probing each title.
 func (c *Catalog) searchVisibilityMask(ctx context.Context, f *libraryfilter.Filter, items []core.Title, local map[core.RatingKey]bool) []uint64 {
+	ctx = c.judgeTogether(ctx, items)
 	mask := make([]uint64, (len(items)+63)/64)
 	mark := func(i int) { mask[i/64] |= 1 << (i % 64) }
 	viewer := core.CatalogViewerID(ctx)

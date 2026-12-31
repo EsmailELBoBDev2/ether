@@ -132,9 +132,9 @@ func (d *Discovery) prepareLibraryWindow(ctx context.Context, u *core.User, keys
 }
 
 // preparesPolicy reports whether u's checks read policy evidence that a
-// batch can read first. An owner's never do.
+// batch can read first. An owner's do too: library rules hide from them.
 func (d *Discovery) preparesPolicy(u *core.User) bool {
-	return d.PreparePolicy != nil && d.allowed != nil && u != nil && !u.IsOwner
+	return d.PreparePolicy != nil && d.allowed != nil && u != nil
 }
 
 // policyAllowed checks rating and safety policy without library access. A title

@@ -4078,6 +4078,12 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 	if isEpisode && sreq.Season == 0 {
 		titleOK = titleOK || is(releaseparse.SaidSpecial, names) || is(releaseparse.SaidSpecial, aliases)
 	}
+	// An answer to a question asked by ID may leave small words out of the title.
+	if !titleOK && !mapped && askedByID(rel, sreq) {
+		titleOK = slices.ContainsFunc(expectedTitlesFor(t, sreq), func(want string) bool {
+			return releaseparse.MissesSmallWords(rel.Info.Title, want)
+		})
+	}
 	if titleOK && !idMatch && releaseparse.SeriesRegionConflicts(rel.Info.Title, wantTitle, t.Countries) {
 		titleOK = false
 	}
@@ -4154,6 +4160,22 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 		}
 	}
 	return ""
+}
+
+// askedByID reports that the release came back for a question that named the
+// wanted title by its ID.
+func askedByID(rel core.Release, sreq core.SearchRequest) bool {
+	ids := []core.IDs{rel.StremioMovieLookup}
+	if sreq.Type == core.TypeEpisode {
+		ids = []core.IDs{{IMDB: rel.StremioEpisodeIMDb}, rel.StremioHTTPEpisodeLookup}
+	}
+	if rel.TitleIDsEchoed {
+		ids = append(ids, rel.TitleIDs)
+	}
+	return slices.ContainsFunc(ids, func(id core.IDs) bool {
+		match, conflict := releaseparse.CompareTitleIDs(id, sreq.IDs)
+		return match && !conflict
+	})
 }
 
 func expectedTitlesFor(t *core.Title, sreq core.SearchRequest) []string {

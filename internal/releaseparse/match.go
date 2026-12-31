@@ -990,8 +990,38 @@ func SeriesTitleUnknown(name string) bool {
 	return reSE.FindString(label) == label || reXEpisode.FindString(label) == label || reBareEpisode.FindString(label) == label
 }
 
+// smallWords are the articles, prepositions and conjunctions a file name often
+// leaves out of a title.
+var smallWords = map[string]bool{
+	"a": true, "an": true, "the": true, "of": true, "and": true,
+	"de": true, "del": true, "la": true, "las": true, "el": true, "los": true, "y": true,
+	"le": true, "les": true, "du": true, "des": true, "et": true,
+	"il": true, "lo": true, "di": true, "da": true, "do": true, "dos": true, "das": true, "e": true,
+	"der": true, "und": true, "von": true,
+}
+
+// MissesSmallWords reports that name is title with small words left out and
+// nothing else different ("casa flores" for "La casa de las flores"). It is only
+// for a name that answers a question asked by ID.
+func MissesSmallWords(name, title string) bool {
+	got, want := strings.Fields(NormalizeTitle(name)), strings.Fields(NormalizeTitle(title))
+	if len(got) >= len(want) || !slices.ContainsFunc(got, func(w string) bool { return !smallWords[w] }) {
+		return false
+	}
+	found := 0
+	for _, word := range want {
+		if found < len(got) && got[found] == word {
+			found++
+		} else if !smallWords[word] {
+			return false
+		}
+	}
+	return found == len(got)
+}
+
 // SeriesTitleConflicts checks readable add-on titles against the catalogue
 // series and its aliases. Regional contradictions take precedence over aliases.
+// An add-on is asked by ID, so a name may leave small words out.
 func SeriesTitleConflicts(name, want string, countries, aliases []string) bool {
 	if want == "" || SeriesTitleUnknown(name) {
 		return false
@@ -1001,7 +1031,8 @@ func SeriesTitleConflicts(name, want string, countries, aliases []string) bool {
 	}
 	stripped, _ := StripTrailingLanguage(name)
 	match := func(title string) bool {
-		return EpisodeSeriesMatches(name, title) || (stripped != "" && EpisodeSeriesMatches(stripped, title))
+		return EpisodeSeriesMatches(name, title) || MissesSmallWords(name, title) ||
+			stripped != "" && (EpisodeSeriesMatches(stripped, title) || MissesSmallWords(stripped, title))
 	}
 	return !match(want) && !slices.ContainsFunc(aliases, match)
 }

@@ -266,6 +266,9 @@ func (a *App) lostLiveWorker(ctx context.Context, p *routedPlay, id string) bool
 		check, cancel := context.WithTimeout(ctx, time.Second)
 		running, err := sendLiveTVWorker[bool](check, a, "running", liveTVWorkRequest{ID: id})
 		cancel()
+		if errors.Is(err, errLiveReleased) {
+			return true
+		}
 		if err == nil {
 			if !running {
 				a.cleanupLiveTVSession(id)

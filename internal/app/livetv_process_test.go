@@ -90,7 +90,15 @@ func runLiveProcess(t *testing.T, mode string) {
 		p.database = os.Getenv("ETHER_TEST_LIVE_DB")
 		p.startMember(t, filepath.Join(dir, "a"), 0, true)
 		a := p.apps[0]
-		defer a.startLiveTVPlacement(ctx)()
+		// As in the server, the signal that stops it ends Live TV placement
+		// while it is still draining.
+		serving := ctx
+		if os.Getenv("ETHER_TEST_LIVE_MODE") == "stop" {
+			signalled, done := signal.NotifyContext(ctx, syscall.SIGTERM)
+			defer done()
+			serving = signalled
+		}
+		defer a.startLiveTVPlacement(serving)()
 		tok, _, err := clusterconfig.NewToken(ctx, a.db, a.cfg, p.database, time.Hour)
 		check(err)
 		owner, err := a.users.Owner(ctx)
@@ -139,10 +147,8 @@ func runLiveProcess(t *testing.T, mode string) {
 		master := "/jellyfin/Videos/" + item + "/master.m3u8?" + url.Values{"MediaGrant": {grant}, "PlaySessionId": {pub.ID}, "MediaResource": {resource}}.Encode()
 		publish("opened", opened{master, pub.ID, item})
 		if os.Getenv("ETHER_TEST_LIVE_MODE") == "stop" {
-			stop, done := signal.NotifyContext(ctx, syscall.SIGTERM)
-			defer done()
 			publish("waiting", true)
-			<-stop.Done()
+			<-serving.Done()
 			a.beginDoorDrain()
 			a.drainPrivate()
 			return

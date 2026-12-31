@@ -491,6 +491,9 @@ type App struct {
 	notifications     *notify.Service
 	livetv            *livetv.Service
 	liveTVWorker      atomic.Bool
+	// liveTVReleased: this server gave Live TV up and reads nothing of it.
+	liveTVReleased atomic.Bool
+	endLiveTV      func() // ends Live TV placement; nil on a server without a cluster
 	// liveTVStandIn: this full server serves Live TV while the dedicated
 	// node is not a live placement candidate. liveTVLockWait: Live TV is
 	// wanted here but another node still holds the placement lock.

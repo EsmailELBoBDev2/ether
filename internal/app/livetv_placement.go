@@ -258,11 +258,15 @@ func (a *App) autoAssignLiveTV(ctx context.Context) {
 // Neither draining nor losing the chosen node removes the saved placement:
 // while it is unavailable, full servers serve Live TV, and they hand it back
 // when it returns.
+//
+// Placement outlives the signal that stops the server. Live TV ends when the
+// drain has handed the plays over (drainPrivate), or when the stop returned here
+// is called.
 func (a *App) startLiveTVPlacement(ctx context.Context) func() {
 	if !a.clustered() || a.livetv == nil {
 		return func() {}
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -284,7 +288,8 @@ func (a *App) startLiveTVPlacement(ctx context.Context) func() {
 		defer close(asked)
 		a.runPlaceQuestions(ctx)
 	}()
-	return func() { cancel(); <-done; <-asked }
+	a.endLiveTV = func() { cancel(); <-done; <-asked }
+	return a.endLiveTV
 }
 
 // liveTVPlacer owns this node's Live TV placement lock. Only the placement
@@ -357,6 +362,7 @@ func (p *liveTVPlacer) step(ctx context.Context) {
 	}
 	p.serving = true
 	a.liveTVRequests.Store(&lifecycle.Group{})
+	a.liveTVReleased.Store(false)
 	a.liveTVWorker.Store(true)
 	a.livetv.InvalidatePlacedGuide()
 	a.livetv.ReconcileEnabled()
@@ -402,6 +408,7 @@ func (p *liveTVPlacer) release() {
 		p.lock.Release()
 	}
 	p.serving, p.lock = false, nil
+	a.liveTVReleased.Store(true)
 	a.beatLiveTVPlacement()
 }
 

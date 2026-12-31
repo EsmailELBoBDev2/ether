@@ -434,12 +434,20 @@ func (a *App) drainPrivate() {
 		a.playback.SetDraining(true)
 	}
 	a.stepDownForShutdown()
-	if a.deployment.autoManaged && a.plays != nil && a.doorDrain.target != "" {
+	handsOver := a.deployment.autoManaged && a.plays != nil && a.doorDrain.target != ""
+	if handsOver {
 		// Run and the private supervisor can both enter here. Share one
 		// deadline so the second call cannot add another drain interval.
 		if left := time.Until(a.doorDrain.until); left > 0 {
 			time.Sleep(left)
 		}
+	}
+	// The server that takes over watches through this one until the address
+	// has moved. Then Live TV ends here, and that server reads the channel.
+	if a.endLiveTV != nil {
+		a.endLiveTV()
+	}
+	if handsOver {
 		return
 	}
 	drainSeconds := a.deployment.settings.DrainSeconds

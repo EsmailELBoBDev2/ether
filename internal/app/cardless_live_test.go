@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -210,5 +211,51 @@ func TestCardlessViewerJoinsRecording(t *testing.T) {
 	o.recorded()
 	defer o.watch(0, "one")()
 	defer o.watch(1, "two")()
+	o.oneLine()
+}
+
+// A server that gives Live TV up has ended what it read, and says so: the
+// server a viewer is on takes the channel on at once, while the other is still
+// there. A plain 503 would be a fault, and faults are waited out.
+func TestReleasedServerHandsItsChannelOn(t *testing.T) {
+	o := newOneLinePair(t)
+	ctx := t.Context()
+	home := 0
+	if livetv.ViewerRoute(o.channel, o.pair.apps[1].cluster.Self().ID) < livetv.ViewerRoute(o.channel, o.pair.apps[0].cluster.Self().ID) {
+		home = 1
+	}
+	gone, stays := o.pair.apps[home], o.pair.apps[1-home]
+	s := surfaceLiveTV{app: stays, surface: "plex"}
+	info, err := s.TuneWithSession(ctx, o.viewer, o.channel, core.ClientCaps{ClientID: "tv"}, "tv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop(context.WithoutCancel(ctx), info.ID, o.viewer)
+	read := func() {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.ServePlaylist(w, httptest.NewRequestWithContext(ctx, "GET", "/live/index.m3u8", nil), info.ID, o.viewer)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "#EXTINF:") {
+			t.Fatalf("playlist %d %.180s", w.Code, w.Body.String())
+		}
+	}
+	read()
+	if len(gone.livetv.ViewingSessions()) != 1 || len(stays.livetv.ViewingSessions()) != 0 {
+		t.Fatal("the channel is not read by the server it is at home on")
+	}
+
+	o.leave[home]()
+
+	p, current := stays.routedPlay(info.ID)
+	if p == nil {
+		t.Fatal("no play to hand on")
+	}
+	if _, err := sendLiveTVWorker[bool](ctx, stays, "running", liveTVWorkRequest{ID: current}); !errors.Is(err, errLiveReleased) {
+		t.Fatalf("the server that gave Live TV up answered: %v", err)
+	}
+	until(t, "the server that stays reads the channel", func() bool {
+		read()
+		return len(stays.livetv.ViewingSessions()) == 1
+	})
 	o.oneLine()
 }

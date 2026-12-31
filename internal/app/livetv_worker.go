@@ -35,6 +35,9 @@ const liveTVRequestHeader = "Ether-Live-TV-Request"
 const liveTVPublicPathHeader = "Ether-Live-TV-Public-Path"
 const liveTVErrorHeader = "Ether-Live-TV-Error"
 
+// liveReleasedHeader marks the answer of a server that has given Live TV up.
+const liveReleasedHeader = "Ether-Live-TV-Released"
+
 // The serving node authenticates the client before making this call. The
 // worker reloads the viewer by ID and applies the current household policy.
 type liveTVWorkRequest struct {
@@ -372,6 +375,9 @@ func sendLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 		return out, unavailable(err)
 	}
 	defer resp.Body.Close()
+	if resp.Header.Get(liveReleasedHeader) != "" {
+		return out, errLiveReleased
+	}
 	if input.target != nil && resp.StatusCode == http.StatusServiceUnavailable {
 		return out, errLiveDeclined
 	}
@@ -420,6 +426,12 @@ func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer n
 	sourceRead := member.Caps.Roles.Has(config.RoleSource) && strings.HasPrefix(path, "vod/")
 	if err != nil || (!member.ServerEligible() && !sourceRead) {
 		http.Error(w, "Access denied", http.StatusForbidden)
+		return
+	}
+	// What asks about something this server ran is told that it has ended.
+	if a.liveTVReleased.Load() && (strings.HasPrefix(path, "media/") || path == "control/running") {
+		w.Header().Set(liveReleasedHeader, "1")
+		http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	wanted, dedicated := a.liveTVWanted()
@@ -828,6 +840,9 @@ func (a *App) relayLiveTV(w http.ResponseWriter, r *http.Request, path, rawPath 
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if resp.Header.Get(liveReleasedHeader) != "" {
+				return errLiveReleased
+			}
 			if input != nil {
 				input.holder = resp.Header.Get(liveHolderHeader)
 				resp.Header.Del(liveHolderHeader)

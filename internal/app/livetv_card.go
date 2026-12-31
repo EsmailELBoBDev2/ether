@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -154,6 +155,10 @@ func (in *liveTVWorkRequest) restoreTune(ctx context.Context) context.Context {
 }
 
 var errLiveDeclined = errors.New("live tune not admitted")
+
+// errLiveReleased is a server that has given Live TV up. It ended everything it
+// read first, so what it ran goes on elsewhere at once.
+var errLiveReleased = fmt.Errorf("%w: the server gave Live TV up", core.ErrNotAvailable)
 
 func (a *App) admitCardTune(ctx context.Context, in liveTVWorkRequest) bool {
 	if a.nodeDraining() || !a.autoLiveRelay() || !a.cfg.Get().LiveTV.AppsOffered() {

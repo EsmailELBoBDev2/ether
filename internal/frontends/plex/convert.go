@@ -2085,6 +2085,10 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 			}
 			if i == subSelected {
 				ps.Selected = model.Ptr(true)
+			} else if sel.subtitleSet {
+				// Apple TV turns on a track marked default. Once Ether has
+				// chosen, only its choice may keep the file's mark.
+				ps.Default = nil
 			}
 			ps.DisplayTitle = subtitleDisplayTitle(st)
 			ps.ExtendedDisplayTitle = extendedTitle(st, ps.DisplayTitle, strings.ToUpper(plexCodec(st.Codec)))

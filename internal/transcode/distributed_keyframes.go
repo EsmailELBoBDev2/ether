@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -25,11 +26,14 @@ func ValidateDistributedKeyframes(info core.MediaInfo) bool {
 	return true
 }
 
-// WithoutUnusedKeyframes returns req as another node needs it. Converted video
-// is cut by time and keyed by the encoder, so the source index is left out when
-// neither the decision nor any quality variant copies the video. The index is
-// removed whole, never shortened. req is a copy: the caller keeps its own index.
-func WithoutUnusedKeyframes(req core.HLSRequest) core.HLSRequest {
+// ForAnotherNode returns req as another node needs it. Converted video is cut
+// by time and keyed by the encoder, so the source index is left out when neither
+// the decision nor any quality variant copies the video. The index is removed
+// whole, never shortened. A subtitle file beside the film is this server's to
+// deliver: one nobody selected is nothing a converter reads, and is left out
+// too. req is a copy: the caller keeps its own index and tracks.
+func ForAnotherNode(req core.HLSRequest) core.HLSRequest {
+	req.Info.Streams = withoutUnselectedSidecars(req)
 	if !req.Decision.EncodesVideo(req.Info) {
 		return req
 	}
@@ -40,6 +44,19 @@ func WithoutUnusedKeyframes(req core.HLSRequest) core.HLSRequest {
 	}
 	req.Info.Keyframes = nil
 	return req
+}
+
+// withoutUnselectedSidecars leaves req's own slice as it is.
+func withoutUnselectedSidecars(req core.HLSRequest) []core.StreamInfo {
+	unused := func(s core.StreamInfo) bool {
+		return s.Type == "subtitle" && (s.External || s.ExternalURL != "") && s.Index != req.Decision.SubtitleStream &&
+			(req.SoftSubtitleStream == nil || s.Index != *req.SoftSubtitleStream) && !slices.Contains(req.TextSubtitleStreams, s.Index) &&
+			!slices.ContainsFunc(req.QualityVariants, func(v core.QualityVariant) bool { return v.Decision.SubtitleStream == s.Index })
+	}
+	if !slices.ContainsFunc(req.Info.Streams, unused) {
+		return req.Info.Streams
+	}
+	return slices.DeleteFunc(slices.Clone(req.Info.Streams), unused)
 }
 
 func distributedRequestSize(req core.HLSRequest) bool {

@@ -30,6 +30,9 @@ type Capabilities struct {
 	// MuxedSubtitles: the worker writes a selected text subtitle from the source
 	// file into the Matroska segments itself.
 	MuxedSubtitles bool `json:",omitempty"`
+	// BurnSubtitles: the worker draws a selected track of the source file into
+	// the picture, reading it from the same input.
+	BurnSubtitles bool `json:",omitempty"`
 	// RecoveryStart negotiates instruction transport only, never successful recovery.
 	CopyTimeline  bool `json:",omitempty"`
 	AuthoredRamp  bool `json:",omitempty"`
@@ -209,7 +212,7 @@ func SupportsRequest(r core.HLSRequest, c Capabilities) bool { return Unsupporte
 // with capabilities c, or returns "" when r is supported. The names are
 // short, stable log values.
 func UnsupportedReason(r core.HLSRequest, c Capabilities) string {
-	r = transcode.WithoutUnusedKeyframes(r)
+	r = transcode.ForAnotherNode(r)
 	if !transcode.ValidDistributedRamp(r) {
 		return "startup ramp"
 	}
@@ -261,6 +264,12 @@ func UnsupportedReason(r core.HLSRequest, c Capabilities) string {
 		return "start message size"
 	}
 	decision := r.Decision
+	if decision.BurnSubtitles {
+		if !c.BurnSubtitles || r.SoftSubtitleStream != nil || !transcode.BurnedSourceSubtitle(r.Info, decision) {
+			return "burned subtitles"
+		}
+		decision.BurnSubtitles, decision.SubtitleStream = false, -1
+	}
 	if decision.SubtitleStream >= 0 {
 		soft := r.SoftSubtitleStream != nil && *r.SoftSubtitleStream == decision.SubtitleStream
 		muxed := c.MuxedSubtitles && r.SoftSubtitleStream == nil && transcode.MuxedSourceSubtitle(r.Info, decision, r.Protocol)

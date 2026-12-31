@@ -52,6 +52,7 @@ func (a *App) buildClusterPlaybackOptionsWithGuard(p *deploymentRuntime, ledger 
 	capabilities := remotetranscode.Supported()
 	capabilities.Keyframes = true
 	capabilities.MuxedSubtitles = true
+	capabilities.BurnSubtitles = true
 	capabilities.AuthoredRamp = true
 	capabilities.CopyTimeline = true
 	o.RemoteCapabilities, o.WorkerCapabilities = capabilities, capabilities

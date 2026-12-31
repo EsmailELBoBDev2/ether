@@ -27,7 +27,7 @@ func TestUnsupportedReasonNamesTheRule(t *testing.T) {
 		{"slate", func(r *core.HLSRequest) { r.SlateText = []string{"Starting"} }},
 		{"session identity", func(r *core.HLSRequest) { r.ManifestSessionID = "m" }},
 		{"external stream", func(r *core.HLSRequest) {
-			r.Info.Streams = append(r.Info.Streams, core.StreamInfo{Type: "subtitle", External: true})
+			r.Info.Streams = append(r.Info.Streams, core.StreamInfo{Type: "audio", External: true})
 		}},
 	}
 	for _, tc := range cases {
@@ -40,6 +40,33 @@ func TestUnsupportedReasonNamesTheRule(t *testing.T) {
 		}
 		if SupportsRequest(r, Supported()) {
 			t.Errorf("%s: request still supported", tc.want)
+		}
+	}
+}
+
+func TestBurnedSubtitlesNeedACapableWorkerAndTheFilmsOwnTrack(t *testing.T) {
+	_, _, start := fixture(t)
+	base := core.HLSRequest{Decision: start.Decision}
+	base.Info.Streams = []core.StreamInfo{{Index: 0, Type: "video", Codec: "hevc"}, {Index: 2, Type: "subtitle", Codec: "hdmv_pgs_subtitle"}, {Index: 3, Type: "subtitle", Codec: "ass"},
+		{Index: 4, Type: "subtitle", Codec: "subrip", External: true}}
+	base.Decision.Kind, base.Decision.VideoCopy, base.Decision.BurnSubtitles = core.DecisionTranscode, false, true
+	capable := Supported()
+	capable.BurnSubtitles = true
+	for _, track := range []int{2, 3} {
+		r := base
+		r.Decision.SubtitleStream = track
+		if reason := UnsupportedReason(r, capable); reason != "" {
+			t.Errorf("track %d: reason %q", track, reason)
+		}
+		if reason := UnsupportedReason(r, Supported()); reason != "burned subtitles" {
+			t.Errorf("track %d on an older worker: reason %q", track, reason)
+		}
+	}
+	for name, track := range map[string]int{"file beside the film": 4, "no track": 9, "not a subtitle": 0} {
+		r := base
+		r.Decision.SubtitleStream = track
+		if UnsupportedReason(r, capable) != "burned subtitles" {
+			t.Errorf("%s: %q", name, UnsupportedReason(r, capable))
 		}
 	}
 }

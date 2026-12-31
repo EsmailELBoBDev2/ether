@@ -85,7 +85,7 @@ func (r *Runtime) persistAdmission(ctx context.Context, x *execution, id remotet
 	r.mu.Unlock()
 	// The stored record follows what the encoder was sent, so an index it never
 	// reads cannot exceed maxAdmissionBytes.
-	a.Request = transcode.WithoutUnusedKeyframes(a.Request)
+	a.Request = transcode.ForAnotherNode(a.Request)
 	a.Keyframes = append([]core.KeyframePoint(nil), a.Request.Info.Keyframes...)
 	a.SlateText = cloneAdmissionStrings(a.Request.SlateText)
 	raw, err := a.encode()

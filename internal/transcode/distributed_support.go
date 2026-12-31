@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"cmp"
 	"strings"
 	"time"
 
@@ -30,7 +31,7 @@ func (m *Manager) DistributedRefusal(req core.HLSRequest) string {
 }
 
 func (m *Manager) distributedRefusal(st *hardwareState, req core.HLSRequest) string {
-	req = WithoutUnusedKeyframes(req)
+	req = ForAnotherNode(req)
 	if !ValidDistributedRamp(req) || m == nil || req.RecoveryStart != nil || len(req.Info.Streams) > 64 || len(req.Info.Chapters) > 128 || req.StartOffset < 0 || req.SegmentDuration < 0 || req.SegmentDuration > time.Minute || req.LiveInput || req.ArchiveInput || req.CopyTimestamps || len(req.SlateText) > 0 || len(req.InputHeaders) > 0 || req.InputLease != nil || !ValidateDistributedKeyframes(req.Info) || !distributedRequestSize(req) {
 		return "request shape"
 	}
@@ -42,7 +43,10 @@ func (m *Manager) distributedRefusal(st *hardwareState, req core.HLSRequest) str
 			return "external stream"
 		}
 	}
-	if req.Decision.Kind != core.DecisionRemux && req.Decision.Kind != core.DecisionTranscode || req.Decision.BurnSubtitles || len(req.Decision.AudioFilters) > 0 || !SupportsDistributedEnhancement(req.Decision.Enhancement) {
+	if req.Decision.BurnSubtitles && !BurnedSourceSubtitle(req.Info, req.Decision) {
+		return "subtitles to burn in"
+	}
+	if req.Decision.Kind != core.DecisionRemux && req.Decision.Kind != core.DecisionTranscode || len(req.Decision.AudioFilters) > 0 || !SupportsDistributedEnhancement(req.Decision.Enhancement) {
 		return "decision"
 	}
 	m.mu.Lock()
@@ -183,6 +187,15 @@ func (m *Manager) distributedRefusal(st *hardwareState, req core.HLSRequest) str
 			}
 		}
 		spec := runSpec{Info: req.Info, Decision: decision, Protocol: proto, Start: req.StartOffset, SegDur: req.SegmentDuration, Accel: st.hw, Features: f, Dir: "distributed-plan", Playlist: "index.m3u8", InitName: "init.mp4"}
+		if decision.BurnSubtitles {
+			sub := findStream(req.Info, decision.SubtitleStream, "subtitle")
+			if reason := distributedBurnRefusal(f, sub.Codec); reason != "" {
+				return reason
+			}
+			if IsTextSubtitle(sub.Codec) {
+				spec.TextBurnPath = "distributed-plan/track.ass"
+			}
+		}
 		if v := req.Info.Video(); v != nil && !decision.VideoCopy {
 			if planVideo(spec, v).err != nil {
 				return "picture size, depth or filters"
@@ -253,6 +266,38 @@ func (m *Manager) DistributedHardwareEncoder(req core.HLSRequest) string {
 	return encoder
 }
 
+// BurnedSourceSubtitle reports that d draws a track of the film's own file into
+// the picture, which a converter on another server reads from its input.
+func BurnedSourceSubtitle(info core.MediaInfo, d core.Decision) bool {
+	if !d.BurnSubtitles || d.VideoCopy {
+		return false
+	}
+	sub := findStream(info, d.SubtitleStream, "subtitle")
+	return sub != nil && !sub.External && sub.ExternalURL == "" && sub.Index >= 0 && (IsImageSubtitle(sub.Codec) || IsTextSubtitle(sub.Codec))
+}
+
+// distributedBurnRefusal names what keeps a converter from drawing codec. An
+// encoder without the filter would leave the subtitles out without a word.
+func distributedBurnRefusal(f features, codec string) string {
+	name := core.SubtitleCodecName(codec)
+	if IsImageSubtitle(name) {
+		decoder := map[string]string{"pgs": "pgssub", "vobsub": "dvdsub"}[name]
+		if !f.hasFilter("overlay") || !f.decoders[cmp.Or(decoder, name)] {
+			return "picture subtitles"
+		}
+		return ""
+	}
+	// The track is taken out of the file as SubRip or ASS before it is drawn.
+	script := "ass"
+	if name == "subrip" {
+		script = "srt"
+	}
+	if !f.hasFilter("subtitles") || !f.muxers[script] || !distributedDecoder(f, name) || name != "ass" && name != "subrip" && !f.encoders["ass"] {
+		return "text subtitles to burn in"
+	}
+	return ""
+}
+
 func distributedDecoder(f features, codec string) bool {
 	if f.decoders[codec] {
 		return true
@@ -260,8 +305,8 @@ func distributedDecoder(f features, codec string) bool {
 	switch codec {
 	case "av1":
 		return f.decoders["libdav1d"] || f.decoders["libaom-av1"]
-	case "srt":
-		return f.decoders["subrip"]
+	case "srt", "subrip":
+		return f.decoders["subrip"] || f.decoders["srt"]
 	case "ssa":
 		return f.decoders["ass"]
 	}

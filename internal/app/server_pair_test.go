@@ -28,6 +28,8 @@ type pairOptions struct {
 	seconds int
 	direct  string                       // the film also has this provider address, and apps are redirected to it
 	through func(database string) string // the address the servers reach PostgreSQL by
+	tracks  []string                     // subtitle files the film carries; makes it Matroska
+	font    string                       // a font file those subtitles bring along
 }
 
 // serverPair is a cluster of two full servers on one PostgreSQL schema, with
@@ -62,7 +64,20 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 	t.Setenv(config.NodeRolesEnv, "")
 	ctx := t.Context()
 	file := filepath.Join(t.TempDir(), "media.mp4")
-	if out, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", cmp.Or(o.film, "testsrc2=size=320x240:rate=12"), "-f", "lavfi", "-i", "sine=frequency=440", "-t", strconv.Itoa(cmp.Or(o.seconds, 65)), "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-movflags", "+faststart", file).CombinedOutput(); err != nil {
+	args := []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", cmp.Or(o.film, "testsrc2=size=320x240:rate=12"), "-f", "lavfi", "-i", "sine=frequency=440"}
+	output := []string{"-t", strconv.Itoa(cmp.Or(o.seconds, 65)), "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-movflags", "+faststart"}
+	if len(o.tracks) > 0 {
+		file = filepath.Join(filepath.Dir(file), "media.mkv")
+		output = []string{"-map", "0", "-map", "1", "-t", strconv.Itoa(cmp.Or(o.seconds, 65)), "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "copy"}
+		for n, track := range o.tracks {
+			args = append(args, "-i", track)
+			output = append(output, "-map", strconv.Itoa(n+2))
+		}
+		if o.font != "" {
+			output = append(output, "-attach", o.font, "-metadata:s:t", "mimetype=application/x-truetype-font")
+		}
+	}
+	if out, err := exec.CommandContext(ctx, ffmpeg, append(append(args, output...), file)...).CombinedOutput(); err != nil {
 		t.Fatalf("generate media: %v %s", err, out)
 	}
 	p := &serverPair{title: core.Title{Key: core.MovieKey(999), Type: core.TypeMovie, IDs: core.IDs{TMDB: 999}, Title: "Pair Fixture", Year: 2000, Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}}

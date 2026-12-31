@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -120,7 +121,7 @@ type convertedFilm struct {
 func newConvertedFilm(t *testing.T, o pairOptions) *convertedFilm {
 	t.Helper()
 	ctx := t.Context()
-	o.film, o.accept = "testsrc2=size=1920x1080:rate=24", true
+	o.film, o.accept = cmp.Or(o.film, "testsrc2=size=1920x1080:rate=24"), true
 	pair := newServerPairWith(t, o)
 	a, b := pair.apps[0], pair.apps[1]
 	f := &convertedFilm{t: t, pair: pair, a: a}

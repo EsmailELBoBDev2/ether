@@ -179,7 +179,7 @@ func TestHeldPlayMediaEnds(t *testing.T) {
 			return
 		}
 		defer res.Body.Close()
-		if res.StatusCode != http.StatusTemporaryRedirect || res.Header.Get("Location") != "/a/0.ts?k=1" || !res.Close {
+		if res.StatusCode != http.StatusTemporaryRedirect || res.Header.Get("Location") != "./0.ts?k=1" || !res.Close {
 			t.Fatalf("%d %v", res.StatusCode, res.Header)
 		}
 	})

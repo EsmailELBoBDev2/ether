@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
@@ -124,9 +125,11 @@ func (h *mediaHold) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			panic(http.ErrAbortHandler)
 		case <-h.closed:
 			// The same address again, on a connection to a server that stays.
+			// Named by its last part, so that a prefix a proxy took off stays.
+			again := url.URL{Path: "./" + path.Base(r.URL.Path), RawQuery: r.URL.RawQuery}
 			w.Header().Set("Connection", "close")
 			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Location", r.URL.RequestURI())
+			w.Header().Set("Location", again.String())
 			w.WriteHeader(http.StatusTemporaryRedirect)
 			return
 		case <-limit:

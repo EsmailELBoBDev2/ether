@@ -500,6 +500,7 @@ type App struct {
 	placeServers       atomic.Pointer[[]cluster.Node] // who else could use the providers' connections
 	placeRound         atomic.Pointer[placeRound]
 	members            atomic.Pointer[keptMembers] // as last read
+	lastMembers        atomic.Pointer[[]cluster.Node]
 	placesAnswered     usedOnce
 	relayedPlays       relayedPlays
 	livePlays          sync.Map // public ID -> *routedPlay

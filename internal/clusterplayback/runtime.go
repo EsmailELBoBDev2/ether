@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"fmt"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -22,6 +23,7 @@ import (
 	"net/url"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -55,6 +57,11 @@ type Options struct {
 	// SourcePolicy rechecks live viewer/title/source rights from local facts.
 	SourcePolicy func(context.Context, *core.Viewer, *core.PlaySession) error
 	MemberRole   func(context.Context, nodewire.Identity, config.NodeRole) error
+	// DatabaseSilent reports that this server's database has given no answer
+	// for a while.
+	DatabaseSilent func() bool
+	// DatabaseBack is since when it answers again after its last outage.
+	DatabaseBack func() time.Time
 	// Eligible checks live exact boot membership, role, protocol and drain policy.
 	Eligible func(context.Context, nodewire.Identity, config.NodeRole) error
 	DB       *sql.DB
@@ -109,6 +116,9 @@ type Runtime struct {
 	control           sync.Mutex
 	retirements       lifecycle.Group
 	coordinationSweep sync.Mutex
+	unanswered        atomic.Int64   // when a question last got no answer
+	lastSilent        atomic.Int64   // when the database was last silent
+	kept              sync.Map       // the last definite answers about running conversions
 	leaseCursor       maintenanceKey // guarded by coordinationSweep
 	attachmentCursor  maintenanceKey // guarded by control
 	retirementCursor  maintenanceKey // guarded by control
@@ -197,7 +207,7 @@ func NewRuntime(o Options) (*Runtime, error) {
 		if o.SourceAccess == nil || o.ActiveViewer == nil || o.SourcePolicy == nil {
 			return nil, ErrDenied
 		}
-		a, e := nodeauthority.New(nodeauthority.Options{ClockReady: o.ClockReady, Lookup: o.Placement, Policy: r.sourcePolicy, Owner: placement.Target{NodeID: o.Self.NodeID, Boot: o.Self.Boot}, Now: time.Now, ClockBoundKnown: true, ClockSkew: o.ClockSkew, MaxLifetime: 10 * time.Minute, MaxBindings: o.HistoryCapacity, MaxGrants: 4096, MaxGrantsPerBinding: 4})
+		a, e := nodeauthority.New(nodeauthority.Options{ClockReady: o.ClockReady, Lookup: heldLedger{r}, Policy: r.sourcePolicy, Owner: placement.Target{NodeID: o.Self.NodeID, Boot: o.Self.Boot}, Now: time.Now, ClockBoundKnown: true, ClockSkew: o.ClockSkew, MaxLifetime: 10 * time.Minute, MaxBindings: o.HistoryCapacity, MaxGrants: 4096, MaxGrantsPerBinding: 4})
 		if e != nil {
 			return nil, e
 		}
@@ -344,7 +354,44 @@ func (r *Runtime) Close() error {
 	return nil
 }
 func (r *Runtime) sourcePolicy(ctx context.Context, owner placement.Target, s nodesource.Scope) error {
-	route, e := r.route(ctx, s.Fence.Session)
+	// Who was let in stays in while the database is silent. A refusal is one
+	// only when the database answers.
+	allowed := fmt.Sprintf("allowed/%v/%v/%s/%s", owner, s.Fence, s.Viewer, s.Revision)
+	_, before := r.kept.Load(allowed)
+	if before && r.silent() {
+		return nil
+	}
+	ask := ctx
+	if before {
+		// The input waits for this answer while the encoder runs.
+		var cancel context.CancelFunc
+		ask, cancel = context.WithTimeout(ctx, 2*askBriefly)
+		defer cancel()
+	}
+	err := r.freshSourcePolicy(ask, owner, s)
+	switch {
+	case err == nil:
+		r.kept.Store(allowed, keptAnswer{value: true, read: time.Now()})
+	case ask.Err() != nil:
+		// The question ran out of time, its own or that of an input that hung
+		// up: nothing was refused and nothing is forgotten. A rule that could
+		// not read reports a refusal all the same.
+		if before {
+			if ctx.Err() == nil {
+				r.noAnswer()
+			}
+			return nil
+		}
+	case before && !r.answers(ctx):
+		return nil
+	default:
+		r.kept.Delete(allowed)
+	}
+	return err
+}
+
+func (r *Runtime) freshSourcePolicy(ctx context.Context, owner placement.Target, s nodesource.Scope) error {
+	route, e := r.heldRoute(ctx, s.Fence.Session)
 	if e != nil || route.Fence != s.Fence || route.SourceGeneration != s.SourceGeneration || route.Source.NodeID != owner.NodeID || route.Source.Boot != owner.Boot || route.Revision != s.Revision || viewerString(route.Viewer) != s.Viewer {
 		return ErrDenied
 	}

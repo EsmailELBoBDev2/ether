@@ -36,6 +36,7 @@ type maintenanceCandidate struct {
 	fence              placement.Fence
 	epoch, deadline    int64
 	coordinatorPresent bool
+	holder, holderBoot string
 	routePresent       bool
 	displacedRecord    string
 }
@@ -114,7 +115,7 @@ func (r *Runtime) placementPage(ctx context.Context, mode maintenanceMode, after
 	}
 	args = append(args, limit)
 	rows, err := r.o.DB.QueryContext(ctx, `SELECT p.session,p.generation,p.controller,p.controller_boot,p.node,p.boot,
-		COALESCE(c.epoch,0),COALESCE(c.deadline,0),COALESCE(`+currentCoordinator+`,FALSE),COALESCE(`+currentRoute+`,FALSE)
+		COALESCE(c.epoch,0),COALESCE(c.deadline,0),COALESCE(c.node,''),COALESCE(c.boot,''),COALESCE(`+currentCoordinator+`,FALSE),COALESCE(`+currentRoute+`,FALSE)
 		FROM placement_sessions p
 		LEFT JOIN clusterplayback_coordinators c ON c.session=p.session
 		LEFT JOIN clusterplayback_routes t ON t.session=p.session
@@ -128,7 +129,7 @@ func (r *Runtime) placementPage(ctx context.Context, mode maintenanceMode, after
 		var candidate maintenanceCandidate
 		f := &candidate.fence
 		if err := rows.Scan(&f.Session, &f.Generation, &f.Controller.ID, &f.Controller.Boot, &f.Target.NodeID, &f.Target.Boot,
-			&candidate.epoch, &candidate.deadline, &candidate.coordinatorPresent, &candidate.routePresent); err != nil {
+			&candidate.epoch, &candidate.deadline, &candidate.holder, &candidate.holderBoot, &candidate.coordinatorPresent, &candidate.routePresent); err != nil {
 			return nil, err
 		}
 		page = append(page, candidate)

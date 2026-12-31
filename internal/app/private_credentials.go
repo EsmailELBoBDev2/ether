@@ -132,7 +132,8 @@ func (a *App) membersForLiveTV(ctx context.Context) keptMembers {
 }
 
 // privateMember queries current DB authority; no cached success survives a lost
-// heartbeat, changed boot, removal, unknown role, or database outage. Only the pieces
+// heartbeat, changed boot, removal or unknown role. Without an answer the last
+// read stands. Only the pieces
 // of a running channel and new connections, whose requests come here again, make do with
 // what was read last (membersForLiveTV).
 func (a *App) privateMember(ctx context.Context, id nodewire.Identity) (cluster.Node, error) {
@@ -147,13 +148,46 @@ func (a *App) privateMember(ctx context.Context, id nodewire.Identity) (cluster.
 			return n, nil
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	// While the database gives no answer nobody is taken out: a member of the
+	// last read stays one.
+	last := a.lastMembers.Load()
+	stays := func() (cluster.Node, bool) {
+		if last == nil {
+			return cluster.Node{}, false
+		}
+		n, reason := a.memberIn(*last, id, true)
+		return n, reason == ""
+	}
+	if a.dbAvail.Down() {
+		if n, ok := stays(); ok {
+			return n, nil
+		}
+	}
+	wait := 3 * time.Second
+	if last != nil {
+		wait = time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	nodes, err := a.cluster.AllNodes(ctx)
 	if err != nil {
+		if n, ok := stays(); ok {
+			return n, nil
+		}
 		return deny("query_unavailable")
 	}
+	// Nobody's heartbeat says anything until the database has been heard from
+	// for a while after a silence (refreshMembers).
+	counts := time.Since(a.dbAvail.HeardFrom()) >= clusterLiveAfter
 	n, reason := a.memberIn(nodes, id, false)
+	if !counts && (reason == "not_live" || strings.HasPrefix(reason, "heartbeat_")) {
+		if before, ok := stays(); ok && before.Incarnation == id.Boot {
+			return before, nil
+		}
+	}
+	if counts {
+		a.lastMembers.Store(&nodes)
+	}
 	if reason != "" {
 		return deny(reason)
 	}

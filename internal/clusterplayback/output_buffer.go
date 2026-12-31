@@ -717,7 +717,7 @@ func (s *bufferedSession) allowedFence(f placement.Fence, n int) bool {
 // Historical immutable bytes are authorized by their published prefix, while
 // the writer is fenced by the currently authoritative execution generation.
 func (s *bufferedSession) retainedDeliveryRoute(ctx context.Context, n int) (Route, error) {
-	current, err := s.r.route(ctx, s.route.Fence.Session)
+	current, err := s.r.heldRoute(ctx, s.route.Fence.Session)
 	if err != nil || current.Viewer != s.route.Viewer || current.Revision != s.route.Revision || !s.allowedFence(current.Fence, n) {
 		return Route{}, ErrDenied
 	}

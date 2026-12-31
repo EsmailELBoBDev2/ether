@@ -26,7 +26,8 @@ type pairOptions struct {
 	accept  bool   // the servers convert for each other
 	film    string // ffmpeg's test picture; empty: a small one
 	seconds int
-	direct  string // the film also has this provider address, and apps are redirected to it
+	direct  string                       // the film also has this provider address, and apps are redirected to it
+	through func(database string) string // the address the servers reach PostgreSQL by
 }
 
 // serverPair is a cluster of two full servers on one PostgreSQL schema, with
@@ -53,6 +54,9 @@ func newServerPairWith(t *testing.T, o pairOptions) *serverPair {
 		t.Skip("requires ffprobe")
 	}
 	pgURL := clusterSchemaURL(t)
+	if o.through != nil {
+		pgURL = o.through(pgURL)
+	}
 	t.Setenv("ETHER_DEPLOYMENT_FILE", "")
 	t.Setenv(config.DatabaseURLEnv, "")
 	t.Setenv(config.NodeRolesEnv, "")

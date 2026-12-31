@@ -29,7 +29,10 @@ var ErrDenied = errors.New("nodeinput: unavailable input")
 
 type Options struct {
 	// ValidateScope checks current execution generation at the local byte consumer.
-	ValidateScope         func(context.Context, nodesource.Scope) error
+	ValidateScope func(context.Context, nodesource.Scope) error
+	// Silent reports that the cluster's database gives no answer. Another source
+	// would need one, so a read that failed is tried again on the same.
+	Silent                func() bool
 	WatchAuthority        func(string, func()) func()
 	Client                *nodesource.Client
 	Recover               func(context.Context, nodesource.Grant) (*nodesource.Client, nodesource.Grant, error)

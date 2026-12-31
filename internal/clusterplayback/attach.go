@@ -135,10 +135,10 @@ func (r *Runtime) workerAuthenticate(q *http.Request) (string, error) {
 		return "", fmt.Errorf("%w: worker session context missing", ErrDenied)
 	}
 	if q.Header.Get(mediaReadHeader) == "1" && r.o.MemberRole(q.Context(), peer, config.RoleServer) == nil {
-		route, err := r.route(q.Context(), id)
+		route, err := r.heldRoute(q.Context(), id)
 		return route.Fence.Controller.Boot, err
 	}
-	c, err := r.CurrentCoordinator(q.Context(), id)
+	c, err := r.heldCoordinator(q.Context(), id)
 	if err != nil {
 		return "", fmt.Errorf("%w: coordinator lookup", ErrDenied)
 	}
@@ -148,14 +148,14 @@ func (r *Runtime) workerAuthenticate(q *http.Request) (string, error) {
 	if q.Header.Get(coordinatorEpochHeader) != strconv.FormatInt(c.Epoch, 10) {
 		return "", fmt.Errorf("%w: coordinator epoch mismatch", ErrDenied)
 	}
-	if !c.Deadline.After(time.Now().Add(r.o.ClockSkew)) {
+	if !r.leaseStands(c) {
 		return "", fmt.Errorf("%w: coordinator lease expired", ErrDenied)
 	}
 	if r.o.MemberRole(q.Context(), peer, config.RoleServer) != nil {
 		return "", fmt.Errorf("%w: coordinator server membership", ErrDenied)
 	}
 
-	route, err := r.route(q.Context(), id)
+	route, err := r.heldRoute(q.Context(), id)
 	if err != nil {
 		return "", err
 	}

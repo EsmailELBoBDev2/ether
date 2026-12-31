@@ -315,6 +315,9 @@ func (r *Runtime) recoverSessionNow(ctx context.Context, sessionID string, force
 	if r == nil || sessionID == "" {
 		return ErrDenied
 	}
+	if r.silent() {
+		return ErrPending
+	}
 	r.mu.Lock()
 	x := r.executions[sessionID]
 	if r.closed || x == nil || x.stopping || x.retired || x.abandonedForLocal {

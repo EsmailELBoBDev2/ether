@@ -1023,6 +1023,7 @@ func (r *Runtime) Tick(ctx context.Context) error {
 		}
 	}
 	r.forgetTerminal(ctx)
+	r.pruneKept()
 	return result
 }
 

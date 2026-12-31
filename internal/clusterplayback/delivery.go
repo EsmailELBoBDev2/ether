@@ -182,13 +182,13 @@ func (r *Runtime) deliveryAuthority(ctx context.Context, expected Route) error {
 	return err
 }
 func (r *Runtime) deliveryAuthorityDeadline(ctx context.Context, expected Route) (time.Time, error) {
-	current, err := r.route(ctx, expected.Fence.Session)
+	current, err := r.heldRoute(ctx, expected.Fence.Session)
 	if err != nil || current.Fence != expected.Fence || current.Viewer != expected.Viewer || current.Revision != expected.Revision || (expected.Fence.Generation == 0 && current != expected) {
 		return time.Time{}, ErrDenied
 	}
 	if expected.Fence.Generation > 0 {
 		if r.o.Self.Cluster != "" {
-			h, err := r.readOperationGate(ctx, operationKey{r.o.Self.Cluster, expected.Fence.Session, expected.Fence.Generation})
+			h, err := r.heldGate(ctx, operationKey{r.o.Self.Cluster, expected.Fence.Session, expected.Fence.Generation})
 			// An operation gate records distributed execution cancellation; it
 			// is not a prerequisite for independently authorized delivery. Local
 			// frontend routes can have a placement fence without that history.
@@ -198,7 +198,7 @@ func (r *Runtime) deliveryAuthorityDeadline(ctx context.Context, expected Route)
 				return time.Time{}, ErrDenied
 			}
 		}
-		record, err := r.o.Placement.Lookup(ctx, expected.Fence.Session)
+		record, err := r.heldRecord(ctx, expected.Fence.Session)
 		if err != nil || record.Fence != expected.Fence || !record.Authority || record.Retired || !record.Deadline.Add(-r.o.ClockSkew).After(time.Now()) {
 			return time.Time{}, ErrDenied
 		}

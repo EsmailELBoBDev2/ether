@@ -1567,7 +1567,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if err == nil && hint != nil {
 		// Register the warm window before the process can open its first
 		// Range. The callback queues the reads and returns immediately.
-		hint(rawInput, spec.Start, hintEnd)
+		from := spec.Start
+		if early, _, ok := burnedPictureSeek(spec); ok {
+			from = early // the run reads from here
+		}
+		hint(rawInput, from, hintEnd)
 		hintWork.finish()
 	} else {
 		hintWork.finish()

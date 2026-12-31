@@ -86,6 +86,7 @@ type cachedHardwareFeatures struct {
 	Muxers, Demuxers, Decoders, BSFs, InputProtocols      map[string]bool
 	FiltersProbed, CUDAP010, ScaleVTFormat, VPPQSVToneMap bool
 	X265DolbyVision, JellyfinClock, InputThreadQueue      bool
+	InputBSF                                              bool
 	ProbeDetail                                           string
 	OpenCL                                                *bool
 	OpenCLPeak                                            *bool
@@ -97,6 +98,7 @@ func saveHardwareFeatures(f features) cachedHardwareFeatures {
 		Muxers: f.muxers, Demuxers: f.demuxers, Decoders: f.decoders, BSFs: f.bsfs, InputProtocols: f.inputProtocols,
 		FiltersProbed: f.filtersProbed, CUDAP010: f.cudaP010ToneMap, ScaleVTFormat: f.scaleVTFormat, VPPQSVToneMap: f.vppQSVTonemap,
 		X265DolbyVision: f.x265DolbyVisionOption, JellyfinClock: f.jellyfinSegmentClock, InputThreadQueue: f.inputThreadQueue,
+		InputBSF:    f.inputBSF,
 		ProbeDetail: f.probeDetail, DRM: f.drm, SoftwareToneMapOnly: f.softwareToneMapOnly,
 	}
 	if f.openCLHelpAnswered {
@@ -115,6 +117,7 @@ func (s cachedHardwareFeatures) restore() features {
 		muxers: s.Muxers, demuxers: s.Demuxers, decoders: s.Decoders, bsfs: s.BSFs, inputProtocols: s.InputProtocols,
 		filtersProbed: s.FiltersProbed, cudaP010ToneMap: s.CUDAP010, scaleVTFormat: s.ScaleVTFormat, vppQSVTonemap: s.VPPQSVToneMap,
 		x265DolbyVisionOption: s.X265DolbyVision, jellyfinSegmentClock: s.JellyfinClock, inputThreadQueue: s.InputThreadQueue,
+		inputBSF:    s.InputBSF,
 		probeDetail: s.ProbeDetail, drm: s.DRM, softwareToneMapOnly: s.SoftwareToneMapOnly,
 	}
 	f.openCLHelpAnswered = s.OpenCLPeak != nil

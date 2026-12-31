@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/braedonsaunders/ether/internal/testutil/pgssub"
 )
 
 // A subtitle drawn into the picture is converted by another server like any
@@ -35,7 +36,7 @@ Dialogue: 0,0:00:00.00,0:01:04.00,Default,,0,0,0,,MMMMMMMMMMMM
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(pictures, whiteBarPGS(64), 0o600); err != nil {
+	if err := os.WriteFile(pictures, pgssub.Bars([2]int{0, 64}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// The test machine has no fonts of its own.
@@ -154,35 +155,4 @@ Dialogue: 0,0:00:00.00,0:01:04.00,Default,,0,0,0,,MMMMMMMMMMMM
 			get(t, "/video/:/transcode/universal/stop?session="+codec)
 		})
 	}
-}
-
-// whiteBarPGS is a Blu-ray picture subtitle: one white bar near the bottom of a
-// 1920x1080 picture, shown from the start for seconds.
-func whiteBarPGS(seconds int) []byte {
-	const width, height, x, y = 1200, 120, 360, 900
-	var out bytes.Buffer
-	u16 := func(v int) []byte { return binary.BigEndian.AppendUint16(nil, uint16(v)) }
-	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
-	segment := func(at int, kind byte, body []byte) {
-		out.WriteString("PG")
-		out.Write(binary.BigEndian.AppendUint32(nil, uint32(at*90000)))
-		out.Write(make([]byte, 4))
-		out.WriteByte(kind)
-		out.Write(u16(len(body)))
-		out.Write(body)
-	}
-	window := join([]byte{1, 0}, u16(x), u16(y), u16(width), u16(height))
-	// A line is one run of colour 1, then the end of the line.
-	line := join([]byte{0, 0xc0 | width>>8, width & 0xff, 1, 0, 0})
-	lines := bytes.Repeat(line, height)
-	segment(0, 0x16, join(u16(1920), u16(1080), []byte{0x10}, u16(0), []byte{0x80, 0, 0, 1}, u16(0), []byte{0, 0}, u16(x), u16(y)))
-	segment(0, 0x17, window)
-	segment(0, 0x14, []byte{0, 0, 1, 235, 128, 128, 255})
-	size := len(lines) + 4
-	segment(0, 0x15, join(u16(0), []byte{0, 0xc0, byte(size >> 16), byte(size >> 8), byte(size)}, u16(width), u16(height), lines))
-	segment(0, 0x80, nil)
-	segment(seconds, 0x16, join(u16(1920), u16(1080), []byte{0x10}, u16(1), []byte{0, 0, 0, 0}))
-	segment(seconds, 0x17, window)
-	segment(seconds, 0x80, nil)
-	return out.Bytes()
 }

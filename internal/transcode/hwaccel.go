@@ -56,6 +56,8 @@ type features struct {
 	// Jellyfin patches the segment muxer's origin and first-entry duration.
 	jellyfinSegmentClock bool
 	inputThreadQueue     bool
+	// inputBSF is a build that filters packets before the decoder (FFmpeg 7).
+	inputBSF bool
 	// Optional startup-only inventory. Unknown lists deny distributed admission
 	// without changing standalone encoder behavior.
 	muxers, demuxers, decoders, bsfs, inputProtocols map[string]bool
@@ -174,6 +176,12 @@ func probeFeatures(ctx context.Context, r Runner, ffmpeg string, probeVideo, pro
 		return f, fmt.Errorf("transcode: ffmpeg encoders: %w", err)
 	}
 	f.encoders = enc
+	if probeVideo {
+		// An older FFmpeg refuses a bitstream filter on an input, and the run
+		// with it: try one.
+		_, err := run("-f", "lavfi", "-bsf:v", "noise=amount=0", "-i", "color=size=16x16:duration=0.04", "-frames:v", "1", "-f", "null", "-")
+		f.inputBSF = err == nil
+	}
 	if probeVideo && f.hasEncoder("libx265") {
 		if help, helpErr := run("-h", "encoder=libx265"); helpErr == nil {
 			f.x265DolbyVisionOption = filterHasOption(help, "-dolbyvision")

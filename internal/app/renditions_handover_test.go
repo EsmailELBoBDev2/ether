@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/braedonsaunders/ether/internal/testutil/pgssub"
 )
 
 // Apps that fetch their subtitles as HLS renditions take them from the server
@@ -31,7 +33,7 @@ func TestTextRenditionsOfAFilmTheOtherServerConverts(t *testing.T) {
 	if err := os.WriteFile(text, []byte(srt.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(pictures, whiteBarPGS(seconds), 0o600); err != nil {
+	if err := os.WriteFile(pictures, pgssub.Bars([2]int{0, seconds}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	f := newConvertedFilm(t, pairOptions{film: "color=black:size=1920x1080:rate=24", seconds: seconds, tracks: []string{text, pictures}})

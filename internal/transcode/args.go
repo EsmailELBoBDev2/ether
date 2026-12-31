@@ -817,10 +817,17 @@ func buildCodecArgs(s runSpec) []string {
 			// retained title timestamps report the true position.
 			noAccurateSeek = true
 		}
+		early, video, burned := burnedPictureSeek(s)
+		if burned {
+			seek = secs(early)
+		}
 		if noAccurateSeek {
 			args = append(args, "-noaccurate_seek")
 		}
 		args = append(args, "-ss", seek)
+		if burned {
+			args = append(args, fmt.Sprintf("-bsf:%d", v.Index), fmt.Sprintf("noise=amount=0:drop='lt(pts*tb,%.9f)'", s.onInputClock(video, early).Seconds()))
+		}
 	}
 	if s.httpCopyTimestamps() {
 		args = append(args, "-copyts")
@@ -1052,7 +1059,11 @@ func buildCodecArgs(s runSpec) []string {
 		if d.AudioCopy {
 			args = append(args, "-c:a", "copy")
 			var audioFilters []string
-			if s.Start > 0 {
+			if early, _, ok := burnedPictureSeek(s); ok && !s.titleClock() {
+				// The input's clock begins at the earlier seek, the run's at Start.
+				at := secs(s.Start - early)
+				audioFilters = append(audioFilters, "noise=amount=0:drop='lt(pts*tb,"+at+")'", "setts=ts=TS-"+at+"/TB")
+			} else if s.Start > 0 {
 				// Input seeking retains copied packets from the preceding
 				// video keyframe. Drop audio preroll without re-encoding or
 				// discarding the video keyframe required to decode a copy
@@ -1119,6 +1130,15 @@ func buildCodecArgs(s runSpec) []string {
 			filters := append([]string(nil), d.AudioFilters...)
 			if (s.CopyOrigin && d.VideoCopy) || mpegtsSeekLead(s) > 0 {
 				filters = append(filters, "atrim=start="+strconv.FormatFloat(s.Start.Seconds(), 'f', 9, 64))
+			} else if early, _, ok := burnedPictureSeek(s); ok {
+				// A warmed encoder trims for itself, below.
+				if _, warmed := hlsAudioPreroll(s); !warmed {
+					at := strconv.FormatFloat(s.onInputClock(s.Start, early).Seconds(), 'f', 9, 64)
+					filters = append(filters, "atrim=start="+at)
+					if !s.titleClock() {
+						filters = append(filters, "asetpts=PTS-"+at+"/TB")
+					}
+				}
 			}
 			if start, ok := hlsAudioPreroll(s); ok {
 				rate := decisionAudioRate(d)
@@ -2705,6 +2725,8 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		chain = append([]string{"trim=start=" + secs(s.Start)}, chain...)
 	} else if mpegtsSeekLead(s) > 0 {
 		chain = append([]string{"trim=start=" + strconv.FormatFloat(s.Start.Seconds(), 'f', 9, 64)}, chain...)
+	} else if early, _, ok := burnedPictureSeek(s); ok {
+		chain = append([]string{"trim=start=" + strconv.FormatFloat(s.onInputClock(s.Start, early).Seconds(), 'f', 9, 64)}, chain...)
 	}
 	if gpu := nvencDevice(s.Accel); gpu != "" && hasHardwareDecode(chainInput) {
 		chainInput = append(chainInput, "-hwaccel_device", gpu)
@@ -2768,10 +2790,15 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		// audio keeps too.
 		if s.Start > 0 && !s.titleClock() {
 			pre += ",setpts=PTS-STARTPTS"
+			rebase := "setpts=PTS-STARTPTS"
+			if early, _, ok := burnedPictureSeek(s); ok {
+				// The track's first event is from before Start.
+				rebase = "setpts=PTS-" + secs(s.Start-early) + "/TB"
+			}
 			if subScale == "null" {
-				subScale = "setpts=PTS-STARTPTS"
+				subScale = rebase
 			} else {
-				subScale = "setpts=PTS-STARTPTS," + subScale
+				subScale = rebase + "," + subScale
 			}
 		}
 		overlay := "overlay=eof_action=pass," + strings.Join(post, ",")

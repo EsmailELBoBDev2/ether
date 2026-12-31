@@ -490,6 +490,28 @@ func TestARecordingIsShortOnlyWhereEveryServerCanKeepIt(t *testing.T) {
 	if job, line := s.jobSpan(), s.placeSpan(recording); job != shortPlaceFor || line != shortPlaceFor {
 		t.Errorf("where all can: job %v, its line %v", job, line)
 	}
+
+	// The place a recording takes on a source's only sign-in is kept no longer, and
+	// a renewal writes it no longer either.
+	only := authEntry{exists: true, limit: 2}
+	for name, short := range map[string]bool{"with a server that can't": false, "where all can": true} {
+		able.Store(short)
+		l, err := s.leaseLoginFor(recording, only, "one", "http://example.invalid/live.ts", nil, name)
+		if err != nil || l == nil {
+			t.Fatalf("%s: no place: %v", name, err)
+		}
+		kept := func(when string) {
+			t.Helper()
+			left, err := s.PlaceLeft(t.Context(), l.holder)
+			if err != nil || left <= 0 || (left <= shortPlaceFor) != short {
+				t.Errorf("%s, %s: kept for %v, %v", name, when, left, err)
+			}
+		}
+		kept("claimed")
+		s.renewNow(t.Context())
+		kept("renewed")
+		s.releaseLogin(l)
+	}
 }
 
 func TestARunningRecordingKeepsItsLineWhileItIsCarriedOver(t *testing.T) {

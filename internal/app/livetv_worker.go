@@ -77,6 +77,8 @@ type liveTVWorkRequest struct {
 	Quality         frontend.LiveTVPlaybackQuality
 	// Waiting: somebody waits for this guide.
 	Waiting bool `json:",omitempty"`
+	// Line: the provider account "release-line" is about, if not that of ID.
+	Line string `json:",omitempty"`
 }
 
 func liveTVWorkFor(ctx context.Context, viewer *core.User) liveTVWorkRequest {
@@ -614,10 +616,7 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 		id, info, err := l.tuneDirectHere(ctx, u, in.Direct, in.Caps, in.Session)
 		return frontend.LiveTVSessionInfo{ID: id, MediaInfo: info}, err
 	case "release-line":
-		if a.nodeDraining() && !in.Handover && in.Choices != nil {
-			a.livetv.ReleaseDrainingLine(ctx, in.ID, u.ID, in.Caps, in.Choices.Pressed)
-		}
-		return nil, nil
+		return !in.Handover && in.Choices != nil && a.livetv.ReleaseLine(ctx, in.ID, in.Line, u.ID, in.Caps, in.Choices.Pressed), nil
 	case "replaced":
 		if in.Choices != nil {
 			a.livetv.EndPrevious(in.ID, u.ID, in.Caps, in.Choices.Pressed)
@@ -1122,6 +1121,10 @@ func (s awayStreams) broker() *sessions.Broker {
 		return nil
 	}
 	return s.a.frontends.broker
+}
+
+func (s awayStreams) EndAwayLine(ctx context.Context, viewer int64, caps core.ClientCaps, account string, pressed time.Time) bool {
+	return s.a.releaseAwayLine(ctx, viewer, caps, account, pressed)
 }
 
 func (s awayStreams) LeftAway(ctx context.Context, viewer int64, caps core.ClientCaps) []core.FilmLeaver {

@@ -125,8 +125,13 @@ func (tx *deviceSwitch) endOld(ctx context.Context, n need) (ended, waited, unsu
 	s.mu.Unlock()
 	if len(old) > 0 {
 		tx.patience.ends(ctx, func() { tx.closePrevious(old) })
+		return true, waited, unsure
 	}
-	return len(old) != 0, waited, unsure
+	// The old channel may be read by another server, which this one ends nothing of
+	// until it has admitted the new one. A full line is not admitted before.
+	ended = !unsure && n.account != "" && !tx.callerHandover && !tx.caps.GuidePreview && tx.caps.ClientID != "" &&
+		s.o.AwayStreams != nil && s.o.AwayStreams.EndAwayLine(ctx, tx.userID, tx.caps, n.account, tx.pressed)
+	return ended, waited, unsure
 }
 
 // has reports that ending ss would give n. Caller holds ss.mu.
@@ -214,9 +219,10 @@ type filmLeavers interface {
 	EndFilmLeaver(ctx context.Context, id string, viewer int64, ip string, pressed time.Time) bool
 }
 
-// AwayStreams is what the servers of a cluster know of what a viewer's app for lists plays
-// on the others.
+// AwayStreams is what the servers of a cluster know of what a viewer plays on the others.
 type AwayStreams interface {
+	// EndAwayLine ends what this device watches elsewhere on a line of account.
+	EndAwayLine(ctx context.Context, viewer int64, caps core.ClientCaps, account string, pressed time.Time) bool
 	LeftAway(ctx context.Context, viewer int64, caps core.ClientCaps) []core.FilmLeaver
 	EndLeftAway(ctx context.Context, viewer int64, caps core.ClientCaps, id string) bool
 }

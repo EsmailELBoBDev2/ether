@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Two nodes compete for provider slots. Viewers on the same local channel
@@ -703,4 +704,18 @@ func TestM3ULoginKeepsStreamsUntilRead(t *testing.T) {
 	refresh(news+"3", 1)
 	src.Logins = nil
 	refresh("", 0)
+}
+
+// A server on its own has nobody to hold a place against.
+func TestAStandaloneServerClaimsNoPlaceForItsOnlySignIn(t *testing.T) {
+	db := store.OpenTest(t)
+	s := testService(t, Options{DB: db})
+	l, err := s.leaseLoginFor(t.Context(), authEntry{exists: true, limit: 1}, "one", "http://example.invalid/live.ts", nil, "live")
+	if err != nil || l != nil {
+		t.Fatal(l, err)
+	}
+	var places int
+	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM livetv_login_slots").Scan(&places); err != nil || places != 0 {
+		t.Fatalf("%d places: %v", places, err)
+	}
 }

@@ -61,6 +61,8 @@ type lineOptions struct {
 	// lineless makes channel one that was added by its address alone, which counts
 	// against no provider's lines.
 	lineless bool
+	// films offers the source's films too.
+	films bool
 }
 
 // answerEachOther gives the servers addresses at which they reach each other, with
@@ -181,7 +183,7 @@ func newOneLinePair(t *testing.T, o ...lineOptions) *oneLinePair {
 	until(t, "live placement", func() bool {
 		return a.liveTVWorkAllowed() && b.liveTVWorkAllowed() && a.playStore().Enabled() && b.playStore().Enabled()
 	})
-	if _, err := a.livetv.ImportSource(ctx, livetv.Source{ID: "limited", Name: "Limited", Auth: &livetv.SourceAuth{Type: "xtream", Server: up.URL, Username: "u", Password: "p"}, LoginPool: !options.single, TuneGapSeconds: -1}); err != nil {
+	if _, err := a.livetv.ImportSource(ctx, livetv.Source{ID: "limited", Name: "Limited", Auth: &livetv.SourceAuth{Type: "xtream", Server: up.URL, Username: "u", Password: "p"}, LoginPool: !options.single, TuneGapSeconds: -1, VOD: options.films}); err != nil {
 		t.Fatal(err)
 	}
 	if options.lineless {

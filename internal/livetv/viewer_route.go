@@ -178,28 +178,31 @@ func ReplacesViewer(oldUser int64, old core.ClientCaps, before time.Time, user i
 
 // EndPrevious checks the exact session again on its own server. A stale
 // registry row must never stop another device, a recording or a newer tune.
-func (s *Service) EndPrevious(id string, user int64, caps core.ClientCaps, pressed time.Time) {
+func (s *Service) EndPrevious(id string, user int64, caps core.ClientCaps, pressed time.Time) bool {
 	s.mu.Lock()
 	ss := s.sessions[id]
 	if ss == nil || ss.recorder != nil || !ReplacesViewer(ss.info.UserID, ss.caps, ss.pressed, user, caps, pressed) {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	delete(s.sessions, id)
 	s.mu.Unlock()
 	s.closeReplaced(ss)
 	s.notifySessionsChanged()
+	return true
 }
 
-// ReleaseDrainingLine makes room only on the selected one-line provider.
-func (s *Service) ReleaseDrainingLine(ctx context.Context, channel string, user int64, caps core.ClientCaps, pressed time.Time) {
-	ch, err := s.Channel(ctx, channel)
-	if err != nil {
-		return
-	}
-	account := lineAccount(ch)
-	if account == "" || s.sourceConnectionLimit(ctx, account) != 1 {
-		return
+// ReleaseLine ends what this device watches here on a line of account, for the server
+// that opens its next channel. Without an account it is that of channel.
+func (s *Service) ReleaseLine(ctx context.Context, channel, account string, user int64, caps core.ClientCaps, pressed time.Time) (released bool) {
+	if account == "" {
+		ch, err := s.Channel(ctx, channel)
+		if err != nil {
+			return false
+		}
+		if account = lineAccount(ch); account == "" {
+			return false
+		}
 	}
 	s.mu.Lock()
 	var previous []*session
@@ -213,8 +216,12 @@ func (s *Service) ReleaseDrainingLine(ctx context.Context, channel string, user 
 		ss.mu.Lock()
 		holds := ss.holdsAccountLocked(account)
 		ss.mu.Unlock()
-		if holds {
-			s.EndPrevious(ss.info.ID, user, caps, pressed)
+		if holds && s.EndPrevious(ss.info.ID, user, caps, pressed) {
+			released = true
 		}
 	}
+	if released {
+		s.inputRelay.taps.endSpares(ctx, account)
+	}
+	return released
 }

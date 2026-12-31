@@ -363,6 +363,24 @@ func (a *App) workerLiveSessions(ctx context.Context, u *core.User, local []fron
 	return local
 }
 
+// releaseAwayLine asks the other servers to end what this device watches there on a
+// line of account, which this server found full.
+func (a *App) releaseAwayLine(ctx context.Context, user int64, caps core.ClientCaps, account string, pressed time.Time) (released bool) {
+	kept := a.members.Load()
+	if kept == nil || a.cluster == nil {
+		return false
+	}
+	self := a.cluster.Self().ID
+	for _, n := range kept.nodes {
+		if n.ID == self || !liveRelayMember(n) || !a.canContactLiveOwner(n) {
+			continue
+		}
+		ended, _ := callLiveTVWorker[bool](ctx, a, "release-line", liveTVWorkRequest{ViewerID: user, Caps: caps, Line: account, Choices: &liveTuneOptions{Pressed: pressed}, target: &n})
+		released = released || ended
+	}
+	return released
+}
+
 // Called after local admission commits, including on a newly returned card.
 // The previous tune may predate the private listener and have an ordinary UUID.
 func (a *App) endPreviousLive(ctx context.Context, user int64, caps core.ClientCaps, pressed time.Time) {

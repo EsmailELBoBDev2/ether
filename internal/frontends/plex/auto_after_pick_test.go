@@ -35,8 +35,13 @@ func TestPlexAutoChosenInThePlayerAfterAHandPickChoosesAnew(t *testing.T) {
 			x.restart(t)
 			x.setSearch(t, true, releases)
 
+			// The first answer can come before the search has finished and then lists
+			// Auto alone. The app reads the page again once the versions are known.
 			x.detailSubs(t, playedLAN)
-			x.drainWarm(t)
+			if searched := x.rs.RefillSearchCache(&x.title); searched != nil {
+				<-searched
+			}
+			x.detailSubs(t, playedLAN)
 			live := func(query url.Values, session string) string {
 				t.Helper()
 				rec := x.request(t, x.decisionPath(query), playedLAN, "X-Plex-Session-Identifier", session)

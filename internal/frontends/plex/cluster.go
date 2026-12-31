@@ -589,13 +589,12 @@ func (s *Server) endExpiredEntry(e playEntry) {
 	s.endEntryPlayback(s.ctx, e, e.offset)
 }
 
-// endEntryPlayback reports the stop to the broker and stops this client's
-// encoders for the title. The entry must already be removed and its owner
-// lock held.
+// endEntryPlayback reports the stop to the broker and stops this play's
+// encoders. The entry must already be removed and its owner lock held.
 func (s *Server) endEntryPlayback(ctx context.Context, e playEntry, offset time.Duration) {
 	user := e.user
 	s.reportBrokerTimeline(ctx, &Request{User: &user, ClientID: e.client.ClientID, SessionID: e.client.SessionID}, e.key, offset, e.duration, "stopped", sanitizeSessionID(e.transcodeID))
-	for _, id := range s.transcodes.forClient(e.user.ID, e.client.ClientID, e.key) {
+	for _, id := range s.playTranscodes(e.user.ID, e.client.ClientID, e.key, e.client.SessionID) {
 		unlock, err := s.lockEncoder(s.ctx, id)
 		if err != nil {
 			return

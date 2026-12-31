@@ -115,3 +115,36 @@ func TestExpiryToleratesOwnedEncoderWithoutSession(t *testing.T) {
 		t.Fatalf("remote encoder stops = %d, want 1", remote.stops)
 	}
 }
+
+// A tab closed without a stop leaves its play to expire beside the one the same
+// app opened after it. The expiry ends nothing of the new one.
+func TestExpiredOldPlayKeepsTheNewOne(t *testing.T) {
+	f, m := issue94Fixture(t, true, "open")
+	tr := f.srv.transcoder().(*issue94Transcoder)
+	h := []string{"X-Plex-Client-Identifier", "tabs", "X-Plex-Session-Identifier", "play-new", "Accept", "application/json"}
+	for _, path := range []string{"decision?", "start.m3u8?"} {
+		if r := f.get(t, "/video/:/transcode/universal/"+path+issue94Query("trans-new", 3000), h...); r.Code != 200 {
+			t.Fatalf("%s %d", path, r.Code)
+		}
+	}
+	if r := f.get(t, "/:/timeline?ratingKey=1000000000000550&state=playing&time=1000", h...); r.Code != 200 {
+		t.Fatalf("timeline %d", r.Code)
+	}
+	entries := f.srv.sessions.list()
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	// The old play's entry, as the janitor hands it over.
+	old := entries[0]
+	old.client.SessionID, old.transcodeID = "play-old", "trans-old"
+	old.id = trackID(ownerUser.ID, "tabs", "play-old")
+	// It started here and goes on counting as a play, as a confirmed one does.
+	f.srv.playbackOwners.Bind(ownerUser.ID, "tabs", fightClub.Key, "play-old", "source", true, fixedNow)
+	f.srv.endExpiredEntry(old)
+	if _, ok := tr.Session("trans-new"); !ok {
+		t.Fatal("the new play's encoder ended with the old one")
+	}
+	if _, ok := m.SessionFor(ownerUser.ID, "tabs", fightClub.Key); !ok {
+		t.Fatal("the new play's source ended with the old one")
+	}
+}

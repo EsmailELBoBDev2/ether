@@ -1414,6 +1414,7 @@ type PlaybackOwners interface {
 	Bind(user int64, client string, key core.RatingKey, id, playID string, decision bool, now time.Time)
 	BindFor(surface string, user int64, client string, key core.RatingKey, id, playID string, decision bool, now time.Time)
 	Stale(user int64, client string, key core.RatingKey, id string) bool
+	Known(user int64, client string, key core.RatingKey, id string) bool
 	StaleFor(surface string, user int64, client string, key core.RatingKey, id string) bool
 	Expire(now time.Time, ttl time.Duration)
 }

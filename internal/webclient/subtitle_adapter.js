@@ -8,8 +8,10 @@
         if (!slots) return;
         for (const [key, state] of slots) {
             if (slot !== undefined && key !== slot) continue;
-            state.close();
+            // Dropped first: a reader that fails to close must not block the
+            // next pick.
             slots.delete(key);
+            state.close();
         }
     }
     function start(player, video, stream, item, slot, url) {
@@ -36,8 +38,17 @@
         const cues = new Map();
         const offset = () =>
             ((player._currentPlayOptions && player._currentPlayOptions.transcodingOffsetTicks) || 0) / 1e7;
+        // The player and hls.js empty text tracks on their own when the
+        // stream reloads, so a cue of this reader may be gone already.
+        const remove = (cue) => {
+            try {
+                track.removeCue(cue);
+            } catch (error) {
+                if (error.name !== 'NotFoundError') throw error;
+            }
+        };
         const clear = () => {
-            for (const cue of cues.values()) track.removeCue(cue);
+            for (const cue of cues.values()) remove(cue);
             cues.clear();
         };
         const cancel = () => {
@@ -49,7 +60,7 @@
         const prune = () => {
             for (const [key, cue] of cues) {
                 if (cue.endTime >= video.currentTime - 30) continue;
-                track.removeCue(cue);
+                remove(cue);
                 cues.delete(key);
             }
         };

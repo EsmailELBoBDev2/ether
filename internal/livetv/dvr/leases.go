@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -227,4 +228,19 @@ func (s *Store) HeldElsewhere(ctx context.Context, holder string, lapse time.Dur
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE holder<>? AND generation<>'' AND until_ms>`+store.ClockMillisSQL(store.DialectOf(s.db))+`-?`, holder, lapse.Milliseconds()).Scan(&n)
 	return n > 0, err
+}
+
+// Unfed are the recordings inside their window that have begun and have no input: their
+// attempt ran out within lapse and nobody has claimed it, or whoever has it waits for one.
+func (s *Store) Unfed(ctx context.Context, now time.Time, lapse time.Duration) ([]Job, error) {
+	dialect := store.DialectOf(s.db)
+	clock := store.ClockMillisSQL(dialect)
+	pre, post := store.JSONInt(dialect, "data", "prePad"), store.JSONInt(dialect, "data", "postPad")
+	jobs, err := queryJobRows(ctx, s.db, `SELECT data FROM livetv_dvr_jobs
+WHERE status IN ('conflict','recording') AND start_ms<=? AND end_ms+COALESCE(`+post+`,0)/1000000>?
+AND start_ms-COALESCE(`+pre+`,0)/1000000<=?
+AND EXISTS (SELECT 1 FROM livetv_dvr_leases l WHERE l.job_id=livetv_dvr_jobs.id AND l.generation<>''
+AND (l.until_ms<=`+clock+` AND l.until_ms>`+clock+`-? OR l.until_ms>`+clock+` AND livetv_dvr_jobs.status='conflict'))`,
+		now.Add(maxPad).UnixMilli(), now.UnixMilli(), now.UnixMilli(), lapse.Milliseconds())
+	return slices.DeleteFunc(jobs, func(j Job) bool { return j.RecordingID == "" }), err
 }

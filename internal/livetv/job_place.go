@@ -7,7 +7,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // The lease on a recording job is a place like those on the lines (line_lease.go): while
@@ -187,4 +189,58 @@ func (d *dvrRuntime) stillShown(ctx context.Context, id string) bool {
 		s.logger().Warn("dvr job of another server could not be renewed", "dvrJob", id, "error", err)
 	}
 	return true
+}
+
+// keepsLogin reports a recording here that keeps its sign-in between two starts: the row
+// of that line stands for it already.
+func (d *dvrRuntime) keepsLogin(job string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	r := d.active[job]
+	return r != nil && r.login.Load() != nil
+}
+
+// keptForRecording refuses a viewer a line that a running recording has lost with its
+// server and not got back yet: the row that kept it has run out, or there never was one.
+func (s *Service) keptForRecording(ctx context.Context, channel, account string) error {
+	d := s.recorder
+	if d == nil || account == "" || s.o.Node == "" || !s.clustered() || recorderOf(ctx) != nil {
+		return nil
+	}
+	jobs, err := d.store.Unfed(ctx, s.o.Now(), unclaimedLapse)
+	if err != nil {
+		s.logger().Warn("dvr could not tell which recordings wait for a line", "error", err)
+		return nil // without the database there is no line to take either
+	}
+	need := 0
+	for _, job := range jobs {
+		if d.keepsLogin(job.ID) {
+			continue
+		}
+		if c, err := s.Channel(ctx, job.Programme.ChannelID); err == nil && lineAccount(c) == account {
+			need++
+		}
+	}
+	// A viewer who joins an input that runs takes no line.
+	if need == 0 || s.KeepsLiveInput(ctx, channel) || s.placesFree(ctx, account) > need {
+		return nil
+	}
+	return &core.RecordingHoldsError{Holds: core.RecordingLine, Cause: ErrProviderBusy}
+}
+
+// placesFree is how many more streams an account has room for, as far as is known here.
+func (s *Service) placesFree(ctx context.Context, account string) int {
+	e, err := s.sourceEntry(ctx, account)
+	if err != nil {
+		return 0
+	}
+	limit := max(e.limit, 1)
+	if e.pool == nil {
+		return limit - s.inputRelay.taps.inUse(account)
+	}
+	var taken int
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_login_slots WHERE source_id=? AND until_ms>`+store.ClockMillisSQL(store.DialectOf(s.o.DB)), account).Scan(&taken); err != nil {
+		return 0
+	}
+	return limit - taken
 }

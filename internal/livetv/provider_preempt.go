@@ -24,6 +24,9 @@ func (s *Service) withProviderCapacity(ctx context.Context, c Channel, src Strea
 		s.endLeftOn(ctx, account, c.ID)
 	}
 	s.recorder.letRecordingAsk(ctx, account)
+	if err := s.keptForRecording(ctx, c.ID, account); err != nil {
+		return err
+	}
 	try := admit
 	admit = func(ctx context.Context) error {
 		return s.tryProviderAfterDVRWindow(ctx, account, try)

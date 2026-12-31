@@ -341,6 +341,57 @@ func TestARecordingIsShortOnlyWhereEveryServerCanKeepIt(t *testing.T) {
 	}
 }
 
+func TestARunningRecordingKeepsItsLineWhileItIsCarriedOver(t *testing.T) {
+	mockDVRFreeSpace(t)
+	db, dir := store.OpenTest(t), t.TempDir()
+	a, b := recordingServer(t, db, "a", dir, Options{}), recordingServer(t, db, "b", dir, Options{})
+	c, err := a.SaveChannel(t.Context(), Channel{Name: "News", Number: "1", Kind: "iptv", Enabled: true, SourceID: "one", StreamURL: "http://example.invalid/live.ts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.setSourceEntry("one", authEntry{limit: 1, at: time.Now()})
+	job := runningJob(t, a, c)
+	a.recorder.startDue(t.Context())
+	waitFor(t, "the first pictures", func() bool {
+		_, data := recorded(t, a, job.ID)
+		return len(data) > 0
+	})
+	killRecorder(t, a, job.ID)
+
+	press := func(ctx context.Context) error {
+		return b.withProviderCapacity(ctx, c, StreamSource{}, func(context.Context) error { return nil })
+	}
+	refused := func(when string) {
+		t.Helper()
+		var holds *core.RecordingHoldsError
+		if err := press(t.Context()); !errors.As(err, &holds) || holds.Holds != core.RecordingLine {
+			t.Errorf("%s a viewer gets the recording's only line: %v", when, err)
+		}
+	}
+	ago(t, db, job.ID, time.Second)
+	refused("after its server is gone")
+	if err := press(context.WithValue(t.Context(), dvrTuneKey{}, &dvrRecorder{d: b.recorder})); err != nil {
+		t.Error("the recording's own claim is refused:", err)
+	}
+	ago(t, db, job.ID, unclaimedLapse+time.Second)
+	if err := press(t.Context()); err != nil {
+		t.Error("the line stays blocked though nobody claims the recording:", err)
+	}
+
+	// Claimed, and the provider doesn't give the line yet.
+	ago(t, db, job.ID, time.Second)
+	b.recorder.tune = func(context.Context, *core.User, string, core.ClientCaps, string) (SessionInfo, error) {
+		return SessionInfo{}, ErrProviderBusy
+	}
+	b.recorder.startDue(t.Context())
+	waitFor(t, "the recording to wait for its line", func() bool {
+		j, err := b.recorder.store.Job(t.Context(), job.ID)
+		return err == nil && j.Status == dvr.JobConflict
+	})
+	refused("while it waits for the provider")
+	b.recorder.stop(job.ID)
+}
+
 // A server that is asked and still has the job keeps it, as with a line.
 func TestAJobIsNotClaimedFromAServerThatStillHasIt(t *testing.T) {
 	db, dir := store.OpenTest(t), t.TempDir()

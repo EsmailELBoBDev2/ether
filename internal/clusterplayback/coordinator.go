@@ -349,30 +349,36 @@ const predecessorWait = 5 * time.Second
 // still runs, as when the app starts again behind a balancer, and waits briefly
 // for its proof. Without it the new start would fall back to this server's own
 // encoder and leave the worker's graphics card idle. What it cannot end in time
-// the start below still refuses.
-func (r *Runtime) endPredecessor(ctx context.Context, viewer int64, id string) {
+// the start below still refuses. It reports whether it had to wait.
+func (r *Runtime) endPredecessor(ctx context.Context, viewer int64, id string) (waited bool) {
 	r.mu.Lock()
 	x := r.executions[id]
 	here := x != nil && !x.reusable()
 	r.mu.Unlock()
 	if here {
-		return
+		return false
 	}
 	old, err := r.o.Placement.Lookup(ctx, id)
 	if err != nil || old.Retired {
-		return
+		return false
 	}
 	route, err := r.route(ctx, id)
 	if err != nil || route.Viewer != viewer || route.Fence != old.Fence {
-		return
+		return false
 	}
 	h, err := r.readOperationGate(ctx, operationKey{r.o.Self.Cluster, id, route.Fence.Generation})
 	if err != nil || h.Gate.Binding.Route.Fence != route.Fence || r.o.MemberRole(ctx, r.o.Self, config.RoleServer) != nil {
-		return
+		return false
 	}
-	if h.Gate.Seal == nil {
+	if seal := h.Gate.Seal; seal != nil {
+		// This server has already waited for it once, or nobody is left to
+		// prove its end. Waiting again would hold up every restart.
+		if seal.Actor == r.o.Self || r.o.MemberRole(ctx, seal.Actor, config.RoleServer) != nil {
+			return false
+		}
+	} else {
 		if _, err = r.recordOperationSeal(ctx, h.Gate.Binding, operationSeal{Actor: r.o.Self, Reason: sealCancellation}); err != nil {
-			return
+			return false
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, predecessorWait)
@@ -380,11 +386,11 @@ func (r *Runtime) endPredecessor(ctx context.Context, viewer int64, id string) {
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return true
 		case <-time.After(100 * time.Millisecond):
 		}
 		if old, err = r.o.Placement.Lookup(ctx, id); err != nil || old.Retired {
-			return
+			return true
 		}
 	}
 }

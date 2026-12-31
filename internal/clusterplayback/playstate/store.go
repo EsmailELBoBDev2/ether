@@ -43,8 +43,9 @@ type key struct{ kind, id string }
 type ticket struct {
 	epoch   int64
 	checked time.Time
-	newest  PlayRecord // what this owner last saved, with its binding
-	unsaved bool       // the row has not taken it yet
+	newest  PlayRecord  // what this owner last saved, with its binding
+	unsaved bool        // the row has not taken it yet
+	writer  *sync.Mutex // one writer per play
 }
 type PlayStore struct {
 	CommonOutage func() bool
@@ -63,6 +64,7 @@ type PlayStore struct {
 	draining        atomic.Bool
 	slow            atomic.Bool
 	participated    atomic.Bool
+	beforeWrite     func() // tests put a renewal between a save and its write
 	mu              sync.Mutex
 	running, closed bool
 	wake            uint64
@@ -245,13 +247,15 @@ func (s *PlayStore) Save(ctx context.Context, p PlayRecord) (PlayRecord, error) 
 // update keeps the owner's newest state in memory and writes it. A database
 // that does not answer takes it with a later renewal, so a playing film, its
 // reports and its player commands never wait on one. Only an answer can deny:
-// the play is released, stopped or another boot's.
+// the play is released, stopped or another boot's. The version is this store's
+// to give: a caller's copy may be behind.
 func (s *PlayStore) update(ctx context.Context, p PlayRecord) (PlayRecord, error) {
 	p.Expires = time.Now().Add(idle)
 	k := key{p.Kind, p.ID}
 	s.mu.Lock()
 	t, ok := s.held[k]
 	if ok && t.epoch == p.Epoch {
+		p.Version = t.newest.Version + 1
 		t.newest, t.unsaved = p, true
 		s.held[k] = t
 	}
@@ -259,10 +263,15 @@ func (s *PlayStore) update(ctx context.Context, p PlayRecord) (PlayRecord, error
 	if !ok || t.epoch != p.Epoch {
 		return PlayRecord{}, ErrDenied
 	}
+	if s.beforeWrite != nil {
+		s.beforeWrite()
+	}
 	if s.slow.Load() {
 		return p, nil
 	}
-	err := s.write(context.WithoutCancel(ctx), p)
+	t.writer.Lock()
+	err := s.flush(context.WithoutCancel(ctx), k, p.Epoch)
+	t.writer.Unlock()
 	if errors.Is(err, ErrDenied) {
 		return PlayRecord{}, err
 	}
@@ -272,7 +281,23 @@ func (s *PlayStore) update(ctx context.Context, p PlayRecord) (PlayRecord, error
 	return p, nil
 }
 
-// write puts one state of an owned play in its row, unless a newer one is there.
+// flush writes what the owner saved and the row has not taken. The caller holds
+// the play's writer, so writes cannot overtake each other.
+func (s *PlayStore) flush(ctx context.Context, k key, epoch int64) error {
+	s.mu.Lock()
+	t, ok := s.held[k]
+	s.mu.Unlock()
+	if !ok || t.epoch != epoch {
+		return ErrDenied
+	}
+	if !t.unsaved {
+		return nil
+	}
+	return s.write(ctx, t.newest)
+}
+
+// write puts one state of an owned play in its row. The row may have it already,
+// when the answer to an earlier write was lost.
 func (s *PlayStore) write(ctx context.Context, p PlayRecord) error {
 	sealed, err := s.seal.Seal(p.purpose(), p.Payload)
 	if err != nil {
@@ -281,8 +306,11 @@ func (s *PlayStore) write(ctx context.Context, p PlayRecord) error {
 	op, cancel := context.WithTimeout(ctx, lease/2)
 	defer cancel()
 	var version int64
-	err = s.db.QueryRowContext(op, `UPDATE clusterplayback_plays SET version=?,alias=?,binding=?,expires=`+now+`+? WHERE kind=? AND session=? AND viewer=? AND device=? AND node=? AND boot=? AND epoch=? AND version<? AND deadline>0 AND `+active+" RETURNING version", p.Version, p.Alias, sealed, idle.Milliseconds(), p.Kind, p.ID, p.Viewer, p.Device, s.node, s.boot, p.Epoch, p.Version).Scan(&version)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	err = s.db.QueryRowContext(op, `UPDATE clusterplayback_plays SET version=?,alias=?,binding=?,expires=`+now+`+? WHERE kind=? AND session=? AND viewer=? AND device=? AND node=? AND boot=? AND epoch=? AND version<=? AND deadline>0 AND `+active+" RETURNING version", p.Version, p.Alias, sealed, idle.Milliseconds(), p.Kind, p.ID, p.Viewer, p.Device, s.node, s.boot, p.Epoch, p.Version).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDenied
+	}
+	if err != nil {
 		return err
 	}
 	k := key{p.Kind, p.ID}
@@ -292,9 +320,6 @@ func (s *PlayStore) write(ctx context.Context, p PlayRecord) error {
 		s.held[k] = t
 	}
 	s.mu.Unlock()
-	if err != nil {
-		return ErrDenied
-	}
 	return nil
 }
 
@@ -306,19 +331,25 @@ func (s *PlayStore) Newest(kind, id string) (PlayRecord, bool) {
 	return t.newest, ok
 }
 
-// writeUnsaved gives a database that answers again what it missed.
+// writeUnsaved gives a database that answers again what it missed. A renewal
+// never waits for a play that is being written.
 func (s *PlayStore) writeUnsaved() {
 	s.mu.Lock()
-	var unsaved []PlayRecord
-	for _, t := range s.held {
+	unsaved := make(map[key]ticket)
+	for k, t := range s.held {
 		if t.unsaved {
-			unsaved = append(unsaved, t.newest)
+			unsaved[k] = t
 		}
 	}
 	s.mu.Unlock()
-	for _, p := range unsaved {
+	for k, t := range unsaved {
+		if !t.writer.TryLock() {
+			continue
+		}
+		err := s.flush(s.ctx, k, t.epoch)
+		t.writer.Unlock()
 		// A denial means the play has moved or ended: the renewal tells.
-		if err := s.write(s.ctx, p); err != nil && !errors.Is(err, ErrDenied) {
+		if err != nil && !errors.Is(err, ErrDenied) {
 			return
 		}
 	}
@@ -430,12 +461,20 @@ func (s *PlayStore) Current(ctx context.Context, p PlayRecord) bool {
 // immutable identity under the update lock, even if claim or save won first.
 // Clearing the payload also removes the capability and the adapter plan.
 func (s *PlayStore) Stop(ctx context.Context, p PlayRecord) error {
+	// The owner's Plex alias may be ahead of a row the database has not taken
+	// yet: its own epoch then says that this is the same opening.
+	ahead := int64(-1)
+	s.mu.Lock()
+	if t := s.held[key{p.Kind, p.ID}]; t.epoch == p.Epoch && t.unsaved && t.newest.Alias == p.Alias {
+		ahead = p.Epoch
+	}
+	s.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE clusterplayback_plays SET stopped=1,binding='',deadline=0,expires=`+now+`+86400000 WHERE kind=? AND session=? AND viewer=? AND device=? AND (kind<>'plex' OR alias=?) AND stopped=0`, p.Kind, p.ID, p.Viewer, p.Device, p.Alias)
+	res, err := tx.ExecContext(ctx, `UPDATE clusterplayback_plays SET stopped=1,binding='',deadline=0,expires=`+now+`+86400000 WHERE kind=? AND session=? AND viewer=? AND device=? AND (kind<>'plex' OR alias=? OR (node=? AND boot=? AND epoch=?)) AND stopped=0`, p.Kind, p.ID, p.Viewer, p.Device, p.Alias, s.node, s.boot, ahead)
 	if err != nil {
 		return err
 	}
@@ -512,9 +551,12 @@ func (s *PlayStore) Readable(ctx context.Context, p PlayRecord) bool {
 	if t.epoch != p.Epoch {
 		return false
 	}
-	// Missing SQL answers do not evict an owner. A gap in the
-	// loop itself can mean that this boot was frozen during a handoff.
-	if time.Since(t.checked) < lease || continuous {
+	// Missing SQL answers do not evict a film's owner: two servers holding a
+	// film for a while cuts nothing. A channel's door must not go on numbering
+	// a playlist it may have lost, so it has a limit unless nobody can take it.
+	// A gap in the loop itself can mean that this boot was frozen during a handoff.
+	live := p.Kind == "live"
+	if time.Since(t.checked) < lease || continuous && (!live || time.Since(t.checked) < 6*time.Second) {
 		return true
 	}
 	if s.CommonOutage != nil && s.CommonOutage() {
@@ -525,7 +567,8 @@ func (s *PlayStore) Readable(ctx context.Context, p PlayRecord) bool {
 	var ok bool
 	err := s.db.QueryRowContext(op, `SELECT EXISTS(SELECT 1 FROM clusterplayback_plays WHERE kind=? AND session=? AND node=? AND boot=? AND epoch=? AND deadline>0 AND `+active+")", p.Kind, p.ID, s.node, s.boot, p.Epoch).Scan(&ok)
 	if err != nil {
-		return !s.Lost(p) // no answer is not an answer
+		// No answer is not an answer.
+		return (!live || !s.enabled.Load()) && !s.Lost(p)
 	}
 	if !ok {
 		s.mu.Lock()
@@ -591,7 +634,7 @@ func (s *PlayStore) renew(p PlayRecord) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.participated.Store(true)
-	s.held[key{p.Kind, p.ID}] = ticket{epoch: p.Epoch, checked: time.Now(), newest: p}
+	s.held[key{p.Kind, p.ID}] = ticket{epoch: p.Epoch, checked: time.Now(), newest: p, writer: &sync.Mutex{}}
 	s.wake++
 	if s.running || s.closed {
 		return

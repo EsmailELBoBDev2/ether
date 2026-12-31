@@ -46,6 +46,7 @@ type execution struct {
 	localFallbackFrom             int
 	localFallbackClosed           bool
 	abandonedForLocal             bool
+	movedAway                     bool // another server coordinates it now
 	givenUp                       bool // nobody can go on with it: no new try, and it ends after a running one
 	localRecoverDone              chan struct{}
 	encoderRecoverDone            chan struct{}
@@ -564,13 +565,14 @@ func (r *Runtime) Session(id string) (core.HLSSession, bool) {
 	var a *remotetranscode.Adapter
 	var output *bufferedSession
 	var localFallback core.HLSSession
-	var abandoned bool
+	var abandoned, moved bool
 	active := x != nil && !x.stopping && !x.retired && !x.abandonedForLocal && !r.closed
 	if x != nil {
 		a = x.adapter
 		output = x.output
 		localFallback = x.localFallback
 		abandoned = x.abandonedForLocal
+		moved = x.movedAway
 	}
 	r.mu.Unlock()
 	if abandoned {
@@ -578,6 +580,11 @@ func (r *Runtime) Session(id string) (core.HLSSession, bool) {
 	}
 	if x != nil && !active {
 		return nil, false
+	}
+	if moved && localFallback == nil {
+		// The worker takes orders from the new holder only; this server serves
+		// the film like any other that does not run it.
+		return r.mediaSession(id)
 	}
 	if localFallback != nil {
 		if output != nil {
@@ -826,6 +833,7 @@ func (r *Runtime) Tick(ctx context.Context) error {
 			continue
 		}
 		if x.reserved && !r.ownsExecution(ctx, x) {
+			r.noteHolder(ctx, x)
 			if r.reconcileStaleExecution(ctx, x) || !x.stopping {
 				continue
 			}

@@ -151,6 +151,20 @@ func (r *Runtime) coordinatorHeaders(id string, epoch int64) func(context.Contex
 	}
 }
 
+// noteHolder marks an execution that another server has taken over. Only the
+// stored name says so: a question without an answer changes nothing.
+func (r *Runtime) noteHolder(ctx context.Context, x *execution) {
+	c, err := r.CurrentCoordinator(ctx, x.route.Fence.Session)
+	if err != nil || c.Identity == r.o.Self || c.Epoch <= x.epoch {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if current := r.executions[x.route.Fence.Session]; current != nil && current.epoch == x.epoch {
+		current.movedAway = true
+	}
+}
+
 func (r *Runtime) ownsExecution(ctx context.Context, x *execution) bool {
 	c, err := r.CurrentCoordinator(ctx, x.route.Fence.Session)
 	return err == nil && c.Identity == r.o.Self && c.Epoch == x.epoch && c.Deadline.After(time.Now().Add(r.o.ClockSkew))

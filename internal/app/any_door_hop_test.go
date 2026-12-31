@@ -97,6 +97,35 @@ func TestRedirectedFileOnEitherServer(t *testing.T) {
 			t.Fatalf("spent or made-up hop on server %d: %d", server, resp.StatusCode)
 		}
 	}
+	// A player that reads in pieces sends If-Range, which is never redirected:
+	// the bytes come from the server itself. The same read on the server that
+	// takes over must get the rest of the same file.
+	head, err := http.NewRequestWithContext(ctx, http.MethodHead, pair.urls[0]+file, nil)
+	check(err)
+	described, err := plain.Do(head)
+	check(err)
+	described.Body.Close()
+	tag := described.Header.Get("Etag")
+	if tag == "" {
+		t.Fatalf("no ETag: %d", described.StatusCode)
+	}
+	piece := func(server int) {
+		t.Helper()
+		r, err := http.NewRequestWithContext(ctx, http.MethodGet, pair.urls[server]+file, nil)
+		check(err)
+		r.Header.Set("Range", "bytes=200-299")
+		r.Header.Set("If-Range", tag)
+		resp, err := plain.Do(r)
+		check(err)
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		check(err)
+		if resp.StatusCode != http.StatusPartialContent || resp.Header.Get("Etag") != tag || !bytes.Equal(body, pair.media[200:300]) {
+			t.Fatalf("piece on server %d: %d %q (was %q), %d bytes", server, resp.StatusCode, resp.Header.Get("Etag"), tag, len(body))
+		}
+	}
+	piece(0)
+	piece(1)
 	// All of them are minted before any is used: after one, the next second
 	// step relays and there is no further hop.
 	healthy, lost, late := hop(0), hop(1), hop(0)
@@ -117,4 +146,5 @@ func TestRedirectedFileOnEitherServer(t *testing.T) {
 	follow(1, late)
 	gone(1, forged)
 	follow(1, file)
+	piece(1)
 }

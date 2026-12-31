@@ -651,8 +651,10 @@ func (s *session) adopt(g *generation) {
 	s.container = info.Container
 	s.name = g.src.Name()
 	s.contentType = contentTypeForInfo(info, s.name, sourceMIME(g.src))
-	// Bind ranges to this opening without exposing its loopback token.
-	sum := sha1.Sum([]byte(g.token))
+	// The same file has the same tag on every server, so that a player's ranged
+	// read goes on where another one takes over. A source with no revision is
+	// bound to this opening, without exposing its loopback token.
+	sum := sha1.Sum([]byte(cmp.Or(core.SourceRevision(&core.PlaySession{Key: s.ident.key, Source: g.src}), g.token)))
 	s.etag = `"` + hex.EncodeToString(sum[:10]) + `"`
 	s.modTime = g.res.Release.PubDate
 	if s.modTime.IsZero() {

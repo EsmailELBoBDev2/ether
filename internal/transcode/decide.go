@@ -1186,7 +1186,39 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if v != nil {
 		copyVideo = v.Codec
 	}
+	// A copied track that takes bits from the picture can be converted to what
+	// the client plays, the preferred codec first.
+	fittingAudio := func(videoCodec string) (plans []audioPlan) {
+		target := audioTarget(caps, a)
+		for i, codec := range []string{target, "aac"} {
+			if i > 0 && codec == target || len(caps.AudioCodecs) > 0 && !caps.SupportsAudio(codec) {
+				continue
+			}
+			plan := segmentedAudioPlan(a, caps, opts, info.Container, videoCodec, encodeAudioPlan(codec, a, caps, 0))
+			reason := "the bitrate limit"
+			if caps.UploadBudgetCapKbps == bitrateCap {
+				reason = core.UploadBudgetReason(bitrateCap)
+			}
+			plan.note = fmt.Sprintf("audio converted to %dch %s to fit %s", plan.channels, strings.ToUpper(plan.codec), reason)
+			plans = append(plans, plan)
+		}
+		return plans
+	}
 	remuxAudio := planOutputAudio(copyVideo, false)
+	// Converting only the audio keeps the original picture.
+	if a != nil && bitrateCap > 0 && remuxAudio.copy && opts.DirectStream && videoCopyable {
+		probe := d
+		probe.VideoCopy = true
+		remuxAudio.apply(&probe, a, caps)
+		if total := deliveryRates(info, probe).total; total > bitrateCap {
+			for _, plan := range fittingAudio(copyVideo) {
+				if total-remuxAudio.kbps+plan.kbps <= bitrateCap {
+					remuxAudio = plan
+					break
+				}
+			}
+		}
+	}
 	copyContainer := outputContainer(caps, opts, copyVideo, remuxAudio.codec)
 	keepDV81 := hdr10Base && hls && copyContainer == ContainerFMP4 && CanCopyDV81InFMP4HLS(v, caps)
 	stripDV := !keepDV81 && (hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v, false) || (androidClient(caps) && v.DolbyVisionProfile == 7))))
@@ -1338,10 +1370,42 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		heightCap = limit
 	}
 
+	// The video budget and the height it affords beside audio of a given rate.
+	videoBudgetBeside := func(audioKbps int) int {
+		budget := 0
+		if bitrateCap > 0 {
+			budget = max(minRungVideoKbps, bitrateCap-audioKbps)
+		}
+		if codecBitrateCap := caps.VideoMaxBitrates[codec]; codecBitrateCap > 0 {
+			budget = minPositive(budget, codecBitrateCap)
+		}
+		return budget
+	}
+	heightBeside := func(audioKbps int) int {
+		height := srcH
+		if heightCap > 0 && heightCap < height {
+			height = heightCap
+		}
+		if budget := videoBudgetBeside(audioKbps); budget > 0 {
+			height = min(height, heightForBitrate(budget, codec))
+		}
+		return height
+	}
+
 	audio := planOutputAudio(codec, true)
-	if a != nil && bitrateCap > 0 && audio.kbps > bitrateCap-minRungVideoKbps && audio.copy {
-		audio = encodeAudioPlan(audioTarget(caps, a), a, caps, 0)
-		audio = segmentedAudioPlan(a, caps, opts, info.Container, codec, audio)
+	if a != nil && bitrateCap > 0 && audio.copy {
+		// A copied track is kept as long as it costs the picture no step.
+		best, height := audio, heightBeside(audio.kbps)
+		for _, plan := range fittingAudio(codec) {
+			if h := heightBeside(plan.kbps); h > height {
+				best, height = plan, h
+			}
+		}
+		if best.copy && audio.kbps > bitrateCap-minRungVideoKbps {
+			// No step to win, but the track alone leaves no video at all.
+			best = segmentedAudioPlan(a, caps, opts, info.Container, codec, encodeAudioPlan(audioTarget(caps, a), a, caps, 0))
+		}
+		audio = best
 	}
 	audio.apply(&d, a, caps)
 	if !d.AudioCopy && bitrateCap > 0 && audio.kbps > bitrateCap-minRungVideoKbps &&
@@ -1350,22 +1414,7 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	audioKbps := decisionAudioKbps(info, d)
 
-	videoBudget := 0
-	if bitrateCap > 0 {
-		videoBudget = max(minRungVideoKbps, bitrateCap-audioKbps)
-	}
-	if codecBitrateCap := caps.VideoMaxBitrates[codec]; codecBitrateCap > 0 {
-		videoBudget = minPositive(videoBudget, codecBitrateCap)
-	}
-	height := srcH
-	if heightCap > 0 && heightCap < height {
-		height = heightCap
-	}
-	if videoBudget > 0 {
-		if lh := heightForBitrate(videoBudget, codec); lh < height {
-			height = lh
-		}
-	}
+	videoBudget, height := videoBudgetBeside(audioKbps), heightBeside(audioKbps)
 	videoKbps := bitrateCeiling(height, codec)
 	if videoBudget > 0 && videoBudget < videoKbps {
 		videoKbps = videoBudget

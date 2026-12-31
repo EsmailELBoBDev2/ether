@@ -140,3 +140,18 @@ func TestTextRenditionsNeedAWorkerThatWritesThem(t *testing.T) {
 		t.Errorf("on an older worker: reason %q", reason)
 	}
 }
+
+// A file without a revision keeps its text tracks: the converting server
+// names it by its release, as it does for a film of its own.
+func TestTextTracksOfAFileWithoutARevisionAreCarried(t *testing.T) {
+	q := core.HLSRequest{ReleaseID: "release", TextSubtitleStreams: []int{2}}
+	carried := textTracks(q)
+	if carried == nil {
+		t.Fatal("the tracks were left behind")
+	}
+	var there core.HLSRequest
+	Start{Text: carried}.ApplyText(&there)
+	if len(there.TextSubtitleStreams) != 1 || there.TextSubtitleStreams[0] != 2 {
+		t.Fatalf("the converting server was given %v", there.TextSubtitleStreams)
+	}
+}

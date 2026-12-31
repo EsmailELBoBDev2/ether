@@ -16,13 +16,13 @@ import (
 // beside the picture, for apps that fetch them on their own.
 type TextTracks struct {
 	Streams  []int
-	Source   string // names the file for the cue cache
+	Source   string // names the file for the cue cache; the release does when empty
 	Seekable bool   // a window can be read from the file on its own
 }
 
 // textTracks is nil when r carries no track an app could ask for.
 func textTracks(r core.HLSRequest) *TextTracks {
-	if len(r.TextSubtitleStreams) == 0 || r.TextSubtitleSource == "" {
+	if len(r.TextSubtitleStreams) == 0 {
 		return nil
 	}
 	return &TextTracks{Streams: slices.Clone(r.TextSubtitleStreams), Source: r.TextSubtitleSource, Seekable: r.SeekableTextSubtitles}

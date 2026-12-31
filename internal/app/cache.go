@@ -30,7 +30,7 @@ func (a *App) cacheNodeID() string {
 	if id := a.clusterNodeID(); id != "" {
 		return id
 	}
-	return "standalone"
+	return vault.AloneNode
 }
 
 // adoptMountedCache points a fresh install at the Docker /cache volume before

@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -55,5 +56,22 @@ func TestPictureWithoutSoundDoesNotBlameTheCard(t *testing.T) {
 	dr.tracks[0].sl.count = 1
 	if !r.pictureReady() {
 		t.Fatal("a finished picture was not seen")
+	}
+}
+
+// A copied track is encoded from where its sound ends, and ffmpeg's Dolby encoders
+// take no more than 5.1.
+func TestSilenceAfterSoundFitsTheDolbyEncoders(t *testing.T) {
+	for _, codec := range []string{"eac3", "ac3"} {
+		info := core.MediaInfo{Duration: time.Hour, Streams: []core.StreamInfo{{Type: "video", Codec: "h264"},
+			{Index: 1, Type: "audio", Codec: codec, Channels: 8, SampleRate: 48000}}}
+		for _, spec := range []runSpec{{PadAudio: true}, {SilenceAudio: true}} {
+			spec.Info, spec.Protocol = info, core.ProtocolDASH
+			spec.Decision = core.Decision{Kind: core.DecisionRemux, Container: ContainerFMP4, VideoCopy: true, AudioCopy: true, AudioStream: 1}
+			args := buildCodecArgs(spec)
+			if n := slices.Index(args, "-ac"); n < 0 || args[n+1] != "6" {
+				t.Errorf("%s, pad %v: %v", codec, spec.PadAudio, args)
+			}
+		}
 	}
 }

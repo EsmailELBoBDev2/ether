@@ -606,6 +606,10 @@ func buildCodecArgs(s runSpec) []string {
 	if (s.SilenceAudio || s.PadAudio) && a != nil {
 		if d.AudioCopy {
 			d.AudioCodec, d.AudioChannels, d.AudioSampleRate = a.Codec, a.Channels, a.SampleRate
+			// A 7.1 track can be copied, but the Dolby encoders stop at 5.1.
+			if a.Codec == "ac3" || a.Codec == "eac3" {
+				d.AudioChannels = outputChannels(a.Codec, a)
+			}
 		}
 		d.AudioCopy = false
 	}

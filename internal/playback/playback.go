@@ -1570,6 +1570,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					s.mu.Unlock()
 				}
 				m.mu.Unlock()
+				m.saveHeldResume(ctx, s)
 				m.stopReplaced(ctx, promotedReplaced)
 				// Track preferences and profile negotiation may take locks or
 				// read storage. Check warm sources outside the manager lock.
@@ -1761,6 +1762,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			replaced := m.promotePreparedLocked(id, f.sess.ident, f.sess, caps.Protocol != "plex")
 			f.sess.claimed = true
 			m.mu.Unlock()
+			m.saveHeldResume(ctx, f.sess)
 			m.stopReplaced(ctx, replaced)
 			m.reg.pokeContext(ctx)
 		}
@@ -3028,6 +3030,7 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 	if prepared {
 		m.withdrawSessionReadAheadLead(s, g)
 	}
+	m.saveHeldResume(m.ctx, s)
 	if !s.decisionPending.Load() {
 		m.reg.poke()
 	}

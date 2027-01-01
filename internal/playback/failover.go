@@ -5310,8 +5310,19 @@ func (m *Manager) notePlayedNZB(ctx context.Context, rel core.Release, nzb []byt
 	}
 }
 
-// saveResume remembers the release now serving a session.
+// saveResume remembers the release now serving a session. A source that is only
+// prepared is remembered when it opens (saveHeldResume): its plan can still refuse it,
+// and then nothing of it played. Channel programmes and downloads read a prepared
+// source without opening it, so theirs does not wait.
 func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
+	s.mu.Lock()
+	held := s.preparedOnly && s.caps.BroadcastBitrateKbps == 0 && !s.caps.Download
+	s.resumeHeld = held
+	s.mu.Unlock()
+	m.saveResumeRecord(ctx, s, g, held)
+}
+
+func (m *Manager) saveResumeRecord(ctx context.Context, s *session, g *generation, held bool) {
 	info := g.infoSnapshot()
 	if g.res != nil {
 		m.noteSelectionProbe(s.ident.key, g.res, info)
@@ -5320,8 +5331,8 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 		m.noteItemProbeMemory(s.ident.key, info)
 	}
 	steppedDownSlot := core.IsExplicitVersionSlotSelector(s.prefer) && g.res != nil && !g.res.MatchesVersion(s.prefer)
-	if m.resume == nil || g.res == nil || len(g.res.NZB) == 0 || steppedDownSlot {
-		if m.resume != nil && g.res != nil && len(g.res.NZB) == 0 && !steppedDownSlot {
+	if m.resume == nil || g.res == nil || len(g.res.NZB) == 0 || steppedDownSlot || held {
+		if m.resume != nil && g.res != nil && len(g.res.NZB) == 0 && !steppedDownSlot && !held {
 			m.forgetOtherResume(ctx, s.ident.userID, s.ident.key, g.res.Release.ID)
 		}
 		if g.res != nil || s.ident.key.IsPluginKey() {
@@ -5339,7 +5350,10 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 				defer m.endResumeSave()
 				pctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
-				m.notePlayedNZB(pctx, rel, nzb)
+				// A held copy is not played yet: its open notes it.
+				if !held {
+					m.notePlayedNZB(pctx, rel, nzb)
+				}
 				if rel.ID != "" || rel.InfoHash != "" || rel.ContentID != "" {
 					m.persistReleaseProbe(pctx, rel, nzb, info)
 				}
@@ -5459,6 +5473,31 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 				continue
 			}
 			nzb = next
+		}
+	}()
+}
+
+// saveHeldResume saves the record saveResume held back, once the source has opened.
+func (m *Manager) saveHeldResume(ctx context.Context, s *session) {
+	s.mu.Lock()
+	g := s.cur
+	due := s.resumeHeld && !s.preparedOnly && !s.closed && g != nil
+	if due {
+		s.resumeHeld = false
+	}
+	s.mu.Unlock()
+	if !due {
+		return
+	}
+	// The record copies the whole NZB. The caller may hold the plans of every viewer.
+	m.beginResumeSave()
+	go func() {
+		defer m.endResumeSave()
+		s.mu.Lock()
+		replaced := s.cur != nil && s.cur != g // by a failover, which saves its own copy
+		s.mu.Unlock()
+		if !replaced {
+			m.saveResumeRecord(ctx, s, g, false)
 		}
 	}()
 }

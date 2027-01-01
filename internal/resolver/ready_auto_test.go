@@ -92,7 +92,9 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 		wantCopy       bool
 		videoOff       bool
 		preferredAudio bool
+		checkOnly      bool
 	}{
+		{name: "a check of the copies alone does not hold the start back", mode: "strong", checkOnly: true},
 		{name: "only prefers SDR copy with the encoder available", mode: "only", wantCopy: true},
 		{name: "strong keeps higher-scoring UHD", mode: "strong"},
 		{name: "iPhone starts the prepared release with a cold cache", mode: "strong", mobile: true},
@@ -171,6 +173,13 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 						return decide(info, res)
 					},
 				})
+				if tc.checkOnly {
+					ctx = core.WithSourceDecision(ctx, core.SourceDecision{
+						Options:        core.DecideOptions{AudioStream: 2, SubtitleStream: -1},
+						CheckVideoCopy: func(context.Context, *core.PlaySession) error { return nil },
+						CheckOnly:      true,
+					})
+				}
 				type outcome struct {
 					res *core.Resolution
 					err error

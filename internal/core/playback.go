@@ -1045,6 +1045,9 @@ type SourceDecision struct {
 	// result leaves normal delivery negotiation in charge. A checked result
 	// either admits the file as-is or gives the reason the app cannot play it.
 	DirectPlayCheck func(MediaInfo, Release, ClientCaps) (reason string, checked bool)
+	// CheckOnly marks a selection that carries CheckVideoCopy alone. It says nothing
+	// about how the source is chosen, so PlaybackSourceDecision doesn't report it as set.
+	CheckOnly bool
 }
 
 // WithSourceDecision carries the playback request's output permissions
@@ -1055,7 +1058,7 @@ func WithSourceDecision(ctx context.Context, selection SourceDecision) context.C
 
 func PlaybackSourceDecision(ctx context.Context) (SourceDecision, bool) {
 	selection, ok := ctx.Value(sourceDecisionKey{}).(SourceDecision)
-	return selection, ok
+	return selection, ok && !selection.CheckOnly
 }
 
 type clientConversionDisabledKey struct{}

@@ -592,11 +592,12 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 	if nativeAppleTV {
 		rule, ok = devicePlaybackRules["tvOS"]
 	}
-	// A version is listed without picture facts until it plays (slotMedia). Plex for
-	// Android then asks for its conversion, whatever the file is.
-	// Converting is not what the viewer picked: allow the copy, and let the normal
-	// remux checks enforce the device and requested limits.
-	if plexAndroidClient(pr) && !frontend.IsAutoVersionSelector(p.variantRelease) &&
+	// A version is listed without picture facts until it plays (slotMedia), and a
+	// play queue row lacks them when the file arrived too late for it
+	// (rowsWithoutFacts). Plex for Android then asks for a conversion, whatever the
+	// file is. Converting is not what the viewer asked for: allow the copy, and let
+	// the normal remux checks enforce the device and requested limits.
+	if plexAndroidClient(pr) && (!frontend.IsAutoVersionSelector(p.variantRelease) || p.rowLackedFile) &&
 		!p.opts.DirectPlay && !p.opts.DirectStream && p.caps.SupportsVideo(video.Codec) {
 		p.opts.DirectStream = true
 	}

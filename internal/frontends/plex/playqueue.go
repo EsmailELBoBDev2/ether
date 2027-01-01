@@ -1051,6 +1051,13 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 		md.PlayQueueItemID = row.it.ID
 	}
 	s.finishSlotPage(ctx, pr, slotPage)
+	if plexAndroidClient(pr) {
+		for i, row := range rows {
+			if row.t != nil {
+				s.rowsWithoutFacts.rendered(s.playIdentityFor(pr, row.t.Key), &mc.Metadata[i], r.Method == http.MethodPost)
+			}
+		}
+	}
 	applyExcludedElements(mc.Metadata, excludedElements(q))
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)

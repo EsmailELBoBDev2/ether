@@ -156,10 +156,13 @@ func hlsAudioOK(codec string) bool {
 // TrueHD/MLP may be copied into files, but not segmented Matroska: their
 // sub-millisecond packets produce non-monotonic DTS in the stream segment
 // muxer and silent playback, regardless of the client's decoder support.
+// Blu-ray PCM has its own framing and no Matroska codec ID.
 func matroskaAudioOK(codec string, segmented bool) bool {
 	switch codec {
 	case "truehd", "mlp":
 		return !segmented
+	case "pcm_bluray":
+		return false
 	case "dts", "vorbis":
 		return true
 	}

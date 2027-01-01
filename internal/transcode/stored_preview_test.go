@@ -8,7 +8,9 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -342,4 +344,177 @@ func TestStoredPreviewWithAGap(t *testing.T) {
 			t.Errorf("frame at %s: %t, want %t", at, ok, want)
 		}
 	}
+}
+
+// Finding the index reads both ends of the film. A stalled mount can keep
+// that call in the kernel even after the preview job has been canceled.
+func TestStalledStoredPreview(t *testing.T) {
+	for _, action := range []string{"extract", "close"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started, release := make(chan struct{}), make(chan struct{})
+				store := NewThumbnails(ThumbOptions{Runner: &localSeekRunner{}, FFmpeg: "ffmpeg", OnDemand: true,
+					PreviewInput: func(_ context.Context, input string) (string, func(), error) { return input, func() {}, nil },
+					StoredPreview: func(string) string {
+						close(started)
+						<-release
+						return ""
+					}})
+				defer store.Close()
+				defer close(release)
+				src := core.TrickplaySource{ReleaseID: "key", InputURL: "http://example.test/video",
+					Info: core.MediaInfo{Duration: time.Minute}, LocalLifetime: t.Context(),
+					Request: &core.TrickplayRequest{Slots: 1}}
+				store.RequestTrickplay(t.Context(), src)
+				<-started
+				if action == "close" {
+					closed := make(chan struct{})
+					go func() { store.Close(); close(closed) }()
+					synctest.Wait()
+					select {
+					case <-closed:
+					default:
+						t.Error("Close is waiting for the stored preview")
+					}
+					return
+				}
+				time.Sleep(core.LocalStartupLimit)
+				synctest.Wait()
+				if _, ok := store.TrickplayFrame("key", 0); !ok {
+					t.Error("no extracted frame after the local read limit")
+				}
+				src.Request = &core.TrickplayRequest{Start: 10 * time.Second, Slots: 1}
+				store.RequestTrickplay(t.Context(), src)
+				synctest.Wait()
+				if _, ok := store.TrickplayFrame("key", 10*time.Second); !ok {
+					t.Error("another frame waited for the same stalled read")
+				}
+			})
+		})
+	}
+}
+
+func storedTestIndex(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "index-sd.bif")
+	data, err := MarshalBIF([]BIFFrame{{JPEG: fakeJPEG(1, 64)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestStoredPreviewWaitsForRoom(t *testing.T) {
+	path := storedTestIndex(t)
+	synctest.Test(t, func(t *testing.T) {
+		// The clock must also see waits for a reader slot.
+		original := storedPreviewWorkers
+		storedPreviewWorkers = make(chan struct{}, cap(original))
+		defer func() { storedPreviewWorkers = original }()
+		release, finishSlow := make(chan struct{}), make(chan struct{})
+		store := NewThumbnails(ThumbOptions{OnDemand: true, StoredPreview: func(input string) string {
+			<-release
+			if input == "slow" {
+				<-finishSlow
+			}
+			return path
+		}})
+		defer store.Close()
+		read := func(input string) string {
+			return store.StoredTrickplayIndex(core.TrickplaySource{InputURL: input, LocalLifetime: t.Context()})
+		}
+		count := cap(storedPreviewWorkers)
+		results := make(chan string, count+1)
+		for i := range count {
+			go func() { results <- read(strconv.Itoa(i)) }()
+		}
+		synctest.Wait()
+		go func() { results <- read("waiting") }()
+		slow := make(chan string, 1)
+		go func() { slow <- read("slow") }()
+		time.Sleep(10 * time.Second)
+		if len(results) != 0 || len(slow) != 0 {
+			t.Error("a busy reader was treated as a missing index")
+		}
+		close(release)
+		for range count + 1 {
+			if got := <-results; got != path {
+				t.Errorf("stored index = %q, want %q", got, path)
+			}
+		}
+		time.Sleep(core.LocalStartupLimit - 10*time.Second)
+		synctest.Wait()
+		if len(slow) != 1 || len(storedPreviewWorkers) != 1 {
+			t.Error("the wait should end at the original deadline with the read still holding its slot")
+		}
+		close(finishSlow)
+		synctest.Wait()
+		if got := <-slow; got != "" {
+			t.Error("used an index that arrived after the deadline")
+		}
+	})
+}
+
+func TestStoredPreviewTimeoutLastsForPlay(t *testing.T) {
+	path := storedTestIndex(t)
+	synctest.Test(t, func(t *testing.T) {
+		started, release := make(chan struct{}), make(chan struct{})
+		store := NewThumbnails(ThumbOptions{OnDemand: true, StoredPreview: func(input string) string {
+			if input == "stalled" {
+				close(started)
+				<-release
+			}
+			return path
+		}})
+		defer store.Close()
+		src := core.TrickplaySource{InputURL: "stalled", LocalLifetime: t.Context()}
+		result := make(chan string, 1)
+		go func() { result <- store.StoredTrickplayIndex(src) }()
+		<-started
+		healthy := core.TrickplaySource{InputURL: "healthy", LocalLifetime: t.Context()}
+		if got := store.StoredTrickplayIndex(healthy); got != path {
+			t.Error("a stalled share prevented a read from a working one")
+		}
+		if got := <-result; got != "" {
+			t.Error("the stalled read returned an index")
+		}
+		// Even if the outstanding call completes, the next seek uses
+		// Ether's own frames for the rest of this play.
+		close(release)
+		synctest.Wait()
+		start := time.Now()
+		if got := store.StoredTrickplayIndex(src); got != "" || time.Since(start) != 0 {
+			t.Errorf("tried the timed-out index again: %q", got)
+		}
+	})
+}
+
+func TestStoredPreviewWaitEndsWithPlay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, release := make(chan struct{}), make(chan struct{})
+		store := NewThumbnails(ThumbOptions{OnDemand: true, StoredPreview: func(string) string {
+			close(started)
+			<-release
+			return ""
+		}})
+		defer store.Close()
+		defer close(release)
+		life, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			store.StoredTrickplayIndex(core.TrickplaySource{InputURL: "film", LocalLifetime: life})
+			close(done)
+		}()
+		<-started
+		stop()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Error("stored index request outlived the play")
+		}
+	})
 }

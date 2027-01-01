@@ -1061,7 +1061,7 @@ func (t *Thumbnails) generate(ctx context.Context, src core.TrickplaySource) {
 		defer t.finishPreviewJob(src)
 		// Reading a stored preview decodes no video, so it must not wait
 		// behind another title's extraction or a starting playback.
-		t.loadStoredPreview(src)
+		t.loadStoredPreview(ctx, src)
 	}
 	place := t.sem
 	if t.demand && t.converts() && pointedAt(src) {

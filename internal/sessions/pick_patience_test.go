@@ -71,9 +71,10 @@ func TestAPickedVersionHasItsTimeAndThenGivesWay(t *testing.T) {
 		{"its disk hangs", "ready", 0, false, true, "fallback-release", core.LocalStartupLimit + frontend.PickedSilentWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db := store.OpenTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				ctx := t.Context()
+				// Opened here: a connection holds timers, and those can't leave held time.
+				db := store.OpenTest(t)
 				active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
 				bus := NewEventBus(nil, active)
 				playback := &hangingPick{sourceChangedPlayback: &sourceChangedPlayback{fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4}, exactRelease: "picked"}, opensAfter: tc.opensAfter, arrives: tc.arrives, disk: tc.disk, silent: tc.other == "silent"}

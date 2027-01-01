@@ -669,7 +669,10 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	retryableDirect := !hasHLS && decision == core.DecisionDirectPlay && canRetry && retry.RetryDirectPlay()
 	sourceRate := evidence.sourceRate()
 	linkLimit := directLinkLimit(media, sourceRate, evidence.clientBps)
-	if repeated && ((hasHLS && replacementAllowed) ||
+	// Stalls alone don't show that the source is slow: it can be the
+	// viewer's connection. An output that is one long response can't follow a
+	// switch, so it keeps its release until the source itself proves too slow.
+	if repeated && ((hasHLS && replacementAllowed && !core.ContinuousOutput(hls)) ||
 		(!hasHLS && decision == core.DecisionDirectPlay && s.canRestartDirectPlay() && ((replacementAllowed && !retryableDirect) || linkLimit > 0))) {
 		if linkLimit == 0 && realPlay && media > 0 && evidence.stallBps(media) > 0 && (sourceRate <= 0 || sourceRate < media) {
 			if observer, ok := m.deps.Resolver.(core.PlaybackSourceSpeedObserver); ok {

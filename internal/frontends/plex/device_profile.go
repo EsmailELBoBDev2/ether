@@ -592,13 +592,22 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 	if nativeAppleTV {
 		rule, ok = devicePlaybackRules["tvOS"]
 	}
+	// A version is listed without picture facts until it plays (slotMedia). Plex for
+	// Android on a television then asks for its conversion, whatever the file is.
+	// Converting is not what the viewer picked: allow the copy, and let the normal
+	// remux checks enforce the device and requested limits.
+	androidPickedCopy := plexAndroidTVClient(pr) && !frontend.IsAutoVersionSelector(p.variantRelease) &&
+		!p.opts.DirectPlay && !p.opts.DirectStream && p.caps.SupportsVideo(video.Codec)
+	if androidPickedCopy {
+		p.opts.DirectStream = true
+	}
 	if !ok {
 		if !p.opts.DirectPlay && pr.ProfileExtra != "" {
 			applyExtraTranscodeTargetLimits(pr.ProfileExtra, p.protocol, nil, ps.Info, p)
 		}
 		return nil
 	}
-	// The Apple TV version picker requests converted delivery even if the
+	// The Apple TV version picker too requests converted delivery even if the
 	// selected picture can be carried in HLS. Keep Direct Play disabled and
 	// let the normal remux checks enforce the device and requested limits.
 	explicitVersionCopy := nativeAppleTV && !frontend.IsAutoVersionSelector(p.variantRelease) &&
@@ -631,7 +640,7 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		})
 	}
 	if profile == "Android" && plexAndroidTVClient(pr) && p.protocol == frontend.ProtocolHLS &&
-		(p.directPlayFallback || p.opts.ForceAudioEncode) {
+		(p.directPlayFallback || p.opts.ForceAudioEncode || androidPickedCopy) {
 		// The implicit Android HLS target describes older phones. Use the
 		// TV decoder capabilities for this retry when the app gives no HLS
 		// codec list, leaving explicit target declarations in charge.

@@ -16983,9 +16983,11 @@
   "m_085b38862a6e4f": "Gdy wszystkie połączenia są zajęte, następne odtwarzanie rusza po tym czasie od zakończenia innego.",
   "m_08fab0ed27dece": "Może zablokować konto używane jednocześnie z kilku adresów.",
   "m_0a79cb141e272a": "Przy ustawieniu Auto lub przekierowaniu {service} widzi adres widza.",
+  "m_0ace4a15e1a606": "Importowanie… tytuły: {done} z {total}",
   "m_0bde5c9b3c7db1": "{done} z {total}",
   "m_0c7fc768d5a4db": "Będą mogli ponownie się zalogować i oglądać.",
   "m_0d6e87a4985905": "Nowe odtwarzanie rusza od razu, także na połączeniu, które dopiero co się zwolniło.",
+  "m_0d85fcdd9709b3": "Sprawdzanie biblioteki tego serwera…",
   "m_0edbdfa46e5225": "Dotyczy wszystkich kont {service}.",
   "m_0f9d0940b816d0": "Nagrania (trwające lub zaraz się zaczynające) i praca dla innych serwerów: {count}",
   "m_14c333ee542332": "To ustawienie dotyczy wszystkich aplikacji do odtwarzania. Auto kieruje kwalifikujące się odtwarzania bezpośrednie prosto do źródła, gdy oszczędza to wysyłanie lub przyspiesza start odtwarzania. Statystyki przepustowości Ether nie obejmują bajtów dostarczonych bezpośrednio. Dotyczy plików z dodatków i Debridge. Dla Real-Debrid, AllDebrid i Premiumize wybiera się to na koncie debrid; pliki z TorBoxa i innych usług debrid są odtwarzane przez Ether.",
@@ -17011,6 +17013,7 @@
     "many": "Skopiować ustawienia użytkownika {source} do wybranych widzów ({count})?",
     "other": "Skopiować ustawienia użytkownika {source} do wybranych widzów ({count})?"
   },
+  "m_16d0680f37f8a1": "Sprawdzanie biblioteki tego serwera… sprawdzone pozycje: {count}",
   "m_1820961113fcab": "Zaznacz wszystkich widzów na tej liście",
   "m_1978b9090738eb": "Serwer uruchamia się ponownie, aby zakończyć aktualizację. Nigdy nie robi tego sam, gdy ktoś ogląda, słucha lub wstrzymał odtwarzanie, ani podczas nagrywania.",
   "m_1a56686fa7e902": "„Przesyłaj przez Ether” wysyła pliki przez ten serwer. „Auto” i „Przekieruj do źródła” pozwalają aplikacjom pobierać je z usługi debrid. Przekierowanie kieruje też odtwarzacze z pominięciem reguły wychodzącego proxy dla tej usługi.",
@@ -17023,5 +17026,6 @@
     "few": "Wybierz widza jako szablon. Jego limit strumieni, ograniczenie wiekowe, dozwolone biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną skopiowane do wybranych widzów ({count}). Logowanie, historia oglądania i gust pozostaną bez zmian.",
     "many": "Wybierz widza jako szablon. Jego limit strumieni, ograniczenie wiekowe, dozwolone biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną skopiowane do wybranych widzów ({count}). Logowanie, historia oglądania i gust pozostaną bez zmian.",
     "other": "Wybierz widza jako szablon. Jego limit strumieni, ograniczenie wiekowe, dozwolone biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną skopiowane do wybranych widzów ({count}). Logowanie, historia oglądania i gust pozostaną bez zmian."
-  }
+  },
+  "m_1e15003eb15701": "Import nie został ukończony. Spróbuj ponownie."
 }

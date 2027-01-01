@@ -16277,9 +16277,11 @@
   "m_085b38862a6e4f": "Kun kaikki yhteydet ovat käytössä, seuraava suoratoisto alkaa näin pitkän ajan kuluttua edellisen päättymisestä.",
   "m_08fab0ed27dece": "Se voi estää tilin, jota käytetään useasta osoitteesta yhtä aikaa.",
   "m_0a79cb141e272a": "Auto- tai ohjausvalinnalla {service} näkee katsojan osoitteen.",
+  "m_0ace4a15e1a606": "Tuodaan… {done}/{total} nimikettä",
   "m_0bde5c9b3c7db1": "{done}/{total}",
   "m_0c7fc768d5a4db": "He voivat taas kirjautua sisään ja katsella.",
   "m_0d6e87a4985905": "Uudet suoratoistot alkavat heti, myös juuri vapautuneella yhteydellä.",
+  "m_0d85fcdd9709b3": "Tarkistetaan tämän palvelimen kirjastoa…",
   "m_0edbdfa46e5225": "Koskee kaikkia {service}-tilejä.",
   "m_0f9d0940b816d0": "Tallennukset (käynnissä tai pian alkavat) ja työ muille palvelimille: {count}",
   "m_14c333ee542332": "Tämä asetus koskee kaikkia toistosovelluksia. Auto ohjaa soveltuvat suoratoistot suoraan lähteeseen, kun se säästää lähetyskaistaa tai nopeuttaa toiston alkamista. Etherin kaistanleveystilastot eivät sisällä suoraan toimitettuja tavuja. Se koskee lisäosien ja Debridgen tiedostoja. Real-Debridin, AllDebridin ja Premiumizen kohdalla valinta tehdään debrid-tilillä; TorBoxin ja muiden debrid-palvelujen tiedostot toistetaan Etherin kautta.",
@@ -16299,6 +16301,7 @@
     "one": "Kopioidaanko käyttäjän {source} asetukset {count} katselijalle?",
     "other": "Kopioidaanko käyttäjän {source} asetukset {count} katselijalle?"
   },
+  "m_16d0680f37f8a1": "Tarkistetaan tämän palvelimen kirjastoa… {count} kohdetta tarkistettu",
   "m_1820961113fcab": "Valitse kaikki tämän luettelon katselijat",
   "m_1978b9090738eb": "Palvelin käynnistyy uudelleen päivityksen viimeistelemiseksi. Se ei koskaan tee sitä itsestään, kun joku katselee, kuuntelee tai on keskeyttänyt toiston tai kun se tallentaa.",
   "m_1a56686fa7e902": "”Välitä Etherin kautta” lähettää tiedostot tämän palvelimen läpi. ”Auto” ja ”Ohjaa lähteeseen” antavat sovellusten hakea ne debrid-palvelusta. Ohjaus lähettää soittimet myös ohi palvelua koskevan lähtevän välityspalvelinsäännön.",
@@ -16309,5 +16312,6 @@
   "m_1dff69b0a6ae72": {
     "one": "Valitse katselija malliksi. Hänen suoratoistorajansa, ikärajansa, sallitut kirjastonsa, lapsilukkonsa, ääni- ja tekstitysvalintansa sekä suoran TV:n käyttöoikeutensa kopioidaan {count} valitulle katselijalle. Kirjautuminen, katseluhistoria ja maku pysyvät ennallaan.",
     "other": "Valitse katselija malliksi. Hänen suoratoistorajansa, ikärajansa, sallitut kirjastonsa, lapsilukkonsa, ääni- ja tekstitysvalintansa sekä suoran TV:n käyttöoikeutensa kopioidaan {count} valitulle katselijalle. Kirjautuminen, katseluhistoria ja maku pysyvät ennallaan."
-  }
+  },
+  "m_1e15003eb15701": "Tuonti jäi kesken. Yritä uudelleen."
 }

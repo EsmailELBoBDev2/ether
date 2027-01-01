@@ -9,15 +9,16 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-// Plex for Android on a television asks for the conversion of every version the
+// Plex for Android asks for the conversion of every version the
 // viewer picks, because the list shows no picture facts for it. A file the
 // device can show is copied all the same. Auto and other apps keep their answer.
-func TestAndroidTVPickedVersionIsNotConvertedForNothing(t *testing.T) {
+func TestAndroidPickedVersionIsNotConvertedForNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name, product, index string
 		copies               bool
 	}{
 		{"a picked version", "Plex for Android (TV)", "2", true},
+		{"a picked version on a phone", "Plex for Android (Mobile)", "2", true},
 		{"Auto", "Plex for Android (TV)", "0", false},
 		{"another app", "Plex for Roku", "2", false},
 	} {
@@ -44,7 +45,12 @@ func TestAndroidTVPickedVersionIsNotConvertedForNothing(t *testing.T) {
 }
 
 // The copy still has to fit what the device decodes and what the request limits.
-func TestAndroidTVPickedVersionKeepsItsLimits(t *testing.T) {
+func TestAndroidPickedVersionKeepsItsLimits(t *testing.T) {
+	// The app names its formats in every request (Plex 2026.24.1).
+	extra := ""
+	for _, protocol := range []string{"hls", "http", "dash"} {
+		extra += "+add-transcode-target(type=videoProfile&context=all&protocol=" + protocol + "&container=mkv&videoCodec=h264,hevc,vp9,av1&audioCodec=aac,mp3,ac3,eac3)"
+	}
 	picked := core.VersionSelectorPrefix + "eyJrIjoidGllciIsImgiOjEwODAsIm4iOjF9"
 	for _, tc := range []struct {
 		name, codec string
@@ -57,15 +63,17 @@ func TestAndroidTVPickedVersionKeepsItsLimits(t *testing.T) {
 		{"over the chosen bitrate", "h264", 4000, false},
 	} {
 		for _, protocol := range []string{core.ProtocolHLS, core.ProtocolHTTP, core.ProtocolDASH} {
-			for _, profile := range []string{"Android", ""} {
-				t.Run(tc.name+"/"+protocol+"/"+profile, func(t *testing.T) {
+			for _, client := range []struct{ product, profile string }{
+				{"Plex for Android (TV)", "Android"}, {"Plex for Android (TV)", ""}, {"Plex for Android (Mobile)", "Android"}, {"Plex for Android (Mobile)", ""},
+			} {
+				t.Run(tc.name+"/"+protocol+"/"+client.product+"/"+client.profile, func(t *testing.T) {
 					f := newFixture()
 					defer f.srv.Close()
 					info := core.MediaInfo{Container: "mkv", BitrateKbps: 9000, Streams: []core.StreamInfo{
 						{Index: 0, Type: "video", Codec: tc.codec, Width: 1920, Height: 1080, BitrateKbps: 8500},
 						{Index: 1, Type: "audio", Codec: "ac3", Channels: 6},
 					}}
-					pr := &Request{Product: "Plex for Android (TV)", Platform: "Android", Device: "BRAVIA 4K", ProfileName: profile, User: &ownerUser}
+					pr := &Request{Product: client.product, Platform: "Android", ProfileName: client.profile, ProfileExtra: extra[1:], User: &ownerUser}
 					p := playRequest{key: fightClub.Key, protocol: protocol, mde: true, variantRelease: picked,
 						caps: core.ClientCaps{Platform: "Android", Containers: []string{"mkv", "mp4"}, VideoCodecs: []string{"h264", "hevc"}, AudioCodecs: []string{"aac", "ac3", "eac3"}, MaxBitrateKbps: tc.limit},
 						opts: core.DecideOptions{AudioStream: -1, SubtitleStream: -1, Protocol: protocol, MaxBitrateKbps: tc.limit}}

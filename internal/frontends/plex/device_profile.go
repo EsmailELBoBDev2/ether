@@ -593,12 +593,11 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		rule, ok = devicePlaybackRules["tvOS"]
 	}
 	// A version is listed without picture facts until it plays (slotMedia). Plex for
-	// Android on a television then asks for its conversion, whatever the file is.
+	// Android then asks for its conversion, whatever the file is.
 	// Converting is not what the viewer picked: allow the copy, and let the normal
 	// remux checks enforce the device and requested limits.
-	androidPickedCopy := plexAndroidTVClient(pr) && !frontend.IsAutoVersionSelector(p.variantRelease) &&
-		!p.opts.DirectPlay && !p.opts.DirectStream && p.caps.SupportsVideo(video.Codec)
-	if androidPickedCopy {
+	if plexAndroidClient(pr) && !frontend.IsAutoVersionSelector(p.variantRelease) &&
+		!p.opts.DirectPlay && !p.opts.DirectStream && p.caps.SupportsVideo(video.Codec) {
 		p.opts.DirectStream = true
 	}
 	if !ok {
@@ -640,7 +639,7 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		})
 	}
 	if profile == "Android" && plexAndroidTVClient(pr) && p.protocol == frontend.ProtocolHLS &&
-		(p.directPlayFallback || p.opts.ForceAudioEncode || androidPickedCopy) {
+		(p.directPlayFallback || p.opts.ForceAudioEncode) {
 		// The implicit Android HLS target describes older phones. Use the
 		// TV decoder capabilities for this retry when the app gives no HLS
 		// codec list, leaving explicit target declarations in charge.

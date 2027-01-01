@@ -38,6 +38,7 @@ func TestContinuousStorePublishesThroughAStalledDisk(t *testing.T) {
 	e.store = store
 	go index.watch()
 	index.setStart(time.Now())
+	store.put(InitSegmentName, testInit("vide", 90000, 0, avc1Entry(1920, 1080, 0x64, 0, 0x28)))
 	client := &http.Client{Timeout: time.Minute}
 	for n := int64(0); n < 8; n++ {
 		for _, name := range []string{index.ts(n), index.mp4(n)} {
@@ -103,6 +104,7 @@ func TestContinuousSegmentIndexStartSeq(t *testing.T) {
 
 	anchor := time.Date(2026, 11, 22, 22, 0, 30, 0, time.UTC)
 	index.setStart(anchor)
+	store.put(InitSegmentName, testInit("vide", 90000, 0, avc1Entry(1920, 1080, 0x64, 0, 0x28)))
 	index.recordPolicy(0, []any{"p0"})
 	index.recordPolicy(60, []any{"p1"})
 
@@ -162,6 +164,7 @@ func TestAnEndedEncodersLastUploadIsWaitedFor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	store.put(InitSegmentName, testInit("vide", 90000, 0, avc1Entry(1920, 1080, 0x64, 0, 0x28)))
 	store.put(index.ts(0), []byte("video"))
 	conn, err := net.Dial("tcp", base.Host)
 	if err != nil {

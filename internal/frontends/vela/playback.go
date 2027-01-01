@@ -115,6 +115,7 @@ type playSession struct {
 	observedState  string
 	observedAt     time.Time
 	directDelivery directDeliveryWindow
+	sourceClock    *sourceClock // use directClock
 
 	unavailableSubtitleID string
 

@@ -16,11 +16,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -1148,15 +1148,17 @@ func (t *Thumbnails) mergePreviewJPEG(key string, at time.Duration, raw []byte) 
 // storedPath is where another program would keep the preview of the file that
 // one playback has open.
 type storedPath struct {
-	life context.Context // ends with that playback
-	once sync.Once
-	path string
+	life     context.Context // ends with that playback
+	read     singleflight.Group
+	timedOut bool // accessed only inside read
+	looked   bool
+	path     string
 }
 
-// storedPreviewPath asks for that place once per playback: the answer reads the
-// beginning and the end of the film. Whether a preview is there by now is looked
-// at each time, since it can still be made while the film plays.
-func (t *Thumbnails) storedPreviewPath(src core.TrickplaySource) string {
+// Limit outstanding filesystem calls even across playbacks and reloads.
+var storedPreviewWorkers = make(chan struct{}, 4)
+
+func (t *Thumbnails) storedPreviewPath(src core.TrickplaySource) *storedPath {
 	t.mu.Lock()
 	known := t.storedPaths[src.InputURL]
 	if known == nil || known.life != src.LocalLifetime {
@@ -1168,34 +1170,60 @@ func (t *Thumbnails) storedPreviewPath(src core.TrickplaySource) string {
 		t.storedPaths[src.InputURL] = known
 	}
 	t.mu.Unlock()
-	known.once.Do(func() { known.path = t.storedPreview(src.InputURL) })
-	return known.path
+	return known
 }
 
 // readStoredPreview returns the preview another program made for src. Only a
 // local file has one; a missing or damaged file means Ether makes its own.
-func (t *Thumbnails) readStoredPreview(src core.TrickplaySource) (string, *BIF) {
+func (t *Thumbnails) readStoredPreview(ctx context.Context, src core.TrickplaySource) (string, *BIF) {
 	if t.storedPreview == nil || src.LocalLifetime == nil || src.LocalLifetime.Err() != nil {
 		return "", nil
 	}
-	path := t.storedPreviewPath(src)
-	if path == "" {
-		return "", nil
+	known := t.storedPreviewPath(src)
+	// The playback owns the read. An individual thumbnail job can
+	// leave without canceling an index request waiting for the same file.
+	result := known.read.DoChan("", func() (any, error) {
+		if known.timedOut || known.life.Err() != nil || t.ctx.Err() != nil {
+			return nil, nil
+		}
+		readCtx, cancel := context.WithCancel(t.ctx)
+		defer cancel()
+		stop := context.AfterFunc(known.life, cancel)
+		defer stop()
+		bif, err := core.RunBoundedLocalIO(readCtx, storedPreviewWorkers, func(ctx context.Context) (*BIF, error) {
+			// Only finding the path reads both ends of the film. Look for
+			// the index again each time, as it can appear during playback.
+			if !known.looked {
+				known.path = t.storedPreview(src.InputURL)
+				known.looked = true
+			}
+			if known.path == "" {
+				return nil, nil
+			}
+			return t.readPreviewContext(ctx, known.path)
+		})
+		known.timedOut = errors.Is(err, context.DeadlineExceeded)
+		return bif, err
+	})
+	select {
+	case <-ctx.Done():
+	case <-known.life.Done():
+	case r := <-result:
+		if r.Err != nil {
+			t.log.Debug("read stored seek previews", "err", r.Err)
+			return "", nil
+		}
+		bif, _ := r.Val.(*BIF)
+		if bif != nil && bif.Len() > 0 && ctx.Err() == nil && known.life.Err() == nil {
+			return known.path, bif
+		}
 	}
-	bif, err := t.readPreview(path)
-	if err != nil {
-		t.log.Debug("read stored seek previews", "err", err)
-		return "", nil
-	}
-	if bif == nil || bif.Len() == 0 {
-		return "", nil
-	}
-	return path, bif
+	return "", nil
 }
 
 // loadStoredPreview fills the entry from a stored preview, so only frames it
 // lacks are extracted.
-func (t *Thumbnails) loadStoredPreview(src core.TrickplaySource) {
+func (t *Thumbnails) loadStoredPreview(ctx context.Context, src core.TrickplaySource) {
 	t.mu.Lock()
 	entry := t.entries[src.ReleaseID]
 	done := entry == nil || entry.storedLoaded
@@ -1203,7 +1231,7 @@ func (t *Thumbnails) loadStoredPreview(src core.TrickplaySource) {
 	if done {
 		return
 	}
-	_, bif := t.readStoredPreview(src)
+	_, bif := t.readStoredPreview(ctx, src)
 	if bif == nil {
 		return // It can still be made while this file plays.
 	}
@@ -1240,7 +1268,7 @@ func (t *Thumbnails) StoredTrickplayIndex(src core.TrickplaySource) string {
 	if !t.TrickplayEnabled() {
 		return ""
 	}
-	path, _ := t.readStoredPreview(src)
+	path, _ := t.readStoredPreview(t.ctx, src)
 	return path
 }
 

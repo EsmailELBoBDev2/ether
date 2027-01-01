@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/braedonsaunders/ether/internal/trickplay"
 )
 
@@ -688,4 +689,53 @@ func TestRepeatedPreviewProgressDoesNotCopyTheIndex(t *testing.T) {
 	report(0, 0)
 	raw.ensured = nil // the provider forgot the follow, e.g. after a settings change
 	report(1, 1)
+}
+
+// A client can ask for two ranges before the first stored index read
+// has finished. The broker keeps the first decision for the whole play.
+func TestConcurrentStoredIndexRequests(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index-sd.bif")
+	data, err := transcode.MarshalBIF([]transcode.BIFFrame{{JPEG: tinyJPEG(t)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		started, release := make(chan struct{}), make(chan struct{})
+		store := transcode.NewThumbnails(transcode.ThumbOptions{OnDemand: true, StoredPreview: func(string) string {
+			close(started)
+			<-release
+			return path
+		}})
+		defer store.Close()
+		play := &core.PlaySession{ID: "play"}
+		playback := localPreviewPlayback{&fakePlayback{sessions: map[string]*core.PlaySession{play.ID: play}}, t.Context()}
+		b := &Broker{deps: BrokerDeps{Playback: playback, Trickplay: store}}
+		results := make(chan bool, 2)
+		read := func() {
+			file, err := b.SourceStoredTrickplay(play)
+			if file != nil {
+				defer file.Close()
+			}
+			results <- err == nil && file != nil && file.Name() == path
+		}
+		go read()
+		<-started
+		go read()
+		synctest.Wait()
+		if len(results) != 0 {
+			t.Error("the broker chose an index while the read was pending")
+		}
+		close(release)
+		for i := range 3 {
+			if i == 2 {
+				read()
+			}
+			if !<-results {
+				t.Errorf("request %d did not receive the stored index", i+1)
+			}
+		}
+	})
 }

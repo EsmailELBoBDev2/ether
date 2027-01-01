@@ -44,6 +44,10 @@ func TestARefusedPickIsNotRememberedAsTheLastCopy(t *testing.T) {
 		if !h.m.MarkSurfaceOpened(ps.ID) {
 			t.Fatal("the source was not opened")
 		}
+		// The very next request reads it, before anything is written.
+		if rp := h.m.resume.livePoint(owner.ID, movieKey); rp == nil || rp.ReleaseID() != ps.Resolution.Release.ID {
+			t.Fatalf("right after the open the last copy is %+v, want %s", rp, ps.Resolution.Release.ID)
+		}
 		h.m.Stop(ps.ID)
 		return ps.Resolution.Release.ID
 	}

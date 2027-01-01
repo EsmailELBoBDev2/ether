@@ -448,7 +448,8 @@ type session struct {
 
 	mu                 sync.Mutex
 	preparedOnly       bool
-	resumeHeld         bool // the resume record waits until the plan opens this source
+	resumeHeld         *generation // its resume record waits until the plan opens this source
+	resumeHeldHash     string      // nzbHash of that record's NZB
 	discPrewarm        bool
 	switchFrom         string // staged source, awaiting the active session handover
 	preparedForPreroll bool

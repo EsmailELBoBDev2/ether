@@ -5315,21 +5315,31 @@ func (m *Manager) notePlayedNZB(ctx context.Context, rel core.Release, nzb []byt
 // and then nothing of it played. Channel programmes and downloads read a prepared
 // source without opening it, so theirs does not wait.
 func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
-	s.mu.Lock()
-	held := s.preparedOnly && s.caps.BroadcastBitrateKbps == 0 && !s.caps.Download
-	s.resumeHeld = held
-	s.mu.Unlock()
-	m.saveResumeRecord(ctx, s, g, held)
-}
-
-func (m *Manager) saveResumeRecord(ctx context.Context, s *session, g *generation, held bool) {
 	info := g.infoSnapshot()
+	hash := ""
 	if g.res != nil {
 		m.noteSelectionProbe(s.ident.key, g.res, info)
+		if len(g.res.NZB) > 0 {
+			hash = nzbHash(g.res.NZB)
+		}
 	}
 	if s.ident.key.IsPluginKey() {
 		m.noteItemProbeMemory(s.ident.key, info)
 	}
+	s.mu.Lock()
+	held := s.preparedOnly && s.caps.BroadcastBitrateKbps == 0 && !s.caps.Download
+	s.resumeHeld, s.resumeHeldHash = nil, ""
+	if held {
+		s.resumeHeld, s.resumeHeldHash = g, hash
+	}
+	s.mu.Unlock()
+	m.saveResumeRecord(ctx, s, g, hash, held)
+}
+
+// saveResumeRecord notes the copy before it returns and writes the row after.
+// hash is the nzbHash of g's NZB.
+func (m *Manager) saveResumeRecord(ctx context.Context, s *session, g *generation, hash string, held bool) {
+	info := g.infoSnapshot()
 	steppedDownSlot := core.IsExplicitVersionSlotSelector(s.prefer) && g.res != nil && !g.res.MatchesVersion(s.prefer)
 	if m.resume == nil || g.res == nil || len(g.res.NZB) == 0 || steppedDownSlot || held {
 		if m.resume != nil && g.res != nil && len(g.res.NZB) == 0 && !steppedDownSlot && !held {
@@ -5386,6 +5396,7 @@ func (m *Manager) saveResumeRecord(ctx context.Context, s *session, g *generatio
 		current, addonChanged = addon.AddonResumePayload()
 		if current.URL != "" {
 			nzb = current.Encode()
+			hash = nzbHash(nzb)
 		}
 	}
 	points := append([]core.KeyframePoint(nil), info.Keyframes...)
@@ -5397,13 +5408,13 @@ func (m *Manager) saveResumeRecord(ctx context.Context, s *session, g *generatio
 			points:       indexPointsOf(points),
 			pointsSource: info.KeyframesSource,
 			needsAugment: true,
-			nzbHash:      nzbHash(nzb),
+			nzbHash:      hash,
 		}
 	}
 	// The next prepare reads this copy. The durable row, including its NZB
 	// rename, follows after the response so a slow disk cannot stall it.
 	rec.selectionVersion = m.resume.nextSelectionVersion(rec.updatedAt)
-	liveGen := m.resume.noteLive(rec, nzb, liveProbe)
+	liveGen := m.resume.noteLiveHashed(rec, nzb, hash, liveProbe)
 	m.beginResumeSave()
 	go func() {
 		func() {
@@ -5428,7 +5439,7 @@ func (m *Manager) saveResumeRecord(ctx context.Context, s *session, g *generatio
 				m.persistItemProbe(ctx, rec.key, info)
 			}
 		}()
-		liveHash := nzbHash(nzb)
+		liveHash := hash
 		for addonChanged != nil && g.ctx != nil {
 			select {
 			case <-g.ctx.Done():
@@ -5478,28 +5489,21 @@ func (m *Manager) saveResumeRecord(ctx context.Context, s *session, g *generatio
 }
 
 // saveHeldResume saves the record saveResume held back, once the source has opened.
+// A request right after the open reads this copy, so it is noted before the open
+// returns. The caller may hold the plans of every viewer: the NZB was hashed when
+// the source was prepared.
 func (m *Manager) saveHeldResume(ctx context.Context, s *session) {
 	s.mu.Lock()
-	g := s.cur
-	due := s.resumeHeld && !s.preparedOnly && !s.closed && g != nil
+	g, hash := s.resumeHeld, s.resumeHeldHash
+	// A failover that replaced the source meanwhile saves its own copy.
+	due := g != nil && g == s.cur && !s.preparedOnly && !s.closed
 	if due {
-		s.resumeHeld = false
+		s.resumeHeld, s.resumeHeldHash = nil, ""
 	}
 	s.mu.Unlock()
-	if !due {
-		return
+	if due {
+		m.saveResumeRecord(ctx, s, g, hash, false)
 	}
-	// The record copies the whole NZB. The caller may hold the plans of every viewer.
-	m.beginResumeSave()
-	go func() {
-		defer m.endResumeSave()
-		s.mu.Lock()
-		replaced := s.cur != nil && s.cur != g // by a failover, which saves its own copy
-		s.mu.Unlock()
-		if !replaced {
-			m.saveResumeRecord(ctx, s, g, false)
-		}
-	}()
 }
 
 func resumeVersionSelector(s *session, g *generation) string {

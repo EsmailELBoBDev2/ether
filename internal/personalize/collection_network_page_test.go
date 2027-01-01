@@ -56,9 +56,21 @@ func TestNetworkPageLayoutRows(t *testing.T) {
 	if len(got["network-acclaimed"].Items) != 2 {
 		t.Fatalf("expected 2 acclaimed shows in network-acclaimed, got %d", len(got["network-acclaimed"].Items))
 	}
+	for _, id := range []string{"network-trending", "network-latest", "network-acclaimed", "network-docs", "network-drama", "network-comedy", "network-scifi", "network-crime"} {
+		if got[id].Hub.TitleMessage == nil {
+			t.Fatalf("expected TitleMessage on built-in row %s", id)
+		}
+	}
 	for _, id := range []string{"network-docs", "network-drama", "network-comedy", "network-scifi", "network-crime"} {
 		if len(got[id].Items) != 1 {
 			t.Fatalf("expected 1 item in %s, got %d", id, len(got[id].Items))
 		}
+	}
+
+	custom := eng.CollectionRows(context.Background(), &core.CollectionPageLayout{Rows: []core.CollectionPageRow{
+		{ID: "custom-drama", Name: "Drama", Source: core.RowSource{Kind: collectionGenre, Params: map[string]string{"genre": "Drama", "media": "all"}}},
+	}}, now, members, nil)
+	if len(custom) != 1 || custom[0].Hub.TitleMessage != nil {
+		t.Fatalf("expected custom collection row to preserve literal name without TitleMessage, got %+v", custom)
 	}
 }

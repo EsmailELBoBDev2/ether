@@ -73,6 +73,7 @@ var messages = [...]extend.Text{
 	extend.T("Created by {name}"),
 	extend.T("Crime"),
 	extend.T("Date Night"),
+	extend.T("Documentaries"),
 	extend.T("Documentary"),
 	extend.T("Drama"),
 	extend.T("Family"),

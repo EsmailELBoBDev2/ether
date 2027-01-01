@@ -147,8 +147,8 @@ func (e *Engine) CollectionPageFor(ctx context.Context, user *core.User, hc core
 func networkPageLayout(name string) *core.CollectionPageLayout {
 	return &core.CollectionPageLayout{Rows: []core.CollectionPageRow{
 		{ID: "network-trending", Name: name, Source: core.RowSource{Kind: collectionNetworkTrending}},
-		{ID: "network-latest", Name: "Latest on " + name, Source: core.RowSource{Kind: collectionRecent, Params: map[string]string{"date": "release", "days": "365", "media": "all"}}},
-		{ID: "network-acclaimed", Name: "Critically Acclaimed", Source: core.RowSource{Kind: collectionRated, Params: map[string]string{"rating": "7", "votes": "50", "media": "all"}}},
+		{ID: "network-latest", Name: "Newest", Source: core.RowSource{Kind: collectionRecent, Params: map[string]string{"date": "release", "days": "365", "media": "all"}}},
+		{ID: "network-acclaimed", Name: "Top Rated", Source: core.RowSource{Kind: collectionRated, Params: map[string]string{"rating": "7", "votes": "50", "media": "all"}}},
 		{ID: "network-docs", Name: "Documentaries", Source: core.RowSource{Kind: collectionGenre, Params: map[string]string{"genre": "Documentary", "media": "all"}}},
 		{ID: "network-drama", Name: "Drama", Source: core.RowSource{Kind: collectionGenre, Params: map[string]string{"genre": "Drama", "media": "all"}}},
 		{ID: "network-comedy", Name: "Comedy", Source: core.RowSource{Kind: collectionGenre, Params: map[string]string{"genre": "Comedy", "media": "all"}}},
@@ -164,6 +164,9 @@ func (e *Engine) CollectionRows(ctx context.Context, page *core.CollectionPageLa
 
 func (e *Engine) buildCollectionRows(ctx context.Context, page *core.CollectionPageLayout, now time.Time, members []core.Title, added map[core.RatingKey]time.Time, preview bool) []core.HomeRow {
 	rows := make([]core.HomeRow, 0, len(page.Rows))
+	isNetworkPage := slices.ContainsFunc(page.Rows, func(r core.CollectionPageRow) bool {
+		return r.Source.Kind == collectionNetworkTrending
+	})
 	var libraries []core.PageLibrary
 	for _, spec := range page.Rows {
 		if spec.Source.Kind == collectionNetworkTrending {
@@ -199,6 +202,9 @@ func (e *Engine) buildCollectionRows(ctx context.Context, page *core.CollectionP
 		}
 		row := core.HomeRow{HubID: spec.ID, RowID: spec.ID, Kind: spec.Source.Kind,
 			Title: firstNonEmptyString(spec.Name, info.Title), Items: items}
+		if isNetworkPage {
+			row.Hub.TitleMessage = rowtext.Label(spec.Name)
+		}
 		row.Present = presentationFor(row, nil, 0, "")
 		rows = append(rows, row)
 	}

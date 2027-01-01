@@ -47,9 +47,17 @@ func TestFilmCardDoesNotRetryADeadPort(t *testing.T) {
 	if err := ledger.SetTarget(ctx, target, config.NodeRoles{config.RoleTranscode}, map[config.NodeRole][]string{config.RoleTranscode: {"node:two"}}); err != nil {
 		t.Fatal(err)
 	}
+	// The context also reaches the database, which opens connections of its own:
+	// only those to the card's server count.
 	var attempts atomic.Int32
+	var counted atomic.Value
+	counted.Store(endpoint)
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		ConnectStart: func(_, _ string) { attempts.Add(1) },
+		ConnectStart: func(_, address string) {
+			if "https://"+address == counted.Load() {
+				attempts.Add(1)
+			}
+		},
 	})
 	if _, _, _, _, err := rt.selectTarget(ctx, fullServerVideoTranscodeRequest("unprobed"), front); err == nil || attempts.Load() != 0 {
 		t.Fatal("unprobed worker contacted")
@@ -72,6 +80,7 @@ func TestFilmCardDoesNotRetryADeadPort(t *testing.T) {
 	srv.StartTLS()
 	defer srv.Close()
 	endpoint = srv.URL
+	counted.Store(endpoint)
 	ports.Probed(card.NodeID, card.Boot, endpoint, time.Now(), true)
 	// A card that takes the request and does not answer is asked a second time,
 	// and then left alone like a dead one. Either way the answer says why.

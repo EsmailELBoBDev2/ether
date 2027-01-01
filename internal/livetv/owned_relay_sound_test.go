@@ -35,7 +35,7 @@ func TestAStereoAACPlayerHasItsOwnRelayOutput(t *testing.T) {
 	if key(limit(2)) == key() {
 		t.Error("shares the output of a player without a limit")
 	}
-	if key(limit(2)) != key(limit(2)) || key(limit(6)) != key() {
+	if first, second := key(limit(2)), key(limit(2)); first != second || key(limit(6)) != key() {
 		t.Error("splits an output that suits both")
 	}
 }

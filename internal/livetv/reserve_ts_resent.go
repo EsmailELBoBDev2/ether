@@ -21,7 +21,9 @@ const (
 	tsResentGap = 4 * time.Second
 	// tsResentFast is how many times as fast as it plays a connection sends what it
 	// has saved up. A live picture comes as it plays.
+	// Its times tell too, where they are older: then less will do.
 	tsResentFast = 3
+	tsOlderFast  = 1.5
 	// tsResentKeep bounds what is kept while it isn't clear.
 	tsResentKeep = (64 << 20) / tsPacket
 )
@@ -144,11 +146,12 @@ type tsAgain struct {
 	off       int64
 }
 
-// before reports a time a little before the oldest picture's, on the same clock.
+// before reports a time at most a little before the oldest picture's, on the same
+// clock. What the oldest itself shows is compared once it is whole.
 func (a *tsAgain) before(dts int64) bool {
 	first := a.pictures[0].dts
 	d := (first - dts + tsWrap) % tsWrap
-	return dts >= 0 && first >= 0 && d > 0 && d < tsSameClock
+	return dts >= 0 && first >= 0 && d < tsSameClock
 }
 
 func (p *tsShown) again() tsAgain {
@@ -197,12 +200,12 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	// later one can still be known. That is worth a short wait.
 	search := (a.at >= 0 || s.dedupe && !s.shown.full) && !s.fedAt.IsZero()
 	// Before the first known picture that wait is as long as saved-up ones keep coming.
-	waits := func() bool {
+	waits := func(fast float64) bool {
 		if a.at >= 0 {
 			return a.took-a.asked < tsResentWait
 		}
 		sent := time.Duration(int64(a.strange)*s.frameDur) * time.Second / tsClockHz
-		return a.took < tsResentWait || sent >= tsResentFast*a.took && a.took < max(tsResentGap, a.reserve)
+		return a.took < tsResentWait || sent.Seconds() >= fast*a.took.Seconds() && a.took < max(tsResentGap, a.reserve)
 	}
 	undecided := func() tsVerdict {
 		if s.noPicture < tsNoPicture {
@@ -215,7 +218,7 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 				}
 				return tsMayJoin
 			}
-			if len(a.kept) < tsResentKeep && (!a.judged || search && waits()) {
+			if len(a.kept) < tsResentKeep && (!a.judged || search && waits(tsResentFast)) {
 				return tsUnsure
 			}
 		}
@@ -251,7 +254,7 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	if !found && a.at < 0 {
 		a.strange++
 	}
-	if a.older = !found && a.at < 0 && !s.fedAt.IsZero() && waits() && a.before(a.dts); a.older {
+	if a.older = !found && a.at < 0 && !s.fedAt.IsZero() && waits(tsOlderFast) && a.before(a.dts); a.older {
 		a.kept = nil
 		return tsHad
 	}

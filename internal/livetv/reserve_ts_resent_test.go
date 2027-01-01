@@ -311,6 +311,7 @@ func TestTSSpliceSoonAfterTheTune(t *testing.T) {
 	}{
 		"another clock, known after most of a second":    {5000, 1400 * time.Microsecond},
 		"another clock, older pictures come for seconds": {5000, 6 * time.Millisecond},
+		"same clock, sent only twice as fast":            {9000000 - 625*3600, 20 * time.Millisecond},
 		"same clock, older pictures come for seconds":    {9000000 - 625*3600, 6 * time.Millisecond},
 	} {
 		sp := newTSSplicer()
@@ -318,7 +319,7 @@ func TestTSSpliceSoonAfterTheTune(t *testing.T) {
 		sp.arrive(now)
 		out, _ := sp.feed(showing(625, 1125, 9000000, false), nil, 0)
 		sp.reconnect(true)
-		sp.again.reserve = 10 * time.Second
+		sp.again.reserve = 30 * time.Second
 		stream := showing(0, 1300, tc.clock, false)
 		for i := 0; i < len(stream); i += 4 * tsPacket {
 			now = now.Add(tc.step)

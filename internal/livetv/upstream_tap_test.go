@@ -531,3 +531,22 @@ func TestTapMakesRoomForABurst(t *testing.T) {
 		})
 	}
 }
+
+// A larger buffer doesn't bring back what was pushed out before it grew: a reader that
+// had missed it skips forward, and is never given empty bytes.
+func TestTapGrowthKeepsWhatIsGone(t *testing.T) {
+	tap := &upstreamTap{ts: newTSSplicer(), active: map[*tapReader]struct{}{}}
+	tap.cond = sync.NewCond(&tap.mu)
+	tap.allocRingLocked(100 * tsPacket)
+	defer func() { tapRingInUse.Add(-tap.ringBytes) }()
+	tap.writeLocked(bytes.Repeat([]byte{1}, 150*tsPacket))
+	tap.enlargeLocked(400 * tsPacket)
+	if start := tap.ringStartLocked(); start != 50*tsPacket {
+		t.Fatalf("the buffer begins at packet %d, want 50", start/tsPacket)
+	}
+	p := make([]byte, 4*tsPacket)
+	n, _, err := tap.read(context.Background(), 10*tsPacket, p)
+	if err != nil || n == 0 || bytes.IndexByte(p[:n], 0) >= 0 {
+		t.Fatalf("read %d bytes with empty ones among them, error %v", n, err)
+	}
+}

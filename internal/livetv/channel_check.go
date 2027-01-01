@@ -70,7 +70,7 @@ func (a channelSample) data() []byte {
 	if _, ok := t.refs[a.grant]; !ok {
 		return nil
 	}
-	n := min(t.written-t.freshFrom, int64(len(t.ring)), int64(sampleLimit))
+	n := min(t.written-max(t.freshFrom, t.ringStartLocked()), int64(sampleLimit))
 	if n <= 0 {
 		return nil
 	}

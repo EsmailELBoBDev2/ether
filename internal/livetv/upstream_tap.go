@@ -463,6 +463,7 @@ type upstreamTap struct {
 	attempts   []time.Time // reconnect attempts in the burst window
 	bitrate    int64       // bits per second
 	ringBytes  int64       // bytes charged to tapRingInUse
+	ringFrom   int64       // nothing before this offset is in the ring
 	// Adaptive stall detection (TS only, guarded by mu): tracks healthy
 	// inter-burst gaps (~1x media progress over a window) and the latest
 	// burst's media lead so HLS-as-TS restreamers are not cut between bursts.
@@ -894,14 +895,14 @@ func (t *upstreamTap) writeLocked(p []byte) {
 
 // ringStartLocked is the oldest offset still in the ring.
 func (t *upstreamTap) ringStartLocked() int64 {
-	return max(0, t.written-int64(len(t.ring)))
+	return max(t.ringFrom, t.written-int64(len(t.ring)))
 }
 
 // joinOffset is where a reader without an index starts: the first byte
 // while it is still buffered, otherwise a packet-aligned point
 // tapJoinBacklog behind the edge.
 func (t *upstreamTap) joinOffsetLocked() int64 {
-	if t.written <= int64(len(t.ring)) {
+	if t.ringStartLocked() == 0 {
 		return 0
 	}
 	at := t.written - int64(tapJoinBacklog)
@@ -996,13 +997,13 @@ func (t *upstreamTap) openingLocked() int64 {
 func (t *upstreamTap) opened(waited time.Duration) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.ts == nil || t.finite || t.closed || t.stalled || t.failed || t.reconnects > 0 || t.written > int64(len(t.ring)) ||
+	return t.ts == nil || t.finite || t.closed || t.stalled || t.failed || t.reconnects > 0 || t.ringStartLocked() > 0 ||
 		t.ts.pmtSig != "" && !t.ts.findsKeys() || t.ts.pmtSig == "" && waited > time.Second ||
 		slices.ContainsFunc(t.marks, func(m tsMark) bool { return m.key })
 }
 
 func (t *upstreamTap) youngLocked() bool {
-	if t.written > int64(len(t.ring)) {
+	if t.ringStartLocked() > 0 {
 		return false
 	}
 	return time.Duration(t.headClockLocked()-t.marks[0].clock)*time.Second/tsClockHz <= tapYoung
@@ -1180,7 +1181,7 @@ func (t *upstreamTap) readAs(ctx context.Context, rd *tapReader, off int64, p []
 	if rd != nil {
 		g = rd.g
 	}
-	if t.written-off > int64(len(t.ring)) {
+	if off < t.ringStartLocked() {
 		if g != nil && g.log != nil {
 			g.log.Warn("live reader fell behind what is kept and skips forward", "behind_bytes", t.written-off, "kept_bytes", len(t.ring))
 		}
@@ -2542,7 +2543,8 @@ func (t *upstreamTap) enlargeLocked(want int64) {
 func (t *upstreamTap) resizeLocked(n int) {
 	next := make([]byte, n)
 	old := int64(len(t.ring))
-	for off := t.ringStartLocked(); off < t.written; {
+	t.ringFrom = t.ringStartLocked() // a larger ring doesn't bring back what is gone
+	for off := t.ringFrom; off < t.written; {
 		src := off % old
 		dst := off % int64(n)
 		c := min(t.written-off, old-src, int64(n)-dst)

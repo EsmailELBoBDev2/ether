@@ -90,6 +90,18 @@ func probedRequiredAudioLanguage(profile core.QualityProfile, title *core.Title,
 	return ""
 }
 
+// requiredAudioAbsent reports that a file's tracks name their languages and the
+// profile's required one is not among them: such a file is never played, not
+// even for want of another. Tracks that name none, and a release rule's
+// language, leave it as a last resort.
+func requiredAudioAbsent(profile core.QualityProfile, info core.MediaInfo) bool {
+	want := normalizedProfileLanguage(profile)
+	probed := releasepolicy.ProbedAudioLanguages(info.Streams)
+	return want != "" && len(probed) > 0 && !info.StreamListIncomplete && !slices.ContainsFunc(probed, func(tag string) bool {
+		return releaseparse.LanguageMatch(tag, want) != releaseparse.LanguageNoMatch
+	})
+}
+
 func audioLanguageEvidenceFor(rel core.Release, info core.MediaInfo, wanted []string, original string) core.AudioEvidence {
 	matches := func(tag string) bool {
 		return slices.ContainsFunc(wanted, func(want string) bool {

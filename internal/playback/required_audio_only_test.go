@@ -20,6 +20,8 @@ func TestRequiredAudioNeverPlaysAnotherLanguage(t *testing.T) {
 		plays      string
 	}{
 		{"required, none has it", core.AudioLanguageModeRequired, []string{"fre", "eng"}, ""},
+		{"required, none of four has it", core.AudioLanguageModeRequired, []string{"fre", "eng", "spa", "ita"}, ""},
+		{"required, tracks name no language", core.AudioLanguageModeRequired, []string{"und"}, "a"},
 		{"required, the second has it", core.AudioLanguageModeRequired, []string{"fre", "ger"}, "b"},
 		{"preferred, none has it", core.AudioLanguageModePreferred, []string{"fre", "eng"}, "any"},
 	} {

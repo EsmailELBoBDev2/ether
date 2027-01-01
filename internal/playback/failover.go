@@ -1282,9 +1282,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				} else if burned {
 					reason = "burned-in subtitles detected"
 				}
-				// Audio language "Required" plays this language or nothing. A
-				// release rule that asks for one may fall back.
-				usable := lang == "" || !info.Estimated && (required == "" || required != normalizedProfileLanguage(profile))
+				usable := lang == "" || !info.Estimated && !requiredAudioAbsent(profile, info)
 				if usable && (fallbackGen == nil || fallbackBurned && !burned) {
 					if fallbackGen != nil {
 						m.dropGeneration(fallbackGen)

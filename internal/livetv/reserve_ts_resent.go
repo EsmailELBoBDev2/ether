@@ -1,0 +1,233 @@
+package livetv
+
+import (
+	"hash/maphash"
+	"time"
+)
+
+// Some providers start every connection with what they sent during the last half
+// minute, on a clock that begins anew each time. The times then say nothing about
+// what a viewer has already seen, so the pictures themselves are compared.
+
+const (
+	// tsShownPictures is how many committed pictures are remembered: a minute at
+	// sixty a second.
+	tsShownPictures = 3600
+	// tsResentWait is how long a new connection may take to send a picture that is
+	// known. What it sends again comes at once, much faster than it plays.
+	tsResentWait = time.Second
+)
+
+var tsPictureSeed = maphash.MakeSeed()
+
+// tsPicture sums up one picture as the encoder made it. Its times and the way it is
+// cut into packets don't count: a provider may write both anew.
+type tsPicture struct {
+	sum  maphash.Hash
+	open bool
+}
+
+// add takes a packet of the picture's stream. At the start of the next picture it
+// returns the sum of the one before.
+func (p *tsPicture) add(pkt []byte) (sum uint64, whole bool) {
+	pl := payloadAt(pkt)
+	if pl < 0 {
+		return 0, false
+	}
+	if pkt[1]&0x40 != 0 {
+		sum, whole = p.finish()
+		p.sum.SetSeed(tsPictureSeed)
+		p.open = true
+		if pl+9 > len(pkt) {
+			return sum, whole
+		}
+		pl = min(pl+9+int(pkt[pl+8]), len(pkt))
+	}
+	if p.open {
+		p.sum.Write(pkt[pl:])
+	}
+	return sum, whole
+}
+
+func (p *tsPicture) finish() (uint64, bool) {
+	if !p.open {
+		return 0, false
+	}
+	p.open = false
+	return p.sum.Sum64(), true
+}
+
+// tsShown are the last committed pictures, oldest first.
+type tsShown struct {
+	now      tsPicture
+	dts      int64 // of the picture being read, as the provider sent it; -1 none
+	pictures []tsShownPicture
+	full     bool // older ones have been forgotten
+}
+
+type tsShownPicture struct {
+	sum uint64
+	dts int64
+}
+
+// add takes a committed packet of the picture's stream. off is what its times were
+// moved by.
+func (p *tsShown) add(pkt []byte, off int64) {
+	if sum, whole := p.now.add(pkt); whole {
+		p.keep(sum)
+	}
+	if pkt[1]&0x40 != 0 {
+		if p.dts = decodeTime(pkt); p.dts >= 0 {
+			p.dts = (p.dts - off + tsWrap) % tsWrap
+		}
+	}
+}
+
+func (p *tsShown) finish() {
+	if sum, whole := p.now.finish(); whole {
+		p.keep(sum)
+	}
+}
+
+func (p *tsShown) keep(sum uint64) {
+	if len(p.pictures) >= 2*tsShownPictures {
+		p.pictures = append(p.pictures[:0], p.pictures[len(p.pictures)-tsShownPictures:]...)
+		p.full = true
+	}
+	p.pictures = append(p.pictures, tsShownPicture{sum, p.dts})
+}
+
+// decodeTime is when the picture or sound that starts in the packet is decoded, -1
+// without a time.
+func decodeTime(pkt []byte) int64 {
+	pts, dts := pesTimes(pkt, payloadAt(pkt))
+	if dts >= 0 {
+		return readTS(pkt[dts:])
+	}
+	if pts >= 0 {
+		return readTS(pkt[pts:])
+	}
+	return -1
+}
+
+// tsAgain follows a new connection through what it sends again.
+type tsAgain struct {
+	place    map[uint64]int // where a picture was shown; -1 for one shown more than once
+	same     map[tsShownPicture]bool
+	pictures []tsShownPicture
+	now      tsPicture
+	dts      int64 // of the picture being read, as sent
+	at, run  int   // the place of the picture before, and how many came in order; -1 none
+	resent   int
+	waited   time.Duration
+	kept     []tsHeld // from the first full picture on, until it is clear whether it is known
+	judged   bool     // a whole picture was compared
+
+	clocked   bool // known pictures come at their old times: those decide
+	fresh     bool // it sends what was not shown before, whatever its times say
+	continued bool // the picture before was the last committed one
+	off       int64
+}
+
+func (p *tsShown) again() tsAgain {
+	p.finish()
+	a := tsAgain{at: -1, dts: -1, pictures: p.pictures, place: make(map[uint64]int, len(p.pictures)), same: make(map[tsShownPicture]bool, len(p.pictures))}
+	for i, pic := range p.pictures {
+		if _, twice := a.place[pic.sum]; twice {
+			a.place[pic.sum] = -1 // a still image tells nothing about the place
+		} else {
+			a.place[pic.sum] = i
+		}
+		a.same[pic] = pic.dts >= 0
+	}
+	return a
+}
+
+// tsJoin tells how a new connection was entered.
+type tsJoin struct {
+	continued, sameClock bool
+	resent, bytes        int
+}
+
+type tsVerdict int
+
+const (
+	tsMayJoin tsVerdict = iota
+	tsHad               // readers have it already
+	tsUnsure            // not clear yet: keep it
+)
+
+// resent tells what to do with a packet of a new connection that isn't entered yet.
+func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
+	a := &s.again
+	video := s.videoPID
+	if s.pmt == nil && video == tsNoPID {
+		video = s.prevVideo
+	}
+	if len(a.pictures) == 0 || video == tsNoPID || a.clocked || a.fresh || a.continued {
+		return tsMayJoin
+	}
+	// Where the first pictures may be older than all that is remembered, a later one
+	// can still be known. That is worth a wait while the readers have a reserve.
+	search := s.dedupe && !s.shown.full && !s.fedAt.IsZero()
+	undecided := func() tsVerdict {
+		if len(a.kept) == 0 && !key {
+			return tsMayJoin // nothing can be entered here
+		}
+		if len(a.kept)*tsPacket < tsSeekLimit && s.noPicture < tsNoPicture && (!a.judged || search && a.waited < tsResentWait) {
+			return tsUnsure
+		}
+		a.fresh = true
+		return tsMayJoin
+	}
+	if id != video {
+		return undecided()
+	}
+	sum, whole := a.now.add(pkt)
+	if !pusi {
+		return undecided()
+	}
+	s.noPicture = 0
+	before := a.dts
+	a.dts = decodeTime(pkt)
+	if !whole {
+		return undecided()
+	}
+	a.judged = true
+	if a.same[tsShownPicture{sum, before}] {
+		a.clocked, a.kept = true, nil
+		return tsMayJoin
+	}
+	at, known := a.at+1, false
+	if a.at >= 0 && at < len(a.pictures) {
+		known = a.pictures[at].sum == sum
+	}
+	if !known {
+		a.run = 0
+		at, known = a.place[sum]
+		known = known && at > a.at
+	}
+	if !known {
+		if a.at >= 0 {
+			a.fresh = true // behind all it had sent again, or another picture
+			return tsMayJoin
+		}
+		return undecided()
+	}
+	a.at = at
+	a.run++
+	a.resent++
+	a.kept = nil
+	if at == len(a.pictures)-1 && a.run > 1 && !s.loose && before >= 0 && s.haveOrig && id == s.lastVideo {
+		// This picture comes after the last committed one. It needs no full
+		// picture before it, and the times go on from there.
+		a.continued = true
+		a.off = (s.lastOrig + s.lastVideoOff - before + 2*tsWrap) % tsWrap
+		return tsMayJoin
+	}
+	if !s.dedupe && a.waited >= tsResentWait {
+		a.fresh = true // it comes no faster than it plays, and nobody has a reserve
+		return tsMayJoin
+	}
+	return tsHad
+}

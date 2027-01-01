@@ -2192,6 +2192,8 @@ func (t *upstreamTap) fillTS(body io.Reader) error {
 			var adaptLog *slog.Logger
 			var learnedGap, stallAfter time.Duration
 			var recovered bool
+			var joined *tsJoin
+			var joinLog *slog.Logger
 			if stopped := func() bool {
 				t.mu.Lock()
 				defer t.mu.Unlock()
@@ -2209,6 +2211,14 @@ func (t *upstreamTap) fillTS(body io.Reader) error {
 					t.writeLocked(out)
 					t.indexLocked(marks)
 					t.cond.Broadcast()
+				}
+				if joined, t.ts.joined = t.ts.joined, nil; joined != nil {
+					for ref := range t.refs {
+						if ref.log != nil {
+							joinLog = ref.log
+							break
+						}
+					}
 				}
 				// Only programme counts as delivery. A provider that sends stuffing,
 				// or bytes no packet can be found in, has stalled like a silent one.
@@ -2254,6 +2264,10 @@ func (t *upstreamTap) fillTS(body io.Reader) error {
 			}
 			if abortRace != nil {
 				abortRace()
+			}
+			if joinLog != nil {
+				joinLog.Info("live provider connection joined", "continued", joined.continued, "same_clock", joined.sameClock,
+					"resent_pictures", joined.resent, "waited_bytes", joined.bytes)
 			}
 			if adaptLog != nil {
 				adaptLog.Info("live provider stall threshold adapted", "gap", learnedGap, "stall_after", stallAfter)
@@ -2379,11 +2393,11 @@ func (t *upstreamTap) stallThresholdLocked(minDepth time.Duration) time.Duration
 		time.Duration(t.ts.clock-t.epochClock)*time.Second/tsClockHz < tapHealthy {
 		limit = max(limit, tapStallMax)
 	}
-	// A bursty live connection (one that has learned or shown gaps beyond
-	// the default) may stay quiet while every reader still has more runway
-	// than a reconnect needs. Cutting it at its learned rhythm would keep it
-	// from ever observing a longer gap.
-	if limit > tapStallAfter && t.body != nil && t.epochBytes > 0 && !t.failed && minDepth > tapStallRunwayFloor {
+	// A connection that has delivered may stay quiet while every reader still
+	// has more runway than a reconnect needs. Replacing it sooner gains nothing,
+	// and would keep it from ever showing how long its provider pauses: the gap
+	// that ends with the old connection is never measured.
+	if t.body != nil && t.epochBytes > 0 && !t.failed && minDepth > tapStallRunwayFloor {
 		return tapStallDeadline
 	}
 	if t.stallAfter <= tapStallAfter {

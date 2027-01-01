@@ -146,6 +146,11 @@ type tsSplicer struct {
 	haveOrig     bool
 	lastVideo    int
 	lastVideoOff int64
+	// The pictures committed of late, by what they show, and how far a new
+	// connection has sent them again. See resent.
+	shown  tsShown
+	again  tsAgain
+	joined *tsJoin // how the last new connection was entered, until it is logged
 	// The previous connection's program, assumed until the new one's PMT.
 	prevVideo int
 	prevPES   map[int]bool
@@ -197,6 +202,7 @@ func (s *tsSplicer) reconnect(dedupe bool) {
 		s.forgetOld()
 	}
 	s.dedupe = dedupe
+	s.again = s.shown.again()
 	s.pend = s.pend[:0]
 	s.held, s.heldFor, s.pieceAt = s.held[:0], 0, 0
 	s.running, s.silence, s.waiting = 0, 0, nil
@@ -270,6 +276,7 @@ func (s *tsSplicer) arrive(now time.Time) {
 		}
 		if s.seeking {
 			s.noPicture += step
+			s.again.waited += step
 		}
 		if gap := now.Sub(s.fedAt); gap >= tsSilence && !s.seeking && s.silence == 0 && s.running >= tsRunning && s.videoPID == s.lastVideo && s.fedAt.Sub(s.heard[s.lastVideo]) < tsSilence {
 			s.silence, s.resumed = gap, now
@@ -308,6 +315,9 @@ func (s *tsSplicer) feed(p []byte, out []byte, at int64) ([]byte, []tsMark) {
 		for _, h := range s.held {
 			pkt := h.pkt
 			s.continuity(pkt)
+			if h.video {
+				s.shown.add(pkt, s.tsOff)
+			}
 			anew := s.observe(pkt, h.video)
 			off := at + int64(len(out)-base)
 			if pid(pkt) == 0 && pkt[1]&0x40 != 0 {
@@ -490,9 +500,27 @@ func (s *tsSplicer) packet(in []byte, queue func([]byte, bool)) {
 		if s.carries(pkt, id, pl) {
 			s.programme++ // it is on its way to its splice point
 		}
-		if !s.seek(pkt, pl, id, pusi, key, queue) {
+		switch s.resent(pkt, id, pusi, key) {
+		case tsHad:
+			return
+		case tsUnsure:
+			s.again.kept = append(s.again.kept, tsHeld{pkt: pkt, key: key})
 			return
 		}
+		kept := s.again.kept
+		s.again.kept = nil
+		for _, h := range kept {
+			s.join(h.pkt, h.key, queue)
+		}
+	}
+	s.join(pkt, key, queue)
+}
+
+// join takes a packet to its splice point, and from there on into the stream.
+func (s *tsSplicer) join(pkt []byte, key bool, queue func([]byte, bool)) {
+	id, pl, pusi := pid(pkt), payloadAt(pkt), pkt[1]&0x40 != 0
+	if s.seeking && !s.seek(pkt, pl, id, pusi, key, queue) {
+		return
 	}
 	if s.tsOff != 0 {
 		s.shift(pkt, pl)
@@ -525,6 +553,14 @@ func (s *tsSplicer) seek(pkt []byte, pl, id int, pusi, key bool, queue func([]by
 	if !pusi {
 		return false
 	}
+	if s.again.continued && id == video {
+		if s.videoPID == tsNoPID {
+			s.videoPID, s.pesPIDs = s.prevVideo, s.prevPES
+		}
+		s.tsOff = s.again.off
+		s.enter(id)
+		return true
+	}
 	if id == video {
 		s.noPicture = 0
 	}
@@ -532,7 +568,7 @@ func (s *tsSplicer) seek(pkt []byte, pl, id int, pusi, key bool, queue func([]by
 	if dts < 0 {
 		dts = pts
 	}
-	if id == video && id == s.lastVideo && dts >= 0 && s.haveOrig {
+	if id == video && id == s.lastVideo && dts >= 0 && s.haveOrig && !s.again.fresh {
 		orig := readTS(pkt[dts:])
 		ahead := (orig - s.lastOrig + tsWrap) % tsWrap
 		same := ahead < tsSameClock || tsWrap-ahead < tsSameClock
@@ -653,6 +689,8 @@ func samePrint(pkt, print []byte) bool {
 // set tsOff); a follow-on entry keeps the old epoch's offset.
 func (s *tsSplicer) enter(id int) {
 	s.seeking = false
+	s.joined = &tsJoin{continued: s.again.continued, sameClock: s.again.clocked, resent: s.again.resent, bytes: s.seekBytes}
+	s.again = tsAgain{}
 	s.rebasePTS = true
 	s.guard = map[int]int64{}
 	for p, v := range s.lastDTS {

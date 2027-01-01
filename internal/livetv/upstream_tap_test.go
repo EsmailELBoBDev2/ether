@@ -328,6 +328,7 @@ func TestTapBurstPauseRecovery(t *testing.T) {
 		{name: "learned short rhythm with runway", depth: 8 * time.Second, deadline: tapStallDeadline, learned: 5 * time.Second},
 		{name: "learned short rhythm at floor", depth: 6 * time.Second, deadline: 5 * time.Second, learned: 5 * time.Second},
 		{name: "deep reserve", depth: 17 * time.Second},
+		{name: "unknown rhythm with runway", depth: 17 * time.Second, deadline: tapStallDeadline, learned: tapStallAfter},
 		{name: "shallow reader", depth: time.Second, deadline: tapStallMax},
 		{name: "empty reserve", deadline: tapStallMax},
 		{name: "runway above floor", depth: 7 * time.Second, deadline: tapStallDeadline},

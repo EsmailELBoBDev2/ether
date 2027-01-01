@@ -170,6 +170,7 @@ tmdb.diskCache.legacyDone quota Shutdown-only wait for lazy first-use removal of
 tmdb.diskCache.stopping quota Metadata disk cache shutdown wakes the batch writer and stops legacy shard removal without blocking requests.
 tmdb.exportCache.gate outside No metadata export downloads.
 tmdb.rateLimiter.stop quota Metadata service pacing and disk cache writer lifecycle.
+transcode.storedPath.read outside Keep searches do not read stored preview indexes.
 tvdb.Client.fetch outside No live TVDB fallback or login in Keep verification.
 tvdb.Client.login outside No live TVDB fallback or login in Keep verification.
 tvdb.transport.dispatch outside No live TVDB fallback or login in Keep verification.

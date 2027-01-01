@@ -932,9 +932,9 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	p := playRequest{audioProcessing: parseAudioProcessing(q), client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, collection: collection, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID, requestedPart: requestedPart}
 	p.refuseConversion = rule.refuseConversion
 	// A chosen quality arrives as a bitrate or a resolution. It is the viewer's
-	// wish to convert, and it is followed. A start that leaves it out gets what
-	// its decision got.
-	namesQuality := q.Has("maxVideoBitrate") || q.Has("videoBitrate") || q.Has("videoResolution")
+	// wish to convert, and it is followed. At Original the app sends the
+	// resolution empty. A start that leaves it out gets what its decision got.
+	namesQuality := q.Get("maxVideoBitrate") != "" || q.Get("videoBitrate") != "" || q.Get("videoResolution") != ""
 	p.rowLackedFile = rejectsOriginal && !namesQuality && s.rowsWithoutFacts.has(s.playIdentityFor(pr, key))
 	if hasEntry && !namesQuality {
 		p.rowLackedFile = entry.requested.rowLackedFile

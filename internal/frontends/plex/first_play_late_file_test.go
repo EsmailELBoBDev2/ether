@@ -229,6 +229,7 @@ func TestAndroidFirstPlayOfALateFileIsNotEncoded(t *testing.T) {
 		{"read after the limit, the name says nothing", tv, lateFileBare, limit - 2*time.Second, header, "", false, "copy"},
 		{"read after the limit, the name gives the picture", tv, lateFileNamed, limit - 2*time.Second, header, "", false, "copy"},
 		{"on a phone", phone, lateFileBare, limit - 2*time.Second, header, "", false, "copy"},
+		{"at Original, as the app sends it", tv, lateFileBare, limit - 2*time.Second, header, "&videoQuality=100&videoResolution=", false, "copy"},
 		// A chosen quality is the viewer's own wish.
 		{"with a chosen resolution", tv, lateFileBare, limit - 2*time.Second, header, "&videoResolution=1920x1080", false, "transcode"},
 		{"another app", "Plex for iOS", lateFileBare, limit - 2*time.Second, header, "", false, "transcode"},

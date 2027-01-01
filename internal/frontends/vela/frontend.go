@@ -794,10 +794,13 @@ type device struct {
 	Name       string `json:"name"`
 	Platform   string `json:"platform"`
 	AppVersion string `json:"appVersion"`
+	// Model is the hardware model. Every Apple TV has the same name and
+	// platform, so only this tells the HD box from a 4K one.
+	Model string `json:"model,omitempty"`
 }
 
 func (d device) neutral() frontend.Device {
-	return frontend.Device{ID: d.ID, DeviceName: d.Name, Platform: d.Platform, Version: d.AppVersion, Client: "Vela", Product: "Vela"}
+	return frontend.Device{ID: d.ID, DeviceName: d.Name, Platform: d.Platform, Version: d.AppVersion, Model: d.Model, Client: "Vela", Product: "Vela"}
 }
 func requestDevice(r *http.Request) frontend.Device {
 	d := device{ID: r.Header.Get("X-Vela-Device-Id"), Name: r.Header.Get("X-Vela-Device-Name"), Platform: r.Header.Get("X-Vela-Platform"), AppVersion: r.Header.Get("X-Vela-Version")}.neutral()

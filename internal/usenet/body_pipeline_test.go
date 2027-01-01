@@ -36,7 +36,8 @@ func pipelineReply(tb testing.TB, payload string) string {
 			lines[i] = "." + line
 		}
 	}
-	return "222 0 <article@test>\r\n" + strings.Join(lines, "\r\n") + ".\r\n"
+	// This reply is reused for different commands. Omit the optional ID.
+	return "222 0\r\n" + strings.Join(lines, "\r\n") + ".\r\n"
 }
 
 // The server refuses to reply until it has read window commands. This catches
@@ -1437,5 +1438,88 @@ func TestAbandonedBodyWithBufferedTerminatorKeepsSocket(t *testing.T) {
 	}
 	if present, err := c.Stat(t.Context(), "next@test"); err != nil || !present {
 		t.Fatalf("STAT on the same socket = %v, %v", present, err)
+	}
+}
+
+func TestBodyReplyMessageID(t *testing.T) {
+	payload := strings.Repeat("x", yenc.ProgressStep)
+	_, body, _ := strings.Cut(pipelineReply(t, payload), "\r\n")
+	for _, tc := range []struct {
+		status        string
+		wrong, prefix bool
+	}{
+		// Only an exact echo can publish a prefix.
+		{"222 12 <asked@test> body follows", false, true},
+		{"222 0 <Asked@TEST>", false, false},
+		{"222 0 <other@test> body follows", true, false},
+		{"222 123\t<other@test> requested <asked@test>", true, false},
+		// No ID in its field. Read the complete article as usual.
+		{"222 12 other@test", false, false},
+		{"222 <Asked@test>", false, false},
+		{"222 0 other@test requested <asked@test>", false, false},
+		{"222 0 body follows <cached>", false, false},
+		{"222 0 body from news@provider.test", false, false},
+		{"222 0 0 <other@test>", false, false},
+		{"222 invalid <other@test>", false, false},
+		{"222 0 <other@test", false, false},
+		{"222 0 <other@test>suffix", false, false},
+		{"222 0 <cached>", false, false},
+		{"222 0 asked@test", false, false},
+		{"222 0 0", false, false},
+		{"222 0", false, false},
+		{"222 body follows", false, false},
+		{"222", false, false},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			reply := tc.status + "\r\n" + body
+			dial := func(replies ...string) *Conn {
+				c, err := Dial(t.Context(), DialOptions{Host: "test", DialContext: pipelineDial(t, len(replies), replies, nil)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { c.Close() })
+				return c
+			}
+			check := func(path string, c *Conn, part *yenc.Part, err error) {
+				t.Helper()
+				if tc.wrong {
+					if err == nil || isNetworkError(err) || part != nil || !c.Broken() {
+						t.Errorf("%s mismatch: error=%v, broken=%v", path, err, c.Broken())
+					}
+				} else if err != nil || part == nil || string(part.Data) != payload || c.Broken() {
+					t.Errorf("%s failed: %v, broken=%v", path, err, c.Broken())
+				}
+			}
+			one := dial(reply)
+			part, err := one.BodyDecode(t.Context(), "<asked@test>", nil)
+			check("single", one, part, err)
+
+			progressive := dial(reply)
+			reported := false
+			progressive.bodyPipelineStarted(t.Context(), []string{"asked@test"}, &yenc.DecodeOptions{},
+				func(yenc.Header, []byte) { reported = true }, nil, 1, nil, nil, nil,
+				func(_ int, p *yenc.Part, err error) { check("progressive", progressive, p, err) })
+			if reported != tc.prefix {
+				t.Errorf("prefix published = %t, want %t", reported, tc.prefix)
+			}
+
+			window := dial(reply, "222 0 <next@test>\r\n"+body)
+			var delivered int
+			window.bodyPipeline(t.Context(), []string{"asked@test", "next@test"}, nil, func(i int, p *yenc.Part, err error) {
+				delivered++
+				if i == 0 {
+					check("pipeline", window, p, err)
+				} else if tc.wrong {
+					if p != nil || !errors.Is(err, errPipelineUnanswered) {
+						t.Errorf("tail was not left for retry: %v", err)
+					}
+				} else {
+					check("tail", window, p, err)
+				}
+			})
+			if delivered != 2 {
+				t.Errorf("delivered %d results", delivered)
+			}
+		})
 	}
 }

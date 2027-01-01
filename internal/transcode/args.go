@@ -44,6 +44,8 @@ type runSpec struct {
 	AuthoredTimeline bool
 	QSVMode          string // session-local retry override; never mutates shared capabilities
 	SilenceAudio     bool
+	// PadAudio goes on with silence where the sound of the source ends.
+	PadAudio bool
 	// Only a retry of an initial run whose muxer wrote a wrapped tfdt.
 	NormalizeNegativeDTS bool
 	// KeepSourceRecord drops the in-band parameter set rebuild after the
@@ -601,7 +603,7 @@ func buildCodecArgs(s runSpec) []string {
 	hevcConfigInput := input != s.Input
 	input = keepTracksInput(s, input)
 	a := findStream(s.Info, d.AudioStream, "audio")
-	if s.SilenceAudio && a != nil {
+	if (s.SilenceAudio || s.PadAudio) && a != nil {
 		if d.AudioCopy {
 			d.AudioCodec, d.AudioChannels, d.AudioSampleRate = a.Codec, a.Channels, a.SampleRate
 		}
@@ -869,7 +871,19 @@ func buildCodecArgs(s runSpec) []string {
 			}
 		}
 
-		args = append(args, "-re", "-f", "lavfi", "-i", fmt.Sprintf("anullsrc=r=%d:cl=%s", decisionAudioRate(d), layout))
+		if s.LiveInput {
+			args = append(args, "-re")
+		} else {
+			// The picture of a film keeps its place on the title clock, and the
+			// silence, which never ends by itself, goes on for as long.
+			if s.titleClock() && s.Start > 0 {
+				args = append(args, "-itsoffset", secs(s.Start))
+			}
+			if remain := s.Info.Duration - s.Start; remain > 0 {
+				args = append(args, "-t", secs(remain))
+			}
+		}
+		args = append(args, "-f", "lavfi", "-i", fmt.Sprintf("anullsrc=r=%d:cl=%s", decisionAudioRate(d), layout))
 	}
 	if androidGap {
 		ch := decisionAudioChannels(d, nil)
@@ -1172,6 +1186,9 @@ func buildCodecArgs(s runSpec) []string {
 				if s.AudioGainDB > 0 {
 					filters = append(filters, "alimiter=limit=0.891251:level=false:latency=true")
 				}
+			}
+			if s.PadAudio && s.Info.Duration > s.Start {
+				filters = append(filters, "apad=whole_dur="+secs(s.Info.Duration-s.Start))
 			}
 			if len(filters) > 0 {
 				args = append(args, "-af", strings.Join(filters, ","))
@@ -1611,7 +1628,7 @@ func h264ReorderFrames(s runSpec) int {
 // encodesAudio includes synthetic silence, which replaces even a copied track
 // with an encoder and therefore introduces codec priming too.
 func (s runSpec) encodesAudio() bool {
-	return (!s.Decision.AudioCopy || s.SilenceAudio) && findStream(s.Info, s.Decision.AudioStream, "audio") != nil
+	return (!s.Decision.AudioCopy || s.SilenceAudio || s.PadAudio) && findStream(s.Info, s.Decision.AudioStream, "audio") != nil
 }
 
 // hlsMuxArgs is the HLS muxer part of a run's command line.

@@ -1021,6 +1021,29 @@ func TestClassifySegmentDamageStderr(t *testing.T) {
 			wantDamaged: false,
 		},
 		{
+			// What a sound piece brings that begins at a picture in the middle of a group.
+			name: "pictures_before_the_piece_are_let_go",
+			stderr: strings.Join([]string{
+				"[h264 @ 0x1] mmco: unref short failure",
+				"[h264 @ 0x1] number of reference frames (0+5) exceeds max (4; probably corrupt input), discarding one",
+				"[h264 @ 0x1] mmco: unref short failure",
+				"[h264 @ 0x1] number of reference frames (0+5) exceeds max (4; probably corrupt input), discarding one",
+				"    Last message repeated 3 times",
+			}, "\n") + "\n",
+			wantDamaged: false,
+		},
+		{
+			name: "pictures_let_go_and_torn_ones",
+			stderr: strings.Join([]string{
+				"[h264 @ 0x1] number of reference frames (0+5) exceeds max (4; probably corrupt input), discarding one",
+				"[h264 @ 0x1] error while decoding MB 12 30, bytestream -5",
+				"[h264 @ 0x1] number of reference frames (0+5) exceeds max (4; probably corrupt input), discarding one",
+				"[h264 @ 0x1] concealing 2410 DC, 2410 AC, 2410 MV errors in P frame",
+			}, "\n") + "\n",
+			wantDamaged: true,
+			wantSample:  "[h264 @ 0x1] error while decoding MB 12 30, bytestream -5",
+		},
+		{
 			name: "the_description_is_really_missing",
 			stderr: strings.Join([]string{
 				"[h264 @ 0x1] non-existing SPS 0 referenced in buffering period",

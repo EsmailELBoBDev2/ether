@@ -2175,9 +2175,10 @@ func isBenignSegmentStderrLine(lower string) bool {
 		// A side message stands before the picture's description. A description that is
 		// really missing makes ffmpeg complain about the pictures as well.
 		return true
-	case strings.Contains(lower, "mmco: unref short failure"):
-		// A picture that is to be let go is not there. A piece can begin behind it, and
-		// nobody sees it. A picture lost on the way brings other lines as well.
+	case strings.Contains(lower, "mmco: unref short failure"), strings.Contains(lower, "number of reference frames") && strings.Contains(lower, "exceeds max"):
+		// A picture that is to be let go is not there, so one too many is kept. Sound
+		// pieces that begin within a group bring these. A torn picture brings other lines
+		// as well; one that is missing whole may bring none.
 		return true
 	case strings.HasPrefix(lower, "[null @") && strings.Contains(lower, "non monotonically increasing dts"):
 		return true

@@ -1753,6 +1753,9 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		if f.reused != nil {
 			return f.reused, nil, ctx.Err()
 		}
+		// The flight is over and no longer counts as arriving. Say so before what
+		// is left, which may take a moment.
+		core.NoteCopyOpened(ctx)
 		if !deferSupersession && f.sess != nil {
 			m.mu.Lock()
 			replaced := m.promotePreparedLocked(id, f.sess.ident, f.sess, caps.Protocol != "plex")

@@ -65,16 +65,24 @@ type slowEngine struct {
 	well        *atomic.Bool    // none of them hangs or is mute any more
 }
 
-// slowSource says what it sends. One that is mute sends nothing.
+// slowSource says what it sends. One that is mute sends nothing. A slow one also takes a
+// moment to give up its index, which is read after the copy is open and probed.
 type slowSource struct {
 	*issue94Source
-	mute bool
+	mute, slow bool
 }
 
 func (s slowSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
 	if s.mute {
 		<-ctx.Done()
 		return 0, ctx.Err()
+	}
+	if s.slow {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(time.Second):
+		}
 	}
 	n, err := s.ReadAt(p, off)
 	if progress := core.SourceProgressFrom(ctx); progress != nil {
@@ -114,7 +122,7 @@ func (e slowEngine) Open(ctx context.Context, id string, nzb []byte) (core.Media
 	if err != nil {
 		return nil, err
 	}
-	return slowSource{src.(*issue94Source), e.mute[id] && !e.well.Load()}, nil
+	return slowSource{src.(*issue94Source), e.mute[id] && !e.well.Load(), e.slow[id]}, nil
 }
 
 // No press ends in an error, or takes longer than an ordinary first play may (5 s from

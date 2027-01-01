@@ -10,36 +10,21 @@ import (
 
 func TestNetworkPageLayoutRows(t *testing.T) {
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	members := []core.Title{
-		{
-			Key:       101,
+	members := make([]core.Title, 0, minRowItems+2)
+	for i := range minRowItems {
+		members = append(members, core.Title{
+			Key:       core.RatingKey(100 + i),
 			Type:      core.TypeShow,
-			Title:     "The Last of Us",
-			Released:  now.AddDate(0, -2, 0),
-			Rating:    8.6,
-			VoteCount: 4000,
-			Genres:    []string{"Drama", "Sci-Fi & Fantasy"},
-		},
-		{
-			Key:       102,
-			Type:      core.TypeShow,
-			Title:     "The Wire",
-			Released:  now.AddDate(-10, 0, 0),
-			Rating:    9.3,
-			VoteCount: 3000,
-			Genres:    []string{"Drama", "Crime"},
-		},
-		{
-			Key:       103,
-			Type:      core.TypeShow,
-			Title:     "Succession",
-			Released:  now.AddDate(0, -4, 0),
-			Rating:    8.8,
-			VoteCount: 2500,
+			Title:     "Drama Show",
+			Released:  now.AddDate(0, -2, -i),
+			Rating:    8.5,
+			VoteCount: 1000,
 			Genres:    []string{"Drama"},
-		},
-		{
-			Key:       104,
+		})
+	}
+	members = append(members,
+		core.Title{
+			Key:       201,
 			Type:      core.TypeShow,
 			Title:     "The Jinx",
 			Released:  now.AddDate(-3, 0, 0),
@@ -47,16 +32,16 @@ func TestNetworkPageLayoutRows(t *testing.T) {
 			VoteCount: 900,
 			Genres:    []string{"Documentary", "Crime"},
 		},
-		{
-			Key:       105,
+		core.Title{
+			Key:       202,
 			Type:      core.TypeShow,
 			Title:     "Hacks",
-			Released:  now.AddDate(0, -6, 0),
+			Released:  now.AddDate(-2, 0, 0),
 			Rating:    6.4,
 			VoteCount: 20,
 			Genres:    []string{"Comedy"},
 		},
-	}
+	)
 
 	eng := &Engine{loc: time.UTC}
 	rows := eng.CollectionRows(context.Background(), networkPageLayout("HBO Max"), now, members, nil)
@@ -65,7 +50,7 @@ func TestNetworkPageLayoutRows(t *testing.T) {
 	for _, r := range rows {
 		got[r.HubID] = r
 	}
-	if got["network-trending"].Title != "Trending on HBO Max" || len(got["network-trending"].Items) != 5 {
+	if got["network-trending"].Title != "Trending on HBO Max" || len(got["network-trending"].Items) != len(members) {
 		t.Fatalf("unexpected trending row: %+v", got["network-trending"])
 	}
 	for _, id := range []string{"network-trending", "network-latest", "network-acclaimed", "network-drama"} {
@@ -73,23 +58,23 @@ func TestNetworkPageLayoutRows(t *testing.T) {
 			t.Fatalf("expected TitleMessage on built-in row %s", id)
 		}
 	}
-	if len(got["network-latest"].Items) != 3 {
-		t.Fatalf("expected 3 recent shows in network-latest, got %d", len(got["network-latest"].Items))
+	if len(got["network-latest"].Items) != minRowItems {
+		t.Fatalf("expected %d recent shows in network-latest, got %d", minRowItems, len(got["network-latest"].Items))
 	}
-	if len(got["network-acclaimed"].Items) != 4 {
-		t.Fatalf("expected 4 acclaimed shows in network-acclaimed, got %d", len(got["network-acclaimed"].Items))
+	if len(got["network-acclaimed"].Items) != minRowItems+1 {
+		t.Fatalf("expected %d acclaimed shows in network-acclaimed, got %d", minRowItems+1, len(got["network-acclaimed"].Items))
 	}
-	if len(got["network-drama"].Items) != 3 {
-		t.Fatalf("expected 3 drama shows in network-drama, got %d", len(got["network-drama"].Items))
+	if len(got["network-drama"].Items) != minRowItems {
+		t.Fatalf("expected %d drama shows in network-drama, got %d", minRowItems, len(got["network-drama"].Items))
 	}
 	for _, sparse := range []string{"network-docs", "network-comedy", "network-scifi", "network-crime"} {
 		if _, exists := got[sparse]; exists {
-			t.Fatalf("expected sparse network row %s (< %d items) to be omitted", sparse, networkMinRowItems)
+			t.Fatalf("expected sparse network row %s (< %d items) to be omitted", sparse, minRowItems)
 		}
 	}
 
 	// A small network only gets the trending row instead of repeating itself.
-	small := eng.CollectionRows(context.Background(), networkPageLayout("Tiny TV"), now, members[:2], nil)
+	small := eng.CollectionRows(context.Background(), networkPageLayout("Tiny TV"), now, members[:3], nil)
 	if len(small) != 1 || small[0].HubID != "network-trending" {
 		t.Fatalf("expected only network-trending for small network, got %+v", small)
 	}

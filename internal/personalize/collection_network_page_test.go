@@ -1,0 +1,64 @@
+package personalize
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+func TestNetworkPageLayoutRows(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	members := []core.Title{
+		{
+			Key:       101,
+			Type:      core.TypeShow,
+			Title:     "The Last of Us",
+			Released:  now.AddDate(0, -2, 0),
+			Rating:    8.6,
+			VoteCount: 4000,
+			Genres:    []string{"Drama", "Sci-Fi & Fantasy"},
+		},
+		{
+			Key:       102,
+			Type:      core.TypeShow,
+			Title:     "The Jinx",
+			Released:  now.AddDate(-3, 0, 0),
+			Rating:    8.2,
+			VoteCount: 900,
+			Genres:    []string{"Documentary", "Crime"},
+		},
+		{
+			Key:       103,
+			Type:      core.TypeShow,
+			Title:     "Hacks",
+			Released:  now.AddDate(0, -6, 0),
+			Rating:    6.4,
+			VoteCount: 20,
+			Genres:    []string{"Comedy"},
+		},
+	}
+
+	eng := &Engine{loc: time.UTC}
+	rows := eng.CollectionRows(context.Background(), networkPageLayout("HBO Max"), now, members, nil)
+
+	got := make(map[string]core.HomeRow, len(rows))
+	for _, r := range rows {
+		got[r.HubID] = r
+	}
+	if got["network-trending"].Title != "Trending on HBO Max" || len(got["network-trending"].Items) != 3 {
+		t.Fatalf("unexpected trending row: %+v", got["network-trending"])
+	}
+	if len(got["network-latest"].Items) != 2 {
+		t.Fatalf("expected 2 recent shows in network-latest, got %d", len(got["network-latest"].Items))
+	}
+	if len(got["network-acclaimed"].Items) != 2 {
+		t.Fatalf("expected 2 acclaimed shows in network-acclaimed, got %d", len(got["network-acclaimed"].Items))
+	}
+	for _, id := range []string{"network-docs", "network-drama", "network-comedy", "network-scifi", "network-crime"} {
+		if len(got[id].Items) != 1 {
+			t.Fatalf("expected 1 item in %s, got %d", id, len(got[id].Items))
+		}
+	}
+}

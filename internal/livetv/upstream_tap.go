@@ -2173,7 +2173,9 @@ func (t *upstreamTap) activateSplicedLocked(fromRace bool) {
 	t.pendingGap = 0
 	t.epochReads = 0
 	t.epochBytes = 0
-	t.ts.reconnect(fromRace || t.anySteadyLocked() || t.minDepthLocked() >= tapDedupeDepth)
+	depth := t.minDepthLocked()
+	t.ts.reconnect(fromRace || t.anySteadyLocked() || depth >= tapDedupeDepth)
+	t.ts.again.reserve = max(0, depth-tapDedupeDepth)
 	if t.eofReconnect {
 		t.eofReconnect = false
 		t.publishLocked()

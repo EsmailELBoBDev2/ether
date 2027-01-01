@@ -276,7 +276,9 @@ func (s *tsSplicer) arrive(now time.Time) {
 		}
 		if s.seeking {
 			s.noPicture += step
-			s.again.waited += step
+			if s.again.began.IsZero() {
+				s.again.began = now
+			}
 		}
 		if gap := now.Sub(s.fedAt); gap >= tsSilence && !s.seeking && s.silence == 0 && s.running >= tsRunning && s.videoPID == s.lastVideo && s.fedAt.Sub(s.heard[s.lastVideo]) < tsSilence {
 			s.silence, s.resumed = gap, now
@@ -502,8 +504,10 @@ func (s *tsSplicer) packet(in []byte, queue func([]byte, bool)) {
 		}
 		switch s.resent(pkt, id, pusi, key) {
 		case tsHad:
+			s.seekBytes -= tsPacket // only what could have been entered counts
 			return
 		case tsUnsure:
+			s.seekBytes -= tsPacket
 			s.again.kept = append(s.again.kept, tsHeld{pkt: pkt, key: key})
 			return
 		}

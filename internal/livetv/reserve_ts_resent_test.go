@@ -173,3 +173,91 @@ func TestTSSpliceStarvedReadersDontWait(t *testing.T) {
 	}
 	t.Fatal("starved readers got nothing")
 }
+
+// What is sent again can be longer than any wait for a full picture allows, and a
+// picture in it can differ from the one that was shown. Neither shows anything twice.
+func TestTSSpliceKnowsALongBurstWithADamagedPicture(t *testing.T) {
+	sp := newTSSplicer()
+	now := time.Unix(1000, 0)
+	feed := func(stream, out []byte, damaged int) []byte {
+		pictures := 0
+		for i := 0; i < len(stream); i += tsPacket {
+			if p := stream[i : i+tsPacket]; pid(p) == 0x100 && p[1]&0x40 == 0 {
+				if pictures++; pictures == damaged {
+					p[tsPacket-1] ^= 0xff
+				}
+			}
+		}
+		for i := 0; i < len(stream); i += 4 * tsPacket {
+			now = now.Add(time.Millisecond)
+			sp.arrive(now)
+			more, _ := sp.feed(stream[i:min(i+4*tsPacket, len(stream))], nil, int64(len(out)))
+			out = append(out, more...)
+			if sp.seekBytes > 64*tsPacket {
+				t.Fatalf("%d bytes sent again count towards giving up", sp.seekBytes)
+			}
+		}
+		return out
+	}
+	out := feed(showing(0, 900, 900000, false), nil, 300)
+	sp.reconnect(true)
+	out = feed(showing(100, 1000, 5000, false), out, 0)
+	if j := sp.joinedOnce(t); !j.continued || j.resent < 700 {
+		t.Fatalf("joined as %+v", j)
+	}
+	for i, n := range shownPictures(t, out) {
+		if n != i {
+			t.Fatalf("picture %d comes where %d belongs", n, i)
+		}
+	}
+}
+
+// Readers wait for old pictures no longer than their reserve lasts.
+func TestTSSpliceWaitsNoLongerThanTheReserve(t *testing.T) {
+	sp := newTSSplicer()
+	now := time.Unix(1000, 0)
+	sp.arrive(now)
+	out, _ := sp.feed(showing(0, 900, 900000, false), nil, 0)
+	before := len(out)
+	sp.reconnect(true)
+	sp.again.reserve = 5 * time.Second
+	stream, began := showing(0, 900, 5000, false), now
+	for i := 0; i < len(stream) && len(out) == before; i += 4 * tsPacket {
+		now = now.Add(40 * time.Millisecond)
+		sp.arrive(now)
+		more, _ := sp.feed(stream[i:min(i+4*tsPacket, len(stream))], nil, int64(len(out)))
+		out = append(out, more...)
+	}
+	if waited := now.Sub(began); len(out) == before || waited < 5*time.Second || waited > 7*time.Second {
+		t.Fatalf("waited %v, got %d bytes", waited, len(out)-before)
+	}
+}
+
+// A picture cut short at the end costs at most what comes before the next full one.
+func TestTSSpliceAfterATornLastPicture(t *testing.T) {
+	sp := newTSSplicer()
+	now := time.Unix(1000, 0)
+	sp.arrive(now)
+	out, _ := sp.feed(showing(0, 99, 900000, false), nil, 0)
+	torn := showing(99, 101, 900000+99*3600, false)
+	torn[2*tsPacket-1] ^= 0xff // not the picture the provider sends again
+	more, _ := sp.feed(torn, nil, int64(len(out)))
+	out = append(out, more...)
+	sp.reconnect(true)
+	stream := showing(60, 400, 5000, false)
+	for i := 0; i < len(stream); i += 4 * tsPacket {
+		now = now.Add(10 * time.Millisecond)
+		sp.arrive(now)
+		more, _ := sp.feed(stream[i:min(i+4*tsPacket, len(stream))], nil, int64(len(out)))
+		out = append(out, more...)
+	}
+	shown := shownPictures(t, out)
+	for i := 1; i < len(shown); i++ {
+		if d := shown[i] - shown[i-1]; d != 1 && (i < 99 || d < 1 || d > 13) {
+			t.Fatalf("picture %d comes after %d", shown[i], shown[i-1])
+		}
+	}
+	if last := shown[len(shown)-1]; last < 395 {
+		t.Fatalf("ends at picture %d", last)
+	}
+}

@@ -14,8 +14,11 @@ const (
 	// sixty a second.
 	tsShownPictures = 3600
 	// tsResentWait is how long a new connection may take to send a picture that is
-	// known. What it sends again comes at once, much faster than it plays.
+	// known, and how long readers without a reserve wait for the end of those. What
+	// is sent again comes at once: tsResentFast times as fast as it plays, or it is
+	// not waited for beyond the reserve.
 	tsResentWait = time.Second
+	tsResentFast = 3
 )
 
 var tsPictureSeed = maphash.MakeSeed()
@@ -117,11 +120,13 @@ type tsAgain struct {
 	pictures []tsShownPicture
 	now      tsPicture
 	dts      int64 // of the picture being read, as sent
-	at, run  int   // the place of the picture before, and how many came in order; -1 none
+	at       int   // the place of the last known picture among those, -1 none yet
 	resent   int
-	waited   time.Duration
-	kept     []tsHeld // from the first full picture on, until it is clear whether it is known
-	judged   bool     // a whole picture was compared
+	began    time.Time     // when the connection's first bytes came
+	asked    time.Time     // since when no picture was known
+	reserve  time.Duration // what the readers had left then
+	kept     []tsHeld      // from a full picture on, until it is clear whether it is known
+	judged   bool          // a whole picture was compared
 
 	clocked   bool // known pictures come at their old times: those decide
 	fresh     bool // it sends what was not shown before, whatever its times say
@@ -158,6 +163,9 @@ const (
 )
 
 // resent tells what to do with a packet of a new connection that isn't entered yet.
+// A picture that is known puts everything up to it behind the readers. An unknown one
+// can lie between two that are known: one of them was damaged, or never shown. So from
+// the next full picture on, all is kept until a known one comes or none has for a while.
 func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	a := &s.again
 	video := s.videoPID
@@ -167,15 +175,24 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	if len(a.pictures) == 0 || video == tsNoPID || a.clocked || a.fresh || a.continued {
 		return tsMayJoin
 	}
-	// Where the first pictures may be older than all that is remembered, a later one
-	// can still be known. That is worth a wait while the readers have a reserve.
-	search := s.dedupe && !s.shown.full && !s.fedAt.IsZero()
+	known := a.at >= 0 && a.asked.IsZero()
+	// Where pictures may be older than all that is remembered, or differ from it, a
+	// later one can still be known. That is worth a wait while the readers have a reserve.
+	search := s.dedupe && (a.at >= 0 || !s.shown.full) && !s.fedAt.IsZero()
 	undecided := func() tsVerdict {
-		if len(a.kept) == 0 && !key {
-			return tsMayJoin // nothing can be entered here
-		}
-		if len(a.kept)*tsPacket < tsSeekLimit && s.noPicture < tsNoPicture && (!a.judged || search && a.waited < tsResentWait) {
-			return tsUnsure
+		if s.noPicture < tsNoPicture {
+			if known {
+				return tsHad // what comes with a known picture
+			}
+			if len(a.kept) == 0 && !key {
+				if a.at >= 0 {
+					return tsHad // nothing can be entered here
+				}
+				return tsMayJoin
+			}
+			if len(a.kept)*tsPacket < tsSeekLimit && (!a.judged || search && s.fedAt.Sub(a.asked) < tsResentWait) {
+				return tsUnsure
+			}
 		}
 		a.fresh = true
 		return tsMayJoin
@@ -193,40 +210,38 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	if !whole {
 		return undecided()
 	}
-	a.judged = true
 	if a.same[tsShownPicture{sum, before}] {
-		a.clocked, a.kept = true, nil
+		a.clocked = true
 		return tsMayJoin
 	}
-	at, known := a.at+1, false
-	if a.at >= 0 && at < len(a.pictures) {
-		known = a.pictures[at].sum == sum
+	at, found := a.at+1, false
+	if at > 0 && at < len(a.pictures) {
+		found = a.pictures[at].sum == sum
 	}
-	if !known {
-		a.run = 0
-		at, known = a.place[sum]
-		known = known && at > a.at
+	if !found {
+		at, found = a.place[sum]
+		found = found && at > a.at
 	}
-	if !known {
-		if a.at >= 0 {
-			a.fresh = true // behind all it had sent again, or another picture
-			return tsMayJoin
+	a.judged = true
+	if !found {
+		if a.asked.IsZero() {
+			a.asked = s.fedAt
 		}
+		known = false
 		return undecided()
 	}
-	a.at = at
-	a.run++
+	a.at, a.asked, a.kept = at, time.Time{}, nil
 	a.resent++
-	a.kept = nil
-	if at == len(a.pictures)-1 && a.run > 1 && !s.loose && before >= 0 && s.haveOrig && id == s.lastVideo {
+	if at == len(a.pictures)-1 && !s.loose && before >= 0 && s.haveOrig && id == s.lastVideo {
 		// This picture comes after the last committed one. It needs no full
 		// picture before it, and the times go on from there.
 		a.continued = true
 		a.off = (s.lastOrig + s.lastVideoOff - before + 2*tsWrap) % tsWrap
 		return tsMayJoin
 	}
-	if !s.dedupe && a.waited >= tsResentWait {
-		a.fresh = true // it comes no faster than it plays, and nobody has a reserve
+	took := s.fedAt.Sub(a.began)
+	if played := time.Duration(int64(a.resent)*s.frameDur) * time.Second / tsClockHz; took >= max(tsResentWait, a.reserve) && played < tsResentFast*took {
+		a.fresh = true
 		return tsMayJoin
 	}
 	return tsHad

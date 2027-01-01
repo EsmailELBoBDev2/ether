@@ -1300,8 +1300,8 @@ log says what changed.
 **Releases** explains and overrides which release plays for each title.
 
 - **Finding a release** starts from the title: open it in **Libraries** and use its
-  **Releases** tab to list every release the indexers return. For a show, open the
-  episode first. Each one
+  **Availability** tab to list every release the indexers return. For a show, pick
+  the episode there. Each one
   shows its score, custom formats, size, age, indexer and Ether's verdict for
   the chosen quality profile, ranked exactly as playback ranks them, with the
   release that would play first marked. Choose **No profile limits** to see

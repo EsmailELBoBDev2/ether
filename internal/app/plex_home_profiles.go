@@ -104,7 +104,9 @@ func eligibleHouseholdProfiles(users plexHomeUsers, members []plextv.HomeUser) [
 			continue
 		}
 		thumb := m.Thumb
-		if thumb == "" {
+		// Plex's picture is newer than the stored one, but no picture in
+		// Ether means the person removed it.
+		if thumb == "" || u.Thumb == "" {
 			thumb = u.Thumb
 		}
 		out = append(out, frontend.HouseholdProfile{

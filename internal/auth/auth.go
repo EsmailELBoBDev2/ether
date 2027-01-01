@@ -544,6 +544,9 @@ type row struct {
 	plexMissing       bool
 	HasPlex           bool
 	inheritsLanguages bool
+	// plexThumb is the picture Plex last sent, shown or not. Syncs compare
+	// with it, so an own or removed photo is not rewritten on every look.
+	plexThumb string
 }
 
 var (
@@ -633,7 +636,7 @@ func userColumns(ctx context.Context, db *sql.DB) string {
 }
 
 const (
-	userColsHead = `id, COALESCE(plex_id, 0), uuid, username, COALESCE(NULLIF(profile_name, ''),title), email, CASE WHEN profile_photo_tag<>'' THEN '/ether/api/profile-photo/' || id || '/' || profile_photo_tag ELSE thumb END, is_owner, is_home, restricted, active, origin,
+	userColsHead = `id, COALESCE(plex_id, 0), uuid, username, COALESCE(NULLIF(profile_name, ''),title), email, CASE profile_photo_tag WHEN '' THEN thumb WHEN '-' THEN '' ELSE '/ether/api/profile-photo/' || id || '/' || profile_photo_tag END, is_owner, is_home, restricted, active, origin,
 	plex_sections, stream_limit, max_content_rating,
 	subtitle_languages, audio_languages,
 	allowed_libraries, last_seen_at, `
@@ -641,7 +644,7 @@ const (
 	CASE WHEN inherits_languages=1 AND audio_languages='[]' AND subtitle_languages='[]'
 		AND NOT EXISTS (SELECT 1 FROM trackprefs_rules WHERE user_id=auth_users.id)
 		THEN (SELECT languages FROM auth_language_defaults) END,
-	(SELECT rules FROM trackprefs_rules WHERE user_id=0), default_vela_skin_id, plex_missing_since IS NOT NULL`
+	(SELECT rules FROM trackprefs_rules WHERE user_id=0), default_vela_skin_id, plex_missing_since IS NOT NULL, thumb`
 	userColsStored = userColsHead + `CASE WHEN created_at>0 THEN created_at ELSE 0 END` + userColsTail
 	userColsLegacy = userColsHead + `CASE WHEN created_at>0 THEN created_at ELSE ` + identityschema.LegacyCreatedAt + ` END` + userColsTail
 )
@@ -654,7 +657,7 @@ func scanRow(sc interface{ Scan(...any) error }) (*row, error) {
 	var rawPlexID sql.NullInt64
 	var languageFallback, sharedRules sql.NullString
 	if err := sc.Scan(&r.ID, &r.PlexID, &r.UUID, &r.Username, &r.Title, &r.Email, &r.Thumb, &isOwner, &home,
-		&restricted, &active, &r.Origin, &plexSecs, &r.StreamLimit, &r.MaxContentRating, &subs, &auds, &secs, &lastSeen, &created, &updated, &ownerEnabled, &plexShared, &rawPlexID, &hidden, &r.ProfileName, &languageFallback, &sharedRules, &r.DefaultVelaSkinID, &r.plexMissing); err != nil {
+		&restricted, &active, &r.Origin, &plexSecs, &r.StreamLimit, &r.MaxContentRating, &subs, &auds, &secs, &lastSeen, &created, &updated, &ownerEnabled, &plexShared, &rawPlexID, &hidden, &r.ProfileName, &languageFallback, &sharedRules, &r.DefaultVelaSkinID, &r.plexMissing, &r.plexThumb); err != nil {
 		return nil, err
 	}
 	r.IsOwner, r.Home, r.Restricted, r.Active = isOwner == 1, home == 1, restricted == 1, active == 1
@@ -970,7 +973,7 @@ func (s *Service) SyncPlexThumbs(ctx context.Context, thumbs map[int64]string) e
 			continue
 		}
 		if id, ok := s.byPlex[plexID]; ok {
-			if cur := s.users[id]; cur != nil && cur.Active && cur.Thumb != thumb {
+			if cur := s.users[id]; cur != nil && cur.Active && cur.plexThumb != thumb {
 				updates = append(updates, thumbUpdate{id: id, thumb: thumb})
 			}
 		}
@@ -1454,7 +1457,7 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 	if !ownerRead && localID > 0 && acct.Thumb != "" {
 		s.mu.RLock()
 		cur := s.users[localID]
-		thumbDiffers := cur != nil && cur.Active && cur.Thumb != acct.Thumb
+		thumbDiffers := cur != nil && cur.Active && cur.plexThumb != acct.Thumb
 		s.mu.RUnlock()
 		if thumbDiffers {
 			viewer, plexID, thumb, at := localID, acct.ID, acct.Thumb, s.o.Now().Unix()
@@ -1760,7 +1763,7 @@ func (s *Service) BootstrapOwner(ctx context.Context, p config.Plex) error {
 	acct := plextv.Account{ID: p.OwnerPlexID, Username: p.OwnerUsername, Title: p.OwnerUsername}
 	if r != nil {
 		// Keep the richer profile already stored.
-		acct.UUID, acct.Email, acct.Thumb, acct.Title = r.UUID, r.Email, r.Thumb, r.Title
+		acct.UUID, acct.Email, acct.Thumb, acct.Title = r.UUID, r.Email, r.plexThumb, r.Title
 		if acct.Username == "" {
 			acct.Username = r.Username
 		}

@@ -14,11 +14,11 @@ const (
 	// sixty a second.
 	tsShownPictures = 3600
 	// tsResentWait is how long a new connection may take to send a picture that is
-	// known, and how long readers without a reserve wait for the end of those. What
-	// is sent again comes at once: tsResentFast times as fast as it plays, or it is
-	// not waited for beyond the reserve.
+	// known. What it sends again comes at once, much faster than it plays.
 	tsResentWait = time.Second
-	tsResentFast = 3
+	// tsResentGap is how long readers without a reserve wait for the end of what is
+	// sent again. A longer standstill is worse than some seconds shown twice.
+	tsResentGap = 4 * time.Second
 )
 
 var tsPictureSeed = maphash.MakeSeed()
@@ -122,8 +122,9 @@ type tsAgain struct {
 	dts      int64 // of the picture being read, as sent
 	at       int   // the place of the last known picture among those, -1 none yet
 	resent   int
-	began    time.Time     // when the connection's first bytes came
-	asked    time.Time     // since when no picture was known
+	took     time.Duration // since the connection's first bytes, without the provider's pauses
+	asked    time.Duration // took when a picture was unknown first
+	lost     bool          // no picture was known since then
 	reserve  time.Duration // what the readers had left then
 	kept     []tsHeld      // from a full picture on, until it is clear whether it is known
 	judged   bool          // a whole picture was compared
@@ -175,10 +176,10 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	if len(a.pictures) == 0 || video == tsNoPID || a.clocked || a.fresh || a.continued {
 		return tsMayJoin
 	}
-	known := a.at >= 0 && a.asked.IsZero()
+	known := a.at >= 0 && !a.lost
 	// Where pictures may be older than all that is remembered, or differ from it, a
-	// later one can still be known. That is worth a wait while the readers have a reserve.
-	search := s.dedupe && (a.at >= 0 || !s.shown.full) && !s.fedAt.IsZero()
+	// later one can still be known. That is worth a short wait.
+	search := (a.at >= 0 || s.dedupe && !s.shown.full) && !s.fedAt.IsZero()
 	undecided := func() tsVerdict {
 		if s.noPicture < tsNoPicture {
 			if known {
@@ -190,7 +191,7 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 				}
 				return tsMayJoin
 			}
-			if len(a.kept)*tsPacket < tsSeekLimit && (!a.judged || search && s.fedAt.Sub(a.asked) < tsResentWait) {
+			if len(a.kept)*tsPacket < tsSeekLimit && (!a.judged || search && a.took-a.asked < tsResentWait) {
 				return tsUnsure
 			}
 		}
@@ -210,7 +211,7 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	if !whole {
 		return undecided()
 	}
-	if a.same[tsShownPicture{sum, before}] {
+	if s.dedupe && a.same[tsShownPicture{sum, before}] {
 		a.clocked = true
 		return tsMayJoin
 	}
@@ -224,23 +225,24 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	}
 	a.judged = true
 	if !found {
-		if a.asked.IsZero() {
-			a.asked = s.fedAt
+		if !a.lost {
+			a.lost, a.asked = true, a.took
 		}
 		known = false
 		return undecided()
 	}
-	a.at, a.asked, a.kept = at, time.Time{}, nil
+	a.at, a.lost, a.kept = at, false, nil
 	a.resent++
-	if at == len(a.pictures)-1 && !s.loose && before >= 0 && s.haveOrig && id == s.lastVideo {
+	if at == len(a.pictures)-1 && (a.resent > 1 || key) && !s.loose && before >= 0 && s.haveOrig && id == s.lastVideo {
 		// This picture comes after the last committed one. It needs no full
 		// picture before it, and the times go on from there.
 		a.continued = true
 		a.off = (s.lastOrig + s.lastVideoOff - before + 2*tsWrap) % tsWrap
 		return tsMayJoin
 	}
-	took := s.fedAt.Sub(a.began)
-	if played := time.Duration(int64(a.resent)*s.frameDur) * time.Second / tsClockHz; took >= max(tsResentWait, a.reserve) && played < tsResentFast*took {
+	// At this speed the rest takes that long.
+	rest := a.took * time.Duration(len(a.pictures)-1-at) / time.Duration(a.resent)
+	if a.took >= tsResentWait && rest > max(tsResentGap, a.reserve) {
 		a.fresh = true
 		return tsMayJoin
 	}

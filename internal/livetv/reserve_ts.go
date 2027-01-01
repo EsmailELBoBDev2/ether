@@ -148,9 +148,11 @@ type tsSplicer struct {
 	lastVideoOff int64
 	// The pictures committed of late, by what they show, and how far a new
 	// connection has sent them again. See resent.
-	shown  tsShown
-	again  tsAgain
-	joined *tsJoin // how the last new connection was entered, until it is logged
+	shown tsShown
+	again tsAgain
+	// behindOld: by its times, the new connection's last picture was shown before.
+	behindOld bool
+	joined    *tsJoin // how the last new connection was entered, until it is logged
 	// The previous connection's program, assumed until the new one's PMT.
 	prevVideo int
 	prevPES   map[int]bool
@@ -209,7 +211,7 @@ func (s *tsSplicer) reconnect(dedupe bool) {
 	s.synced = false
 	s.seeking = true
 	s.follow = false
-	s.seekBytes, s.noPicture = 0, 0
+	s.seekBytes, s.noPicture, s.behindOld = 0, 0, false
 	s.named, s.waitKey = false, false
 	if s.videoPID != tsNoPID {
 		s.prevVideo, s.prevPES = s.videoPID, s.pesPIDs
@@ -276,9 +278,7 @@ func (s *tsSplicer) arrive(now time.Time) {
 		}
 		if s.seeking {
 			s.noPicture += step
-			if s.again.began.IsZero() {
-				s.again.began = now
-			}
+			s.again.took += step
 		}
 		if gap := now.Sub(s.fedAt); gap >= tsSilence && !s.seeking && s.silence == 0 && s.running >= tsRunning && s.videoPID == s.lastVideo && s.fedAt.Sub(s.heard[s.lastVideo]) < tsSilence {
 			s.silence, s.resumed = gap, now
@@ -524,6 +524,9 @@ func (s *tsSplicer) packet(in []byte, queue func([]byte, bool)) {
 func (s *tsSplicer) join(pkt []byte, key bool, queue func([]byte, bool)) {
 	id, pl, pusi := pid(pkt), payloadAt(pkt), pkt[1]&0x40 != 0
 	if s.seeking && !s.seek(pkt, pl, id, pusi, key, queue) {
+		if s.behindOld {
+			s.seekBytes = 0 // what the readers have doesn't count towards giving up
+		}
 		return
 	}
 	if s.tsOff != 0 {
@@ -576,6 +579,7 @@ func (s *tsSplicer) seek(pkt []byte, pl, id int, pusi, key bool, queue func([]by
 		orig := readTS(pkt[dts:])
 		ahead := (orig - s.lastOrig + tsWrap) % tsWrap
 		same := ahead < tsSameClock || tsWrap-ahead < tsSameClock
+		s.behindOld = false
 		if s.follow {
 			// The previous frame was the last committed one, re-sent: this
 			// one continues it on the provider's own timeline.
@@ -590,10 +594,11 @@ func (s *tsSplicer) seek(pkt []byte, pl, id int, pusi, key bool, queue func([]by
 			}
 		}
 		if same && ahead == 0 && !s.loose && samePrint(pkt, s.lastPrint[:]) {
-			s.follow = true
+			s.follow, s.behindOld = true, true
 			return false
 		}
 		if s.dedupe && same && (ahead == 0 && !s.loose || ahead > tsWrap/2) {
+			s.behindOld = true
 			return false // content the reader already has
 		}
 	}

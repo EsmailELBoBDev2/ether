@@ -212,24 +212,64 @@ func TestTSSpliceKnowsALongBurstWithADamagedPicture(t *testing.T) {
 	}
 }
 
-// Readers wait for old pictures no longer than their reserve lasts.
+// Old pictures that come no faster than they play are not waited for when the reserve
+// would not last, and are when it does.
 func TestTSSpliceWaitsNoLongerThanTheReserve(t *testing.T) {
-	sp := newTSSplicer()
-	now := time.Unix(1000, 0)
-	sp.arrive(now)
-	out, _ := sp.feed(showing(0, 900, 900000, false), nil, 0)
-	before := len(out)
-	sp.reconnect(true)
-	sp.again.reserve = 5 * time.Second
-	stream, began := showing(0, 900, 5000, false), now
-	for i := 0; i < len(stream) && len(out) == before; i += 4 * tsPacket {
-		now = now.Add(40 * time.Millisecond)
+	for reserve, want := range map[time.Duration]time.Duration{5 * time.Second: time.Second, 40 * time.Second: 35 * time.Second} {
+		sp := newTSSplicer()
+		now := time.Unix(1000, 0)
 		sp.arrive(now)
-		more, _ := sp.feed(stream[i:min(i+4*tsPacket, len(stream))], nil, int64(len(out)))
-		out = append(out, more...)
+		out, _ := sp.feed(showing(0, 900, 900000, false), nil, 0)
+		before := len(out)
+		sp.reconnect(true)
+		sp.again.reserve = reserve
+		stream, began := showing(0, 1200, 5000, false), now
+		for i := 0; i < len(stream) && len(out) == before; i += 4 * tsPacket {
+			now = now.Add(40 * time.Millisecond)
+			sp.arrive(now)
+			more, _ := sp.feed(stream[i:min(i+4*tsPacket, len(stream))], nil, int64(len(out)))
+			out = append(out, more...)
+		}
+		if waited := now.Sub(began); len(out) == before || waited < want || waited > want+3*time.Second {
+			t.Fatalf("with %v saved it waited %v, got %d bytes", reserve, waited, len(out)-before)
+		}
+		if sp.joinedOnce(t).continued != (reserve > 35*time.Second) {
+			t.Fatalf("with %v saved it entered elsewhere", reserve)
+		}
 	}
-	if waited := now.Sub(began); len(out) == before || waited < 5*time.Second || waited > 7*time.Second {
-		t.Fatalf("waited %v, got %d bytes", waited, len(out)-before)
+}
+
+// On the old clock the times tell what was shown. However much that is, the new
+// connection is not entered in the middle of it. The provider pauses meanwhile.
+func TestTSSpliceOldPicturesNeverCountTowardsGivingUp(t *testing.T) {
+	for name, clock := range map[string]int64{"same clock": 900000 + 100*3600, "another clock": 5000} {
+		for _, dedupe := range []bool{true, false} {
+			sp := newTSSplicer()
+			now := time.Unix(1000, 0)
+			sp.arrive(now)
+			out, _ := sp.feed(showing(0, 900, 900000, false), nil, 0)
+			sp.reconnect(dedupe)
+			stream, most := showing(100, 1000, clock, false), 0
+			for i := 0; i < len(stream); i += 4 * tsPacket {
+				if now = now.Add(time.Millisecond); i == 200*4*tsPacket {
+					now = now.Add(9 * time.Second)
+				}
+				sp.arrive(now)
+				more, _ := sp.feed(stream[i:min(i+4*tsPacket, len(stream))], nil, int64(len(out)))
+				out = append(out, more...)
+				if sp.seeking {
+					most = max(most, sp.seekBytes)
+				}
+			}
+			if most > 64*tsPacket {
+				t.Fatalf("%s: %d bytes sent again count towards giving up", name, most)
+			}
+			for i, n := range shownPictures(t, out) {
+				if n != i {
+					t.Fatalf("%s, reserve %v: picture %d comes where %d belongs", name, dedupe, n, i)
+				}
+			}
+		}
 	}
 }
 

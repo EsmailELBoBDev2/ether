@@ -414,7 +414,9 @@ type Deps struct {
 	PluginArtwork     func(context.Context, string, string) ([]byte, string, error)
 	// TitleSchedules backs the catalogue drawer's episode and release tabs;
 	// nil disables them.
-	TitleSchedules      TitleSchedules
+	TitleSchedules TitleSchedules
+	// OwnEpisodeFile reports that one of the owner's files plays this episode.
+	OwnEpisodeFile      func(ctx context.Context, show core.RatingKey, season, episode int) bool
 	CatalogVisibility   func(context.Context, []core.LibraryExclusion, string, core.LibraryID) (any, error)
 	LibraryBrowseFilter func(context.Context, core.LibraryID, core.Filter) (core.Filter, error)
 	// WaitingReleaseKeys are in-window movies still hidden from viewers.

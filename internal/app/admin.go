@@ -24,6 +24,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/llm"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/markers"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/notify"
@@ -424,6 +425,10 @@ func (a *App) buildAdmin() http.Handler {
 		PluginArtwork:      a.readPluginArtworkForPlugin,
 		ViewerCatalogRules: a.catalog,
 		TitleSchedules:     a.catalog,
+		OwnEpisodeFile: func(ctx context.Context, show core.RatingKey, season, episode int) bool {
+			media := a.localMediaService()
+			return media != nil && media.HasLocalFile(ctx, localmedia.IdentityFromIDs(core.IDs{TMDB: show.TMDB()}, "episode"), season, episode)
+		},
 		WaitingReleaseKeys: func(ctx context.Context) []core.RatingKey {
 			if a.availability == nil {
 				return nil

@@ -19,6 +19,11 @@ const (
 	// tsResentGap is how long readers without a reserve wait for the end of what is
 	// sent again. A longer standstill is worse than some seconds shown twice.
 	tsResentGap = 4 * time.Second
+	// tsResentFast is how many times as fast as it plays a connection sends what it
+	// has saved up. A live picture comes as it plays.
+	tsResentFast = 3
+	// tsResentKeep bounds what is kept while it isn't clear.
+	tsResentKeep = (64 << 20) / tsPacket
 )
 
 var tsPictureSeed = maphash.MakeSeed()
@@ -127,6 +132,8 @@ type tsAgain struct {
 	found    time.Duration // took at the first known picture
 	asked    time.Duration // took when a picture was unknown first
 	lost     bool          // no picture was known since then
+	strange  int           // pictures before the first known one
+	older    bool          // by its time, the last one was shown before all that is remembered
 	reserve  time.Duration // what the readers had left then
 	kept     []tsHeld      // from a full picture on, until it is clear whether it is known
 	judged   bool          // a whole picture was compared
@@ -189,9 +196,17 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	// Where pictures may be older than all that is remembered, or differ from it, a
 	// later one can still be known. That is worth a short wait.
 	search := (a.at >= 0 || s.dedupe && !s.shown.full) && !s.fedAt.IsZero()
+	// Before the first known picture that wait is as long as saved-up ones keep coming.
+	waits := func() bool {
+		if a.at >= 0 {
+			return a.took-a.asked < tsResentWait
+		}
+		sent := time.Duration(int64(a.strange)*s.frameDur) * time.Second / tsClockHz
+		return a.took < tsResentWait || sent >= tsResentFast*a.took && a.took < max(tsResentGap, a.reserve)
+	}
 	undecided := func() tsVerdict {
 		if s.noPicture < tsNoPicture {
-			if known {
+			if known || a.older {
 				return tsHad // what comes with a known picture
 			}
 			if len(a.kept) == 0 && !key {
@@ -200,7 +215,7 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 				}
 				return tsMayJoin
 			}
-			if len(a.kept)*tsPacket < tsSeekLimit && (!a.judged || search && a.took-a.asked < tsResentWait) {
+			if len(a.kept) < tsResentKeep && (!a.judged || search && waits()) {
 				return tsUnsure
 			}
 		}
@@ -233,9 +248,12 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 		found = found && at > a.at
 	}
 	a.judged = true
-	if !found && a.at < 0 && !s.fedAt.IsZero() && a.took < max(tsResentGap, a.reserve) && a.before(a.dts) {
+	if !found && a.at < 0 {
+		a.strange++
+	}
+	if a.older = !found && a.at < 0 && !s.fedAt.IsZero() && waits() && a.before(a.dts); a.older {
 		a.kept = nil
-		return tsHad // by its time it is older than all that is remembered
+		return tsHad
 	}
 	if !found {
 		if !a.lost {
@@ -258,7 +276,7 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	// At this speed the rest takes that long.
 	took := a.took - a.found
 	rest := took * time.Duration(len(a.pictures)-1-at) / time.Duration(a.resent)
-	if took >= tsResentWait && rest > max(tsResentGap, a.reserve) {
+	if took >= tsResentWait && a.took+rest > max(tsResentGap, a.reserve) {
 		a.fresh = true
 		return tsMayJoin
 	}

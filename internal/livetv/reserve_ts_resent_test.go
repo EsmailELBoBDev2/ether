@@ -309,8 +309,9 @@ func TestTSSpliceSoonAfterTheTune(t *testing.T) {
 		clock int64
 		step  time.Duration // for one picture
 	}{
-		"another clock, known after most of a second": {5000, 1400 * time.Microsecond},
-		"same clock, older pictures come for seconds": {9000000 - 625*3600, 4 * time.Millisecond},
+		"another clock, known after most of a second":    {5000, 1400 * time.Microsecond},
+		"another clock, older pictures come for seconds": {5000, 6 * time.Millisecond},
+		"same clock, older pictures come for seconds":    {9000000 - 625*3600, 6 * time.Millisecond},
 	} {
 		sp := newTSSplicer()
 		now := time.Unix(1000, 0)
@@ -324,6 +325,9 @@ func TestTSSpliceSoonAfterTheTune(t *testing.T) {
 			sp.arrive(now)
 			more, _ := sp.feed(stream[i:min(i+4*tsPacket, len(stream))], nil, int64(len(out)))
 			out = append(out, more...)
+			if sp.seekBytes > 64*tsPacket {
+				t.Fatalf("%s: %d bytes sent again count towards giving up", name, sp.seekBytes)
+			}
 		}
 		for i, n := range shownPictures(t, out) {
 			if n != 625+i {
@@ -342,6 +346,33 @@ func TestTSSpliceBeginsAtTheLastPicture(t *testing.T) {
 	for i, n := range shownPictures(t, append(out, more...)) {
 		if n != i {
 			t.Fatalf("picture %d comes where %d belongs", n, i)
+		}
+	}
+}
+
+// Live pictures come as they play, even when the clock of the new connection began
+// anew a little before the old one's. They are entered after a second at most.
+func TestTSSpliceEntersLivePicturesSoon(t *testing.T) {
+	for _, clock := range []int64{5000, 2700000 - 30*90000 + 5000} {
+		sp := newTSSplicer()
+		now := time.Unix(1000, 0)
+		sp.arrive(now)
+		out, _ := sp.feed(showing(0, 300, 2700000, false), nil, 0)
+		before := len(out)
+		sp.reconnect(true)
+		sp.again.reserve = 20 * time.Second
+		stream, began := showing(500, 800, clock, false), now
+		for i := 0; i < len(stream) && len(out) == before; i += 4 * tsPacket {
+			now = now.Add(40 * time.Millisecond)
+			sp.arrive(now)
+			more, _ := sp.feed(stream[i:min(i+4*tsPacket, len(stream))], nil, int64(len(out)))
+			out = append(out, more...)
+		}
+		if waited := now.Sub(began); len(out) == before || waited > 1600*time.Millisecond {
+			t.Fatalf("waited %v, got %d bytes", waited, len(out)-before)
+		}
+		if shown := shownPictures(t, out); shown[len(shown)-1] > 540 {
+			t.Fatalf("begins at picture %d", shown[len(shown)-1])
 		}
 	}
 }

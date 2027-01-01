@@ -78,18 +78,14 @@ func (s *localTMDBSearch) Search(ctx context.Context, query string, year int, ki
 	if year > 0 {
 		years = append(years, 0)
 	}
-	answered := false
-	var failed error
 	for _, y := range years {
 		cands, err := s.searchYear(ctx, query, y, kind)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, err
 			}
-			failed = err
 			continue
 		}
-		answered = true
 		credible := false
 		for i, c := range cands {
 			if c.IDs.TMDB <= 0 || seen[c.IDs.TMDB] {
@@ -105,10 +101,6 @@ func (s *localTMDBSearch) Search(ctx context.Context, query string, year int, ki
 		if credible {
 			break
 		}
-	}
-	if !answered {
-		// No answer is not "no such title": the scan keeps the file to try again.
-		return nil, failed
 	}
 	sort.SliceStable(out, func(i, j int) bool { return score(out[i]) > score(out[j]) })
 	if len(out) > localSearchCap {

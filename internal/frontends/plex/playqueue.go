@@ -1053,7 +1053,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	s.finishSlotPage(ctx, pr, slotPage)
 	if plexAndroidClient(pr) {
 		for i, row := range rows {
-			if row.t != nil {
+			if row.t != nil && !etherMusicTrack(row.t) {
 				s.rowsWithoutFacts.rendered(s.playIdentityFor(pr, row.t.Key), &mc.Metadata[i], r.Method == http.MethodPost)
 			}
 		}

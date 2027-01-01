@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
@@ -552,11 +553,11 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				return
 			}
 			info := g.infoSnapshot()
-			if reqReason := probedRequiredAudioRejection(profile, s.title, res.Release, info, false); reqReason != "" {
+			if lang := probedRequiredAudioLanguage(profile, s.title, res.Release, info, false); lang != "" {
 				m.noteSelectionProbe(s.ident.key, res, info)
-				m.log.Info("trying next candidate", "release", res.Release.Name, "reason", reqReason)
+				m.log.Info("trying next candidate", "release", res.Release.Name, "reason", fmt.Sprintf("audio is not in the profile's language (%s)", lang))
 				m.dropGeneration(g)
-				publish(initialRaceResult{alt: res.Release, audioReject: true, err: errors.New(reqReason)})
+				publish(initialRaceResult{alt: res.Release, audioReject: true, err: &core.RequiredAudioLanguageError{Language: releaseparse.LanguageDisplayName(lang)}})
 				return
 			}
 			audioOK := s.offer.Release.ID != "" || m.probedAudioAcceptable(s, profile, info)

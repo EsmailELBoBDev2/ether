@@ -1282,7 +1282,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				} else if burned {
 					reason = "burned-in subtitles detected"
 				}
-				usable := !info.Estimated || lang == ""
+				usable := lang == "" || !info.Estimated && !requiredAudioAbsent(profile, info)
 				if usable && (fallbackGen == nil || fallbackBurned && !burned) {
 					if fallbackGen != nil {
 						m.dropGeneration(fallbackGen)

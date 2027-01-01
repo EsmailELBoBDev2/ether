@@ -22,10 +22,13 @@ func sortPageFixture(t *testing.T, n int) *Catalog {
 	c := newChunkTestCatalog(t)
 	ctx := t.Context()
 	var titles []core.Title
+	// Every value follows from the release hour. A fixed one has the same titles come first
+	// at any time of day: how many a limited viewer's page passes over depends on that.
+	latest := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
 	for i := range n {
 		age := []string{"", "PG", "G", "PG-13", "R"}[i/5%5]
 		id := int64(100 + i)
-		released := c.now().Add(-time.Duration(i+1) * time.Hour)
+		released := latest.Add(-time.Duration(i+1) * time.Hour)
 		titles = append(titles,
 			core.Title{Key: core.MovieKey(id), IDs: core.IDs{TMDB: id}, Type: core.TypeMovie, ContentRating: age, Title: fmt.Sprintf("Film %06d", i*7919%n), Released: released},
 			core.Title{Key: core.ShowKey(id), IDs: core.IDs{TMDB: id}, Type: core.TypeShow, ContentRating: age, Title: fmt.Sprintf("Series %06d", i*7919%n), Released: released},

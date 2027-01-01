@@ -396,6 +396,8 @@ mcp/pairing.go Handler GET /clients | read
 mdblist/handler.go Handler GET /{user}/status | read
 migrate/http.go Handler GET /csv/export | read
 migrate/http.go Handler GET /preview/{id} | read
+migrate/http.go Handler GET /import/{id} | read
+migrate/http.go Handler GET /jobs | read
 notify/http.go Handler GET / | read
 notify/http.go Handler GET /heartbeat | read
 notify/http.go Handler GET /push/key | read

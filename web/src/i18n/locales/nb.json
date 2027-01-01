@@ -16277,9 +16277,11 @@
   "m_085b38862a6e4f": "Når alle tilkoblinger er i bruk, starter neste strøm så lenge etter at en er avsluttet.",
   "m_08fab0ed27dece": "Den kan blokkere en konto som brukes fra flere adresser samtidig.",
   "m_0a79cb141e272a": "Med Auto eller videresending ser {service} seerens adresse.",
+  "m_0ace4a15e1a606": "Importerer… {done} av {total} titler",
   "m_0bde5c9b3c7db1": "{done} av {total}",
   "m_0c7fc768d5a4db": "De kan logge inn og se igjen.",
   "m_0d6e87a4985905": "Nye strømmer starter med en gang, også på en tilkobling som nettopp er blitt ledig.",
+  "m_0d85fcdd9709b3": "Sjekker biblioteket på denne serveren…",
   "m_0edbdfa46e5225": "Gjelder alle {service}-kontoer.",
   "m_0f9d0940b816d0": "Opptak (pågår eller starter straks) og arbeid for andre servere: {count}",
   "m_14c333ee542332": "Denne innstillingen gjelder for alle avspillingsapper. Auto sender kvalifiserte direkteavspillinger rett til kilden når det sparer opplasting eller får avspillingen til å starte raskere. Ethers båndbreddestatistikk utelater byte som leveres direkte. Den gjelder filer fra tillegg og Debridge. Real-Debrid, AllDebrid og Premiumize velges på debrid-kontoen; filer fra TorBox og andre debrid-tjenester spilles gjennom Ether.",
@@ -16299,6 +16301,7 @@
     "one": "Kopiere innstillingene fra {source} til {count} seer?",
     "other": "Kopiere innstillingene fra {source} til {count} seere?"
   },
+  "m_16d0680f37f8a1": "Sjekker biblioteket på denne serveren… {count} elementer sjekket",
   "m_1820961113fcab": "Velg alle seere i denne listen",
   "m_1978b9090738eb": "Serveren starter på nytt for å fullføre en oppdatering. Det gjør den aldri av seg selv mens noen ser, lytter eller har satt på pause, eller mens den tar opp.",
   "m_1a56686fa7e902": "«Videresend via Ether» sender filene gjennom denne serveren. «Auto» og «Videresend til kilden» lar apper hente dem fra debrid-tjenesten. Videresending sender også avspillere utenom en regel for utgående proxy for tjenesten.",
@@ -16309,5 +16312,6 @@
   "m_1dff69b0a6ae72": {
     "one": "Velg en seer som mal. Strømmegrense, aldersgrense, tillatte biblioteker, foreldrekontroll, lyd- og undertekstvalg samt tilgang til direkte-TV kopieres til den {count} valgte seeren. Innlogging, seerhistorikk og smak forblir uendret.",
     "other": "Velg en seer som mal. Strømmegrense, aldersgrense, tillatte biblioteker, foreldrekontroll, lyd- og undertekstvalg samt tilgang til direkte-TV kopieres til de {count} valgte seerne. Innlogging, seerhistorikk og smak forblir uendret."
-  }
+  },
+  "m_1e15003eb15701": "Importen ble ikke fullført. Prøv igjen."
 }

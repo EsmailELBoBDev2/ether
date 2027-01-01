@@ -16623,9 +16623,11 @@
   "m_085b38862a6e4f": "Quand toutes les connexions sont utilisées, le flux suivant démarre ce délai après la fin d’un autre.",
   "m_08fab0ed27dece": "Il peut bloquer un compte utilisé depuis plusieurs adresses à la fois.",
   "m_0a79cb141e272a": "Avec Auto ou la redirection, {service} voit l'adresse du spectateur.",
+  "m_0ace4a15e1a606": "Importation… {done} titres sur {total}",
   "m_0bde5c9b3c7db1": "{done} sur {total}",
   "m_0c7fc768d5a4db": "Ils peuvent de nouveau se connecter et regarder.",
   "m_0d6e87a4985905": "Les nouveaux flux démarrent immédiatement, même sur une connexion qui vient tout juste de se libérer.",
+  "m_0d85fcdd9709b3": "Vérification de la bibliothèque de ce serveur…",
   "m_0edbdfa46e5225": "S'applique à tous les comptes {service}.",
   "m_0f9d0940b816d0": "Enregistrements (en cours ou sur le point de commencer) et travail pour d'autres serveurs : {count}",
   "m_14c333ee542332": "Ce réglage s’applique à toutes les applications de lecture. Auto envoie les lectures directes éligibles directement vers la source lorsque cela économise la bande passante montante ou accélère le démarrage. Les statistiques de bande passante d’Ether excluent les octets livrés directement. Il concerne les fichiers des modules et de Debridge. Pour Real-Debrid, AllDebrid et Premiumize, le choix se fait sur le compte debrid ; les fichiers de TorBox et des autres services debrid passent par Ether.",
@@ -16648,6 +16650,7 @@
     "many": "Copier les paramètres de {source} vers {count} spectateurs ?",
     "other": "Copier les paramètres de {source} vers {count} spectateurs ?"
   },
+  "m_16d0680f37f8a1": "Vérification de la bibliothèque de ce serveur… {count} éléments vérifiés",
   "m_1820961113fcab": "Sélectionner tous les spectateurs de cette liste",
   "m_1978b9090738eb": "Le serveur redémarre pour terminer la mise à jour. Il ne le fait jamais de lui-même quand quelqu'un regarde, écoute ou a mis en pause, ni pendant un enregistrement.",
   "m_1a56686fa7e902": "« Relayer via Ether » fait passer les fichiers par ce serveur. « Auto » et « Rediriger vers la source » permettent aux applications de les récupérer auprès du service debrid. La redirection envoie aussi les lecteurs sans passer par une règle de proxy sortant pour ce service.",
@@ -16659,5 +16662,6 @@
     "one": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers le {count} spectateur sélectionné. La connexion, l’historique de lecture et les goûts restent inchangés.",
     "many": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers les {count} spectateurs sélectionnés. La connexion, l’historique de lecture et les goûts restent inchangés.",
     "other": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers les {count} spectateurs sélectionnés. La connexion, l’historique de lecture et les goûts restent inchangés."
-  }
+  },
+  "m_1e15003eb15701": "L’importation n’a pas abouti. Réessayez."
 }

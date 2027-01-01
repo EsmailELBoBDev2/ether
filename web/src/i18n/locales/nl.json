@@ -16277,9 +16277,11 @@
   "m_085b38862a6e4f": "Als alle verbindingen in gebruik zijn, start de volgende stream zo lang nadat er een is gestopt.",
   "m_08fab0ed27dece": "Het kan een account blokkeren dat vanaf meerdere adressen tegelijk wordt gebruikt.",
   "m_0a79cb141e272a": "Bij Auto of doorverwijzen ziet {service} het adres van de kijker.",
+  "m_0ace4a15e1a606": "Importeren… {done} van {total} titels",
   "m_0bde5c9b3c7db1": "{done} van {total}",
   "m_0c7fc768d5a4db": "Ze kunnen zich weer aanmelden en kijken.",
   "m_0d6e87a4985905": "Nieuwe streams starten meteen, ook op een verbinding die net vrij is gekomen.",
+  "m_0d85fcdd9709b3": "Bibliotheek van deze server wordt gecontroleerd…",
   "m_0edbdfa46e5225": "Geldt voor elk {service}-account.",
   "m_0f9d0940b816d0": "Opnamen (bezig of bijna begonnen) en werk voor andere servers: {count}",
   "m_14c333ee542332": "Deze instelling geldt voor alle afspeelapps. Auto stuurt geschikte directe weergaven rechtstreeks naar de bron wanneer dit upload bespaart of het afspelen sneller laat starten. De bandbreedtestatistieken van Ether bevatten geen rechtstreeks geleverde bytes. Dit geldt voor bestanden van add-ons en Debridge. Voor Real-Debrid, AllDebrid en Premiumize kies je dit bij het debrid-account; bestanden van TorBox en andere debrid-diensten lopen via Ether.",
@@ -16299,6 +16301,7 @@
     "one": "Instellingen van {source} kopiëren naar {count} kijker?",
     "other": "Instellingen van {source} kopiëren naar {count} kijkers?"
   },
+  "m_16d0680f37f8a1": "Bibliotheek van deze server wordt gecontroleerd… {count} items gecontroleerd",
   "m_1820961113fcab": "Alle kijkers in deze lijst selecteren",
   "m_1978b9090738eb": "De server herstart om een update af te ronden. Dat doet hij nooit vanzelf terwijl iemand kijkt, luistert of heeft gepauzeerd, of terwijl hij opneemt.",
   "m_1a56686fa7e902": "‘Doorsturen via Ether’ stuurt de bestanden door deze server. ‘Auto’ en ‘Doorverwijzen naar de bron’ laten apps ze bij de debrid-dienst ophalen. Doorverwijzen stuurt spelers ook langs een regel voor een uitgaande proxy voor die dienst heen.",
@@ -16309,5 +16312,6 @@
   "m_1dff69b0a6ae72": {
     "one": "Kies een kijker als sjabloon. De streamlimiet, leeftijdsgrens, toegestane bibliotheken, ouderlijk toezicht, audio- en ondertitelkeuzes en Live TV-toegang worden gekopieerd naar de {count} geselecteerde kijker. Aanmelden, kijkgeschiedenis en smaak blijven ongewijzigd.",
     "other": "Kies een kijker als sjabloon. De streamlimiet, leeftijdsgrens, toegestane bibliotheken, ouderlijk toezicht, audio- en ondertitelkeuzes en Live TV-toegang worden gekopieerd naar de {count} geselecteerde kijkers. Aanmelden, kijkgeschiedenis en smaak blijven ongewijzigd."
-  }
+  },
+  "m_1e15003eb15701": "Het importeren is niet voltooid. Probeer het opnieuw."
 }

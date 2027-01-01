@@ -16265,9 +16265,11 @@
   "m_085b38862a6e4f": "Tüm bağlantılar kullanımdayken, biri bittikten bu kadar süre sonra sıradaki yayın başlar.",
   "m_08fab0ed27dece": "Aynı anda birkaç adresten kullanılan bir hesabı engelleyebilir.",
   "m_0a79cb141e272a": "Otomatik veya yönlendirme seçildiğinde {service} izleyicinin adresini görür.",
+  "m_0ace4a15e1a606": "İçe aktarılıyor… {done}/{total} içerik",
   "m_0bde5c9b3c7db1": "{done}/{total}",
   "m_0c7fc768d5a4db": "Yeniden oturum açıp izleyebilirler.",
   "m_0d6e87a4985905": "Yeni yayınlar, az önce boşalmış bir bağlantıda bile hemen başlar.",
+  "m_0d85fcdd9709b3": "Bu sunucunun kitaplığı denetleniyor…",
   "m_0edbdfa46e5225": "Tüm {service} hesapları için geçerlidir.",
   "m_0f9d0940b816d0": "Kayıtlar (süren veya başlamak üzere olan) ve diğer sunucular için yapılan işler: {count}",
   "m_14c333ee542332": "Bu ayar tüm oynatma uygulamaları için geçerlidir. Otomatik, yükleme bant genişliğinden tasarruf sağladığında veya oynatmanın daha hızlı başlamasına yardımcı olduğunda uygun doğrudan oynatmaları doğrudan kaynağa yönlendirir. Ether’in bant genişliği istatistikleri doğrudan iletilen baytları içermez. Eklenti ve Debridge dosyalarını kapsar. Real-Debrid, AllDebrid ve Premiumize için seçim debrid hesabında yapılır; TorBox ve diğer debrid hizmetlerinin dosyaları Ether üzerinden oynatılır.",
@@ -16287,6 +16289,7 @@
     "one": "{source} kullanıcısının ayarları {count} izleyiciye kopyalansın mı?",
     "other": "{source} kullanıcısının ayarları {count} izleyiciye kopyalansın mı?"
   },
+  "m_16d0680f37f8a1": "Bu sunucunun kitaplığı denetleniyor… {count} öğe denetlendi",
   "m_1820961113fcab": "Bu listedeki tüm izleyicileri seç",
   "m_1978b9090738eb": "Güncellemeyi tamamlamak için sunucu yeniden başlatılır. Biri izlerken, dinlerken veya duraklatmışken ya da kayıt sürerken bunu asla kendiliğinden yapmaz.",
   "m_1a56686fa7e902": "“Ether üzerinden aktar” dosyaları bu sunucudan geçirir. “Otomatik” ve “Kaynağa yönlendir” uygulamaların dosyaları debrid hizmetinden almasını sağlar. Yönlendirme, oynatıcıları o hizmet için tanımlı giden proxy kuralının dışından da gönderir.",
@@ -16297,5 +16300,6 @@
   "m_1dff69b0a6ae72": {
     "one": "Şablon olarak kullanılacak bir izleyici seçin. Yayın sınırı, yaş derecelendirme sınırı, izin verilen kitaplıklar, ebeveyn denetimleri, ses ve altyazı tercihleri ile Canlı TV erişimi seçili {count} izleyiciye kopyalanır. Oturum açma, izleme geçmişi ve zevkler olduğu gibi kalır.",
     "other": "Şablon olarak kullanılacak bir izleyici seçin. Yayın sınırı, yaş derecelendirme sınırı, izin verilen kitaplıklar, ebeveyn denetimleri, ses ve altyazı tercihleri ile Canlı TV erişimi seçili {count} izleyiciye kopyalanır. Oturum açma, izleme geçmişi ve zevkler olduğu gibi kalır."
-  }
+  },
+  "m_1e15003eb15701": "İçe aktarma tamamlanmadı. Yeniden deneyin."
 }

@@ -16983,9 +16983,11 @@
   "m_085b38862a6e4f": "Když jsou všechna připojení obsazená, další stream začne až po této době od skončení předchozího.",
   "m_08fab0ed27dece": "Může zablokovat účet používaný z více adres současně.",
   "m_0a79cb141e272a": "Při volbě Auto nebo přesměrování vidí {service} adresu diváka.",
+  "m_0ace4a15e1a606": "Importuje se… titulů: {done} z {total}",
   "m_0bde5c9b3c7db1": "{done} z {total}",
   "m_0c7fc768d5a4db": "Mohou se znovu přihlásit a sledovat.",
   "m_0d6e87a4985905": "Nové streamy začínají hned, i na připojení, které se právě uvolnilo.",
+  "m_0d85fcdd9709b3": "Kontroluje se knihovna tohoto serveru…",
   "m_0edbdfa46e5225": "Platí pro všechny účty {service}.",
   "m_0f9d0940b816d0": "Nahrávky (běžící nebo brzy začínající) a práce pro jiné servery: {count}",
   "m_14c333ee542332": "Toto nastavení platí pro všechny aplikace pro přehrávání. Auto posílá vhodné přímé přehrávání přímo na zdroj, když šetří odesílání nebo pomáhá rychlejšímu spuštění přehrávání. Statistiky přenosu Etheru nezahrnují data přenesená přímo. Týká se souborů z doplňků a z Debridge. U Real-Debrid, AllDebrid a Premiumize se volí na účtu debrid; soubory z TorBoxu a ostatních služeb debrid se přehrávají přes Ether.",
@@ -17011,6 +17013,7 @@
     "many": "Zkopírovat nastavení uživatele {source} pro {count} diváka?",
     "other": "Zkopírovat nastavení uživatele {source} pro {count} diváků?"
   },
+  "m_16d0680f37f8a1": "Kontroluje se knihovna tohoto serveru… zkontrolováno položek: {count}",
   "m_1820961113fcab": "Vybrat všechny diváky v tomto seznamu",
   "m_1978b9090738eb": "Server se na konci aktualizace restartuje. Sám to nikdy neudělá, když někdo sleduje, poslouchá nebo pozastavil přehrávání, ani když nahrává.",
   "m_1a56686fa7e902": "„Přenášet přes Ether“ posílá soubory přes tento server. „Auto“ a „Přesměrovat na zdroj“ nechají aplikace stahovat je přímo ze služby debrid. Přesměrování také posílá přehrávače mimo pravidlo odchozí proxy pro tuto službu.",
@@ -17023,5 +17026,6 @@
     "few": "Vyberte diváka jako šablonu. Jeho limit streamů, věkové omezení, povolené knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se zkopírují vybraným divákům (počet: {count}). Přihlášení, historie sledování a vkus zůstanou beze změny.",
     "many": "Vyberte diváka jako šablonu. Jeho limit streamů, věkové omezení, povolené knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se zkopírují vybraným divákům (počet: {count}). Přihlášení, historie sledování a vkus zůstanou beze změny.",
     "other": "Vyberte diváka jako šablonu. Jeho limit streamů, věkové omezení, povolené knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se zkopírují vybraným divákům (počet: {count}). Přihlášení, historie sledování a vkus zůstanou beze změny."
-  }
+  },
+  "m_1e15003eb15701": "Import se nedokončil. Zkuste to znovu."
 }

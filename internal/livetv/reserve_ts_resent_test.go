@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"bytes"
 	"encoding/binary"
 	"testing"
 	"time"
@@ -422,5 +423,58 @@ func TestTSSpliceReleasesWhatIsKept(t *testing.T) {
 	shown := shownPictures(t, append(out, more...))
 	if want := 99 + 159; len(shown) < want-1 {
 		t.Fatalf("%d pictures shown, want %d", len(shown), want)
+	}
+}
+
+// Each connection's clock begins at the same value. A picture can then come at the very
+// time it once had on an earlier connection, which says nothing about the last one.
+func TestTSSpliceTrustsOnlyTheLastClock(t *testing.T) {
+	sp := newTSSplicer()
+	now := time.Unix(1000, 0)
+	var out []byte
+	for i, r := range [][2]int{{0, 100}, {24, 200}, {0, 300}, {240, 400}} {
+		if i > 0 {
+			sp.reconnect(true)
+		}
+		stream := showing(r[0], r[1], 5000, false)
+		for j := 0; j < len(stream); j += 4 * tsPacket {
+			now = now.Add(time.Millisecond)
+			sp.arrive(now)
+			more, _ := sp.feed(stream[j:min(j+4*tsPacket, len(stream))], nil, int64(len(out)))
+			out = append(out, more...)
+		}
+	}
+	shown := shownPictures(t, out)
+	for i, n := range shown {
+		if n != i {
+			t.Fatalf("picture %d comes where %d belongs", n, i)
+		}
+	}
+	if len(shown) < 398 {
+		t.Fatalf("%d pictures shown", len(shown))
+	}
+}
+
+// Behind known pictures a connection can go on with others and never send a full one.
+// It is relayed in the end, as if nothing had been known.
+func TestTSSpliceGivesUpWithoutAFullPicture(t *testing.T) {
+	sp := newTSSplicer()
+	now := time.Unix(1000, 0)
+	sp.arrive(now)
+	out, _ := sp.feed(showing(0, 100, 900000, false), nil, 0)
+	before := len(out)
+	sp.reconnect(true)
+	g := &tsGen{cc: map[int]byte{}, dts: 50000000, frame: 1, gop: 1 << 30}
+	filler := bytes.Repeat(g.pkt(0x100, false, nil, bytes.Repeat([]byte{7}, 184)), 2000)
+	stream := showing(12, 60, 50000000, false)
+	for sent := 0; len(out) == before; sent += len(stream) {
+		if sent > 3*tsSeekLimit {
+			t.Fatalf("nothing comes after %d bytes", sent)
+		}
+		now = now.Add(40 * time.Millisecond)
+		sp.arrive(now)
+		more, _ := sp.feed(stream, nil, int64(len(out)))
+		out = append(out, more...)
+		stream = append(g.next(), filler...)
 	}
 }

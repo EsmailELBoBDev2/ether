@@ -599,6 +599,7 @@ func (s *tsSplicer) seek(pkt []byte, pl, id int, pusi, key bool, queue func([]by
 					s.videoPID, s.pesPIDs = s.prevVideo, s.prevPES
 				}
 				s.tsOff = s.lastVideoOff
+				s.again.goesOn = true
 				s.enter(id)
 				return true
 			}
@@ -709,6 +710,9 @@ func samePrint(pkt, print []byte) bool {
 func (s *tsSplicer) enter(id int) {
 	s.seeking = false
 	s.joined = &tsJoin{continued: s.again.continued, sameClock: s.again.clocked, resent: s.again.resent, bytes: s.seekBytes}
+	if !s.again.goesOn {
+		s.shown.clock++
+	}
 	s.again = tsAgain{}
 	s.rebasePTS = true
 	s.guard = map[int]int64{}

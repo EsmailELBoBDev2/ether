@@ -73,11 +73,13 @@ type tsShown struct {
 	dts      int64 // of the picture being read, as the provider sent it; -1 none
 	pictures []tsShownPicture
 	full     bool // older ones have been forgotten
+	clock    int  // the provider's present clock: one more for each that began anew
 }
 
 type tsShownPicture struct {
-	sum uint64
-	dts int64
+	sum   uint64
+	dts   int64
+	clock int
 }
 
 // add takes a committed packet of the picture's stream. off is what its times were
@@ -104,7 +106,7 @@ func (p *tsShown) keep(sum uint64) {
 		p.pictures = append(p.pictures[:0], p.pictures[len(p.pictures)-tsShownPictures:]...)
 		p.full = true
 	}
-	p.pictures = append(p.pictures, tsShownPicture{sum, p.dts})
+	p.pictures = append(p.pictures, tsShownPicture{sum, p.dts, p.clock})
 }
 
 // decodeTime is when the picture or sound that starts in the packet is decoded, -1
@@ -140,23 +142,25 @@ type tsAgain struct {
 	kept     []tsHeld      // from a full picture on, until it is clear whether it is known
 	judged   bool          // a whole picture was compared
 
-	clocked   bool // known pictures come at their old times: those decide
-	fresh     bool // it sends what was not shown before, whatever its times say
-	continued bool // the picture before was the last committed one
+	clock     int   // the provider's clock until now
+	first     int64 // the oldest picture's time on it, -1 none
+	clocked   bool  // known pictures come at their old times: those decide
+	goesOn    bool  // that clock goes on
+	fresh     bool  // it sends what was not shown before, whatever its times say
+	continued bool  // the picture before was the last committed one
 	off       int64
 }
 
 // before reports a time at most a little before the oldest picture's, on the same
 // clock. What the oldest itself shows is compared once it is whole.
 func (a *tsAgain) before(dts int64) bool {
-	first := a.pictures[0].dts
-	d := (first - dts + tsWrap) % tsWrap
-	return dts >= 0 && first >= 0 && d < tsSameClock
+	d := (a.first - dts + tsWrap) % tsWrap
+	return dts >= 0 && a.first >= 0 && d < tsSameClock
 }
 
 func (p *tsShown) again() tsAgain {
 	p.finish()
-	a := tsAgain{at: -1, dts: -1, pictures: p.pictures, place: make(map[uint64]int, len(p.pictures)), same: make(map[tsShownPicture]bool, len(p.pictures))}
+	a := tsAgain{at: -1, dts: -1, first: -1, clock: p.clock, pictures: p.pictures, place: make(map[uint64]int, len(p.pictures)), same: make(map[tsShownPicture]bool, len(p.pictures))}
 	for i, pic := range p.pictures {
 		if _, twice := a.place[pic.sum]; twice {
 			a.place[pic.sum] = -1 // a still image tells nothing about the place
@@ -164,6 +168,9 @@ func (p *tsShown) again() tsAgain {
 			a.place[pic.sum] = i
 		}
 		a.same[pic] = pic.dts >= 0
+		if pic.clock == p.clock && a.first < 0 {
+			a.first = pic.dts
+		}
 	}
 	return a
 }
@@ -185,7 +192,11 @@ const (
 // stuck reports pictures that are kept although nothing has come for a while that
 // could tell whether they are known.
 func (s *tsSplicer) stuck(now time.Time) bool {
-	return s.seeking && len(s.again.kept) > 0 && now.Sub(s.fedAt) >= tsResentWait
+	wait := tsResentWait
+	if d := (s.lastOrig - s.again.dts + tsWrap) % tsWrap; s.haveOrig && s.again.dts >= 0 && d < tsSameClock {
+		wait = tsResentGap // by its time it was shown before
+	}
+	return s.seeking && len(s.again.kept) > 0 && now.Sub(s.fedAt) >= wait
 }
 
 // release enters with what is kept. See feed for what it returns.
@@ -224,13 +235,13 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 			if known || a.older {
 				return tsHad // what comes with a known picture
 			}
-			if len(a.kept) == 0 && !key {
-				if a.at >= 0 {
-					return tsHad // nothing can be entered here
-				}
-				return tsMayJoin
+			if len(a.kept) == 0 && !key && a.at < 0 {
+				return tsMayJoin // nothing can be entered here
 			}
-			if len(a.kept) < tsResentKeep && (!a.judged || search && waits(tsResentFast)) {
+			if len(a.kept) == 0 && !key && search && waits(tsResentFast) {
+				return tsHad
+			}
+			if (key || len(a.kept) > 0) && len(a.kept) < tsResentKeep && (!a.judged || search && waits(tsResentFast)) {
 				return tsUnsure
 			}
 		}
@@ -250,14 +261,14 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	if !whole {
 		return undecided()
 	}
-	if s.dedupe && a.same[tsShownPicture{sum, before}] {
-		a.clocked = true
+	if s.dedupe && a.same[tsShownPicture{sum, before, a.clock}] {
+		a.clocked, a.goesOn = true, true
 		return tsMayJoin
 	}
 	if ahead := (before - s.lastOrig + tsWrap) % tsWrap; a.at < 0 && before >= 0 && s.haveOrig && id == s.lastVideo && ahead > 0 && ahead < tsSameClock {
 		// By its time it comes after all that was shown. A black picture looks like
 		// the black one before.
-		a.fresh = true
+		a.fresh, a.goesOn = true, true
 		return tsMayJoin
 	}
 	at, found := a.at+1, false

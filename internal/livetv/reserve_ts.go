@@ -382,6 +382,12 @@ func (s *tsSplicer) feed(p []byte, out []byte, at int64) ([]byte, []tsMark) {
 			s.packet(pkt[:tsPacket], queue)
 		}
 	}
+	if s.seeking && s.again.fresh {
+		s.joinKept(queue)
+	}
+	if len(p) == 0 {
+		return out, marks
+	}
 	data := p
 	if len(s.pend) > 0 {
 		need := tsPacket - len(s.pend)
@@ -511,13 +517,17 @@ func (s *tsSplicer) packet(in []byte, queue func([]byte, bool)) {
 			s.again.kept = append(s.again.kept, tsHeld{pkt: pkt, key: key})
 			return
 		}
-		kept := s.again.kept
-		s.again.kept = nil
-		for _, h := range kept {
-			s.join(h.pkt, h.key, queue)
-		}
+		s.joinKept(queue)
 	}
 	s.join(pkt, key, queue)
+}
+
+func (s *tsSplicer) joinKept(queue func([]byte, bool)) {
+	kept := s.again.kept
+	s.again.kept = nil
+	for _, h := range kept {
+		s.join(h.pkt, h.key, queue)
+	}
 }
 
 // join takes a packet to its splice point, and from there on into the stream.

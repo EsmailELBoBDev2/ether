@@ -377,3 +377,50 @@ func TestTSSpliceEntersLivePicturesSoon(t *testing.T) {
 		}
 	}
 }
+
+// Black pictures look like the black ones before. Where the clock goes on, a later time
+// tells that they are new, and they are entered at once.
+func TestTSSpliceTakesLaterPicturesForNew(t *testing.T) {
+	sp := newTSSplicer()
+	now := time.Unix(1000, 0)
+	sp.arrive(now)
+	out, _ := sp.feed(showing(0, 100, 900000, false), nil, 0)
+	before := len(out)
+	sp.reconnect(true)
+	now = now.Add(time.Second)
+	sp.arrive(now)
+	out, _ = sp.feed(showing(0, 60, 900000+300*3600, false), out, int64(len(out))) // the same pictures, later
+	if got := len(shownPictures(t, out[before:])); got < 59 {
+		t.Fatalf("%d of 60 later pictures went on", got)
+	}
+}
+
+// The provider may fall silent while new pictures are kept for a comparison.
+func TestTSSpliceReleasesWhatIsKept(t *testing.T) {
+	sp := newTSSplicer()
+	now := time.Unix(1000, 0)
+	sp.arrive(now)
+	out, _ := sp.feed(showing(0, 100, 900000, false), nil, 0)
+	before := len(out)
+	sp.reconnect(true)
+	now = now.Add(time.Second)
+	sp.arrive(now)
+	out, _ = sp.feed(showing(240, 360, 50000000, false), out, int64(len(out)))
+	if len(out) != before || sp.stuck(now) {
+		t.Fatal("new pictures on another clock were not compared first")
+	}
+	if now = now.Add(tsResentWait); !sp.stuck(now) {
+		t.Fatal("nobody notices that they are kept")
+	}
+	more, marks := sp.release(int64(len(out)))
+	out = append(out, more...)
+	if len(marks) == 0 || sp.seeking || sp.stuck(now) {
+		t.Fatal("they are still kept")
+	}
+	sp.arrive(now.Add(time.Second))
+	more, _ = sp.feed(showing(360, 400, 50000000+120*3600, false), nil, int64(len(out)))
+	shown := shownPictures(t, append(out, more...))
+	if want := 99 + 159; len(shown) < want-1 {
+		t.Fatalf("%d pictures shown, want %d", len(shown), want)
+	}
+}

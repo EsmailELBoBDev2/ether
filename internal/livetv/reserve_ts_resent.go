@@ -182,6 +182,18 @@ const (
 	tsUnsure            // not clear yet: keep it
 )
 
+// stuck reports pictures that are kept although nothing has come for a while that
+// could tell whether they are known.
+func (s *tsSplicer) stuck(now time.Time) bool {
+	return s.seeking && len(s.again.kept) > 0 && now.Sub(s.fedAt) >= tsResentWait
+}
+
+// release enters with what is kept. See feed for what it returns.
+func (s *tsSplicer) release(at int64) ([]byte, []tsMark) {
+	s.again.fresh = true
+	return s.feed(nil, nil, at)
+}
+
 // resent tells what to do with a packet of a new connection that isn't entered yet.
 // A picture that is known puts everything up to it behind the readers. An unknown one
 // can lie between two that are known: one of them was damaged, or never shown. So from
@@ -240,6 +252,12 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	}
 	if s.dedupe && a.same[tsShownPicture{sum, before}] {
 		a.clocked = true
+		return tsMayJoin
+	}
+	if ahead := (before - s.lastOrig + tsWrap) % tsWrap; a.at < 0 && before >= 0 && s.haveOrig && id == s.lastVideo && ahead > 0 && ahead < tsSameClock {
+		// By its time it comes after all that was shown. A black picture looks like
+		// the black one before.
+		a.fresh = true
 		return tsMayJoin
 	}
 	at, found := a.at+1, false

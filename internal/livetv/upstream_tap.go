@@ -2640,6 +2640,14 @@ func (t *upstreamTap) watch() {
 			return
 		}
 		now := time.Now()
+		if t.ts != nil && t.ts.stuck(now) && t.minDepthLocked() <= tapStallRunwayFloor {
+			// Readers need it more than it matters whether they have seen it.
+			out, marks := t.ts.release(t.written)
+			t.roomLocked(len(out))
+			t.writeLocked(out)
+			t.indexLocked(marks)
+			t.cond.Broadcast()
+		}
 		decision := t.stallDecisionLocked(now)
 		silence, thresh := decision.silence, decision.threshold
 		// A speculative replacement is also a real reconnect when it wins.

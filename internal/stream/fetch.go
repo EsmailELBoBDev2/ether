@@ -1735,6 +1735,12 @@ func decodeCachedSegment(get func(slot int) ([]byte, bool), global int, pf *post
 }
 
 func (pf *postedFile) acceptCachedSegment(i int, seg *segData) bool {
+	// A different NZB under the same release ID can reuse a disk slot.
+	// Older records and multi-article repairs have no article tag.
+	if seg.article != 0 && seg.article != articleTag(pf.msgID(i)) &&
+		!slices.ContainsFunc(pf.alternates(i), func(id string) bool { return seg.article == articleTag(id) }) {
+		return false
+	}
 	// The cache stores a total but no independently reported article number.
 	if seg.total > 0 && seg.total <= i {
 		return false

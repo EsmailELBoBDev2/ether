@@ -198,6 +198,7 @@ type Manager struct {
 	installHooks     []func(ctx context.Context, r Record)
 	removeHooks      []func(context.Context, string)
 	uninstallHooks   []func(context.Context, string)
+	cleanups         map[string]chan struct{} // removed ids still being cleaned up (guarded by mu)
 	syncHooks        []func(ctx context.Context, r Record)
 	eventSubs        map[string]map[string]Record
 	feedLogs         sync.Map // feed key -> *faillog.Tracker
@@ -2017,13 +2018,25 @@ func (m *Manager) SetShadow(ctx context.Context, id string, shadow bool) error {
 
 // Remove uninstalls a plugin: it offers undo first (when undoFirst, every
 // live journal inverse is replayed), then purges KV, secrets, grants,
-// artifacts, logs and its registry entries.
+// artifacts, logs and its registry entries. It returns when the uninstall
+// hooks have ended.
 func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
+	cleaned, err := m.uninstall(ctx, id, undoFirst)
+	if err != nil {
+		return err
+	}
+	<-cleaned
+	return nil
+}
+
+// uninstall is Remove without the wait: the returned channel closes when the
+// clean-up, which goes on without the caller, has ended.
+func (m *Manager) uninstall(ctx context.Context, id string, undoFirst bool) (<-chan struct{}, error) {
 	unlock := m.lockPluginSettings(id)
 	defer unlock()
 	r, err := m.store.record(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if undoFirst {
 		if _, err := m.UndoAll(ctx, id); err != nil && !errors.Is(err, ErrUnavailable) {
@@ -2034,7 +2047,7 @@ func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
 	// cannot register new work between cancellation and the final purge.
 	r.Enabled = false
 	if err := m.store.upsert(ctx, r); err != nil {
-		return err
+		return nil, err
 	}
 	m.closeRuntime(id)
 	m.storageMu.Lock()
@@ -2043,7 +2056,7 @@ func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
 			m.storageMu.Unlock()
 			unlock()
 			m.broadcast(ctx)
-			return ErrUnavailable
+			return nil, ErrUnavailable
 		}
 	}
 	m.fetchTrafficFlushMu.Lock()
@@ -2057,24 +2070,21 @@ func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
 	err = m.store.purge(ctx, id)
 	m.fetchTrafficFlushMu.Unlock()
 	m.storageMu.Unlock()
-	unlock()
 	if err != nil {
+		unlock()
 		m.broadcast(ctx)
-		return err
+		return nil, err
 	}
-	m.mu.Lock()
-	hooks := slices.Clone(m.uninstallHooks)
-	m.mu.Unlock()
-	for _, fn := range hooks {
-		fn(ctx, id)
-	}
+	// Registered under the lock, so that an install of this id waits for it.
+	cleaned := m.cleanUp(id)
+	unlock()
 	m.broadcast(ctx, id)
 	m.emitBusEvent(events.EventPluginPackageRemoved, id, events.PluginPackageRemovedPayload{
 		PluginID: id,
 		Name:     r.Name,
 		Version:  r.Version,
 	}, false)
-	return nil
+	return cleaned, nil
 }
 
 // OnInstall registers a callback run once when a plugin is newly installed.

@@ -1241,7 +1241,7 @@ func (m *Manager) handleRollback(w http.ResponseWriter, r *http.Request) {
 
 func (m *Manager) handleRemove(w http.ResponseWriter, r *http.Request) {
 	undo := r.URL.Query().Get("undo") == "1"
-	if err := m.Remove(r.Context(), r.PathValue("id"), undo); err != nil {
+	if _, err := m.uninstall(r.Context(), r.PathValue("id"), undo); err != nil {
 		m.fail(w, err)
 		return
 	}

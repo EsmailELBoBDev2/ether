@@ -957,7 +957,10 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	} else if err := m.checkCatalogueVersion(ctx, man); err != nil {
 		return Record{}, err
 	}
-	unlock := m.lockPluginSettings(man.ID)
+	unlock, err := m.lockForInstall(ctx, man.ID)
+	if err != nil {
+		return Record{}, err
+	}
 	defer unlock()
 	cur, curErr := m.store.record(ctx, man.ID)
 	if curErr != nil && !errors.Is(curErr, ErrNotFound) {

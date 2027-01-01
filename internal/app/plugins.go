@@ -859,6 +859,10 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	if studioSvc != nil {
 		mgr.OnUninstall(func(ctx context.Context, id string) { studioSvc.ForgetPlugin(ctx, id) })
 	}
+	// Every uninstall hook is registered: finish what a stop cut short.
+	if err := mgr.ResumeUninstalls(ctx); err != nil {
+		a.log.Warn("plugins: finish removals", "err", err)
+	}
 
 	// Event sources (SPEC §5.7): playback, watch state and notifications.
 	publish := func(ctx context.Context, ev plugins.Event) {

@@ -453,16 +453,23 @@ func (c *KindCatalog) removePlugin(ctx context.Context, pluginID string) {
 	if err != nil {
 		c.log.Warn("list kinds on remove failed", "plugin", pluginID, "err", err)
 	}
-	// Non-kind plugins (or kinds that never declared a library) leave
-	// libraries completely untouched.
-	if len(existing) == 0 {
-		return
-	}
-
 	var libIDs []core.LibraryID
 	var libKeys []string
 	seenID := make(map[core.LibraryID]bool, len(existing))
 	if c.libs != nil {
+		// A clean-up that the server's stop cut short may have purged the
+		// kinds and not yet their libraries.
+		libs, err := c.libs.List(ctx)
+		if err != nil {
+			c.log.Warn("list libraries on remove failed", "plugin", pluginID, "err", err)
+		}
+		for _, lib := range libs {
+			if lib.Source == core.LibraryPlugin && lib.PluginID == pluginID {
+				seenID[lib.ID] = true
+				libIDs = append(libIDs, lib.ID)
+				libKeys = append(libKeys, lib.Key)
+			}
+		}
 		for _, rec := range existing {
 			if rec.LibraryID > 0 && !seenID[rec.LibraryID] {
 				seenID[rec.LibraryID] = true
@@ -472,6 +479,11 @@ func (c *KindCatalog) removePlugin(ctx context.Context, pluginID string) {
 				}
 			}
 		}
+	}
+	// Non-kind plugins (or kinds that never declared a library) leave
+	// libraries completely untouched.
+	if len(existing) == 0 && len(libIDs) == 0 {
+		return
 	}
 
 	// Spec §2.5 removal order: pluginitems -> libraries -> blobcache.

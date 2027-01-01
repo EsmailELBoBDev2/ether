@@ -1503,3 +1503,38 @@ func TestKindCatalogManifestViewHistoryTab(t *testing.T) {
 		t.Fatalf("viewer 2 history = %+v, want [Beta]", v2Page.Items)
 	}
 }
+
+// A clean-up cut short after the items were purged runs again at the next
+// start, and then still takes the libraries.
+func TestRemovePurgesLibraryLeftWithoutItsKind(t *testing.T) {
+	h := newKindTestHarness(t, 0, nil)
+	ctx := t.Context()
+	const pluginID = "community.example.directory"
+	installStudioManifest(t, h.mgr, map[string]any{
+		"id": pluginID, "version": "1.0.0", "name": "Directory",
+		"ether": map[string]any{
+			"protocol": 1, "kind": "content", "summary": "A directory of people",
+			"runtime":      map[string]any{"kind": "hosted", "entry": "dist/plugin.js"},
+			"capabilities": []string{"catalog_provider"},
+			"contributes": map[string]any{"mediaKinds": []map[string]any{{
+				"key": "directory", "label": "Directory",
+				"library": map[string]any{"name": "Directory"},
+				"levels":  []map[string]any{{"key": "person", "label": "Person", "playable": true}},
+				"sync":    map[string]any{"mode": "push"},
+			}}},
+		},
+	}, nil)
+	lib, err := h.libs.ByPluginKind(ctx, pluginID, "directory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.items.PurgePlugin(ctx, pluginID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.mgr.Remove(ctx, pluginID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.libs.Get(ctx, lib.ID); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("library left behind: %v", err)
+	}
+}

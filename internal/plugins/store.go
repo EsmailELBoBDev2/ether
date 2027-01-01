@@ -1994,6 +1994,11 @@ func (s *storage) purge(ctx context.Context, plugin string) error {
 			return err
 		}
 	}
+	// Committed with the removal, so that a stopped clean-up starts again.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plugins_kv(plugin,kkey,value,size) VALUES(?,?,?,?) ON CONFLICT(plugin,kkey) DO NOTHING`,
+		uninstallOwner, plugin, []byte("1"), 1); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}

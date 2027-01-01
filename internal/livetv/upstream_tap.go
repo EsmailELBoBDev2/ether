@@ -99,6 +99,8 @@ var (
 	// Reader depth already shrinks during the silence, so it is compared to
 	// a fixed floor, not to the silence itself.
 	tapStallRunwayFloor = tapReconnectTimeout + tapDedupeDepth
+	// tapUnreadMax is how far behind a reader may be for the ring to grow for it.
+	tapUnreadMax = time.Minute
 	// tapQuietCutAfter bounds how long a quiet open connection is held when
 	// the account's connection limit prevents racing a parallel replacement:
 	// transient pauses resume without a teardown. A longer stall threshold
@@ -1179,6 +1181,9 @@ func (t *upstreamTap) readAs(ctx context.Context, rd *tapReader, off int64, p []
 		g = rd.g
 	}
 	if t.written-off > int64(len(t.ring)) {
+		if g != nil && g.log != nil {
+			g.log.Warn("live reader fell behind what is kept and skips forward", "behind_bytes", t.written-off, "kept_bytes", len(t.ring))
+		}
 		if t.ts != nil && g != nil && g.reserve > 0 {
 			off = t.keyAtDepthLocked(g.joinDepth())
 			if rd.pace != nil {
@@ -2212,6 +2217,7 @@ func (t *upstreamTap) fillTS(body io.Reader) error {
 				t.ts.arrive(now)
 				out, marks = t.ts.feed(buf[:n], out[:0], t.written)
 				if len(out) > 0 {
+					t.roomLocked(len(out))
 					t.writeLocked(out)
 					t.indexLocked(marks)
 					t.cond.Broadcast()
@@ -2492,6 +2498,26 @@ func (t *upstreamTap) growLocked() {
 	}
 	want := int64(float64(t.bitrate) / 8 * (target + 10*time.Second).Seconds())
 	want = min(want, int64(tapRingMax))
+	t.enlargeLocked(want)
+}
+
+// roomLocked makes room for n more bytes where they would push out what a reader
+// has not had yet. A provider can send most of a minute at once. A reader further
+// behind than tapUnreadMax doesn't keep up, and is moved on as ever.
+func (t *upstreamTap) roomLocked(n int) {
+	start, unread := t.ringStartLocked(), int64(0)
+	for rd := range t.active {
+		if rd.off >= start && t.depthLocked(rd.off) <= tapUnreadMax {
+			unread = max(unread, t.written-rd.off)
+		}
+	}
+	if need := unread + int64(n); unread > 0 && need > int64(len(t.ring)) {
+		t.enlargeLocked(min(need+need/4, int64(tapRingMax)))
+	}
+}
+
+// enlargeLocked grows the ring to want bytes, or as far as the shared budget allows.
+func (t *upstreamTap) enlargeLocked(want int64) {
 	cur := int64(len(t.ring))
 	if want < cur+cur/4 {
 		return

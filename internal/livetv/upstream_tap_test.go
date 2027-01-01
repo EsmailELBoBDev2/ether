@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -493,5 +494,40 @@ func TestALateReaderNeverGoesBack(t *testing.T) {
 	tap.marks[90].key = true
 	if _, next, _ := tap.readAs(t.Context(), rd, off, buf); next != 100*second {
 		t.Fatalf("with a keyframe near the live edge it went on at %d", next)
+	}
+}
+
+// A burst larger than the buffer pushes out nothing a reader has still to get. One that
+// fell too far behind gets no room, and neither does a buffer nobody reads.
+func TestTapMakesRoomForABurst(t *testing.T) {
+	for name, tc := range map[string]struct {
+		behind time.Duration
+		reads  bool
+		want   bool
+	}{
+		"reader keeps up": {behind: 20 * time.Second, reads: true, want: true},
+		"reader doesn't":  {behind: 2 * tapUnreadMax, reads: true},
+		"nobody reads":    {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tap := &upstreamTap{ts: newTSSplicer(), active: map[*tapReader]struct{}{}}
+			tap.allocRingLocked(100 * tsPacket)
+			defer func() { tapRingInUse.Add(-tap.ringBytes) }()
+			tap.writeLocked(bytes.Repeat([]byte{1}, 90*tsPacket))
+			tap.ts.clock = int64(tc.behind/time.Second) * tsClockHz
+			tap.marks = []tsMark{{}, {off: 89 * tsPacket, entry: 89 * tsPacket, clock: tap.ts.clock}}
+			if tc.reads {
+				tap.active[&tapReader{g: &inputGrant{}}] = struct{}{}
+			}
+			burst := bytes.Repeat([]byte{2}, 150*tsPacket)
+			tap.roomLocked(len(burst))
+			tap.writeLocked(burst)
+			if kept := tap.ringStartLocked() == 0; kept != tc.want {
+				t.Fatalf("kept everything = %v with %d bytes, want %v", kept, len(tap.ring), tc.want)
+			}
+			if tc.want && (tap.ring[0] != 1 || tap.ring[90*tsPacket-1] != 1 || tap.ring[90*tsPacket] != 2) {
+				t.Fatal("the bytes moved")
+			}
+		})
 	}
 }

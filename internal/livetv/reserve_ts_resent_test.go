@@ -301,3 +301,47 @@ func TestTSSpliceAfterATornLastPicture(t *testing.T) {
 		t.Fatalf("ends at picture %d", last)
 	}
 }
+
+// A connection replaced soon after the tune begins with much that was never shown, and
+// takes its time to send it. What is known lies behind that.
+func TestTSSpliceSoonAfterTheTune(t *testing.T) {
+	for name, tc := range map[string]struct {
+		clock int64
+		step  time.Duration // for one picture
+	}{
+		"another clock, known after most of a second": {5000, 1400 * time.Microsecond},
+		"same clock, older pictures come for seconds": {9000000 - 625*3600, 4 * time.Millisecond},
+	} {
+		sp := newTSSplicer()
+		now := time.Unix(1000, 0)
+		sp.arrive(now)
+		out, _ := sp.feed(showing(625, 1125, 9000000, false), nil, 0)
+		sp.reconnect(true)
+		sp.again.reserve = 10 * time.Second
+		stream := showing(0, 1300, tc.clock, false)
+		for i := 0; i < len(stream); i += 4 * tsPacket {
+			now = now.Add(tc.step)
+			sp.arrive(now)
+			more, _ := sp.feed(stream[i:min(i+4*tsPacket, len(stream))], nil, int64(len(out)))
+			out = append(out, more...)
+		}
+		for i, n := range shownPictures(t, out) {
+			if n != 625+i {
+				t.Fatalf("%s: picture %d comes where %d belongs", name, n, 625+i)
+			}
+		}
+	}
+}
+
+// The new connection may begin with the very last picture shown.
+func TestTSSpliceBeginsAtTheLastPicture(t *testing.T) {
+	sp := newTSSplicer()
+	out, _ := sp.feed(showing(0, 98, 900000, false), nil, 0) // the last one is not whole yet
+	sp.reconnect(true)
+	more, _ := sp.feed(showing(96, 200, 5000, false), nil, int64(len(out)))
+	for i, n := range shownPictures(t, append(out, more...)) {
+		if n != i {
+			t.Fatalf("picture %d comes where %d belongs", n, i)
+		}
+	}
+}

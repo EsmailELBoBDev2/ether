@@ -120,9 +120,11 @@ type tsAgain struct {
 	pictures []tsShownPicture
 	now      tsPicture
 	dts      int64 // of the picture being read, as sent
+	full     bool  // that is a full picture
 	at       int   // the place of the last known picture among those, -1 none yet
 	resent   int
 	took     time.Duration // since the connection's first bytes, without the provider's pauses
+	found    time.Duration // took at the first known picture
 	asked    time.Duration // took when a picture was unknown first
 	lost     bool          // no picture was known since then
 	reserve  time.Duration // what the readers had left then
@@ -133,6 +135,13 @@ type tsAgain struct {
 	fresh     bool // it sends what was not shown before, whatever its times say
 	continued bool // the picture before was the last committed one
 	off       int64
+}
+
+// before reports a time a little before the oldest picture's, on the same clock.
+func (a *tsAgain) before(dts int64) bool {
+	first := a.pictures[0].dts
+	d := (first - dts + tsWrap) % tsWrap
+	return dts >= 0 && first >= 0 && d > 0 && d < tsSameClock
 }
 
 func (p *tsShown) again() tsAgain {
@@ -206,8 +215,8 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 		return undecided()
 	}
 	s.noPicture = 0
-	before := a.dts
-	a.dts = decodeTime(pkt)
+	before, full := a.dts, a.full || key
+	a.dts, a.full = decodeTime(pkt), key
 	if !whole {
 		return undecided()
 	}
@@ -224,6 +233,10 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 		found = found && at > a.at
 	}
 	a.judged = true
+	if !found && a.at < 0 && !s.fedAt.IsZero() && a.took < max(tsResentGap, a.reserve) && a.before(a.dts) {
+		a.kept = nil
+		return tsHad // by its time it is older than all that is remembered
+	}
 	if !found {
 		if !a.lost {
 			a.lost, a.asked = true, a.took
@@ -232,8 +245,10 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 		return undecided()
 	}
 	a.at, a.lost, a.kept = at, false, nil
-	a.resent++
-	if at == len(a.pictures)-1 && (a.resent > 1 || key) && !s.loose && before >= 0 && s.haveOrig && id == s.lastVideo {
+	if a.resent++; a.resent == 1 {
+		a.found = a.took
+	}
+	if at == len(a.pictures)-1 && (a.resent > 1 || full) && !s.loose && before >= 0 && s.haveOrig && id == s.lastVideo {
 		// This picture comes after the last committed one. It needs no full
 		// picture before it, and the times go on from there.
 		a.continued = true
@@ -241,8 +256,9 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 		return tsMayJoin
 	}
 	// At this speed the rest takes that long.
-	rest := a.took * time.Duration(len(a.pictures)-1-at) / time.Duration(a.resent)
-	if a.took >= tsResentWait && rest > max(tsResentGap, a.reserve) {
+	took := a.took - a.found
+	rest := took * time.Duration(len(a.pictures)-1-at) / time.Duration(a.resent)
+	if took >= tsResentWait && rest > max(tsResentGap, a.reserve) {
 		a.fresh = true
 		return tsMayJoin
 	}

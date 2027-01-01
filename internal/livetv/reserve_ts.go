@@ -524,7 +524,7 @@ func (s *tsSplicer) packet(in []byte, queue func([]byte, bool)) {
 func (s *tsSplicer) join(pkt []byte, key bool, queue func([]byte, bool)) {
 	id, pl, pusi := pid(pkt), payloadAt(pkt), pkt[1]&0x40 != 0
 	if s.seeking && !s.seek(pkt, pl, id, pusi, key, queue) {
-		if s.behindOld {
+		if s.behindOld && !s.again.fresh {
 			s.seekBytes = 0 // what the readers have doesn't count towards giving up
 		}
 		return

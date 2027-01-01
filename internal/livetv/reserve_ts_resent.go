@@ -261,9 +261,11 @@ func (s *tsSplicer) resent(pkt []byte, id int, pusi, key bool) tsVerdict {
 	if !whole {
 		return undecided()
 	}
-	if s.dedupe && a.same[tsShownPicture{sum, before, a.clock}] {
-		a.clocked, a.goesOn = true, true
-		return tsMayJoin
+	if a.same[tsShownPicture{sum, before, a.clock}] {
+		a.goesOn = true
+		if a.clocked = s.dedupe; a.clocked {
+			return tsMayJoin
+		}
 	}
 	if ahead := (before - s.lastOrig + tsWrap) % tsWrap; a.at < 0 && before >= 0 && s.haveOrig && id == s.lastVideo && ahead > 0 && ahead < tsSameClock {
 		// By its time it comes after all that was shown. A black picture looks like

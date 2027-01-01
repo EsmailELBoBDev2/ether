@@ -478,3 +478,21 @@ func TestTSSpliceGivesUpWithoutAFullPicture(t *testing.T) {
 		stream = append(g.next(), filler...)
 	}
 }
+
+// Readers without a reserve are taken on by the pictures alone. The clock is still the
+// old one for the connection after that.
+func TestTSSpliceKeepsTheClockWithoutAReserve(t *testing.T) {
+	sp := newTSSplicer()
+	now := time.Unix(1000, 0)
+	for i, r := range [][2]int{{0, 100}, {24, 200}} {
+		if i > 0 {
+			sp.reconnect(false)
+		}
+		now = now.Add(time.Millisecond)
+		sp.arrive(now)
+		sp.feed(showing(r[0], r[1], 900000+int64(r[0])*3600, false), nil, 0)
+	}
+	if sp.shown.clock != 0 {
+		t.Fatal("the clock is taken for a new one")
+	}
+}

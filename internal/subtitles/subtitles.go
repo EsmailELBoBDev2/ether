@@ -752,6 +752,9 @@ func (s *Service) requestLink(ctx context.Context, c Candidate) (string, error) 
 				s.token = ""
 			}
 			s.mu.Unlock()
+			if err := ctx.Err(); err != nil {
+				return "", err // stopped while this was refused
+			}
 			budget := automaticBudget(ctx)
 			if sent != "" && (budget == nil || !budget.fallbackPaused(ctx, c, s.now())) {
 				continue

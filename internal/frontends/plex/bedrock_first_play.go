@@ -3,12 +3,14 @@ package plex
 import (
 	"context"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
+	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
 const (
@@ -127,6 +129,56 @@ func (w *queueProbeWaits) deadline(key queueProbeKey, now time.Time, wait time.D
 	deadline := now.Add(wait)
 	w.items.Add(key, deadline)
 	return deadline
+}
+
+// rowsWithoutFacts holds the titles a Plex for Android client was last given a
+// play queue row of without the file's picture and sound: the file was not
+// found or read in time. The app can't tell then that it plays the file itself.
+type rowsWithoutFacts struct {
+	mu    sync.Mutex
+	items *lru.Cache[playIdentityKey, struct{}]
+}
+
+// rendered records one play queue row. Only a new queue forgets a title: the app
+// may still ask from the first row after a reread has brought the facts.
+func (r *rowsWithoutFacts) rendered(k playIdentityKey, row *model.Metadata, newQueue bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.items == nil {
+		r.items = lru.New(lru.Options[playIdentityKey, struct{}]{MaxEntries: maxPlayIdentities})
+	}
+	if !rowNamesFile(row) {
+		r.items.Add(k, struct{}{})
+	} else if newQueue {
+		r.items.Remove(k)
+	}
+}
+
+func (r *rowsWithoutFacts) has(k playIdentityKey) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.items == nil {
+		return false
+	}
+	_, ok := r.items.Get(k)
+	return ok
+}
+
+// rowNamesFile reports whether the row's selected Media names what an app
+// matches against its decoders: the picture's codec and a sound track.
+func rowNamesFile(row *model.Metadata) bool {
+	if len(row.Media) == 0 {
+		return false
+	}
+	at := max(0, slices.IndexFunc(row.Media, func(m model.Media) bool { return m.Selected != nil && *m.Selected }))
+	picture, sound := false, false
+	for _, part := range row.Media[at].Part {
+		for _, st := range part.Stream {
+			picture = picture || st.StreamType == 1 && st.Codec != ""
+			sound = sound || st.StreamType == 2
+		}
+	}
+	return picture && sound
 }
 
 type activePrepareObserver interface {

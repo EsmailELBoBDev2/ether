@@ -236,6 +236,7 @@ type Server struct {
 	releaseChoices    releaseChoices
 	plezyReasks       plezyReaskStore
 	queueProbeWaits   queueProbeWaits
+	rowsWithoutFacts  rowsWithoutFacts
 	pickedPresses     pickedPresses
 	downloads         frontend.DownloadQueueStore
 	queues            frontend.PlayQueues

@@ -891,7 +891,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 			resolveCtx := context.WithValue(ctx, verifiedAlternatesKey{}, verifiedAlternates)
 			if len(tried) > 0 {
-				resolveCtx = context.WithValue(core.WithDebridFailover(resolveCtx), initialAlternateSearchKey{}, true)
+				resolveCtx = context.WithValue(resolveCtx, initialAlternateSearchKey{}, true)
 			}
 			if continuing {
 				resolveCtx = core.WithValidationPass(resolveCtx, continuation, morePasses == maxMoreCandidatePasses)

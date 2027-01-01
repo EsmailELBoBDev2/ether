@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -232,18 +233,5 @@ func (s *OwnedCollectionSelection) Page(ctx context.Context, visibleExceptions [
 }
 
 func (s *OwnedCollectionSelection) ids(ctx context.Context, where string, args []any) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT s.id`+where, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return rowset.Values[int64](s.db.QueryContext(ctx, `SELECT s.id`+where, args...))
 }

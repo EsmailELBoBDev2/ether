@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -1002,20 +1003,7 @@ func (s *Service) watchChannelIDs(ctx context.Context, query, terms string, limi
 }
 
 func (s *Service) collectWatchChannelIDs(ctx context.Context, query string, args ...any) ([]string, error) {
-	rows, err := s.o.DB.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return rowset.Values[string](s.o.DB.QueryContext(ctx, query, args...))
 }
 
 func (s *Service) searchWatchChannelsByPhrase(ctx, fallbackCtx context.Context, pg, searchReady bool, phrase []string, limit int) ([]string, error) {

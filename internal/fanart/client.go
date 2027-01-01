@@ -47,15 +47,6 @@ func WithBaseURL(baseURL string) Option {
 	}
 }
 
-// WithNow overrides the clock used for cache expiry (used in tests).
-func WithNow(now func() time.Time) Option {
-	return func(c *Client) {
-		if now != nil {
-			c.now = now
-		}
-	}
-}
-
 type transport struct {
 	baseURL  string
 	http     *http.Client

@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -293,19 +294,9 @@ LEFT JOIN viewer_push_claims c ON c.viewer_id=a.viewer_id AND c.episode_key=a.ep
 WHERE c.viewer_id IS NULL AND p.enabled=1 AND a.detected_at>? AND a.detected_at<=? AND a.detected_at>s.created_at
   AND a.preference_generation=p.enabled_at AND (a.detected_at,a.viewer_id,a.episode_key,s.endpoint_hash)>(?,?,?,?)
 ORDER BY a.detected_at,a.viewer_id,a.episode_key,s.endpoint_hash LIMIT ?`, now.UnixMilli(), now.Add(-time.Hour).Unix(), now.Unix(), cursor.detectedAt, cursor.id, cursor.key, cursor.hash, episodePushPageSize)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var page []pendingEpisodePush
-	for rows.Next() {
-		var v pendingEpisodePush
-		if err := rows.Scan(&v.detectedAt, &v.id, &v.key, &v.show, &v.episode, &v.hash, &v.sealed); err != nil {
-			return nil, err
-		}
-		page = append(page, v)
-	}
-	return page, rows.Err()
+	return rowset.Collect(rows, err, func(v *pendingEpisodePush) error {
+		return rows.Scan(&v.detectedAt, &v.id, &v.key, &v.show, &v.episode, &v.hash, &v.sealed)
+	})
 }
 
 func (p *ViewerPush) openSubscription(viewerID int64, hash, sealed string) (PushSubscription, bool) {

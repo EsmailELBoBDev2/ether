@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -283,19 +284,9 @@ type LatestWork struct {
 
 func (s *Store) PendingLatest(ctx context.Context) ([]LatestWork, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT rule_id,revision,retry_ms FROM livetv_dvr_latest ORDER BY retry_ms,rule_id LIMIT 32`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var work []LatestWork
-	for rows.Next() {
-		var item LatestWork
-		if err := rows.Scan(&item.RuleID, &item.Revision, &item.RetryMS); err != nil {
-			return nil, err
-		}
-		work = append(work, item)
-	}
-	return work, rows.Err()
+	return rowset.Collect(rows, err, func(item *LatestWork) error {
+		return rows.Scan(&item.RuleID, &item.Revision, &item.RetryMS)
+	})
 }
 
 func (s *Store) AckLatest(ctx context.Context, item LatestWork) error {

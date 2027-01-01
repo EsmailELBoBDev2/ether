@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -58,18 +59,7 @@ func (s *Service) TakeTitleBlockSwitches(ctx context.Context, node string, limit
 			SELECT rating_key,release_id FROM resolver_title_block_switches WHERE node_id=?
 			ORDER BY rating_key,release_id LIMIT ?
 		) RETURNING rating_key,release_id`, node, node, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var jobs []TitleBlockSwitch
-	for rows.Next() {
-		var job TitleBlockSwitch
-		if err := rows.Scan(&job.TitleKey, &job.ReleaseID); err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, job)
-	}
-	return jobs, rows.Err()
+	return rowset.Collect(rows, err, func(job *TitleBlockSwitch) error {
+		return rows.Scan(&job.TitleKey, &job.ReleaseID)
+	})
 }

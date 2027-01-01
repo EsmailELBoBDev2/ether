@@ -65,9 +65,6 @@ type generation struct {
 	stalledEncoderID     string
 	warmReads            *core.WarmReadWindow
 	prewarmReads         *core.WarmReadWindow
-	backgroundReadBytes  atomic.Int64
-	backgroundReadErrors atomic.Int64
-	backgroundRequests   atomic.Int64
 	indexedMu            sync.Mutex
 	indexedHeader        []byte
 	preview              previewSpans
@@ -455,8 +452,6 @@ type session struct {
 	preparedForPreroll bool
 	lastPreroll        time.Time
 	checkedLocalFiles  bool
-	backgroundHold     *backgroundSourceHold
-	analysisSource     bool
 	stoppedBySurface   bool
 	moved              bool // the play goes on at another server
 	sourcePins         int

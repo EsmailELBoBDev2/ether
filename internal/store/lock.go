@@ -160,11 +160,6 @@ func TrySessionLockWithCheck(ctx context.Context, db *sql.DB, key string) (unloc
 	return
 }
 
-// TrySharedSessionLock acquires a lock compatible with other shared holders.
-func TrySharedSessionLock(ctx context.Context, db *sql.DB, key string) (func(), bool, error) {
-	return sessionLock(ctx, db, key, true, lockForWork)
-}
-
 // SessionLocked reports whether anybody holds the lock for one of keys. It
 // takes none, not even for a moment, so no holder-to-be finds it taken. On
 // SQLite it is false: callers look at their in-process lock.

@@ -2560,7 +2560,6 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 		Closed:           s.closed,
 		PreparedOnly:     s.preparedOnly,
 		StoppedBySurface: s.stoppedBySurface,
-		BackgroundHeld:   s.preparedOnly && s.backgroundHold.active(now),
 		StopAt:           s.stopAt,
 		StartedAt:        s.startedAt,
 		OpenedAt:         s.openedAt,
@@ -3407,7 +3406,7 @@ func (m *Manager) finishSessionStop(ctx context.Context, s *session, g *generati
 	if !s.exp.requestedAt.IsZero() && s.exp.failure == "" && s.exp.pictureAt.IsZero() &&
 		(!s.exp.pausedOpen || s.inputFailureReason != "") &&
 		(s.inputFailureReason != "" || neverDelivered || (!delivered && (s.exp.reported || s.caps.Protocol == "jellyfin"))) && !s.caps.NoPlaybackTelemetry &&
-		!s.ident.staticRead && !s.analysisSource && s.backgroundHold == nil {
+		!s.ident.staticRead {
 		s.exp.failure = cmp.Or(s.inputFailureReason, AppStoppedWaiting)
 	}
 	s.mu.Unlock()
@@ -3806,56 +3805,6 @@ func (m *Manager) releaseAwaySession(s *session) {
 	}
 	m.emitEvent("progress", s, nil)
 	m.reg.poke()
-}
-
-// BackgroundReadMeter snapshots one source generation's byte counter. The
-// meter remains readable after source retirement without keeping source I/O open.
-func (m *Manager) BackgroundReadMeter(id string) func() int64 {
-	s := m.lookup(id)
-	if s == nil {
-		return func() int64 { return 0 }
-	}
-	g := s.current()
-	if g == nil {
-		return func() int64 { return 0 }
-	}
-	counter := &g.backgroundReadBytes
-	return counter.Load
-}
-
-// BackgroundErrorMeter remains readable after the held source is retired.
-func (m *Manager) BackgroundErrorMeter(id string) func() int64 {
-	s := m.lookup(id)
-	if s == nil {
-		return func() int64 { return 0 }
-	}
-	g := s.current()
-	if g == nil {
-		return func() int64 { return 0 }
-	}
-	counter := &g.backgroundReadErrors
-	return counter.Load
-}
-
-func (m *Manager) DrainBackgroundSource(ctx context.Context, id string) error {
-	s := m.lookup(id)
-	if s == nil {
-		return core.ErrNotAvailable
-	}
-	g := s.current()
-	if g == nil {
-		return core.ErrNotAvailable
-	}
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	for g.backgroundRequests.Load() > 0 {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		}
-	}
-	return nil
 }
 
 // pendingSessionsLocked reports admission reservations that have no source session yet.

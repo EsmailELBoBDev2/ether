@@ -76,6 +76,8 @@ VALUES('source-recording',?,'source-job','source-match','','recording',100,'{}',
 	for _, id := range []int64{src, dst} {
 		exec("INSERT INTO livetv_reminders VALUES(?,'',1,'',0,'{}'),(?, 'mark',1,'c',10,'{}')", id, id)
 	}
+	exec(`INSERT INTO state_recording_hidden(user_id,item_key,library_id,recording)
+		VALUES(?,10,1,'source'),(?,11,1,'moved'),(?,10,2,'existing')`, src, src, dst)
 	if err := users.MergeViewers(ctx, src, dst); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +88,10 @@ VALUES('source-recording',?,'source-job','source-match','','recording',100,'{}',
 			t.Fatal(err)
 		}
 		return n
+	}
+	if count(`SELECT count(*) FROM state_recording_hidden WHERE user_id=? AND
+		((item_key=10 AND library_id=2 AND recording='existing') OR (item_key=11 AND library_id=1 AND recording='moved'))`, dst) != 2 {
+		t.Fatal("recording hides must move without replacing the target's existing preference")
 	}
 	var offset int64
 	if err := db.QueryRowContext(ctx, `SELECT view_offset_ns FROM state_watch WHERE user_id=? AND rating_key=10`, dst).Scan(&offset); err != nil || offset != 200 {
@@ -158,7 +164,8 @@ VALUES('source-recording',?,'source-job','source-match','','recording',100,'{}',
 	}
 	// Nothing anywhere still belongs to the source.
 	left := map[string]string{
-		"state_watch": "user_id", "state_history": "user_id", "state_playlists": "user_id",
+		"state_recording_hidden": "user_id",
+		"state_watch":            "user_id", "state_history": "user_id", "state_playlists": "user_id",
 		"stats_plays": "user_id", "personalize_plays": "user_id", "playback_resume": "user_id",
 		"watchlist_items": "user_id", "watchlist_home_items": "user_id", "favorites_items": "viewer_id", "trackprefs_rules": "user_id",
 		"livetv_dvr_totals": "user_id", "notify_playback_failure": "viewer_id",

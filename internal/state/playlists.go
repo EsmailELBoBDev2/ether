@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -405,19 +406,9 @@ type playlistEntry struct {
 
 func playlistItemsTx(ctx context.Context, tx *sql.Tx, id int64) ([]playlistEntry, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT item_id,position FROM state_playlist_items WHERE playlist_id=? ORDER BY position`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []playlistEntry
-	for rows.Next() {
-		var entry playlistEntry
-		if err := rows.Scan(&entry.id, &entry.position); err != nil {
-			return nil, err
-		}
-		out = append(out, entry)
-	}
-	return out, rows.Err()
+	return rowset.Collect(rows, err, func(entry *playlistEntry) error {
+		return rows.Scan(&entry.id, &entry.position)
+	})
 }
 
 // Add appends items to a playlist.

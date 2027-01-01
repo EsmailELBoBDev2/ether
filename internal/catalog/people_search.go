@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -148,19 +149,9 @@ func (c *Catalog) peopleInDatabase(ctx context.Context, terms namematch.Terms, l
 	}
 	defer cleanup()
 	rows, err := reader.QueryContext(ctx, query, append([]any{terms.Joined, limit}, args...)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var people []PersonMatch
-	for rows.Next() {
-		var person PersonMatch
-		if err := rows.Scan(&person.TMDB, &person.Name, &person.Credits); err != nil {
-			return nil, err
-		}
-		people = append(people, person)
-	}
-	return people, rows.Err()
+	return rowset.Collect(rows, err, func(person *PersonMatch) error {
+		return rows.Scan(&person.TMDB, &person.Name, &person.Credits)
+	})
 }
 
 // hasExactPersonMatch reports whether sq names a credited person by exact or

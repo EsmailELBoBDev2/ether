@@ -22,6 +22,7 @@ const (
 	collectionRated           = "collection-rated"
 	collectionGenre           = "collection-genre"
 	collectionRowSize         = 20
+	networkMinRowItems        = 3
 )
 
 func collectionPageSources() []core.RowSourceInfo {
@@ -197,7 +198,11 @@ func (e *Engine) buildCollectionRows(ctx context.Context, page *core.CollectionP
 			media = "all"
 		}
 		items := collectionRowItems(spec.Source, now, candidates, added, media)
-		if len(items) == 0 && !preview {
+		minItems := 1
+		if isNetworkPage {
+			minItems = networkMinRowItems
+		}
+		if len(items) < minItems && !preview {
 			continue
 		}
 		row := core.HomeRow{HubID: spec.ID, RowID: spec.ID, Kind: spec.Source.Kind,

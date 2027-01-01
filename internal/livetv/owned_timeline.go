@@ -529,7 +529,9 @@ func (t *ownedTimeline) fitRelayCut(d, cadence time.Duration) (time.Duration, bo
 		t.targetFloor = max(t.targetFloor, required, segmentHLSTarget(cadence))
 		return 0, true
 	}
-	return t.target, required <= t.target
+	// The target is fixed now. What counts is the player's own rule, a length
+	// rounded to whole seconds: 4.044 s is allowed under a target of 4.
+	return t.target, segmentHLSTarget(d) <= t.target
 }
 
 func (t *ownedTimeline) projectedTargetLocked() time.Duration {

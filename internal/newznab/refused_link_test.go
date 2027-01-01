@@ -94,6 +94,7 @@ func TestNewKeyKeepsItsOwnRetryAfter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	stopBookkeeping := store.TrackBookkeeping(db)
 	cfg := testConfig("https://site.invalid")
 	now := time.Now()
 	var c *Client
@@ -128,6 +129,7 @@ func TestNewKeyKeepsItsOwnRetryAfter(t *testing.T) {
 		t.Fatalf("%d requests, pause %v", calls, c.rate.until.Sub(now))
 	}
 	c.closeUsage(ctx)
+	stopBookkeeping()
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

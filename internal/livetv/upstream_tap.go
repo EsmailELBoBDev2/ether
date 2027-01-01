@@ -89,8 +89,10 @@ var (
 	// tapStallMax caps the learned threshold and burst estimate. Only
 	// measured ring reserve can justify a longer wait.
 	tapStallMax = 8 * time.Second
-	// A quiet socket with enough reserve can wait at most this long.
-	tapStallDeadline = 12 * time.Second
+	// A quiet socket with enough reserve can wait at most this long. A provider
+	// that sends ten seconds at a time was measured to pause for up to 15.5 s and
+	// then to send all it owed.
+	tapStallDeadline = 20 * time.Second
 	// Allow the extra wait only while every active reader still has this much
 	// media left in the ring: enough for a replacement to connect
 	// (tapReconnectTimeout) and overlap the dedupe window (tapDedupeDepth).

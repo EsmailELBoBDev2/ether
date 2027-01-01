@@ -334,7 +334,7 @@ func TestTapBurstPauseRecovery(t *testing.T) {
 		{name: "runway above floor", depth: 7 * time.Second, deadline: tapStallDeadline},
 		{name: "runway at floor", depth: 6 * time.Second, deadline: tapStallMax},
 		{name: "paced runway drains to the floor", depth: 5 * time.Second, paceAhead: 3 * time.Second, deadline: tapStallMax},
-		{name: "hard deadline", depth: 17 * time.Second, deadline: 12 * time.Second},
+		{name: "hard deadline", depth: 17 * time.Second, deadline: tapStallDeadline},
 		{name: "no bytes on new socket", depth: 17 * time.Second, deadline: tapStallMax, noBytes: true},
 		{name: "dead socket", depth: 17 * time.Second, disconnect: true},
 	} {

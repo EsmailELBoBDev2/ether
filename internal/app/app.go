@@ -299,6 +299,7 @@ type App struct {
 	playLogs       *stats.SessionLogSink
 	support        *diagnostics.Recorder
 	cfg            *config.Store
+	savedSecrets   savedSecrets // of cfg, for the diagnostics recorder
 	noClientIPLog  lanRefusalLogLimiter
 	proxyMu        sync.Mutex
 	pluginLiveTVMu sync.Mutex

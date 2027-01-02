@@ -115,6 +115,26 @@ func TestSpreadPlay(t *testing.T) {
 	}
 }
 
+// A title its own server already serves stays there when that server fills up.
+func TestSpreadPlayLeavesAServedTitle(t *testing.T) {
+	e, f, raw, own, _, _ := rerouteWaveFixture(t, "spread-served")
+	cfg := e.svc.Config()
+	cfg.Providers[0].SpreadPlays = true
+	e.svc.UpdateConfig(cfg)
+	quiet := newMediaServer(t, 4<<20)
+	quiet.issue(payloadToken(t, raw))
+	recordFreshestFirst(e, []*mediaServer{quiet})
+	reader, buf := pressPlay(t, e, "spread-served", raw), make([]byte, testBlock)
+	readBlock(t, reader, buf, 1<<20)
+	held := holdServer(t, e, dialAddr(own), defaultHostConnections)
+	free := time.AfterFunc(400*time.Millisecond, held[0])
+	defer free.Stop()
+	readBlock(t, reader, buf, 3<<20)
+	if p, _ := f.payload(); p.URL != own || quiet.requests.Load() != 0 {
+		t.Fatalf("server = %s, %d tests of another one", dialAddr(p.URL), quiet.requests.Load())
+	}
+}
+
 // Broken servers do not end the search: it goes on to the next one while the
 // title still queues for its own.
 func TestSpreadPlayTriesTheNextServers(t *testing.T) {

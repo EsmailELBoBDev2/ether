@@ -4,14 +4,9 @@ import (
 	"context"
 	"fmt"
 	"sync/atomic"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 )
-
-// spreadWindow is how long after Play a title counts as new, and the longest
-// one search runs.
-const spreadWindow = 30 * time.Second
 
 // errPlaySpread takes a queued read off a full server; rangeGet sends it to the
 // server its title moved to.
@@ -52,14 +47,21 @@ func (e *Engine) spreads(p Payload) bool {
 	return account != nil && account.config().SpreadPlays
 }
 
-// newPlay gives a pressed Play one chance to move. A title that somebody is
-// already playing stays where it is.
+// newPlay lets a pressed Play move until its server serves it. A title that
+// somebody is already playing stays where it is.
 func (f *remoteFile) newPlay() {
 	if f.playback.Load() > 0 {
 		return
 	}
 	f.mu.Lock()
-	f.playedAt = f.e.now()
+	f.maySpread = true
+	f.mu.Unlock()
+}
+
+// servedHere keeps a title on the server that had a connection for it.
+func (f *remoteFile) servedHere() {
+	f.mu.Lock()
+	f.maySpread = false
 	f.mu.Unlock()
 }
 
@@ -71,7 +73,11 @@ func (f *remoteFile) newPlay() {
 func (e *Engine) spreadWhileQueued(ctx context.Context, addr string) (context.Context, func(admitted bool) bool) {
 	none := func(bool) bool { return false }
 	f, _ := ctx.Value(fileWarmYieldKey{}).(*remoteFile)
-	if f == nil || !providerPlayback(ctx) || !e.gate.full(addr) {
+	if f == nil || !providerPlayback(ctx) {
+		return ctx, none
+	}
+	if !e.gate.full(addr) {
+		f.servedHere()
 		return ctx, none
 	}
 	s := f.spreadFrom(addr)
@@ -103,8 +109,7 @@ func (f *remoteFile) spreadFrom(addr string) *spreadSearch {
 	if s := f.spread; s != nil && s.state.Load() == spreadSearching {
 		return s
 	}
-	if f.playedAt.IsZero() || f.e.now().Sub(f.playedAt) > spreadWindow ||
-		f.ctx.Err() != nil || f.closed || f.discovering || f.routeDegraded {
+	if !f.maySpread || f.ctx.Err() != nil || f.closed || f.discovering || f.routeDegraded {
 		return nil
 	}
 	select {
@@ -112,12 +117,12 @@ func (f *remoteFile) spreadFrom(addr string) *spreadSearch {
 	default: // a recovery is already looking for a server
 		return nil
 	}
-	f.playedAt = time.Time{}
+	f.maySpread = false
 	// The servers this account has used are tested one by one, each with a
 	// probe's time, for as long as a read queues. A connection to the title's
 	// own server ends the search at once, as does closing the title or a new
 	// link.
-	ctx, cancel := context.WithTimeout(context.WithValue(f.ctx, edgeDiscoveryKey{}, true), spreadWindow)
+	ctx, cancel := context.WithCancel(context.WithValue(f.ctx, edgeDiscoveryKey{}, true))
 	moved, markMoved := context.WithCancel(context.Background())
 	s := &spreadSearch{stop: cancel, moved: moved}
 	f.spread, f.discovering, f.huntCancel = s, true, cancel

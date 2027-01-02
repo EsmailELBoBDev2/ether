@@ -1201,7 +1201,7 @@ type remoteFile struct {
 	edgeCursorKey   string             // provider whose candidates were last probed for this file
 	edgeCursorHost  string             // last actual probe; next wave starts after this host
 	rerouteAt       time.Time          // next link-regeneration wave allowed after a host failure
-	playedAt        time.Time          // a new play that may still move off a full server; zero once it used its chance
+	maySpread       bool               // a new play that no server has served yet may move off a full one
 	spread          *spreadSearch      // the search for a quieter server while this title's reads queue
 	rerouteSem      chan struct{}      // one reroute wave at a time; waiters reuse its result
 	discardWhenIdle bool

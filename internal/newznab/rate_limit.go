@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/logredact"
@@ -39,6 +40,7 @@ type rateLimitState struct {
 	account   cooldownAccount
 	keepUntil time.Time
 	until     time.Time // confirmed quota refusal
+	spent     bool      // until is for a used up allowance, not "slow down"
 	hintUntil time.Time // advisory header on a successful HTTP response
 	recovered time.Time
 }
@@ -83,7 +85,10 @@ type cooldownAccount struct {
 type cooldownAccountKey struct{}
 
 func (c *Client) cooldownAccount() cooldownAccount {
-	cfg := c.Config()
+	return cooldownAccountFor(c.Config())
+}
+
+func cooldownAccountFor(cfg config.Indexer) cooldownAccount {
 	id := cfg.ID
 	if id == "" {
 		id = indexerName(cfg)
@@ -92,15 +97,15 @@ func (c *Client) cooldownAccount() cooldownAccount {
 }
 
 func (c *Client) withCooldownAccount(ctx context.Context) context.Context {
-	if _, ok := ctx.Value(cooldownAccountKey{}).(cooldownAccount); ok {
+	if _, ok := ctx.Value(cooldownAccountKey{}).(requestAccounts); ok {
 		return ctx
 	}
-	return context.WithValue(ctx, cooldownAccountKey{}, c.cooldownAccount())
+	return context.WithValue(ctx, cooldownAccountKey{}, c.requestAccounts())
 }
 
 func (c *Client) requestCooldownAccount(ctx context.Context) cooldownAccount {
-	if account, ok := ctx.Value(cooldownAccountKey{}).(cooldownAccount); ok {
-		return account
+	if account, ok := ctx.Value(cooldownAccountKey{}).(requestAccounts); ok {
+		return account.cooldown
 	}
 	return c.cooldownAccount()
 }
@@ -112,6 +117,7 @@ func (c *Client) selectCooldownAccount() cooldownAccount {
 		c.rate.account = account
 		c.rate.keepUntil = time.Time{}
 		c.rate.until, c.rate.hintUntil, c.rate.recovered = time.Time{}, time.Time{}, time.Time{}
+		c.rate.spent = false
 	}
 	return account
 }
@@ -137,7 +143,10 @@ func (c *Client) rateLimitUntil(ctx context.Context) (time.Time, error) {
 					return err
 				})
 			}
-			c.rate.until = later(c.rate.until, stored)
+			if stored.After(c.rate.until) {
+				// Another server's pause, or one from before a restart.
+				c.rate.until, c.rate.spent = stored, false
+			}
 		}
 	}
 	until := later(c.rate.until, c.rate.hintUntil)
@@ -191,6 +200,10 @@ func (c *Client) recordRateLimit(ctx context.Context, retryAfter string, cause e
 		changed = until.After(c.rate.until)
 		until = later(until, c.rate.until)
 		c.rate.until = until
+		if changed {
+			var answer *APIError
+			c.rate.spent = errors.As(cause, &answer) && allowanceSpent(answer)
+		}
 	}
 	c.rate.mu.Unlock()
 	if changed && c.db != nil {
@@ -225,6 +238,17 @@ WHERE excluded.retry_at_ns > newznab_account_cooldowns.retry_at_ns`, account.id,
 	refused := &core.SourceCooldownError{Account: c.Name(), Until: until, Cause: errors.Join(core.ErrBudgetExhausted, cause)}
 	c.noteRefused(ctx, refused)
 	return refused
+}
+
+// slowedUntil is when a pause the indexer asked for ends, or zero.
+func (c *Client) slowedUntil() time.Time {
+	c.rate.mu.Lock()
+	defer c.rate.mu.Unlock()
+	c.selectCooldownAccount()
+	if c.rate.spent || !c.now().Before(c.rate.until) {
+		return time.Time{}
+	}
+	return c.rate.until
 }
 
 func (c *Client) accountCooldown(ctx context.Context) error {
@@ -337,10 +361,10 @@ func (c *Client) responseRateHeaders(ctx context.Context, resp *http.Response) (
 }
 
 func rateHeaderReset(raw string, now time.Time) time.Duration {
-	// Some servers send Unix seconds, others send seconds until reset.
+	// Some servers send Unix time, others send seconds until reset.
 	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 	if err == nil && n >= 1_000_000_000 {
-		d := time.Unix(n, 0).Sub(now)
+		d := retryafter.Epoch(n).Sub(now)
 		return min(max(0, d), maxRateLimitPause)
 	}
 	d, _ := retryafter.Parse(raw, now, maxRateLimitPause)

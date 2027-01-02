@@ -433,6 +433,12 @@ type Options struct {
 	NeededFiles func(ctx context.Context, tx *sql.Tx, key Key) ([]string, error)
 }
 
+// Copier is a vault shared with other servers: CopyToSecond queues a copy of a
+// release to another living server, unless one already has it. It does not wait.
+type Copier interface {
+	CopyToSecond(k Key)
+}
+
 // Capper changes the payload cap at run time (0 = no limit).
 type Capper interface {
 	SetCapBytes(n int64)

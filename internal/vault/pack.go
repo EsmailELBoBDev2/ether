@@ -136,7 +136,55 @@ func Open(ctx context.Context, o Options) (Store, error) {
 	}
 	lib.partsCatalogue = catalogue
 	lib.SetCapBytes(o.CapBytes)
+	if lib.member() {
+		if err := lib.write(ctx, func(tx *sql.Tx) error { return lib.claimAloneFiles(ctx, tx) }); err != nil {
+			return nil, err
+		}
+	}
 	return lib, nil
+}
+
+// AloneNode is the holder a server writes while it is on its own.
+const AloneNode = "standalone"
+
+func (v *library) member() bool { return v.node() != "" && v.node() != AloneNode }
+
+// claimAloneFiles takes over, under this server's member name, the files it kept
+// while it was on its own: those whose pack is on this disk. Under the old name no
+// server could read them, and compaction would remove their packs.
+func (v *library) claimAloneFiles(ctx context.Context, tx *sql.Tx) error {
+	if !v.member() {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT pack FROM vault_releases WHERE holders=? UNION SELECT pack FROM vault_copies WHERE node=?`, AloneNode, AloneNode)
+	if err != nil {
+		return err
+	}
+	var packs []string
+	for rows.Next() {
+		var pack string
+		if err := rows.Scan(&pack); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, err := os.Stat(filepath.Join(v.Dir, "packs", pack)); filepath.IsLocal(pack) && err == nil {
+			packs = append(packs, pack)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, pack := range packs {
+		if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET holders=? WHERE holders=? AND pack=?`, v.node(), AloneNode, pack); err != nil {
+			return err
+		}
+		// A record another server has taken over keeps this file as a copy.
+		if _, err := tx.ExecContext(ctx, `UPDATE vault_copies SET node=? WHERE node=? AND pack=? AND NOT EXISTS (SELECT 1 FROM vault_copies o WHERE o.key=vault_copies.key AND o.node=?)`, v.node(), AloneNode, pack, v.node()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetCapBytes implements Capper. A lower cap takes effect at the next

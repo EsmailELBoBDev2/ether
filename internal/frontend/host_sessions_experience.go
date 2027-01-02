@@ -23,6 +23,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	plexmeta "github.com/braedonsaunders/ether/internal/plexmeta"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/trackmatch"
@@ -124,6 +125,8 @@ type Visibility struct {
 	// PrepareTitleChecks batches surface-specific reads without changing
 	// how TitleScope is applied to a child or its parent.
 	PrepareTitleChecks func(context.Context, *core.User, []core.Title) context.Context
+	// PluginParents resolves roots from active plugin libraries granted to the viewer.
+	PluginParents func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	// LocalMovies provides an alternate admission backed by current file membership.
 	LocalMovies     func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	GetTitle        func(context.Context, core.RatingKey) (*core.Title, error)
@@ -243,6 +246,18 @@ func (v Visibility) titleVisible(ctx context.Context, viewer *core.User, title *
 func (v Visibility) parentAllowed(ctx context.Context, viewer *core.User, title *core.Title) (bool, error) {
 	if title.ShowKey == 0 {
 		return true, nil
+	}
+	if title.ShowKey.IsPluginKey() && v.PluginParents != nil {
+		batch, ok := ctx.Value(pluginParentsKey{}).(pluginParents)
+		if !ok || batch.viewer != viewer || !batch.requested[title.ShowKey] {
+			parents, err := v.PluginParents(ctx, viewer, []core.RatingKey{title.ShowKey})
+			if err != nil {
+				return false, err
+			}
+			batch.titles = parents
+		}
+		parent, found := batch.titles[title.ShowKey]
+		return found && TitleAllowedContext(ctx, v.Policy, viewer, &parent), nil
 	}
 	if v.GetTitle == nil {
 		return false, nil
@@ -685,12 +700,19 @@ func LocalPlayback(ctx context.Context) bool {
 	return local
 }
 
+// KeptAnswers is what is kept with a running play for when the database stops answering.
+type KeptAnswers = mediacheck.Play
+
+// KeptWith is the play that this request's answers are kept with, or nil.
+func KeptWith(ctx context.Context) *KeptAnswers { return mediacheck.Kept(ctx) }
+
 type Binding[R any] struct {
-	LocalOnly   bool   // this binding cannot issue portable media credentials
-	ID          string // client "session" param
-	StreamToken string // independent random capability; never a client-chosen ID
-	PlayID      string // core.PlaySession.ID
-	PlaybackID  string // explicit X-Plex-Session-IDentifier owning this encoder
+	Piece       *KeptAnswers `json:"-"`
+	LocalOnly   bool         // this binding cannot issue portable media credentials
+	ID          string       // client "session" param
+	StreamToken string       // independent random capability; never a client-chosen ID
+	PlayID      string       // core.PlaySession.ID
+	PlaybackID  string       // explicit X-Plex-Session-IDentifier owning this encoder
 	UserID      int64
 	ClientID    string
 	Key         core.RatingKey
@@ -701,7 +723,8 @@ type Binding[R any] struct {
 	Caps        core.ClientCaps
 	Opts        core.DecideOptions
 	Offset      time.Duration
-	Started     bool // StartHLS ran
+	Started     bool      // StartHLS ran
+	OpenedAt    time.Time // when a player opened this session, zero if unknown
 	UpdatedAt   time.Time
 	// A failed Decision for this binding (FailKey, FailErr at FailedAt):
 	// the start request that follows it answers with the same error at
@@ -1011,9 +1034,15 @@ type VariantRef struct {
 	ReleaseID string
 }
 
-// StartHintKey names one remembered fallback. A title Key is the Dolby
-// Vision HDR10-base hint for that title; a zero Key is client-wide: this
-// viewer's client stalled on surround audio in segmented output.
+// StartFallback is what the player should try on the promised replay.
+type StartFallback uint8
+
+const (
+	StartHDR10 StartFallback = 1 << iota
+	StartStereo
+)
+
+// StartHintKey names the viewer, app and title of a stalled start.
 type StartHintKey struct {
 	UserID   int64
 	ClientID string
@@ -1205,7 +1234,13 @@ func NewBindingTable[R any]() *BindingTable[R] { return &BindingTable[R]{m: map[
 func (t *BindingTable[R]) Put(e *Binding[R]) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if e.Started {
+		e.Piece = new(KeptAnswers)
+	}
 	if old, ok := t.m[e.ID]; ok {
+		if old.Started && e.Started && old.PlayID == e.PlayID && old.Key == e.Key {
+			e.Piece = old.Piece
+		}
 		if old.UserID != e.UserID || old.ClientID != e.ClientID {
 			return
 		}
@@ -1380,6 +1415,7 @@ type PlaybackOwners interface {
 	Bind(user int64, client string, key core.RatingKey, id, playID string, decision bool, now time.Time)
 	BindFor(surface string, user int64, client string, key core.RatingKey, id, playID string, decision bool, now time.Time)
 	Stale(user int64, client string, key core.RatingKey, id string) bool
+	Known(user int64, client string, key core.RatingKey, id string) bool
 	StaleFor(surface string, user int64, client string, key core.RatingKey, id string) bool
 	Expire(now time.Time, ttl time.Duration)
 }
@@ -1408,8 +1444,8 @@ type DecisionArms interface {
 type StartGuard interface {
 	Observe(tid, state string, offset, ahead time.Duration, now time.Time) bool
 	Forget(tid string)
-	Remember(k StartHintKey, now time.Time)
-	BaseOnly(k StartHintKey, now time.Time) bool
+	Remember(StartHintKey, StartFallback, time.Time)
+	Take(StartHintKey, time.Time) StartFallback
 	Expire(now time.Time)
 }
 
@@ -1533,6 +1569,12 @@ type SegmentedEncoder interface {
 	StartSegmentedHLS(ctx context.Context, viewer *core.User, playID, id string, req core.HLSRequest) (core.HLSSession, error)
 	SegmentedHLSSession(id string) (core.HLSSession, bool)
 	StopSegmentedHLS(id string) bool
+}
+
+// ContinuousStreamEnder ends a continuous stream that another server converts,
+// before a new start replaces it. The play that stream read may end with it.
+type ContinuousStreamEnder interface {
+	EndContinuousStream(ctx context.Context, id string)
 }
 
 // MediaOwnerLiveness reports whether the playback binding still owns an output.
@@ -2505,6 +2547,9 @@ func ResolveSubtitle(want *core.StreamInfo, pos int, info core.MediaInfo) int {
 func DescribeTrack(stream core.StreamInfo) trackmatch.EffectiveTrack {
 	return trackmatch.Describe(stream)
 }
+
+// AudioTrackRole tells a commentary or a description from the main sound.
+func AudioTrackRole(stream core.StreamInfo) string { return trackmatch.AudioRole(stream) }
 
 // IsPartialSubtitle reports forced or signs-only subtitles.
 func IsPartialSubtitle(title string, forced bool) bool {

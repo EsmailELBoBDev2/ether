@@ -561,8 +561,22 @@ func TestAnotherServerNeverLetsAStrangerIntoAPlayback(t *testing.T) {
 	if _, err := a.db.ExecContext(ctx, `UPDATE plex_sessions SET node_id='gone' WHERE id=?`, velaPlan.SessionID); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := ask(1, own, state); code != http.StatusNotFound || !strings.Contains(body, "session_not_found") {
-		t.Errorf("a playback whose server is gone: %d %s", code, body)
+	// The table naming a server that is gone moves nothing: the play's own
+	// record says who has it. Its viewer is still answered by that server, and
+	// nobody else is.
+	if code, body := ask(1, own, state); code != http.StatusOK {
+		t.Errorf("the viewer's own app, with a gone server in the table: %d %s", code, body)
+	}
+	for _, header := range []http.Header{vela("wrong", "vela-own"), vela(token(stranger, "vela", "vela-later"), "vela-own")} {
+		for _, r := range plays[0].requests {
+			if code, body := ask(1, header, r); code < 400 {
+				route, _, _ := strings.Cut(r.path, "?")
+				t.Errorf("a stranger gets %s %s with a gone server in the table: %d %s", r.method, route, code, body)
+			}
+		}
+	}
+	if !a.frontends.broker.HasBinding(velaPlan.SessionID) || pair.apps[1].frontends.broker.HasBinding(velaPlan.SessionID) {
+		t.Error("the play left the server that has it")
 	}
 	// The table names a server that doesn't have it: one hop, and an end.
 	if _, err := a.db.ExecContext(ctx, `UPDATE plex_sessions SET node_id=? WHERE id=?`, pair.apps[1].cluster.Self().ID, siloPlan.SessionID); err != nil {
@@ -578,5 +592,51 @@ func TestAnotherServerNeverLetsAStrangerIntoAPlayback(t *testing.T) {
 		for _, s := range server.playback.Sessions() {
 			server.playback.Stop(s.ID)
 		}
+	}
+}
+
+type heldAnswer struct {
+	*httptest.ResponseRecorder
+	relayed bool
+}
+
+func (w *heldAnswer) Relayed() { w.relayed = true }
+
+// A writer hears of another server's answer only when that answer goes out.
+// One that is refused or never comes leaves this server to serve the play, and
+// its writers to treat the answer as their own.
+func TestOnlyAnAnswerThatGoesOutCountsAsRelayed(t *testing.T) {
+	pair := newServerPair(t)
+	ctx := t.Context()
+	a, b := pair.apps[0], pair.apps[1]
+	const session = "one-play"
+	forward := func() (bool, error) {
+		w := &heldAnswer{ResponseRecorder: httptest.NewRecorder()}
+		err := b.forwardSessionRequest(w, httptest.NewRequest(http.MethodGet, "/jellyfin/System/Info/Public", nil), a.cluster.Self().ID, session, "jellyfin")
+		return w.relayed, err
+	}
+	if relayed, err := forward(); !relayed || err != nil {
+		t.Fatalf("an answer: relayed %t, %v", relayed, err)
+	}
+	var ends []func()
+	for range carriedPerSession {
+		end, ok := a.carried.begin(session)
+		if !ok {
+			t.Fatal("refused below the limit")
+		}
+		ends = append(ends, end)
+	}
+	if relayed, err := forward(); relayed || err == nil {
+		t.Errorf("a refusal: relayed %t, %v", relayed, err)
+	}
+	for _, end := range ends {
+		end()
+	}
+	if _, err := b.db.ExecContext(ctx, "UPDATE cluster_nodes SET internal_address='https://127.0.0.1:1' WHERE id=?", a.cluster.Self().ID); err != nil {
+		t.Fatal(err)
+	}
+	b.members.Store(nil)
+	if relayed, err := forward(); relayed || err == nil {
+		t.Errorf("no answer: relayed %t, %v", relayed, err)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -21,27 +22,90 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-// probeEncoder distinguishes a successful status reporting an active process
-// from transport loss. EncoderErr==pending is normal for an active process.
+type encoderCheck struct {
+	x        *execution
+	buffered bool
+	detector string
+	err      error
+	elapsed  time.Duration
+}
+
+// Check membership once per boot per tick. Each film still needs its own
+// authenticated status. Return those in completion order so a silent worker
+// costs one RPC deadline and never delays decisions for responsive peers.
+func (r *Runtime) checkEncoders(ctx context.Context, active []*execution) <-chan encoderCheck {
+	results := make(chan encoderCheck, len(active))
+	members := make(map[placement.Target]func() (string, error))
+	for _, x := range active {
+		check := encoderCheck{x: x, buffered: x.output != nil && !x.output.isUnbuffered() && x.initial != nil && encoderRecoverySupported(x.initial.request, x.route.Encoder)}
+		if !check.buffered && (r.o.LocalRecovery == nil || x.initial == nil) {
+			results <- check
+			continue
+		}
+		target := x.route.Fence.Target
+		member := members[target]
+		if member == nil {
+			member = sync.OnceValues(func() (string, error) {
+				return r.checkEncoderMember(ctx, x.route.Fence)
+			})
+			members[target] = member
+		}
+		probe := func() {
+			start := time.Now()
+			check.detector, check.err = member()
+			if check.err == nil {
+				check.detector, check.err = r.encoderStatus(ctx, x)
+			}
+			check.elapsed = time.Since(start)
+			results <- check
+		}
+		if r.o.FullServerOffload && len(active) > 1 {
+			go probe()
+		} else {
+			probe()
+		}
+	}
+	return results
+}
+
 func (r *Runtime) probeEncoder(ctx context.Context, x *execution) (string, error) {
+	if detector, err := r.checkEncoderMember(ctx, x.route.Fence); err != nil {
+		return detector, err
+	}
+	return r.encoderStatus(ctx, x)
+}
+
+func (r *Runtime) checkEncoderMember(ctx context.Context, f placement.Fence) (string, error) {
 	c, cancel := context.WithTimeout(ctx, r.o.EncoderRPCDeadline)
 	defer cancel()
 	// A StatefulSet can publish membership with a new TLS incarnation before
 	// the replacement advertises placement capacity. Authenticate that boot
 	// directly; waiting for placement (or probing the old certificate) delays
 	// recovery despite positive evidence that the bound execution is gone.
-	if r.retiredWorkerBoot(c, x.route.Fence) == nil {
+	if r.retiredWorkerBoot(c, f) == nil {
 		return "worker-boot-replaced", ErrPending
 	}
 	// Eligibility governs NEW placement. A draining or clock-quarantined
 	// member can still own a healthy execution under its accepted lease.
-	if err := r.o.MemberRole(c, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: x.route.Fence.Target.NodeID, Boot: x.route.Fence.Target.Boot}, config.RoleTranscode); err != nil {
+	if err := r.o.MemberRole(c, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: f.Target.NodeID, Boot: f.Target.Boot}, config.RoleTranscode); err != nil {
 		if c.Err() != nil {
 			return "membership-timeout", err
 		}
 		return "membership-loss", err
 	}
+	return "", nil
+}
+
+// EncoderErr==pending is normal for an active process.
+func (r *Runtime) encoderStatus(ctx context.Context, x *execution) (string, error) {
+	c, cancel := context.WithTimeout(ctx, r.o.EncoderRPCDeadline)
+	defer cancel()
 	err := x.session.Reconcile(c)
+	// Private RPCs use fresh connections. Confirm a refusal or reset on
+	// this boot before displacing it. Neither answer proves retirement.
+	if r.o.FullServerOffload && errors.Is(err, remotetranscode.ErrStatusUnavailable) && c.Err() == nil {
+		err = x.session.Reconcile(c)
+	}
 	if errors.Is(err, core.ErrEncoderPending) {
 		return "healthy", nil
 	}
@@ -116,13 +180,28 @@ func (r *Runtime) endUnrecoverable(id string, reason error) {
 	if errors.Is(reason, ErrDenied) {
 		return
 	}
+	// A database that does not answer says nothing about whether the film can
+	// go on. Neither such an attempt nor the time until it counts toward giving
+	// up.
+	silent := !r.answers(context.Background())
 	limit := r.o.EncoderRecoveryLimit
 	if errors.Is(reason, ErrPending) && !errors.Is(reason, errTryRunning) {
 		limit *= 2
 	}
 	r.mu.Lock()
 	x := r.executions[id]
-	if x == nil || x.stopping || x.localFallback != nil || x.failedSince.IsZero() || !x.givenUp && time.Since(x.failedSince) < limit {
+	if x == nil || x.stopping || x.localFallback != nil || x.failedSince.IsZero() {
+		r.mu.Unlock()
+		return
+	}
+	from := x.failedSince
+	if silent {
+		x.unansweredAt = time.Now()
+	}
+	if x.unansweredAt.After(from) {
+		from = x.unansweredAt
+	}
+	if silent || !x.givenUp && time.Since(from) < limit {
 		r.mu.Unlock()
 		return
 	}
@@ -302,7 +381,7 @@ func (r *Runtime) finishSupersession(ctx context.Context, x *execution) error {
 		return err
 	}
 	binding := admissionBinding(admission, raw)
-	err = r.retryTargetCapacity(ctx, replacement.initial.request, old.Source, old.Fence.Target.NodeID, request.Target, request.Claims, replacement.recoveryCaps, route.Encoder, func(target placement.Target, claims []placement.Claim, caps remotetranscode.Capabilities, chosenEncoder string) error {
+	err = r.retryTargetCapacity(ctx, replacement.initial.request, old.Source, map[string]bool{old.Fence.Target.NodeID: true}, request.Target, request.Claims, replacement.recoveryCaps, route.Encoder, func(target placement.Target, claims []placement.Claim, caps remotetranscode.Capabilities, chosenEncoder string) error {
 		request.Target, request.Claims = target, claims
 		route.Fence.Target = target
 		route.Encoder = chosenEncoder
@@ -337,7 +416,7 @@ func (r *Runtime) finishSupersession(ctx context.Context, x *execution) error {
 				Request        core.HLSRequest
 				OriginalDigest [32]byte
 				Keyframes      []core.KeyframePoint
-			}{old, route, request, replacement.initial.request, binding.AdmissionDigest, transcode.WithoutUnusedKeyframes(replacement.initial.request).Info.Keyframes})
+			}{old, route, request, replacement.initial.request, binding.AdmissionDigest, transcode.ForAnotherNode(replacement.initial.request).Info.Keyframes})
 			if err != nil || len(decision) > maxAdmissionBytes {
 				return ErrDenied
 			}
@@ -492,7 +571,9 @@ func (r *Runtime) startReplacement(ctx context.Context, x *execution) error {
 	r.mu.Lock()
 	output := r.bufferedHandle(route, next.session, &bufferedOutput{headers: x.output.headers, supersededAt: -1})
 	x.previous = append(x.previous, x.output)
-	x.epoch = next.epoch
+	// The coordination is this server's again, which no attach may follow: the
+	// epochs match from here on.
+	x.epoch, x.movedAway = next.epoch, false
 	x.route = route
 	x.request = next.request
 	x.adapter = next.adapter
@@ -555,6 +636,29 @@ func (r *Runtime) armAcceptedExecution(ctx context.Context, q core.HLSRequest) e
 	return err
 }
 
+// The old encoder can remain unreachable long after playback has resumed.
+// Only the RPC runs in the background. Tick still requires terminal proof
+// before releasing the exact placement fence.
+func (r *Runtime) stopDisplacedEncoder(old *execution) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if old.retired || old.retiringRemote {
+		return
+	}
+	old.retiringRemote = r.retirements.Start(func(ctx context.Context) {
+		defer func() {
+			r.mu.Lock()
+			old.retiringRemote = false
+			r.mu.Unlock()
+		}()
+		c, cancel := context.WithTimeout(ctx, r.o.EncoderRPCDeadline)
+		defer cancel()
+		if old.session.RetireEncoderContext(c) != nil && c.Err() == nil {
+			_ = old.session.Reconcile(c)
+		}
+	})
+}
+
 func (r *Runtime) reconcileDisplaced(ctx context.Context, x *execution) {
 	if !r.ownsExecution(ctx, x) {
 		return
@@ -580,6 +684,10 @@ func (r *Runtime) reconcileDisplaced(ctx context.Context, x *execution) {
 		if old.session == nil {
 			continue
 		}
+		if r.o.FullServerOffload && old.session.EncoderErr() != nil {
+			r.stopDisplacedEncoder(old)
+			continue
+		}
 		c, cancel := context.WithTimeout(ctx, r.o.EncoderRPCDeadline)
 		started := time.Now()
 		fence := old.route.Fence
@@ -588,7 +696,10 @@ func (r *Runtime) reconcileDisplaced(ctx context.Context, x *execution) {
 			attrs = append(attrs, "deadline_remaining", time.Until(deadline))
 		}
 		slog.Info("displaced worker stop begin", attrs...)
-		rpcErr := old.session.RetireEncoderContext(c)
+		var rpcErr error
+		if old.session.EncoderErr() != nil {
+			rpcErr = old.session.RetireEncoderContext(c)
+		}
 		contextCategory := displacedRetirementCategory(c.Err())
 		cancel()
 		proofErr := old.session.EncoderErr()

@@ -174,6 +174,9 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 		summary = strings.ReplaceAll(summary, "\n", "\n\n")
 	}
 	kind := mbItemType(t)
+	if state.Duration > 0 && (kind == "Movie" || kind == "Episode") {
+		t.Runtime = state.Duration
+	}
 	if state.Duration <= 0 && state.ViewOffset > 0 && t.Runtime > 0 {
 		// A resume point saved without the media's duration (older watch
 		// state, or a client that reported none) still has a percentage:
@@ -453,6 +456,17 @@ func (i *instance) queryResult(items []any, total, offset int) map[string]any {
 	}
 	return result
 }
+
+// Even Recursive=false selects items. Only viewer identity and credentials leave the root bare.
+func folderQuery(r *http.Request) bool {
+	for k := range r.URL.Query() {
+		if !slices.Contains([]string{"userid", "api_key", "apikey", "x-emby-token"}, strings.ToLower(k)) {
+			return false
+		}
+	}
+	return true
+}
+
 func (i *instance) browseRoutes() error {
 	add := func(method, path string, h http.HandlerFunc) error { return i.router.Handle(method, path, h) }
 	views := func(w http.ResponseWriter, r *http.Request) {
@@ -771,7 +785,8 @@ func (i *instance) browseRoutes() error {
 			return
 		}
 		r = r.WithContext(frontend.WithTitleTrackDetail(r.Context(), key))
-		d, err := i.host.Experience.Item(frontend.WithColdDetail(i.identityContext(r), key), frontend.ItemRequest{Viewer: v, Device: device(r), Key: key})
+		req := i.detailItemRequest(r, v, key)
+		d, err := i.host.Experience.Item(frontend.WithColdDetail(i.identityContext(r), key), req)
 		if err != nil {
 			if key.Kind() == frontend.KindShow && (errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrDetailPending)) {
 				writeShowLookupError(w, r, err)
@@ -784,8 +799,14 @@ func (i *instance) browseRoutes() error {
 		rokuChapters := i.protocol == "jellyfin" && isJellyfinRoku(device(r)) && fieldSet(r)["chapters"]
 		if !rokuChapters && d.Collection == nil && d.Playlist == nil && !mbIsBookItem(d.Title) && (d.Title.Type == "movie" || d.Title.Type == "episode") {
 			if versionID == "" {
-				i.warmDetail(r, v, key)
-				noteDetailWarm(r, key)
+				warm := detailWarm{item: key, played: i.protocol == "emby" && d.UserData.ViewCount > 0 && d.UserData.ViewOffset == 0}
+				if warm.played {
+					// Let Emby read the page before checking the last copy.
+					defer i.startDetailWarm(r, v, warm)
+				} else {
+					i.warmDetail(r, v, warm)
+				}
+				noteWarm(r, warm)
 			} else {
 				// A picked version's item is read right before its Play:
 				// check its source now, without holding this response.
@@ -951,10 +972,17 @@ func (i *instance) browseRoutes() error {
 		}
 		i.replyItems(w, r, dto)
 	}
+	items := func(w http.ResponseWriter, r *http.Request) {
+		serve := i.items
+		if folderQuery(r) {
+			serve = views
+		}
+		serve(w, r)
+	}
 	endpoints := []struct {
 		path    string
 		handler http.HandlerFunc
-	}{{"/UserViews", views}, {"/Users/{userId}/Views", views}, {"/Items/Latest", func(w http.ResponseWriter, r *http.Request) { i.libraryActivity(w, r, true) }}, {"/Users/{userId}/Items/Latest", func(w http.ResponseWriter, r *http.Request) { i.libraryActivity(w, r, true) }}, {"/Items/Resume", func(w http.ResponseWriter, r *http.Request) { i.libraryActivity(w, r, false) }}, {"/UserItems/Resume", func(w http.ResponseWriter, r *http.Request) { i.libraryActivity(w, r, false) }}, {"/Users/{userId}/Items/Resume", func(w http.ResponseWriter, r *http.Request) { i.libraryActivity(w, r, false) }}, {"/Shows/NextUp", rowHandler(frontend.RowNextUp, false)}, {"/Items", i.items}, {"/Users/{userId}/Items", i.items}, {"/Items/{id}/Similar", i.similar}, {"/Items/{id}/Collections", i.itemCollections}, {"/Items/{id}/Ancestors", i.ancestors}, {"/Items/{id}/LocalTrailers", i.localTrailers}, {"/Items/{id}/SpecialFeatures", i.specialFeatures}, {"/Users/{userId}/Items/{id}/LocalTrailers", i.localTrailers}, {"/Users/{userId}/Items/{id}/SpecialFeatures", i.specialFeatures}, {"/Items/{id}/Intros", i.intros}, {"/Users/{userId}/Items/{id}/Intros", i.intros}, {"/Search/Hints", i.search}, {"/Genres", i.facets("genre")}, {"/MusicGenres", i.facets("musicgenre")}, {"/Studios", i.facets("studio")}, {"/Tags", i.facets("tag")}, {"/Persons", i.facets("person")}, {"/Shows/{id}/Seasons", i.children}, {"/Shows/{id}/Episodes", i.episodes}, {"/Shows//Episodes", i.episodes}, {"/Items/{id}", detail}, {"/Users/{userId}/Items/{id}", detail}}
+	}{{"/UserViews", views}, {"/Users/{userId}/Views", views}, {"/Items/Latest", func(w http.ResponseWriter, r *http.Request) { i.libraryActivity(w, r, true) }}, {"/Users/{userId}/Items/Latest", func(w http.ResponseWriter, r *http.Request) { i.libraryActivity(w, r, true) }}, {"/Items/Resume", func(w http.ResponseWriter, r *http.Request) { i.libraryActivity(w, r, false) }}, {"/UserItems/Resume", func(w http.ResponseWriter, r *http.Request) { i.libraryActivity(w, r, false) }}, {"/Users/{userId}/Items/Resume", func(w http.ResponseWriter, r *http.Request) { i.libraryActivity(w, r, false) }}, {"/Shows/NextUp", rowHandler(frontend.RowNextUp, false)}, {"/Items", items}, {"/Users/{userId}/Items", items}, {"/Items/{id}/Similar", i.similar}, {"/Items/{id}/Collections", i.itemCollections}, {"/Items/{id}/Ancestors", i.ancestors}, {"/Items/{id}/LocalTrailers", i.localTrailers}, {"/Items/{id}/SpecialFeatures", i.specialFeatures}, {"/Users/{userId}/Items/{id}/LocalTrailers", i.localTrailers}, {"/Users/{userId}/Items/{id}/SpecialFeatures", i.specialFeatures}, {"/Items/{id}/Intros", i.intros}, {"/Users/{userId}/Items/{id}/Intros", i.intros}, {"/Search/Hints", i.search}, {"/Genres", i.facets("genre")}, {"/MusicGenres", i.facets("musicgenre")}, {"/Studios", i.facets("studio")}, {"/Tags", i.facets("tag")}, {"/Persons", i.facets("person")}, {"/Shows/{id}/Seasons", i.children}, {"/Shows/{id}/Episodes", i.episodes}, {"/Shows//Episodes", i.episodes}, {"/Items/{id}", detail}, {"/Users/{userId}/Items/{id}", detail}}
 	for _, e := range endpoints {
 		if err := add("GET", e.path, e.handler); err != nil {
 			return err
@@ -1555,7 +1583,7 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	perftrace.CataloguePhase(r.Context(), "season_children")
-	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), key), v, device(r), key, q)
+	page, err := i.listChildren(frontend.WithColdDetail(r.Context(), key), r, v, key, q)
 	if err != nil {
 		writeShowLookupError(w, r, err)
 		return
@@ -1972,7 +2000,11 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		if key.Kind() == frontend.KindShow && q.Recursive && len(q.Types) == 1 && q.Types[0] == frontend.TypeEpisode {
 			i.seriesPlayQuery(r, v, &q)
 		}
-		page, err = i.host.Experience.Children(r.Context(), v, device(r), key, q)
+		if countOnly {
+			page, err = i.host.Experience.Children(r.Context(), v, device(r), key, q)
+		} else {
+			page, err = i.listChildren(r.Context(), r, v, key, q)
+		}
 		if key.Kind() == frontend.KindCollection && err == nil {
 			detail, e := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: v, Device: device(r), Key: key})
 			if e == nil && detail.Collection != nil && detail.Collection.RankedTop10 {
@@ -2370,7 +2402,7 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 			}
 			sq := q
 			sq.Types, sq.Recursive, sq.Season = nil, false, nil
-			page, cerr := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), seasonKey), v, device(r), seasonKey, sq)
+			page, cerr := i.listChildren(frontend.WithColdDetail(r.Context(), seasonKey), r, v, seasonKey, sq)
 			if cerr != nil {
 				if errors.Is(cerr, frontend.ErrNotFound) {
 					i.page(w, r, v, frontend.Page{}, q.Offset)
@@ -2411,7 +2443,7 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 		ctx, pending = frontend.WithPendingEpisodeList(ctx, key)
 		ctx = frontend.WithCompleteEpisodeList(ctx, key)
 	}
-	page, err := i.host.Experience.Children(ctx, v, device(r), key, q)
+	page, err := i.listChildren(ctx, r, v, key, q)
 	if errors.Is(err, frontend.ErrDetailPending) {
 		w.Header().Set("Cache-Control", "no-store")
 		i.pageWithVersion(w, r, v, frontend.Page{}, q.Offset, q.StartAt, version)

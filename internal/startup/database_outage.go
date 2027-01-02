@@ -16,6 +16,10 @@ import (
 
 const databaseUnavailableMessage = "Ether can't reach its database. Ether will keep trying."
 
+type MediaGate func(http.Handler, http.ResponseWriter, *http.Request) bool
+
+func (d *DatabaseOutage) SetMedia(g MediaGate) { d.media.Store(&g) }
+
 // DatabaseOutage tracks the current period of database connectivity. The
 // monitor cancels requests still waiting for their first response on loss of
 // connectivity. Already-started responses keep their original lifetime.
@@ -23,9 +27,11 @@ const databaseUnavailableMessage = "Ether can't reach its database. Ether will k
 // What somebody saves is neither refused nor cancelled at once (see saves): it waits
 // saveWait for the database to come back, for a short halt is no reason to lose it.
 type DatabaseOutage struct {
-	online atomic.Pointer[databaseOnline]
-	back   atomic.Pointer[databaseBack] // the end of the present outage, or of the last one
-	kept   atomic.Int64                 // the saves that wait
+	MediaOnly bool // local database, no monitor to cancel requests
+	media     atomic.Pointer[MediaGate]
+	online    atomic.Pointer[databaseOnline]
+	back      atomic.Pointer[databaseBack] // the end of the present outage, or of the last one
+	kept      atomic.Int64                 // the saves that wait
 }
 
 type databaseBack struct {
@@ -40,8 +46,24 @@ const saveWait = 15 * time.Second
 // savesKept is how many saves wait at a time. One above it is refused at once.
 const savesKept = 256
 
+// PlacesPath is where the servers of a cluster ask each other about their Live TV places
+// while they can't reach the database. Such a question stores nothing and waits for none.
+const PlacesPath = "/ether/api/cluster/places"
+
+// Probe reports a question about this server itself: whether it lives, and whether a
+// balancer may send it apps. It knows both without the database, and what plays goes on
+// without it. An answer of the outage would have a balancer empty itself and a server
+// restarted in the middle of its plays.
+func Probe(r *http.Request) bool {
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		(r.URL.Path == "/ether/api/ready" || r.URL.Path == "/ether/api/health")
+}
+
 // saves reports whether a request stores something. Plex's apps do that with GET, too.
 func saves(r *http.Request) bool {
+	if r.URL.Path == PlacesPath {
+		return false
+	}
 	switch r.Method {
 	case http.MethodGet:
 		return repeatable(r) || r.URL.Path == "/:/scrobble" || r.URL.Path == "/:/unscrobble" || r.URL.Path == "/:/rate"
@@ -130,7 +152,14 @@ func (d *DatabaseOutage) Down() bool {
 }
 
 func (d *DatabaseOutage) Serve(next http.Handler, w http.ResponseWriter, r *http.Request) {
-	if d == nil {
+	if d == nil || Probe(r) {
+		next.ServeHTTP(w, r)
+		return
+	}
+	if g := d.media.Load(); g != nil && (*g)(next, w, r) {
+		return
+	}
+	if d.MediaOnly {
 		next.ServeHTTP(w, r)
 		return
 	}

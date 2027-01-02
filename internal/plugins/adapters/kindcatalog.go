@@ -127,6 +127,8 @@ type KindCatalog struct {
 
 	quotaMu sync.RWMutex
 	quotas  map[string]blobcache.Quota
+	// cacheOnly names the cache keys of kinds that declare no library.
+	cacheOnly map[string]map[string]bool
 
 	liveMu    sync.Mutex
 	liveCalls map[liveSearchKey]*liveSearchCall
@@ -174,6 +176,7 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 		log:               log.With("component", "kindcatalog"),
 		liveSearchTimeout: timeout,
 		quotas:            make(map[string]blobcache.Quota),
+		cacheOnly:         make(map[string]map[string]bool),
 		liveCalls:         make(map[liveSearchKey]*liveSearchCall),
 		liveSems:          make(map[string]chan struct{}),
 		liveMemo:          make(map[liveSearchKey]liveSearchMemo),
@@ -203,7 +206,8 @@ func (c *KindCatalog) QuotaFor(pluginID, libraryKey string) blobcache.Quota {
 	return blobcache.Quota{}
 }
 
-// OwnsCacheLibrary checks the exact owner registered by library reconciliation.
+// OwnsCacheLibrary checks the exact owner registered by library reconciliation,
+// or by syncCacheOnlyKinds for a kind that declares no library.
 func (c *KindCatalog) OwnsCacheLibrary(pluginID, libraryKey string) bool {
 	c.quotaMu.RLock()
 	defer c.quotaMu.RUnlock()
@@ -228,6 +232,47 @@ func (c *KindCatalog) deleteQuota(pluginID, libraryKey string) {
 	c.quotaMu.Unlock()
 }
 
+// bindCache lets a plugin use the cache of one of its kinds.
+func (c *KindCatalog) bindCache(pluginID, key string, decl plugins.KindCacheDecl) {
+	q := c.setQuota(pluginID, key, decl)
+	if c.blobs == nil {
+		return
+	}
+	c.blobs.BindPluginLibrary(pluginID, key)
+	if c.blobNamespaceExistsOnDisk(key) {
+		c.blobs.Namespace(key, q).SetQuota(q)
+	}
+}
+
+// syncCacheOnlyKinds gives each kind without a library its cache, so a plugin
+// that only finds or prepares files needs no empty library to keep them in.
+func (c *KindCatalog) syncCacheOnlyKinds(r plugins.Record) {
+	keep := map[string]bool{}
+	if e := r.Manifest.EffectiveEther(); e != nil {
+		for _, k := range e.Contributes.MediaKinds {
+			if !k.HasLibrary() {
+				key := k.CacheKey(r.ID)
+				keep[key] = true
+				c.bindCache(r.ID, key, k.Cache)
+			}
+		}
+	}
+	c.quotaMu.Lock()
+	before := c.cacheOnly[r.ID]
+	if len(keep) > 0 {
+		c.cacheOnly[r.ID] = keep
+	} else {
+		delete(c.cacheOnly, r.ID)
+	}
+	c.quotaMu.Unlock()
+	for key := range before {
+		if !keep[key] {
+			c.deleteQuota(r.ID, key)
+			c.purgeBlobNamespace(key)
+		}
+	}
+}
+
 // RefreshPlugin reconciles an explicitly restored library with current setup
 // and enabled state, including restarting its background synchronization.
 func (c *KindCatalog) RefreshPlugin(ctx context.Context, r plugins.Record) { c.syncPlugin(ctx, r) }
@@ -236,6 +281,7 @@ func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
 	if c == nil || c.items == nil || c.libs == nil || r.Removed {
 		return
 	}
+	c.syncCacheOnlyKinds(r)
 	var declared []plugins.MediaKindMeta
 	if e := r.Manifest.EffectiveEther(); e != nil {
 		for _, k := range e.Contributes.MediaKinds {
@@ -250,7 +296,7 @@ func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
 		return
 	}
 	// Binding owner rule: plugins without any library-declaring mediaKinds
-	// never touch the libraries store or create blobcache namespaces.
+	// never touch the libraries store.
 	if len(declared) == 0 && len(existing) == 0 {
 		return
 	}
@@ -305,13 +351,7 @@ func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
 				lib.Present = reconciled.Effective
 			}
 		}
-		q := c.setQuota(r.ID, lib.Key, k.Cache)
-		if c.blobs != nil {
-			c.blobs.BindPluginLibrary(r.ID, lib.Key)
-			if c.blobNamespaceExistsOnDisk(lib.Key) {
-				c.blobs.Namespace(lib.Key, q).SetQuota(q)
-			}
-		}
+		c.bindCache(r.ID, lib.Key, k.Cache)
 		// Cancel any in-flight pull sync BEFORE UpsertKind so a running
 		// sync pass releases kindLock after at most one chunk rather than
 		// blocking plugin install/upgrade/disable.
@@ -401,20 +441,35 @@ func (c *KindCatalog) removePlugin(ctx context.Context, pluginID string) {
 		return
 	}
 	c.items.StopPluginSync(pluginID)
+	c.quotaMu.Lock()
+	cacheOnly := c.cacheOnly[pluginID]
+	delete(c.cacheOnly, pluginID)
+	c.quotaMu.Unlock()
+	for key := range cacheOnly {
+		c.deleteQuota(pluginID, key)
+		c.purgeBlobNamespace(key)
+	}
 	existing, err := c.items.ListKinds(ctx, pluginID)
 	if err != nil {
 		c.log.Warn("list kinds on remove failed", "plugin", pluginID, "err", err)
 	}
-	// Non-kind plugins (or kinds that never declared a library) leave
-	// libraries and blobcache completely untouched.
-	if len(existing) == 0 {
-		return
-	}
-
 	var libIDs []core.LibraryID
 	var libKeys []string
 	seenID := make(map[core.LibraryID]bool, len(existing))
 	if c.libs != nil {
+		// A clean-up that the server's stop cut short may have purged the
+		// kinds and not yet their libraries.
+		libs, err := c.libs.List(ctx)
+		if err != nil {
+			c.log.Warn("list libraries on remove failed", "plugin", pluginID, "err", err)
+		}
+		for _, lib := range libs {
+			if lib.Source == core.LibraryPlugin && lib.PluginID == pluginID {
+				seenID[lib.ID] = true
+				libIDs = append(libIDs, lib.ID)
+				libKeys = append(libKeys, lib.Key)
+			}
+		}
 		for _, rec := range existing {
 			if rec.LibraryID > 0 && !seenID[rec.LibraryID] {
 				seenID[rec.LibraryID] = true
@@ -424,6 +479,11 @@ func (c *KindCatalog) removePlugin(ctx context.Context, pluginID string) {
 				}
 			}
 		}
+	}
+	// Non-kind plugins (or kinds that never declared a library) leave
+	// libraries completely untouched.
+	if len(existing) == 0 && len(libIDs) == 0 {
+		return
 	}
 
 	// Spec §2.5 removal order: pluginitems -> libraries -> blobcache.
@@ -483,8 +543,10 @@ func (c *KindCatalog) recordAllowsCatalogSync(ctx context.Context, r plugins.Rec
 }
 
 // PluginInGlobalSearch reports whether the plugin contributes to global search.
+// Ether's own libraries, such as the recordings, always do: no installed plugin
+// stands behind them that could say otherwise.
 func (c *KindCatalog) PluginInGlobalSearch(ctx context.Context, id string) bool {
-	return c.mgr == nil || c.mgr.PluginInGlobalSearch(ctx, id)
+	return c.mgr == nil || c.ownsHostKind(id) || c.mgr.PluginInGlobalSearch(ctx, id)
 }
 
 // Libraries implements experience.PluginLibraries.
@@ -2354,7 +2416,7 @@ func (c *KindCatalog) FacetsAtLevel(ctx context.Context, lib core.Library, level
 			}
 			continue
 		}
-		page, err := c.items.Facets(ctx, lib.ID, targetLevel, fieldKey, 500)
+		page, err := c.items.Facets(ctx, lib.ID, targetLevel, fieldKey, pluginitems.MaxFacetValues)
 		if err != nil {
 			return nil, err
 		}

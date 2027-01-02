@@ -41,12 +41,14 @@ func TestPreparedAheadWaitsOnlyBrieflyForALargerPicture(t *testing.T) {
 		want    string
 		after   time.Duration
 	}{
-		"nobody answers in time":          {want: "ready", after: core.PreparedPatience},
-		"only the same picture is named":  {found: small, at: 200 * time.Millisecond, want: "ready", after: core.PreparedPatience},
-		"a larger one is named":           {found: large, at: 200 * time.Millisecond, want: "found", after: 700 * time.Millisecond},
-		"a larger one is named late":      {found: large, at: 3 * time.Second, want: "ready", after: core.PreparedPatience},
-		"its name says less than it is":   {name: "The.Signal.1999.720p.WEB-DL.H.264-READY", want: "ready", after: core.PreparedPatience},
-		"an earlier Play chose this copy": {found: large, at: 200 * time.Millisecond, earlier: true, want: "ready"},
+		"nobody answers in time":         {want: "ready", after: core.PreparedPatience},
+		"only the same picture is named": {found: small, at: 200 * time.Millisecond, want: "ready", after: core.PreparedPatience},
+		"a larger one is named":          {found: large, at: 200 * time.Millisecond, want: "found", after: 700 * time.Millisecond},
+		"a larger one is named late":     {found: large, at: 3 * time.Second, want: "ready", after: core.PreparedPatience},
+		"its name says less than it is":  {name: "The.Signal.1999.720p.WEB-DL.H.264-READY", want: "ready", after: core.PreparedPatience},
+		// A remembered copy below the cutoff asks the indexers first.
+		"an earlier Play chose this copy":      {found: large, at: 200 * time.Millisecond, earlier: true, want: "found", after: 700 * time.Millisecond},
+		"an earlier choice and nobody answers": {earlier: true, want: "ready", after: core.PlayStartBudget},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

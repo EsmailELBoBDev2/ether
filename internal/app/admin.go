@@ -24,6 +24,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/llm"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/markers"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/notify"
@@ -99,6 +100,7 @@ func (a *App) buildAdmin() http.Handler {
 		StremioPortalURL: a.frontends.viewerPortalSecureURL,
 		WatchTogether:    a.frontends.watchTogether,
 		MyKids:           myKidsPortal{a},
+		AppSettings:      appSettingsHost{a},
 		ProfileDetails:   a.users,
 		IsKidProfile:     func(id int64) bool { return a.safety != nil && a.safety.Get(id).KidProfile },
 		ParentGroupKids: func(ctx context.Context) (map[string][]int64, error) {
@@ -243,6 +245,9 @@ func (a *App) buildAdmin() http.Handler {
 			return a.debrid.Test(ctx, p)
 		},
 		TestTMDB: func(ctx context.Context, key string) error {
+			if a.tmdb != nil {
+				return a.tmdb.TestKey(ctx, key)
+			}
 			c := tmdb.New(key, a.log.With("component", "tmdb"))
 			defer c.Close()
 			_, err := c.Configuration(ctx)
@@ -420,6 +425,10 @@ func (a *App) buildAdmin() http.Handler {
 		PluginArtwork:      a.readPluginArtworkForPlugin,
 		ViewerCatalogRules: a.catalog,
 		TitleSchedules:     a.catalog,
+		OwnEpisodeFile: func(ctx context.Context, show core.RatingKey, season, episode int) bool {
+			media := a.localMediaService()
+			return media != nil && media.HasLocalFile(ctx, localmedia.IdentityFromIDs(core.IDs{TMDB: show.TMDB()}, "episode"), season, episode)
+		},
 		WaitingReleaseKeys: func(ctx context.Context) []core.RatingKey {
 			if a.availability == nil {
 				return nil
@@ -784,7 +793,9 @@ func (a *App) readyCheck(context.Context) (bool, string) {
 	if a.nodeDraining() {
 		return false, "draining"
 	}
-	if a.dbAvail != nil && a.dbAvail.Down() {
+	// A balancer that takes a server out ends its plays, which go on without the
+	// database. So a server leaves only for one that has said it reaches it.
+	if a.dbAvail != nil && a.dbAvail.Down() && (!a.clustered() || a.databaseElsewhere()) {
 		return false, "database_unavailable"
 	}
 	if p := a.deployment; p != nil && !p.settings.Roles.FullServer() && !p.ready.Load() {

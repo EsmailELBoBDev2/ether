@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 )
 
 const ownEpisodeFile = `lf.match_state='matched' AND lf.title_key<>0 AND lf.missing_since=0 AND lf.unreadable=0 AND lf.extra_type=''`
@@ -42,18 +43,5 @@ func (c *Catalog) OwnUndatedEpisodes(ctx context.Context, libraries []core.Libra
 }
 
 func (c *Catalog) ownEpisodes(ctx context.Context, query string, args ...any) ([]core.RatingKey, error) {
-	rows, err := c.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []core.RatingKey
-	for rows.Next() {
-		var key core.RatingKey
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		out = append(out, key)
-	}
-	return out, rows.Err()
+	return rowset.Values[core.RatingKey](c.db.QueryContext(ctx, query, args...))
 }

@@ -129,7 +129,10 @@ type hostServices struct {
 // Server is the PMS API handler. It is an http.Handler; call Close on
 // shutdown to stop background work and notification streams.
 type Server struct {
+	// openingWait replaces firstOpeningWait where it isn't 0.
+	openingWait         time.Duration
 	titlePages          titlePageLookups
+	listed              listedTitles
 	detailBursts        frontend.DetailBurstTracker
 	liveFavoriteJobs    *bgQueue
 	liveFavoriteRefresh sync.Map
@@ -226,12 +229,14 @@ type Server struct {
 	plexMeta          frontend.LibraryMetadata
 	variantIDs        *variantIDRegistry
 	playIDs           *playIdentities
+	partPlays         partPlays
 	trackRestarts     *trackRestarts
 	versionFlows      *versionFlowStore
 	variantWatch      variantWatches
 	releaseChoices    releaseChoices
 	plezyReasks       plezyReaskStore
 	queueProbeWaits   queueProbeWaits
+	rowsWithoutFacts  rowsWithoutFacts
 	pickedPresses     pickedPresses
 	downloads         frontend.DownloadQueueStore
 	queues            frontend.PlayQueues

@@ -211,6 +211,7 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 		}
 	}
 	m.WideCardVersion = selected.WideCardVersion
+	m.WideArtVersion = selected.WideArtVersion
 	notePosterAwards(ctx, t, m.RatingKey, poster, selected.WideCardVersion)
 	if selected.BackdropVersion != "" {
 		m.Art = discoveryArtworkURL(t.Key, "backdrop", selected.BackdropVersion, pr.Language)

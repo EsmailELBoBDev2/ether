@@ -223,8 +223,11 @@ func (i *instance) presentJellyfinFile(r *http.Request, item, source map[string]
 	path, _ := item["Path"].(string)
 	filePath := defaultFilePath(source, title.Key, path)
 	i.completeFileSource(r, source, title, filePath)
-	if item["Id"] == source["Id"] && filePath == "" {
-		item["Path"] = source["Path"]
+	if item["Id"] == source["Id"] {
+		applySourceRuntime(item, source)
+		if filePath == "" {
+			item["Path"] = source["Path"]
+		}
 	}
 	item["Container"] = source["Container"]
 	source["VideoType"] = "VideoFile"

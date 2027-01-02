@@ -388,7 +388,11 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 					AllocBytes: after.TotalAlloc - before.TotalAlloc, Allocs: after.Mallocs - before.Mallocs,
 				})
 			}
-			p.budget(surface, r, contentType, workElapsed, stats, status, reason, waits, poolDelta, readerDelta, phase, phases)
+			told := status
+			if waitedOut(r, status, recorder.Header()) {
+				told = http.StatusOK // no app hears of it; the hold writes the line
+			}
+			p.budget(surface, r, contentType, workElapsed, stats, told, reason, waits, poolDelta, readerDelta, phase, phases)
 			p.readWrote(surface, r, stats)
 		}
 		if deferred {
@@ -625,7 +629,11 @@ func (p *perfObserver) budget(surface string, r *http.Request, contentType strin
 		p.mu.Unlock()
 	}
 	attrs := []any{"surface", surface, "method", r.Method, "route", routeShape(r.URL.Path), "duration", elapsed.Round(time.Millisecond),
-		"queries", stats.Queries(), "writes", stats.Writes(), "rows", stats.Rows(), "db_time", stats.DBTime().Round(time.Millisecond), "lock_wait", stats.LockWait().Round(time.Millisecond)}
+		"queries", stats.Queries(), "writes", stats.Writes(), "db_time", stats.DBTime().Round(time.Millisecond), "lock_wait", stats.LockWait().Round(time.Millisecond)}
+	// Rows counts returned results. Exec does not report affected rows here.
+	if rows := stats.Rows(); rows > 0 || stats.Writes() == 0 {
+		attrs = append(attrs, "rows", rows)
+	}
 	// Pool wait totals are pool-wide. Keep those separate from this
 	// request's measured checkout and from time executing statements.
 	attrs = append(attrs,
@@ -648,7 +656,7 @@ func (p *perfObserver) budget(surface string, r *http.Request, contentType strin
 		if i == 3 {
 			break
 		}
-		attrs = append(attrs, "top"+string(rune('1'+i)), summarizeStatement(st))
+		attrs = append(attrs, "top"+string(rune('1'+i)), summarizeStatement(st, store.MutatesSQL(st.SQL, store.DialectOf(p.db) == store.Postgres)))
 	}
 	attrs = append(attrs, p.runtime.read(time.Now())...)
 	if failed {
@@ -665,6 +673,9 @@ func (p *perfObserver) budget(surface string, r *http.Request, contentType strin
 // field log.
 func (p *perfObserver) readWrote(surface string, r *http.Request, stats *store.QueryStats) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead || stats.Writes() == 0 {
+		return
+	}
+	if r.Method == http.MethodGet && savesSomething(r.Method, r.URL.Path) {
 		return
 	}
 	route := routeShape(r.URL.Path)
@@ -688,7 +699,7 @@ func (p *perfObserver) readWrote(surface string, r *http.Request, stats *store.Q
 			continue
 		}
 		named++
-		attrs = append(attrs, "write"+string(rune('0'+named)), summarizeStatement(st))
+		attrs = append(attrs, "write"+string(rune('0'+named)), summarizeStatement(st, true))
 		if named == 3 {
 			break
 		}
@@ -848,12 +859,16 @@ func opaqueSegment(s string) bool {
 	return len(s) >= 16 && digits > 0
 }
 
-func summarizeStatement(st store.StatementStat) string {
+func summarizeStatement(st store.StatementStat, write bool) string {
 	sql := strings.Join(strings.Fields(st.SQL), " ")
 	if len(sql) > 160 {
 		sql = textclip.Bytes(sql, 160) + "…"
 	}
-	summary := sql + " ×" + strconv.FormatInt(st.Count, 10) + " rows=" + strconv.FormatInt(st.Rows, 10) + " " + st.Time.Round(time.Millisecond).String()
+	summary := sql + " ×" + strconv.FormatInt(st.Count, 10)
+	if !write || st.Rows > 0 {
+		summary += " rows=" + strconv.FormatInt(st.Rows, 10)
+	}
+	summary += " " + st.Time.Round(time.Millisecond).String()
 	if st.Open != 0 {
 		summary += " in progress"
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/episodeorder"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/spike"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -112,8 +112,8 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 		}
 		previews := transcode.NewThumbnails(transcode.ThumbOptions{
 			FFmpeg: a.transcoder.FFmpegPath(), Logger: a.log,
-			CacheDir: filepath.Join(a.opts.DataDir, "seek-previews-v1"),
-			OnDemand: true, Disabled: !cfg.Transcode.SeekPreviews,
+			PreviewDisk: a.previewDisk,
+			OnDemand:    true, Disabled: !cfg.Transcode.SeekPreviews,
 			WaitForPlayback: a.waitForPreviewCapacity,
 			Converting:      a.transcoder.ConvertsOnProcessor,
 			PreviewInput:    a.previewInput,
@@ -122,11 +122,23 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 				return a.playback.IndexedPreviewInput(ctx, input, at)
 			},
 			Hardware: a.transcoder.PreviewHardware,
+			Ahead:    a.previewsAhead(cfg),
 		})
 		a.transcoder.SetSeekPreviewTap(previews)
-		a.cfg.Subscribe(func(c config.Config) { previews.SetPreviewEnabled(c.Transcode.SeekPreviews) })
+		a.cacheBudgetMu.Lock()
+		a.previewThumbnails = previews
+		current := a.cfg.Read()
+		current.Cache = a.runningCacheConfig()
+		previews.SetPreviewEnabled(current.Transcode.SeekPreviews)
+		previews.SetPreviewAhead(a.previewSpacing(current))
+		a.cacheBudgetMu.Unlock()
 		a.trickplay = trickplay.New(previews)
 		a.closers = append(a.closers, func() { _ = a.trickplay.Close() })
+	} else if a.previewDisk != nil {
+		a.cacheBudgetMu.Lock()
+		a.previewDisk = nil
+		a.cache.SetBudget(a.runningCacheConfig().BudgetBytes)
+		a.cacheBudgetMu.Unlock()
 	}
 	a.frontendClients = newFrontendClients(a.db, a.log.With("component", "frontend-clients"), nil)
 	a.closers = append(a.closers, a.frontendClients.Close)
@@ -183,7 +195,7 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 		}
 		http.NotFound(w, r)
 	}))
-	a.consoleHandler = consoleMux
+	a.consoleHandler = viewerRequests(consoleMux)
 
 	a.arrDownloads = &arrdownload.Service{DB: a.db, Lookup: a.downloadConnection, Source: arrDownloadSource{a}}
 	mux := http.NewServeMux()
@@ -210,7 +222,7 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	mux.Handle("/.well-known/oauth-authorization-server", gateConsole(consoleMux))
 	frontendHandler := a.frontends.plexHandler()
 	mux.Handle("/", browserRootRedirectWhen(a.consoleOnMain, frontendHandler))
-	a.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	a.handler = viewerRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Roku sends an empty show ID with an explicit episode anchor. Let the
 		// MediaBrowser router handle that registered path before ServeMux cleans it.
 		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "//") &&
@@ -221,9 +233,17 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 			}
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}))
 	step()
 	return nil
+}
+
+// viewerRequests marks what a request does as its viewer's, or the owner's: only
+// that ends a play another server has.
+func viewerRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(frontend.ByViewer(r.Context())))
+	})
 }
 
 // consoleOnMain reports whether /ether and its console APIs are currently

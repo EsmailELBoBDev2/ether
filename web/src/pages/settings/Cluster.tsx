@@ -1797,10 +1797,7 @@ function Nodes({
                 const hasSlots =
                   diagFresh && d?.transcodes !== undefined && d.transcodeCapacity !== undefined;
                 const slotText = hasSlots
-                  ? t("{used}/{total} slots", {
-                      used: d!.transcodes!,
-                      total: d!.transcodeCapacity!,
-                    })
+                  ? transcodeSlots(d!.transcodes!, d!.transcodeCapacity!)
                   : null;
                 const subline = [
                   slotText,
@@ -2038,16 +2035,8 @@ function NodeDrawer({
   const drainCap = capOf("draining");
   const rolesCap = capOf("roles");
   const nameCap = capOf("name");
-  const acceptCap = capOf("acceptRemoteTranscodes");
-
-  const isFullServer = isFullServerNode(node);
+  const portUnreachable = capOf("acceptRemoteTranscodes")?.reason === "private_port_unreachable";
   const workingHW = c?.observed.hardwareEncoderWorking ?? node.caps.hardwareEncoderWorking ?? false;
-  const acceptingRemote =
-    c?.observed.acceptRemoteTranscodes ?? node.caps.acceptRemoteTranscodes ?? false;
-  const acceptEnvLocked = acceptCap?.reason === "env_locked";
-  const loopbackBlocked = acceptCap?.reason === "loopback_bind_requires_internal_address";
-  const portUnreachable = acceptCap?.reason === "private_port_unreachable";
-  const showAcceptSwitch = isFullServer && (workingHW || acceptingRemote);
 
   const nameEnvLocked = nameCap?.reason === "env_locked";
   const roleEnvLocked = rolesCap?.reason === "env_locked";
@@ -2290,17 +2279,26 @@ function NodeDrawer({
           {pending ||
           c?.state === "failed" ||
           (c && !fresh && node.live) ||
-          (node.caps?.acceptRemoteTranscodes && node.caps.hardwareEncoderWorking) ? (
+          (!portUnreachable &&
+            node.caps?.acceptRemoteTranscodes &&
+            node.caps.hardwareEncoderWorking) ? (
             <div className="flex flex-wrap items-center gap-2">
               {c && (!fresh || pending || c.state === "failed") && node.live ? (
                 <Badge variant={!fresh ? "warning" : pending ? "info" : "destructive"}>
                   {!fresh ? t("Stale status") : pending ? t("Pending") : t("Failed")}
                 </Badge>
               ) : null}
-              {node.caps?.acceptRemoteTranscodes && node.caps.hardwareEncoderWorking ? (
+              {!portUnreachable &&
+              node.caps?.acceptRemoteTranscodes &&
+              node.caps.hardwareEncoderWorking ? (
                 <Badge variant="outline">{t("Accepting transcodes")}</Badge>
               ) : null}
             </div>
+          ) : null}
+          {portUnreachable ? (
+            <Alert role="alert">
+              <AlertDescription>{roleBlockReason("private_port_unreachable")}</AlertDescription>
+            </Alert>
           ) : null}
           {error ? <ErrorPanel error={error} /> : null}
           {c?.errorCode ? (
@@ -2333,10 +2331,7 @@ function NodeDrawer({
                 {(() => {
                   const slotText =
                     diagFresh && d?.transcodes !== undefined && d.transcodeCapacity !== undefined
-                      ? t("{used}/{total} slots", {
-                          used: d.transcodes,
-                          total: d.transcodeCapacity,
-                        })
+                      ? transcodeSlots(d.transcodes, d.transcodeCapacity)
                       : null;
                   const canTranscode =
                     (!node.caps?.roles?.length || node.caps.roles.includes("transcode")) &&
@@ -2399,7 +2394,7 @@ function NodeDrawer({
                 ))}
               </div>
             ) : null}
-            {d?.sourceConnections !== undefined && d.sourceConnectionCapacity !== undefined ? (
+            {d?.sourceConnections !== undefined && d.sourceConnectionCapacity ? (
               <div className="min-w-0">
                 <dt className="text-xs text-fg-muted">{t("Source connections")}</dt>
                 <dd className="mt-0.5 tabular-nums">
@@ -2492,42 +2487,6 @@ function NodeDrawer({
               />
             </div>
           </div>
-          {showAcceptSwitch ? (
-            <div className="flex items-start justify-between gap-4 border-t border-border pt-4">
-              <div className="min-w-0 space-y-0.5">
-                <p className="text-sm font-medium text-fg">
-                  {t("Accept transcodes from other nodes")}
-                </p>
-                <p className="text-xs text-fg-muted">
-                  {acceptEnvLocked
-                    ? t("Set by environment")
-                    : loopbackBlocked
-                      ? t(
-                          "This node listens on loopback only. Set an internal address to accept transcodes from other nodes.",
-                        )
-                      : portUnreachable
-                        ? t("Other nodes can't reach this node's transcode port")
-                        : !workingHW
-                          ? t("Hardware encoder unavailable")
-                          : t(
-                              "Let other nodes send video conversions here when this node has room.",
-                            )}
-                </p>
-              </div>
-              <div className="shrink-0 pt-0.5">
-                <Switch
-                  aria-label={t("Accept transcodes from other nodes")}
-                  checked={acceptingRemote}
-                  disabled={!can("acceptRemoteTranscodes") || acceptEnvLocked}
-                  onChange={(e) =>
-                    void sendControlPatch({
-                      acceptRemoteTranscodes: e.currentTarget.checked,
-                    })
-                  }
-                />
-              </div>
-            </div>
-          ) : null}
           <div className="space-y-4 border-t border-border pt-4">
             <Field
               label={t("Share weight")}
@@ -2937,6 +2896,13 @@ function JoinTokenDrawer({ onClose, onCreated }: { onClose: () => void; onCreate
       </div>
     </Drawer>
   );
+}
+
+// A capacity of 0 means the server has no limit, not that it has no room.
+function transcodeSlots(used: number, total: number): string {
+  return total > 0
+    ? t("{used}/{total} slots", { used, total })
+    : tn(used, "{count} in use", "{count} in use");
 }
 
 /** Why a ready node is idle on purpose. */

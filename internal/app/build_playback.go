@@ -50,6 +50,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 	a.buildPlaybackPresentation()
 	// Playback and prefetch.
 	a.playback, err = playback.New(playback.Deps{
+		ClosedFiles:            a.closedLocalFiles,
 		AwaitingDigitalRelease: a.awaitingDigitalRelease,
 		OpenResolution:         a.openVaultResolution,
 		CheckResolution:        a.checkReleaseResolution,
@@ -80,6 +81,8 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 			return resolver.SelectProfileForMedia(a.cfg.Read().Quality, caps, u, media)
 		},
 		FetchNZB:           playbackFetchNZB(a, dataDir),
+		KeptNZB:            playbackKeptNZB(a, dataDir),
+		PlayedNZB:          a.copyPlayedNZB,
 		UnreachableRelease: a.debrid.UnreachableRelease,
 		Aligner: func() core.TimelineAligner {
 			if a.subtitles == nil {
@@ -157,7 +160,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		Events:             a.eventBus,
 		EnrichEventContext: a.enrichPlaybackEventContext,
 		CachedMarkers:      a.cachedPlaybackMarkers,
-	}, cfg, playback.Options{EtherVersion: a.opts.Version, SessionSurface: sessionSurface, Now: parityClock(), DataDir: dataDir, PayloadReplayGrace: 5 * time.Second, VerifyNativeProbe: os.Getenv("ETHER_VERIFY_NATIVE_PROBE") == "1", TracePlayback: tracePlayback, Listen: a.opts.fixtureListen})
+	}, cfg, playback.Options{SessionSurface: sessionSurface, Now: parityClock(), DataDir: dataDir, PayloadReplayGrace: 5 * time.Second, VerifyNativeProbe: os.Getenv("ETHER_VERIFY_NATIVE_PROBE") == "1", TracePlayback: tracePlayback, Listen: a.opts.fixtureListen})
 	if err != nil {
 		return fmt.Errorf("playback: %w", err)
 	}
@@ -421,6 +424,18 @@ func playbackEngine(a *App) core.Engine {
 		return a.opts.FixtureMedia
 	}
 	return parityEngine(a.media, a.opts.DataDir)
+}
+
+// playbackKeptNZB reads an NZB from the vault through the sources, which
+// prepare it for the release as they do a fetched one.
+func playbackKeptNZB(a *App, dataDir string) func(context.Context, core.Release) ([]byte, error) {
+	if a.opts.FixtureMedia != nil {
+		return nil
+	}
+	fetch := parityIndexer(a.sources, dataDir).FetchNZB
+	return func(ctx context.Context, release core.Release) ([]byte, error) {
+		return fetch(core.WithKeptNZBOnly(ctx), release)
+	}
 }
 
 func playbackFetchNZB(a *App, dataDir string) func(context.Context, core.Release) ([]byte, error) {

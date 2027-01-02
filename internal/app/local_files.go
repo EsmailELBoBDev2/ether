@@ -41,7 +41,7 @@ func (a *App) localMediaService() *localmedia.Service {
 		Bus:     a.clusterNode(),
 		OnAvailabilityChanged: func(core.LibraryID) {
 			if a.resolver != nil {
-				a.resolver.InvalidateDetailVariants()
+				a.resolver.OwnFilesChanged()
 			}
 		},
 		ExpandAllowedLibraries: a.expandLocalAllowedLibraries,
@@ -54,7 +54,7 @@ func (a *App) localMediaService() *localmedia.Service {
 				a.catalog.QueueLibraryMembershipRefresh(core.LocalCatalogueSource(id))
 			}
 			if a.resolver != nil {
-				a.resolver.InvalidateDetailVariants()
+				a.resolver.OwnFilesChanged()
 			}
 			if a.availability != nil {
 				a.availability.OwnFilesChanged()
@@ -289,6 +289,16 @@ func uncoveredLocalSidecars(streams, existing []core.StreamInfo) []core.StreamIn
 		}
 	}
 	return out
+}
+
+// closedLocalFiles is what playback and the resolver ask before they use a copy
+// kept from an earlier request.
+func (a *App) closedLocalFiles(ctx context.Context, user *core.User, guids []string) map[string]bool {
+	svc := a.localMediaService()
+	if svc == nil {
+		return nil // no Local files here, so none can be opened either
+	}
+	return svc.ClosedToViewer(ctx, user, guids)
 }
 
 func (a *App) hasOfflineLocalFile(ctx context.Context, req core.SearchRequest, reprobe bool) (offline, recovered bool) {

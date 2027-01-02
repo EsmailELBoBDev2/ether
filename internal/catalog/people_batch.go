@@ -270,6 +270,7 @@ func (c *Catalog) peopleVisibilityFromRows(ctx context.Context, items []core.Tit
 	if observed, ok := releases.Value(observedHomeReleaseKey{c}).(map[core.RatingKey]bool); ok {
 		parentCtx = context.WithValue(parentCtx, observedHomeReleaseKey{c}, observed)
 	}
+	ctx = c.judgeTogether(ctx, items)
 	for i := range items {
 		t := &items[i]
 		if parentPolicy && !c.visibleTitleAt(parentCtx, t) {

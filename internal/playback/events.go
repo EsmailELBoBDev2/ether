@@ -21,7 +21,9 @@ type Event struct {
 	At            time.Time
 	Error         string
 	ConsoleReason string
-	queryStats    context.Context
+	// Moved marks a stop of a play that goes on at another server.
+	Moved      bool
+	queryStats context.Context
 }
 
 // WithQueryStats carries the event producer's database accounting and origin into an observer.
@@ -90,6 +92,7 @@ func (m *Manager) emitEventContext(ctx context.Context, kind string, s *session,
 		if kind == "stop" {
 			s.mu.Lock()
 			ev.At = cmp.Or(s.appLeftAt, ev.At)
+			ev.Moved = s.moved
 			s.mu.Unlock()
 		}
 		ev.Session = s.snapshot(ev.At)
@@ -125,7 +128,9 @@ func (m *Manager) emitEventContext(ctx context.Context, kind string, s *session,
 	case "start":
 		m.emitSessionStarted(s, ev.Session)
 	case "stop":
-		m.emitSessionStopped(s, ev.Session)
+		if !ev.Moved {
+			m.emitSessionStopped(s, ev.Session)
+		}
 	case "error":
 		m.emitSessionFailedContext(ctx, s, ev.Session, "playback", err)
 	}
@@ -214,10 +219,12 @@ func (m *Manager) publishPlaybackAttempt(ctx context.Context, user *core.User, k
 	p := &core.PlaySession{
 		ID: randomID(16), UserID: user.ID, Username: userLabel(user), ClientID: caps.ClientID,
 		Key: key, Client: caps, StartedAt: started, LastActive: ended, AttemptOutcome: outcome,
+		PluginName: caps.PluginName,
 		Experience: &core.PlayExperience{Requested: true, RequestedAt: started, StartTime: -1, StartFailure: reason, AttemptMS: &elapsed},
 	}
 	if title != nil {
 		p.TitleName = displayTitle(title)
+		p.MediaClass = title.MediaClass
 	}
 	if trace := core.PlaybackRequestTrace(ctx); trace != "" {
 		m.recordTimelineByID(ctx, p.ID, TimelineEvent{

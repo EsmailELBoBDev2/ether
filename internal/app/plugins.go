@@ -737,6 +737,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		KindLiveSearch:             a.adapterKindLiveSearch(),
 		ResolveSources:             kindResolver.ResolveSources,
 		ResolveSourcesResult:       kindResolver.ResolveSourcesWithResult,
+		OpenRelease:                kindResolver.OpenPluginReleaseFile,
 		PeekUsenetCheck:            kindResolver.PeekUsenetCheck,
 		AdmitBackgroundUsenetCheck: admitUsenetCheck,
 		CachePut: func(ctx context.Context, pluginID, libraryKey, name string, data io.Reader) (string, error) {
@@ -858,6 +859,10 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	if studioSvc != nil {
 		mgr.OnUninstall(func(ctx context.Context, id string) { studioSvc.ForgetPlugin(ctx, id) })
 	}
+	// Every uninstall hook is registered: finish what a stop cut short.
+	if err := mgr.ResumeUninstalls(ctx); err != nil {
+		a.log.Warn("plugins: finish removals", "err", err)
+	}
 
 	// Event sources (SPEC §5.7): playback, watch state and notifications.
 	publish := func(ctx context.Context, ev plugins.Event) {
@@ -878,7 +883,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 				}
 			}
 			name := plugins.NormalizePlayback(ev.Kind, "")
-			if name == "" {
+			if name == "" || ev.Moved {
 				return
 			}
 			payload, _ := json.Marshal(map[string]any{"kind": ev.Kind})

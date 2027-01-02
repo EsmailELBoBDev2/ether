@@ -652,7 +652,7 @@ func (s *resumeStore) bumpLiveGenLocked(k resumeKey) uint64 {
 	return s.liveSequence
 }
 
-func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*probeCache) {
+func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, hash string, probe ...*probeCache) {
 	res := &core.Resolution{
 		Title:           rec.key,
 		ProfileIdentity: rec.profile,
@@ -670,7 +670,6 @@ func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*pr
 	var selection viewerProbeSelection
 	prev, hasPrev := s.live[k]
 	s.keepOtherProfileLocked(k, prev, rec.profile)
-	hash := nzbHash(nzb)
 	binding := boundProbeSelection(rec.release.SelectedFileScope(), rec.size, hash, torrentProbeIdentity(nzb))
 	sameFile := hasPrev && prev.releaseID == rec.release.ID && binding.matches(
 		boundProbeSelection(prev.res.Release.SelectedFileScope(), prev.size, prev.order.hash, torrentProbeIdentity(prev.res.NZB)))
@@ -685,7 +684,7 @@ func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*pr
 		}
 	} else if sameFile && prev.probe != nil {
 		pc = cloneProbeCache(prev.probe)
-		pc.nzbHash = nzbHash(nzb)
+		pc.nzbHash = hash
 		selection = openedViewerProbe(rec.release, nzb, pc.info.Size)
 	}
 	s.live[k] = resumeLive{
@@ -733,14 +732,19 @@ func (s *resumeStore) forgetOtherProfiles(match func(otherProfileCopy) bool) {
 // noteLive publishes a resume for the next prepare immediately. It supersedes
 // any save that has not published yet.
 func (s *resumeStore) noteLive(rec resumeRecord, nzb []byte, probe ...*probeCache) uint64 {
+	return s.noteLiveHashed(rec, nzb, nzbHash(nzb), probe...)
+}
+
+// noteLiveHashed is noteLive for a payload whose nzbHash is known.
+func (s *resumeStore) noteLiveHashed(rec resumeRecord, nzb []byte, hash string, probe ...*probeCache) uint64 {
 	s.freshMu.Lock()
 	defer s.freshMu.Unlock()
 	k := resumeKey{rec.userID, rec.key}
-	if !rec.supersedes(nzbHash(nzb), s.live[k].order) {
+	if !rec.supersedes(hash, s.live[k].order) {
 		return 0
 	}
 	gen := s.bumpLiveGenLocked(k)
-	s.storeLiveLocked(rec, nzb, probe...)
+	s.storeLiveLocked(rec, nzb, hash, probe...)
 	return gen
 }
 
@@ -751,7 +755,7 @@ func (s *resumeStore) refreshLiveTarget(gen uint64, rec resumeRecord, nzb []byte
 	if gen == 0 || s.liveGen[k] != gen || !rec.supersedes(nzbHash(nzb), s.live[k].order) {
 		return false
 	}
-	s.storeLiveLocked(rec, nzb)
+	s.storeLiveLocked(rec, nzb, nzbHash(nzb))
 	return true
 }
 
@@ -849,7 +853,7 @@ func (s *resumeStore) publishLive(gen uint64, rec resumeRecord, nzb []byte) {
 	if gen == 0 || s.liveGen[k] != gen || !rec.supersedes(nzbHash(nzb), s.live[k].order) {
 		return
 	}
-	s.storeLiveLocked(rec, nzb)
+	s.storeLiveLocked(rec, nzb, nzbHash(nzb))
 }
 
 func (s *resumeStore) rememberedResolution(userID int64, key core.RatingKey, profile core.QualityProfile, profileKey, original string, caps core.ClientCaps) *core.Resolution {

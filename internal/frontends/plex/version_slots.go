@@ -288,6 +288,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		(savedMedia == 0 || savedMedia == int64(t.Key)) &&
 		len(versions) > 0 && versions[0].Release.ID != resumedRel.ID &&
 		detailTrackRank(versions[0].Info) == detailTracksVerified {
+		pr.detailShowsAnother = pr.detailShowsAnother || pr.versionItemKey == t.Key
 		hasResumed = false
 		info = frontend.MediaInfo{Estimated: true}
 		slotInfo = info
@@ -378,16 +379,16 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	if compactMenu {
 		compactEntries = make([]compactPlexMenuEntry, 0, len(versions))
 	}
-	// A plain Play can arrive with exactly the same mediaIndex as an
-	// explicit pick. On iOS this can promote a remote tier over a local
-	// Auto file. Offer the other slots as picker rows before admission, as
-	// on Android Mobile. Keep their IDs, Part keys, source rates and labels.
-	// Never reinterpret an incoming selection or change a resumed choice.
-	iosLocalAuto := streams && pr.versionItemKey == t.Key && plexIOSClient(pr) &&
-		configuredAuto && versions[0].Release.GrantedLocalFile() && !hasResumed &&
-		!versions[0].Remembered && pin.admittedRelease == ""
-	mobileAutoOnly := (mobileDetail || mobileQueue || iosLocalAuto) && (ps == nil && !pin.frozen || ps != nil && ps.PreparedOnly) &&
-		selected == int64(t.Key) && len(versions) > 1 && configuredAuto
+	// A Plex app that is handed several files of one title picks one by their
+	// file facts and sends it like a viewer's pick (seen on Android phones and
+	// televisions and on iOS; no app is known to keep to Media@selected). So
+	// before anything is admitted only Auto carries facts, for every title an
+	// app can start, the next ones of a queue too. The other rows keep label
+	// and rate and can still be picked. The TV apps built on the web player
+	// cannot take a row without facts: their rows carry Auto's instead.
+	// Plezy builds a pick from its row's own facts, and library tools list them.
+	autoOnly := compactPlexVersionMenu(pr) && configuredAuto && len(versions) > 1 &&
+		(ps == nil && !pin.frozen || ps != nil && ps.PreparedOnly) && selected == int64(t.Key)
 	usedFiles := make(map[string]bool, len(versions))
 	appleTV := plexAppleTVClient(pr)
 	htmlTV := plexSmartTVClient(pr)
@@ -450,7 +451,8 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// own Play stays on Auto. HTML TV apps can't take that shape: a
 		// factless row keeps them from building MediaVersion.
 		listedChoice := isReleaseChoice(v.ID) && !htmlTV && (ps == nil || id != selected) && !autoFileRow(v)
-		tvOffer := tvAuto.known && !v.Auto && id != selected && (isReleaseChoice(v.ID) && !autoFileRow(v) || placeholderSlot(v))
+		tvOffer := tvAuto.known && !v.Auto && id != selected &&
+			((isReleaseChoice(v.ID) || autoOnly) && !autoFileRow(v) || placeholderSlot(v))
 		offered := v.Release
 		claimed := v.Info
 		appliedSlotProbe := false
@@ -527,14 +529,17 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			plexVersionDisplayMedia(v, t.Runtime).BitrateKbps > autoRate
 		manualOffer := listedChoice || (!v.Auto && id != selected && !autoFacts && (coldWebOffer || heavierThanAuto || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, playbackFacts))))
-		mobileManual := mobileAutoOnly && !v.Auto
-		manualOffer = manualOffer || mobileManual
+		// The web player and the desktop apps built on it resume their own
+		// mediaIndex only on a described row, so Auto's file keeps its facts
+		// there: equal to Auto's, it never wins over the first row.
+		withheld := autoOnly && !htmlTV && !v.Auto && !(plexWebPickerClient(pr) && autoFileRow(v))
+		manualOffer = manualOffer || withheld
 		// ReleaseChoiceSource appends the extra picker offers after the
 		// configured slots. Keep their labels and IDs, and reserve file facts
 		// for the chosen offer once it is admitted. Android ranks those facts
 		// for Watch even when a different Media is marked selected.
 		pickerOnly := hasReleaseChoices && listedChoice && id != selected
-		mobileFacts := !mobileManual && !pickerOnly && (mobileDetail || mobileSummary || mobileQueue) && v.Release.ID != "" && !placeholderSlot(v)
+		mobileFacts := !withheld && !pickerOnly && (mobileDetail || mobileSummary || mobileQueue) && v.Release.ID != "" && !placeholderSlot(v)
 		if mobileFacts {
 			v.Info = s.mobileReleaseFacts(t, v, pr)
 		}
@@ -625,7 +630,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			m.Part[0].Bitrate = m.Bitrate
 		}
-		if unbound || webPickerOnly || mobileManual || listedChoice && !mobileFacts {
+		if unbound || webPickerOnly || withheld || listedChoice && !mobileFacts {
 			// buildMedia supplies a default MKV container, even for an
 			// empty estimate. A manual offer must leave it unset.
 			m.Container = ""
@@ -646,6 +651,13 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			if streams && (!manualOffer || !facts.Estimated) {
 				facts = s.withCachedSidecars(ctx, pr.User, t, facts, &v.Release)
+			}
+			// Android and iOS apps fill the player's subtitle list from this
+			// row and do not read it again. A pick of a withheld row needs
+			// that list; its picture and sound stay withheld.
+			if withheld && !raw.Estimated && plexMobileOrTVBedrockClient(pr) {
+				facts = raw
+				facts.Streams = slices.DeleteFunc(slices.Clone(raw.Streams), func(st frontend.StreamInfo) bool { return st.Type != "subtitle" })
 			}
 			var active *frontend.PlaySession
 			if id == infoTarget || probedAuto {

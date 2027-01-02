@@ -191,6 +191,7 @@ func (p *liveTVPlacer) refreshMembers(ctx context.Context) {
 			return
 		}
 	}
+	asked := time.Now()
 	read, cancel := context.WithTimeout(ctx, time.Second)
 	nodes, err := a.cluster.AllNodes(read)
 	cancel()
@@ -203,6 +204,8 @@ func (p *liveTVPlacer) refreshMembers(ctx context.Context) {
 	others := slices.ContainsFunc(nodes, func(n cluster.Node) bool {
 		return n.ID != self && n.Live && (n.ServerEligible() || n.Caps.Roles.Has(config.RoleLiveTV))
 	})
+	a.notePlaceServers(nodes, silenceCounts)
+	a.noteMembers(nodes, asked, silenceCounts)
 	if others || silenceCounts {
 		a.liveTVAlone.Store(!others)
 	}
@@ -255,11 +258,15 @@ func (a *App) autoAssignLiveTV(ctx context.Context) {
 // Neither draining nor losing the chosen node removes the saved placement:
 // while it is unavailable, full servers serve Live TV, and they hand it back
 // when it returns.
+//
+// Placement outlives the signal that stops the server. Live TV ends when the
+// drain has handed the plays over (drainPrivate), or when the stop returned here
+// is called.
 func (a *App) startLiveTVPlacement(ctx context.Context) func() {
 	if !a.clustered() || a.livetv == nil {
 		return func() {}
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -276,7 +283,13 @@ func (a *App) startLiveTVPlacement(ctx context.Context) func() {
 			}
 		}
 	}()
-	return func() { cancel(); <-done }
+	asked := make(chan struct{})
+	go func() {
+		defer close(asked)
+		a.runPlaceQuestions(ctx)
+	}()
+	a.endLiveTV = func() { cancel(); <-done; <-asked }
+	return a.endLiveTV
 }
 
 // liveTVPlacer owns this node's Live TV placement lock. Only the placement
@@ -303,8 +316,9 @@ func newLiveTVPlacer(a *App) *liveTVPlacer {
 
 // step reconciles this node's Live TV ownership with placement once. A node that
 // loses the database gives Live TV up when the places of its streams at their
-// providers have run out, as another node may use them from then on. One that is
-// alone goes on. Either takes its lock again when the database is back.
+// providers have run out, as another node may use them from then on. While no node
+// reaches it, the others promise them (askPlaces). One that is alone goes on. Either takes its lock again when
+// the database is back.
 func (p *liveTVPlacer) step(ctx context.Context) {
 	a := p.a
 	a.autoAssignLiveTV(ctx)
@@ -312,7 +326,7 @@ func (p *liveTVPlacer) step(ctx context.Context) {
 	wanted, dedicated := a.liveTVWanted()
 	db := a.dbAvail.State() // once: it can come back between two looks
 	away := !db.Reachable
-	over := away && !a.liveTVAlone.Load() && p.now().Sub(db.DownSince) >= livetv.LoginPlaceFor
+	over := away && !a.liveTVAlone.Load() && p.now().Sub(a.placesPromisedAt(db.DownSince)) >= livetv.LoginPlaceFor
 	if !wanted || over || p.drainReleased(dedicated) {
 		p.release()
 		a.liveTVLockWait.Store(false)
@@ -348,6 +362,7 @@ func (p *liveTVPlacer) step(ctx context.Context) {
 	}
 	p.serving = true
 	a.liveTVRequests.Store(&lifecycle.Group{})
+	a.liveTVReleased.Store(false)
 	a.liveTVWorker.Store(true)
 	a.livetv.InvalidatePlacedGuide()
 	a.livetv.ReconcileEnabled()
@@ -393,6 +408,7 @@ func (p *liveTVPlacer) release() {
 		p.lock.Release()
 	}
 	p.serving, p.lock = false, nil
+	a.liveTVReleased.Store(true)
 	a.beatLiveTVPlacement()
 }
 

@@ -25,15 +25,6 @@ type WatchlistRevision struct {
 	Generation, Revision, Count int64
 }
 
-func ReadWatchlistRevision(ctx context.Context, db *sql.DB, id int64) (WatchlistRevision, error) {
-	var rev WatchlistRevision
-	err := db.QueryRowContext(ctx, `SELECT `+watchlistRevisionSQL+`,
-COALESCE((SELECT revision FROM watchlist_revisions WHERE user_id=?),0),
-COALESCE((SELECT item_count FROM watchlist_revisions WHERE user_id=?),0)`, id, id, id).
-		Scan(&rev.Generation, &rev.Revision, &rev.Count)
-	return rev, err
-}
-
 type WatchRevision struct {
 	Persisted int64
 	Pending   uint64

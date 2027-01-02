@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -428,6 +429,7 @@ type Manager struct {
 	runner           Runner
 	activeTranscodes atomic.Int32
 	seekPreviews     atomic.Pointer[Thumbnails]
+	encodeBehindAt   atomic.Int64 // UnixNano of the last encoding sample slower than its video
 	remoteDelivery   atomic.Pointer[func(RemoteDeliveryEvent)]
 	tempDir          string
 	// graphErr is the latest owner-visible reason a graph could not be built.
@@ -1058,6 +1060,24 @@ func randomHex(n int) string {
 // governor clamp or a lower rung is being encoded. All encoders sharing a
 // non-empty multiviewGroup share one slot. Caller holds m.mu.
 func (m *Manager) encodingLocked(except string) int {
+	current := m.sessions[except]
+	return m.countEncodingLocked(func(life *encoderLifetime) bool {
+		// planning a replacement; admission still requires old Close
+		return except != "" && current != nil && current.encoder == life
+	}, "")
+}
+
+// encodingWithoutLocked counts the videos converted for plays other than one:
+// its own encoder, running or still draining, and a slot held here for another
+// server's start of it, are left out.
+func (m *Manager) encodingWithoutLocked(session, play string) int {
+	return m.countEncodingLocked(func(life *encoderLifetime) bool {
+		// The source is written before the ID is claimed.
+		return life.id != "" && (life.id == session || play != "" && life.sourceID == play)
+	}, session)
+}
+
+func (m *Manager) countEncodingLocked(skip func(*encoderLifetime) bool, skipSlot string) int {
 	n := 0
 	var groups map[string]struct{}
 	addGroup := func(g string) {
@@ -1075,6 +1095,9 @@ func (m *Manager) encodingLocked(except string) int {
 			continue
 		}
 		countedHolders++
+		if skipSlot != "" && h.session == skipSlot {
+			continue
+		}
 		if h.multiviewGroup != "" {
 			addGroup(h.multiviewGroup)
 			continue
@@ -1085,8 +1108,8 @@ func (m *Manager) encodingLocked(except string) int {
 		n += m.downloadEncodes - countedHolders
 	}
 	for life := range m.encoders {
-		if current := m.sessions[except]; except != "" && current != nil && current.encoder == life {
-			continue // planning a replacement; admission still requires old Close
+		if skip(life) {
+			continue
 		}
 		if life.encoding.Load() || life.runs.Load() > 0 {
 			if life.multiviewGroup != "" {
@@ -1168,6 +1191,7 @@ func (m *Manager) StartHLS(ctx context.Context, req core.HLSRequest) (core.HLSSe
 
 func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encoderLifetime, hardwareSession string, warmAt ...int) (result core.HLSSession, resultErr error) {
 	setupStarted := time.Now()
+	life.sourceID = req.ActivitySourceID
 	defer life.finishWork()
 	defer func() {
 		if result == nil {
@@ -1185,7 +1209,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if req.RecoveryStart != nil {
 		return nil, ErrRecoveryUnsupported
 	}
-	m.awaitFirstLook(ctx)
+	m.prepareEncoder(ctx, req.Decision.EncodesVideo(req.Info))
 	hw := m.hardware()
 	var slateData []byte
 	if len(req.SlateText) > 0 {
@@ -1419,6 +1443,15 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if ValidCopyTimeline(req) {
 		adapt.FastStart, adapt.Governor, adapt.Ladder = false, false, false
 	}
+	// A VOD playlist may be read only once. Size processor-heavy
+	// HDR conversions before publishing either the base or any alternatives.
+	autoTone := !req.LiveInput && !req.ArchiveInput && !req.QualityPinned && req.Resume == nil && req.RecoveryStart == nil
+	if autoTone {
+		toneLimit := m.processorHDRLimit(hw, req.Info, d)
+		if toneLimit > 0 {
+			d = lowerEncodeDecision(runSpec{Info: req.Info, Decision: d}, toneLimit, lowerQualityForSpeed)
+		}
+	}
 	req.AdaptiveHLS = req.AdaptiveHLS && proto == core.ProtocolHLS && !req.LiveInput && v != nil
 	if req.AdaptiveHLS {
 		req.LazyStart, req.Continuous = true, true
@@ -1486,6 +1519,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			}
 		}
 		rungs = allowed
+	}
+	if autoTone && len(rungs) > 1 {
+		kept := slices.DeleteFunc(rungs[1:], func(r rung) bool {
+			return m.processorHDRLimit(hw, req.Info, r.decision) > 0
+		})
+		rungs = rungs[:1+len(kept)]
 	}
 	if checkLadderSpeed && (automaticLadder || req.SDRFallbackRungID != "") {
 		kept := rungs[:1]
@@ -2023,7 +2062,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		tracks = len(rungs) // one segment track per rung
 	}
 	if req.Resume != nil && plan != nil && total > 0 && startSeg >= total {
-		return nil, errors.New("transcode: resume segment outside authored timeline")
+		if startSeg > total {
+			return nil, errors.New("transcode: resume segment outside authored timeline")
+		}
+		// The viewer was handed the last segment, as after a skip to the end.
+		// Nothing follows it, and they may still go back: start at the last.
+		startSeg = total - 1
 	}
 
 	// One bounded packet sample provides representative copy bandwidth
@@ -2315,6 +2359,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	s.textSubtitleStreams = append([]int(nil), req.TextSubtitleStreams...)
 	s.textSubtitleSource = req.TextSubtitleSource
 	s.seekableTextSubtitles = req.SeekableTextSubtitles
+	s.initElsewhere = req.InitElsewhere
 	if s.textSubtitleSource == "" {
 		s.textSubtitleSource = req.ReleaseID
 	}

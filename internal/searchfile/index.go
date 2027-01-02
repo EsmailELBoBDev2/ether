@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 
 	"github.com/braedonsaunders/ether/internal/datafs"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -376,18 +377,5 @@ func (ix *Index) State() State {
 
 // Written returns the titles that were written since the file took its word.
 func (ix *Index) Written(ctx context.Context) ([]int64, error) {
-	rows, err := ix.db.QueryContext(ctx, `SELECT key FROM written ORDER BY key`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var keys []int64
-	for rows.Next() {
-		var key int64
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		keys = append(keys, key)
-	}
-	return keys, rows.Err()
+	return rowset.Values[int64](ix.db.QueryContext(ctx, `SELECT key FROM written ORDER BY key`))
 }

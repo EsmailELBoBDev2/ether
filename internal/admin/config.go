@@ -759,8 +759,16 @@ func mergeConfigSection(prev config.Config, field string, body []byte) (config.C
 	if len(perrs) > 0 {
 		return config.Config{}, perrs, nil
 	}
+	// The other sections were merged onto what the console is shown, which has values that
+	// are not stored: the built-in language model and the host's collections. They stay as
+	// they are stored.
 	if field == "llm" {
 		next.LLM = reconcileLLMWrite(prev.LLM, next.LLM, true)
+	} else {
+		next.LLM = prev.LLM
+	}
+	if field != "personalize" {
+		next.Personalize.HomeNetworkCollections = prev.Personalize.HomeNetworkCollections
 	}
 	if field == "availability" {
 		next.Availability.ApplyMode()

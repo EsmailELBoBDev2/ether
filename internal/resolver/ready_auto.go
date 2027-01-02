@@ -40,6 +40,12 @@ func (s *Service) PreparedLeads(ctx context.Context, req core.ResolveRequest, pr
 	source := *prepared
 	source.ProfileIdentity, source.PreparedAhead = "", true
 	search, mode := s.cachedSearchRequest(req.Title), readyAsk
+	req = s.withClientDeliveryBudget(req)
+	// Play takes a file from a library before it looks at anything else.
+	ahead, gone := s.localFileAhead(core.WithLocalResponse(ctx), req, search, dec.profile, prepared.Release)
+	if gone || ahead.ID != "" && !preparedMatchesRelease(prepared, ahead) {
+		return false
+	}
 	var named []core.Release
 	if waited {
 		mode |= readyAhead
@@ -47,7 +53,7 @@ func (s *Service) PreparedLeads(ctx context.Context, req core.ResolveRequest, pr
 			named, _, _ = live.playSnapshot()
 		}
 	}
-	return s.readyAuto(ctx, s.withClientDeliveryBudget(req), search, dec.profile, &source, named, nil, &Trace{}, mode) != nil
+	return s.readyAuto(ctx, req, search, dec.profile, &source, named, nil, &Trace{}, mode) != nil
 }
 
 // tallestAllowed reports that no other copy could have a larger picture under this
@@ -200,6 +206,7 @@ func (s *Service) readyAuto(ctx context.Context, req core.ResolveRequest, search
 	s.preferCachedUsenetPeers(attempt, req, ranked, &local)
 	rankAutoVideoCopy(ranked)
 	keepAudioFallbacksLast(ranked)
+	ranked = s.arrangeOneGamble(attempt, req, ranked, &local)
 	var baseline candidate
 	if prepared != nil {
 		baseline.rel = prepared.Release
@@ -235,6 +242,12 @@ func (s *Service) readyAuto(ctx context.Context, req core.ResolveRequest, search
 		// prepared ahead may start before that only when none can be better.
 		if mode&readyAhead == 0 && isPrepared && prepared.PreparedAhead && !hasSearch && !c.localFirst &&
 			!tallestAllowed(c, req, profile, selection.Options.MaxHeight) && !s.noLargerNamed(search, c.pictureTier()) {
+			continue
+		}
+		// A prepared next episode has the guard above, the owner's file plays
+		// as it is, and once the indexers had their time what is known decides.
+		if mode&readyAhead == 0 && !hasSearch && !c.localFirst && !(isPrepared && prepared.PreparedAhead) &&
+			!startsUnsearched(c, req, profile) {
 			continue
 		}
 		// Without a complete search, give discovery a chance to find a
@@ -445,6 +458,22 @@ func (s *Service) preparedReadyValid(ctx context.Context, titleKey core.RatingKe
 	return !s.usenetVerdictRejected(rel, payload) && s.checkReleaseChoice(ctx, rel, payload) == nil
 }
 
+// setAside says why Auto leaves rel out for now because of what an earlier
+// request learned of it, or "".
+func (s *Service) setAside(key core.RatingKey, rel core.Release) string {
+	switch {
+	case s.recentlyFailedRelease(rel), s.recentlyFailedForTitle(key, rel):
+		return "not tried: it failed a moment ago"
+	case s.isBadRelease(rel):
+		return "not tried: marked as bad"
+	case s.rejectedFor(key, rel):
+		return "not tried: turned down for this title"
+	case s.recentlyUncachedTorrent(rel):
+		return "not tried: the provider had no cached copy a moment ago"
+	}
+	return ""
+}
+
 // canReuseAutoWinner checks every candidate the ready release would bypass.
 // A health verdict can independently rule out a candidate, but lack of a
 // cached payload or probe is no evidence that it would fail playback.
@@ -467,26 +496,28 @@ func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, ind
 			!releaseparse.TorrentNeedsFileCacheConfirmation(lead.rel) && !releaseparse.TorrentNeedsFileCacheConfirmation(pick.rel) {
 			continue
 		}
-		ct := trace.Candidates[lead.trace]
-		failed := ct.Rejected && (ct.err == nil || permanentFailure(ct.err) ||
-			!ct.HealthChecked && permanentGrabFailure(ct.err))
-		if failed || s.recentlyFailedRelease(lead.rel) || s.isBadRelease(lead.rel) || s.rejectedFor(key, lead.rel) ||
-			s.recentlyFailedForTitle(key, lead.rel) || s.recentlyUncachedTorrent(lead.rel) {
+		ct := &trace.Candidates[lead.trace]
+		if ct.Rejected && (ct.err == nil || permanentFailure(ct.err) ||
+			!ct.HealthChecked && permanentGrabFailure(ct.err)) {
 			continue
 		}
-		if i > index && lead.playbackSlowness > pick.playbackSlowness {
+		if why := s.setAside(key, lead.rel); why != "" {
+			// A better copy that is passed over says why.
+			if i < index && ct.Reason == "" {
+				ct.Reason = why
+			}
 			continue
 		}
 		if i < index && s.preferredIPTV(lead.rel) && !pick.rel.IsIPTVVOD() {
 			return false
 		}
-		if i < index && (lead.playbackSlowness < pick.playbackSlowness || lead.autoVideo < pick.autoVideo) {
+		if i < index && lead.autoVideo < pick.autoVideo {
 			return false
 		}
 		if cachedUsenetPrecedes(pick, lead) && i > index {
 			continue
 		}
-		if i < index && (!sameQuality(lead, pick) || cachedUsenetPrecedes(lead, pick)) || pick.rel.Score < lead.rel.Score-margin {
+		if i < index && (!sameQuality(lead, pick) || compareQualityRanks(lead, pick) < 0 || cachedUsenetPrecedes(lead, pick)) || pick.rel.Score < lead.rel.Score-margin {
 			return false
 		}
 	}

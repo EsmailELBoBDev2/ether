@@ -148,8 +148,11 @@ func becauseYouWatched(ts *Taste, t *core.Title) tasteReason {
 
 // remainingRuntime is how much is left to watch: the title's runtime
 // (episode runtime for a show) minus the resume offset when in progress.
-// Zero when unknown or already finished.
+// Zero when unknown, already finished or displayed by the client.
 func (e *Engine) remainingRuntime(ctx context.Context, user *core.User, t *core.Title) time.Duration {
+	if core.ClientShowsFinishTime(ctx) {
+		return 0
+	}
 	ctx = core.WithCatalogViewer(ctx, user)
 	if t.Type == core.TypeShow {
 		if rem := e.nextEpisodeRuntime(ctx, user, t); rem > 0 {

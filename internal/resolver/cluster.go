@@ -25,6 +25,7 @@ import (
 //	pin:<rating key>   reload that title's owner pin (pinned, unpinned or
 //	                   its last status changed)
 //	vchoice:<uid>:<rk> reload that viewer's remembered version choice
+//	ownfiles[:<rating key>] forget what was seen of the owner's files
 //	relset:<rating key> reload that title's release set (release_set.go)
 
 // SetBus connects the cluster bus (nil disconnects). A standalone server
@@ -82,6 +83,7 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 		}
 		s.relSets.mu.Unlock()
 		s.clearReleaseTitlesMem()
+		s.forgetOwnFiles(0)
 		s.loadPersisted(ctx)
 		s.queueChapterRefresh()
 		return
@@ -101,6 +103,9 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 			} else {
 				s.loadRejections(ctx)
 			}
+		case "ownfiles":
+			title, _ := strconv.ParseInt(arg, 10, 64)
+			s.forgetOwnFiles(core.RatingKey(title))
 		case "title-blocks":
 			s.loadTitleBlocks(ctx)
 			s.InvalidateDetailVariants()

@@ -115,6 +115,7 @@ type playSession struct {
 	observedState  string
 	observedAt     time.Time
 	directDelivery directDeliveryWindow
+	sourceClock    *sourceClock // use directClock
 
 	unavailableSubtitleID string
 
@@ -153,6 +154,8 @@ type playSession struct {
 	multiviewTile                            int
 	trickplayCurrent                         trickplayOfferKey
 	trickplayPublished                       trickplayOfferKey
+	trickplayPointed                         int // 1 + the slot somebody last asked for, until it is told
+	trickplayPointedTold                     time.Time
 	trickplayLastPublish                     time.Time
 	trickplayGenerating                      bool
 	trickplayRefreshSeq, trickplayAppliedSeq uint64
@@ -433,7 +436,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	if e != nil {
 		var capErr *frontend.ProviderConnectionCapError
 		if errors.As(e, &capErr) {
-			sendProviderConnectionCap(w, requestDevice(r).Language)
+			sendProviderConnectionCap(w, e, requestDevice(r).Language)
 			return
 		}
 		if b.ChannelID != "" {
@@ -737,6 +740,11 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		return
 	}
 	i.carryStalls(ps, time.Now())
+	if err := i.keepPlan(r.Context(), ps); err != nil {
+		stop()
+		i.failFor(w, v, err, r)
+		return
+	}
 	i.registerPlaySession(ps)
 	send(w, 200, p)
 	projectedAt := time.Now()
@@ -812,6 +820,9 @@ func (i *instance) session(w http.ResponseWriter, r *http.Request) (*frontend.Vi
 		}
 	}
 	i.mu.Unlock()
+	if s == nil {
+		s = i.resumePlan(r.Context(), id, "", v.ID, dev.ID, scope)
+	}
 	if s == nil || s.viewer != v.ID || s.device != dev.ID || s.scope != scope {
 		problem(w, 404, "not-found", "session_not_found")
 		return nil, nil
@@ -871,6 +882,9 @@ func (s *playSession) publishPlanState(kind string) {
 	if kind == "plan" {
 		s.lastPlanEvent = time.Now()
 		if s.trickplayCurrent != s.trickplayPublished {
+			if s.trickplayPointedReadyLocked() {
+				s.trickplayPointed, s.trickplayPointedTold = 0, s.lastPlanEvent
+			}
 			s.trickplayPublished = s.trickplayCurrent
 			s.trickplayLastPublish = s.lastPlanEvent
 		}
@@ -1007,6 +1021,13 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		s.commandMu.Lock()
 	}
 	defer s.commandMu.Unlock()
+	defer func() {
+		if b.Kind != "stop" {
+			if err := i.keepPlan(r.Context(), s); err != nil {
+				slog.WarnContext(r.Context(), "Vela playback plan update failed", "session", s.id, "error", err)
+			}
+		}
+	}()
 	if b.ReusePublishedOutput != nil {
 		if b.Kind != "seek" {
 			problem(w, 400, "request", "invalid_request")
@@ -1080,7 +1101,9 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		s.stopping = true
 		defer func() { s.stopping = false }()
 		var e error
-		if !s.stopPort(w, func() { e = i.host.Sessions.Stop(r.Context(), i.access(r, v), id) }) {
+		if !s.stopPort(w, func() {
+			e = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error { return i.host.Sessions.Stop(ctx, i.access(r, v), id) })
+		}) {
 			return
 		}
 		if e != nil {
@@ -1212,10 +1235,12 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 				var err error
 				if !s.stopPort(w, func() {
 					access := i.access(r, v)
-					err = i.host.Sessions.Report(r.Context(), access, id, frontend.Timeline{Position: duration, Duration: duration, State: "ended", UserAction: true})
-					if err == nil {
-						err = i.host.Sessions.Stop(r.Context(), access, id)
-					}
+					err = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
+						if e := i.host.Sessions.Report(ctx, access, id, frontend.Timeline{Position: duration, Duration: duration, State: "ended", UserAction: true}); e != nil {
+							return e
+						}
+						return i.host.Sessions.Stop(ctx, access, id)
+					})
 				}) {
 					return
 				}
@@ -1822,6 +1847,29 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	return s.portSnapshot(w, func(copy *playSession) { i.refreshRestartedOutput(r.Context(), i.access(r, v), id, copy) }), nil
 }
 
+// playerSeekReasons are why Vela's player jumps: what the viewer did, what the
+// device asked for, or what Vela did by itself.
+var playerSeekReasons = []string{"step", "timeline", "timeline-select", "timeline-hold", "live", "start-over", "chapter", "system", "recovery", "reopen", "window", "player"}
+
+// playerSeekAttrs is a jump as the log tells it, nil without one.
+func playerSeekAttrs(raw json.RawMessage) []any {
+	var seek *struct {
+		Reason                 string
+		FromSeconds, ToSeconds float64
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &seek) != nil || seek == nil {
+		return nil
+	}
+	reason := seek.Reason
+	if !slices.Contains(playerSeekReasons, reason) {
+		reason = "other"
+	}
+	at := func(sec float64) time.Duration {
+		return durationFromSeconds(min(sec, (30 * 24 * time.Hour).Seconds())).Round(time.Millisecond)
+	}
+	return []any{"seek", reason, "seekFrom", at(seek.FromSeconds), "seekTo", at(seek.ToSeconds)}
+}
+
 func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	v, s := i.session(w, r)
 	if s == nil {
@@ -1833,7 +1881,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		ThroughputBps                              json.RawMessage
 		State, SelectedPathID                      string
 		AudioTrackID, SubtitleTrackID, Error       json.RawMessage
-		AudioShaping                               json.RawMessage
+		AudioShaping, Seek                         json.RawMessage
 	}
 	if body(r, &b) != nil {
 		problem(w, 400, "request", "invalid_request")
@@ -2012,7 +2060,8 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	if shapingChanged {
 		s.plan["audioShaping"] = shaping
 	}
-	if b.State != s.observedState {
+	seek := playerSeekAttrs(b.Seek)
+	if b.State != s.observedState || seek != nil {
 		attrs := []any{"session", s.id, "state", b.State, "previous", s.observedState, "position", pos.Round(time.Millisecond)}
 		if !s.observedAt.IsZero() {
 			attrs = append(attrs, "after", time.Since(s.observedAt).Round(time.Millisecond))
@@ -2020,8 +2069,10 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		if clientError != nil {
 			attrs = append(attrs, "errorClass", clientError.Class)
 		}
-		slog.Info("vela player state", attrs...)
-		s.observedState, s.observedAt = b.State, time.Now()
+		slog.Info("vela player state", append(attrs, seek...)...)
+		if b.State != s.observedState {
+			s.observedState, s.observedAt = b.State, time.Now()
+		}
 	}
 	tracksChanged := subtitleIndex != nil && s.plan["selectedSubtitleTrackId"] != subtitleID
 	if subtitleIndex != nil {

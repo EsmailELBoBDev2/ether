@@ -10,6 +10,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -323,21 +324,8 @@ func sameScheduleRevision(a, b Job) bool {
 }
 
 func (s *Store) pendingOneOffUsers(ctx context.Context, now time.Time) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT user_id FROM livetv_dvr_jobs WHERE rule_id='' AND (status IN (?,?) AND end_ms>? OR status=? AND end_ms>?)`,
-		string(JobScheduled), string(JobConflict), now.UnixMilli(), string(JobSkipped), now.Add(-returning).UnixMilli())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var u int64
-		if err := rows.Scan(&u); err != nil {
-			return nil, err
-		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
+	return rowset.Values[int64](s.db.QueryContext(ctx, `SELECT DISTINCT user_id FROM livetv_dvr_jobs WHERE rule_id='' AND (status IN (?,?) AND end_ms>? OR status=? AND end_ms>?)`,
+		string(JobScheduled), string(JobConflict), now.UnixMilli(), string(JobSkipped), now.Add(-returning).UnixMilli()))
 }
 
 // planChannels returns nil for a rule that can match any channel and an

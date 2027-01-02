@@ -45,7 +45,7 @@ func (s *recoverySession) resolve(ctx context.Context, n int) (*bufferedSession,
 			return nil, errLocalFallbackActive
 		}
 		for _, old := range x.previous {
-			if n >= 0 && int64(n) < old.supersededAt {
+			if old.holds(n) {
 				s.r.mu.Unlock()
 				return old, nil
 			}
@@ -55,7 +55,7 @@ func (s *recoverySession) resolve(ctx context.Context, n int) (*bufferedSession,
 			s.r.mu.Unlock()
 			return out, nil
 		}
-		if n >= 0 && x.output != nil && int64(n) < x.output.supersededAt {
+		if x.output != nil && x.output.holds(n) {
 			out := x.output
 			s.r.mu.Unlock()
 			return out, nil
@@ -126,7 +126,7 @@ func (s *recoverySession) fetch(w http.ResponseWriter, q *http.Request, rung str
 			response.status == http.StatusConflict ||
 			response.status == http.StatusGatewayTimeout ||
 			response.status == http.StatusGone
-		rec, lookupErr := s.r.o.Placement.Lookup(ctx, s.route.Fence.Session)
+		rec, lookupErr := s.r.heldRecord(ctx, s.route.Fence.Session)
 		if lookupErr == nil && rec.Authority && !rec.Retired && out.allowedFence(rec.Fence, n) && finished && !response.overflow && !retry {
 			guarded := s.r.fencedDeliveryResolved(w, q, out.route, func() (Route, error) { return out.retainedDeliveryRoute(ctx, n) })
 			defer guarded.Close()

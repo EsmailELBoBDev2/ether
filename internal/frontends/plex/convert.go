@@ -1220,7 +1220,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			req.PlayedSelector = resumed.selector
 			relCopy := resumed.rel
 			req.PlayedReleaseRecord = &relCopy
-			if withStreams && s.state() != nil {
+			if (withStreams || pageState != nil) && s.state() != nil {
 				if pageState != nil {
 					req.ResumePlayback = pageState[t.Key].ViewOffset > 0
 				} else {
@@ -1920,6 +1920,10 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 	if partID == int64(key) {
 		partID = 0
 	}
+	// An estimate names no track an app could have been given elsewhere.
+	if u != nil && !info.Estimated && !info.ExternalProbe && !info.StreamListIncomplete && len(info.Streams) > 0 {
+		s.listed.add(u.ID, key)
+	}
 	var out []model.Stream
 	var src []int
 	audioSelected := -1
@@ -2085,6 +2089,10 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 			}
 			if i == subSelected {
 				ps.Selected = model.Ptr(true)
+			} else if sel.subtitleSet {
+				// Apple TV turns on a track marked default. Once Ether has
+				// chosen, only its choice may keep the file's mark.
+				ps.Default = nil
 			}
 			ps.DisplayTitle = subtitleDisplayTitle(st)
 			ps.ExtendedDisplayTitle = extendedTitle(st, ps.DisplayTitle, strings.ToUpper(plexCodec(st.Codec)))
@@ -2559,6 +2567,8 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		if o.media {
 			if o.onDeck {
 				ctx = s.withDetailedReleasePage(ctx, pr, ts)
+			} else {
+				ctx = s.withHubReleaseSetPage(ctx, pr, ts)
 			}
 			ctx = s.withHubVersionPage(ctx, pr, ts)
 			if o.batchOnDeckVersions {

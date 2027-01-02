@@ -70,7 +70,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		// Preserve early-warmed open/probe across a health-check timeout so a
 		// lastResort promotion can reuse it instead of re-opening from scratch;
 		// selectInitialSource's defer closes any unused warm handle on return.
-		if !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(context.Cause(ctx), core.ErrPlaybackSourceTimeout) {
 			planVerdict(false, time.Since(checkStarted))
 		}
 	}()
@@ -186,6 +186,11 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	// STAT-untrusted mode (BODY probes widened across the spread) is never
 	// staged: its BODY probes are the real check.
 	sample := func(ctx context.Context, files []*postedFile) statResult {
+		// A Play has nothing to ask the servers about files that lie on the
+		// disk. Other checks ask what the servers have.
+		if core.AttendedPlay(ctx) && e.allOnDisk(releaseID, files) {
+			return statResult{files: files}
+		}
 		started := time.Now()
 		repair := func(ref slotRef) bool { return e.repairHealthSample(ctx, rel, ref, fo) }
 		if staged == nil {
@@ -501,6 +506,26 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	backgroundLog = true
 	awaitOpening()
 	return true, nil
+}
+
+// allOnDisk reports files whose every article the disk cache holds. Only the
+// cache's own index is asked, so a Play waits for nothing here; a cache that
+// servers share can't tell that way and answers no.
+func (e *Engine) allOnDisk(cacheID string, files []*postedFile) bool {
+	cache, ok := e.cache.(hasCache)
+	index, listed := e.cache.(listedCache)
+	// Asking for the first article has the cache list the release.
+	if !ok || !listed || cacheID == "" || len(files) == 0 || !cache.Has(cacheID, files[0].cacheSlot(0)) {
+		return false
+	}
+	for _, pf := range files {
+		for i := range pf.numSlots() {
+			if !index.Listed(cacheID, pf.cacheSlot(i)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func sameFiles(a, b []*postedFile) bool {

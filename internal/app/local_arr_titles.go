@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -116,19 +117,9 @@ func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefi
 			LEFT JOIN arr_scan_title_revisions r ON r.source_id=m.source_id AND r.arr_id=m.arr_id
 			ORDER BY m.arr_id`
 		rows, err := a.db.QueryContext(ctx, query, args...)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		var out []title
-		for rows.Next() {
-			var t title
-			if err := rows.Scan(&t.id, &t.key, &t.revision); err != nil {
-				return nil, err
-			}
-			out = append(out, t)
-		}
-		return out, rows.Err()
+		return rowset.Collect(rows, err, func(t *title) error {
+			return rows.Scan(&t.id, &t.key, &t.revision)
+		})
 	}()
 	if err != nil {
 		return err

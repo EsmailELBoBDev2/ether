@@ -79,8 +79,7 @@ func (p *serverPair) addConversionServer(t *testing.T) *conversionServer {
 		return strings.HasPrefix(why, "ffmpeg did not tell")
 	}
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
-		var roles string
-		if err := p.apps[0].db.QueryRowContext(ctx, `SELECT roles FROM placement_targets WHERE node=?`, id).Scan(&roles); err == nil && strings.Contains(roles, "transcode") && !unknown() && p.apps[0].deployment.getPlayback() != nil {
+		if !unknown() && p.apps[0].reachesConverter(ctx, id) {
 			return server
 		}
 		if time.Now().After(deadline) {
@@ -146,25 +145,16 @@ func TestFilmGoesOnWhenTheServerThatConvertsItIsLost(t *testing.T) {
 	if len(segments) < 8 {
 		t.Fatalf("%d segments", len(segments))
 	}
-	// An app asks for the next segment once a second here, and again when it
-	// is told to.
+	// An app asks for the next segment once a second here. It is never told of
+	// an error: a web player ends on one.
 	next := 0
 	play := func() {
 		t.Helper()
 		if next == len(segments) {
 			t.Fatal("the film is over")
 		}
-		for deadline := time.Now().Add(time.Minute); ; {
-			app.next = 0
-			resp := app.request(ctx, http.MethodGet, segments[next], "")
-			body, err := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if err == nil && resp.StatusCode == http.StatusOK && len(body) > 0 {
-				break
-			}
-			if resp.StatusCode != http.StatusServiceUnavailable || time.Now().After(deadline) {
-				t.Fatalf("segment %d: %d %v %.100s", next, resp.StatusCode, err, body)
-			}
+		if body := call(http.MethodGet, segments[next], ""); len(body) == 0 || t.Failed() {
+			t.Fatalf("segment %d: %d bytes", next, len(body))
 		}
 		next++
 	}

@@ -29,7 +29,7 @@ func (a *App) clusterVault(ctx context.Context, local vault.Store, shared bool) 
 		return local
 	}
 	var peer vault.FramePeer
-	if !shared && a.deployment != nil && !a.deployment.autoManaged {
+	if !shared && a.deployment != nil {
 		peer = a.vaultExchange
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /private/vault/{key}", func(w http.ResponseWriter, req *http.Request) {

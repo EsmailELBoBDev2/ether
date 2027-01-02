@@ -169,9 +169,11 @@ func (s *Session) IndependentSegments() bool { return s.segmentsIndependent }
 type sessionInput struct {
 	releaseID              string
 	silenceAudio           bool // one replacement run only; later live reconnects retry source audio
+	soundEnd               soundEnd
 	textSubtitleStreams    []int
 	textSubtitleSource     string
 	seekableTextSubtitles  bool
+	initElsewhere          bool       // the player holds another server's init
 	burn                   *burnTrack // the text track burned into the picture
 	softSubtitleStream     *int
 	softSubtitleInputIndex int
@@ -502,7 +504,6 @@ type run struct {
 	pollNext            int             // next playlist segment the watcher has yet to consume
 	pollDisk            chan struct{}   // fences unlocked file work before a replacement can reuse paths
 	playlist            playlistCache   // the watcher's last parse of ffmpeg's playlist
-	copyCut             relayCopyClock  // read only under Session.mu
 	hevcInBand          hevcInBandTrack // owned by the output collector
 	relayCopyInitReady  bool
 	textSubtitles       map[int]*textSubtitleRead
@@ -573,6 +574,13 @@ func (r *run) next() int {
 		return r.startSeg
 	}
 	return r.maxDone + 1
+}
+
+// Runs is how many times an encoder has been started for this session.
+func (s *Session) Runs() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runSeq
 }
 
 // ID implements core.HLSSession.

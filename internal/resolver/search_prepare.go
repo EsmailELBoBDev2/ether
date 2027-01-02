@@ -69,6 +69,11 @@ type searchPreparation struct {
 	// viewer may have. aheadStands: nobody has named a larger one in time.
 	ahead       *core.Release
 	aheadStands bool
+	// held are the copies Ether holds that did not reach the cutoff, so that
+	// Play asks the indexers first. heldStands: none of them named a copy in
+	// time (guarded by mu).
+	held       []core.Release
+	heldStands bool
 	// slotOffer names the release a cold version slot would play from the
 	// rows that have arrived, whatever its availability. Its health check
 	// runs while slower indexers finish; slotResults is the snapshot the
@@ -323,6 +328,7 @@ func (p *searchPreparation) arrived(batch []core.Release) {
 		return
 	}
 	p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
+	preferFittingCopies(p.ranked, "")
 	p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked, nil)
 	rankAutoVideoCopy(p.ranked)
 	keepAudioFallbacksLast(p.ranked)
@@ -590,6 +596,29 @@ func (p *searchPreparation) aheadResults() []core.Release {
 	return append([]core.Release{*p.ahead}, slices.DeleteFunc(slices.Clone(p.all), func(r core.Release) bool { return r.ID == p.ahead.ID })...)
 }
 
+// heldResults ends the wait of a Play that holds a copy once its startup budget
+// has passed since asked without any indexer naming one. Once rows have
+// arrived, overdueResults decides.
+func (p *searchPreparation) heldResults(asked time.Time) []core.Release {
+	if len(p.held) == 0 || time.Since(asked) < playStartDeadline {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.all) > 0 {
+		return nil
+	}
+	p.heldStands = true
+	return slices.Clone(p.held)
+}
+
+// heldHandover reports that this Play stopped waiting for a copy it holds.
+func (p *searchPreparation) heldHandover() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.heldStands
+}
+
 func (p *searchPreparation) readyResults(round *sourceRound) []core.Release {
 	return p.readyResultsWithin(round, p.discoveryHandoffWindow())
 }
@@ -626,6 +655,7 @@ func (p *searchPreparation) readyResultsWithin(round *sourceRound, window time.D
 	}
 	if len(p.ranked) > 1 {
 		p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
+		preferFittingCopies(p.ranked, "")
 		p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked, nil)
 		rankAutoVideoCopy(p.ranked)
 		keepAudioFallbacksLast(p.ranked)
@@ -1278,6 +1308,12 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 				ready = p.aheadResults()
 				why = "nobody named a larger picture than the prepared one in time"
 			}
+			held := false
+			if len(ready) == 0 {
+				ready = p.heldResults(p.started)
+				why = "no indexer named a copy in time for the one Ether holds"
+				held = len(ready) > 0
+			}
 			if len(ready) > 0 {
 				if ctx.Err() != nil {
 					if ls.detachLeader() {
@@ -1296,7 +1332,8 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 					publishMu.Lock()
 					locked = true
 				}
-				if locked && !finished && (core.SeasonLookupFrom(ctx) == nil || req.Type != core.TypeEpisode || req.Episode <= 0) {
+				// A held copy names nothing about what the indexers list.
+				if locked && !finished && !held && (core.SeasonLookupFrom(ctx) == nil || req.Type != core.TypeEpisode || req.Episode <= 0) {
 					batch, _, _, _ := ls.snapshot()
 					entry := searchCacheEntry{
 						req: req, results: batch,
@@ -1436,6 +1473,10 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 			return p.followPlaySearch(ls, ready), nil
 		}
 		if ready := p.aheadResults(); len(ready) > 0 {
+			return p.followPlaySearch(ls, ready), nil
+		}
+		// A search joined late has had part of its time already.
+		if ready := p.heldResults(p.started.Add(remaining - playStartDeadline)); len(ready) > 0 {
 			return p.followPlaySearch(ls, ready), nil
 		}
 		if overdue && (len(results) > 0 || !p.search.AnimeEpisode() || p.search.AnimeNames() == nil) {

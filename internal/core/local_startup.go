@@ -239,6 +239,32 @@ func RunLocalStartupIO[T any](ctx context.Context, checkRoot func() error, clean
 	default:
 		return value, ErrStreamLimit
 	}
+	limit := time.NewTimer(LocalStartupLimit)
+	defer limit.Stop()
+	return runLocalIO(ctx, localStartupWorkers, limit.C, checkRoot, cleanup, call)
+}
+
+// RunBoundedLocalIO gives optional file reads their own slots. Waiting for
+// a slot and reading the file share one local startup limit.
+func RunBoundedLocalIO[T any](ctx context.Context, workers chan struct{}, call func(context.Context) (T, error)) (value T, err error) {
+	ctx, cancel := context.WithTimeout(ctx, LocalStartupLimit)
+	defer cancel()
+	select {
+	case workers <- struct{}{}:
+	case <-ctx.Done():
+		return value, ctx.Err()
+	}
+	return runLocalIO(ctx, workers, nil, nil, nil, func() (T, error) {
+		if err := ctx.Err(); err != nil {
+			var zero T
+			return zero, err
+		}
+		return call(ctx)
+	})
+}
+
+// A late call keeps its slot through cleanup.
+func runLocalIO[T any](ctx context.Context, workers chan struct{}, limit <-chan time.Time, checkRoot func() error, cleanup func(T), call func() (T, error)) (value T, err error) {
 	type outcome struct {
 		value T
 		err   error
@@ -247,7 +273,7 @@ func RunLocalStartupIO[T any](ctx context.Context, checkRoot func() error, clean
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
-		defer func() { <-localStartupWorkers }()
+		defer func() { <-workers }()
 		value, err := call()
 		select {
 		case result <- outcome{value, err}:
@@ -257,8 +283,6 @@ func RunLocalStartupIO[T any](ctx context.Context, checkRoot func() error, clean
 			}
 		}
 	}()
-	limit := time.NewTimer(LocalStartupLimit)
-	defer limit.Stop()
 	var ticks <-chan time.Time
 	if checkRoot != nil {
 		ticker := time.NewTicker(time.Second)
@@ -271,7 +295,7 @@ func RunLocalStartupIO[T any](ctx context.Context, checkRoot func() error, clean
 			return r.value, r.err
 		case <-ctx.Done():
 			return value, ctx.Err()
-		case <-limit.C:
+		case <-limit:
 			return value, fmt.Errorf("%w: the file did not answer within %s", ErrSourceUnavailable, LocalStartupLimit)
 		case <-ticks:
 			if err := checkRoot(); err != nil {

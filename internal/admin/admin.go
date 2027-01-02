@@ -190,6 +190,7 @@ type Deps struct {
 	ParentGroupKids     func(context.Context) (map[string][]int64, error)
 	ClearProfileHistory func(context.Context, int64) error
 	MyKids              MyKids
+	AppSettings         frontend.AppSettings
 	WatchTogether       WatchTogetherRooms
 	CreateDLNAGuest     func(context.Context) (*core.Viewer, error)
 	LocalIdentity       *identity.Local
@@ -413,7 +414,9 @@ type Deps struct {
 	PluginArtwork     func(context.Context, string, string) ([]byte, string, error)
 	// TitleSchedules backs the catalogue drawer's episode and release tabs;
 	// nil disables them.
-	TitleSchedules      TitleSchedules
+	TitleSchedules TitleSchedules
+	// OwnEpisodeFile reports that one of the owner's files plays this episode.
+	OwnEpisodeFile      func(ctx context.Context, show core.RatingKey, season, episode int) bool
 	CatalogVisibility   func(context.Context, []core.LibraryExclusion, string, core.LibraryID) (any, error)
 	LibraryBrowseFilter func(context.Context, core.LibraryID, core.Filter) (core.Filter, error)
 	// WaitingReleaseKeys are in-window movies still hidden from viewers.
@@ -748,6 +751,8 @@ func (h *Handler) routes() *route.Mux {
 	api("GET /api/profile-photo/{id}/{tag}", h.handleProfilePhoto)
 	api("PUT /api/users/{id}/profile", h.handleOwnerProfile)
 	api("DELETE /api/users/{id}/history", h.handleClearProfileHistory)
+	api("GET /api/viewers/{id}/app-settings", h.handleViewerAppSettings)
+	api("PUT /api/viewers/{id}/app-settings", h.handleViewerAppSettings)
 	mux.HandleFunc("GET /api/me/content-guide", h.handleMyContentGuide)
 	mux.HandleFunc("PUT /api/me/content-guide", h.handleMyContentGuide)
 	mux.HandleFunc("GET /api/me/kids/{id}/policy", h.handleMyKidPolicy)

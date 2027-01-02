@@ -154,6 +154,10 @@ type HLSRequest struct {
 	RestartSegment  *int          `json:"-"`
 	Ramp            HLSRamp       `json:",omitzero"`
 	Resume          *HLSResume    `json:",omitempty"`
+	// InitElsewhere: the player holds the init segment of another encoder, which
+	// this one takes the film over from, so every keyframe of fMP4 video has
+	// to carry its own parameter sets.
+	InitElsewhere bool `json:"-"`
 	// RecoveryStart is trusted composition only; nil preserves legacy behavior.
 	RecoveryStart *RecoveryStart `json:",omitempty"`
 
@@ -171,6 +175,8 @@ type HLSRequest struct {
 	// SoftSubtitleStream, when set, asks the encoder to expose this embedded
 	// text stream as ASS alongside its ordinary media output.
 	SoftSubtitleStream *int
+	// SelectedSubtitle is the viewer selection, including out-of-band text.
+	SelectedSubtitle *int `json:"-"`
 	// TextSubtitleStreams tees embedded text tracks from the HLS video input.
 	TextSubtitleStreams []int `json:",omitempty"`
 	// TextSubtitleSource is the host-verified file revision for durable cue windows.
@@ -421,6 +427,9 @@ type PlaySession struct {
 	// VelaLive contains accepted player telemetry for the Plex projection.
 	VelaLive   *VelaLivePlayback `json:"-"`
 	LiveGenres string            `json:"-"` // Normalized guide genres when the channel was tuned.
+	// LiveHistoryPart distinguishes the active portions of a live URL that
+	// survived an idle release. The frontend still uses the public play ID.
+	LiveHistoryPart string `json:"-"`
 	// InputFailure is the last source or encoder failure that interrupted this play.
 	InputFailure string `json:"-"`
 	// DeliveredOutput describes the most recent output that served media.
@@ -479,6 +488,8 @@ type PlaySession struct {
 	// Status for the admin dashboard and /status/sessions, filled on the
 	// snapshots Playback returns.
 	TitleName        string       // "Movie (2024)" or "Show - S01E02 - Episode"
+	MediaClass       MediaClass   `json:"mediaClass,omitempty"`
+	PluginName       string       `json:"pluginName,omitempty"`
 	LiveChannel      *LiveChannel `json:"liveChannel,omitempty"` // selected channel, including when programme metadata is available
 	Username         string       // user display name
 	Client           ClientCaps   // the client's product, device and limits
@@ -522,6 +533,9 @@ type PlaySession struct {
 	// ViewOffset is the client's last reported playhead in milliseconds.
 	// Nil means no timeline has arrived; source bytes do not imply progress.
 	ViewOffset *int64 `json:"viewOffset,omitempty"`
+	// ViewOffsetAt is when that report came. A play that is opened anew keeps
+	// the position its viewer left it at until the next one.
+	ViewOffsetAt time.Time `json:"-"`
 	// PlaybackInfoRead is a file GET tied to a recent explicit PlaybackInfo
 	// request on the same binding. It is evidence of an attempt, not progress.
 	PlaybackInfoRead bool `json:"-"`
@@ -533,11 +547,7 @@ type PlaySession struct {
 	PlayedTo time.Duration `json:"playedTo,omitempty"`
 	// OutputWatched is confirmed playhead advance on the current delivery.
 	OutputWatched time.Duration `json:"-"`
-	// OutputConfirmedAt is when this delivery first reached StartupSuccessProgress.
-	OutputConfirmedAt time.Time `json:"-"`
-	Failovers         int       // mid-stream release swaps so far
-	// StartupDeliveryInterrupted records source trouble during the attempt.
-	StartupDeliveryInterrupted bool `json:"-"`
+	Failovers     int           // mid-stream release swaps so far
 	// Origin names where the current release streams from: "Usenet" or the
 	// debrid service, such as "Real-Debrid" (additive).
 	Origin        string `json:"origin,omitempty"`
@@ -681,6 +691,19 @@ func (s *PlaySession) SourcePosition(client time.Duration) time.Duration {
 		return client
 	}
 	return client + s.SegmentStart
+}
+
+// SourceResumePosition starts at the beginning if a saved resume point is
+// beyond the end of a source whose playback clock was repaired.
+func (s *PlaySession) SourceResumePosition(client time.Duration) time.Duration {
+	if s != nil {
+		if source, ok := s.Source.(interface{ PlaybackPositionLimit() time.Duration }); ok {
+			if end := source.PlaybackPositionLimit(); end > 0 && client >= end {
+				client = 0
+			}
+		}
+	}
+	return s.SourcePosition(client)
 }
 
 type playbackProbeKey struct{}
@@ -907,6 +930,12 @@ type PlaybackRevisionPin interface {
 	UnpinSourceRevision(id string)
 }
 
+// PlaybackHandover is told that a session ends here only because another server
+// has its play now, so that nothing announces or records an end.
+type PlaybackHandover interface {
+	NoteMoved(id string)
+}
+
 // SourceBinding says why an exact session is held on its release, which
 // decides whether that release may still be replaced when it fails.
 type SourceBinding uint8
@@ -1016,6 +1045,9 @@ type SourceDecision struct {
 	// result leaves normal delivery negotiation in charge. A checked result
 	// either admits the file as-is or gives the reason the app cannot play it.
 	DirectPlayCheck func(MediaInfo, Release, ClientCaps) (reason string, checked bool)
+	// CheckOnly marks a selection that carries CheckVideoCopy alone. It says nothing
+	// about how the source is chosen, so PlaybackSourceDecision doesn't report it as set.
+	CheckOnly bool
 }
 
 // WithSourceDecision carries the playback request's output permissions
@@ -1026,7 +1058,7 @@ func WithSourceDecision(ctx context.Context, selection SourceDecision) context.C
 
 func PlaybackSourceDecision(ctx context.Context) (SourceDecision, bool) {
 	selection, ok := ctx.Value(sourceDecisionKey{}).(SourceDecision)
-	return selection, ok
+	return selection, ok && !selection.CheckOnly
 }
 
 type clientConversionDisabledKey struct{}

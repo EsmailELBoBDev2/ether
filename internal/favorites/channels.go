@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -29,20 +30,7 @@ func ChannelIDs(ctx context.Context, db *sql.DB, viewerID int64, limit int) ([]s
 		query += " LIMIT ?"
 		args = append(args, limit)
 	}
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return rowset.Values[string](db.QueryContext(ctx, query, args...))
 }
 
 // choseChannels is beside a viewer's KindChannel among favorites_kind_revisions once they
@@ -64,6 +52,24 @@ const channelChoice = `SELECT EXISTS(SELECT 1 FROM favorites_kind_revisions WHER
 func channelsChosen(ctx context.Context, db store.Querier, viewerID int64) (chosen bool, err error) {
 	err = db.QueryRowContext(ctx, channelChoice, viewerID).Scan(&chosen)
 	return chosen, err
+}
+
+// EveryChannel is every channel that some viewer has in their list, read at once.
+func EveryChannel(ctx context.Context, db *sql.DB) ([]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT subject_id FROM favorites_items WHERE kind='channel'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // ChannelList is a viewer's list of channels, with what they changed and what isn't stored

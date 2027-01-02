@@ -36,6 +36,7 @@ type clusteredStore struct {
 
 var (
 	_ Capper         = (*clusteredStore)(nil)
+	_ Copier         = (*clusteredStore)(nil)
 	_ SearchCounter  = (*clusteredStore)(nil)
 	_ PageLister     = (*clusteredStore)(nil)
 	_ RejectedForget = (*clusteredStore)(nil)
@@ -129,6 +130,9 @@ func (s *clusteredStore) SetLayout(ctx context.Context, k Key, layout Layout) er
 	}
 	return err
 }
+
+// CopyToSecond queues a copy of k to another living server, unless one has it.
+func (s *clusteredStore) CopyToSecond(k Key) { s.queuePush(k) }
 
 func (s *clusteredStore) queuePush(k Key) {
 	if s.peer == nil || s.node == nil {
@@ -266,8 +270,11 @@ func (s *clusteredStore) Get(ctx context.Context, k Key) (*Record, error) {
 	if e != nil {
 		return nil, e
 	}
+	// A server that is gone isn't asked, so a dead holder costs no wait. When
+	// membership can't be read, every holder is asked.
+	live, liveErr := s.node.LiveNodes(ctx)
 	for _, id := range holders {
-		if id == s.node.NodeID() || s.rests(id) {
+		if id == s.node.NodeID() || liveErr == nil && !live[id] || s.rests(id) {
 			continue
 		}
 		frame, e := s.peer(ctx, id, k, nil)

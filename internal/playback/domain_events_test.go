@@ -373,3 +373,29 @@ func TestChannelInputPublishesNoPlaybackEvents(t *testing.T) {
 		}
 	}
 }
+
+// A session that ends only because another server has its play says so, and
+// nobody announces or records an end for it.
+func TestStopOfAMovedPlaySaysSo(t *testing.T) {
+	a := mkv("Movie.1999.1080p.WEB-DL", 128<<10, 10*time.Minute)
+	h := newHarness(t, []*fakeRelease{a}, []string{a.ID})
+	var moved []bool
+	defer h.m.Subscribe(func(ev Event) {
+		if ev.Kind == "stop" {
+			moved = append(moved, ev.Moved)
+		}
+	})()
+	for i, handover := range []bool{true, false} {
+		ps, err := h.m.Prepare(t.Context(), owner, movieKey, core.ClientCaps{ClientID: "tv"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if handover {
+			h.m.NoteMoved(ps.ID)
+		}
+		h.m.Stop(ps.ID)
+		if len(moved) != i+1 || moved[i] != handover {
+			t.Fatalf("stops after %d: %v", i, moved)
+		}
+	}
+}

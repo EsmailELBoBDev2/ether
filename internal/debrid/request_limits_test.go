@@ -80,6 +80,34 @@ func TestTorBoxBudgets(t *testing.T) {
 	}
 }
 
+// Keep comes back once, when its whole share is free, and not for each place.
+func TestTorBoxBudgetKeepWaitsOnce(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0)
+	now := start
+	p := &accountPacer{kind: config.DebridTorBox, now: func() time.Time { return now }}
+	keep := core.WithKeepAdd(t.Context())
+	const share = torBoxLinksPerWindow * 2 / 3
+	for range share {
+		now = now.Add(time.Second)
+		if err := p.reserveTorBox(keep, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wait *core.SourceCooldownError
+	if err := p.reserveTorBox(keep, true); !errors.As(err, &wait) || !errors.Is(err, core.ErrWaitingForSlot) {
+		t.Fatalf("link past Keep's share: %v", err)
+	}
+	if want := start.Add(share*time.Second + torBoxLinkWindow); !wait.Until.Equal(want) {
+		t.Fatalf("Keep comes back at %v, want %v", wait.Until, want)
+	}
+	now = wait.Until
+	for range share {
+		if err := p.reserveTorBox(keep, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestDebridLinkFloodPausesForAnHour(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	for name, tc := range map[string]struct {

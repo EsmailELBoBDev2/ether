@@ -163,7 +163,7 @@ func (h *harness) account(t *testing.T, kind string, tr http.RoundTripper) *debr
 	return svc
 }
 
-// TestObserveOwnBudget: a node with half of the cluster's requests has 20 a
+// TestObserveOwnBudget: a node with an eighth of the cluster's requests has 20 a
 // minute for background work. The account, its list and nine items use them
 // up, and Ether sends no question about the tenth. That is no answer of the
 // account: a missing copy is confirmed all the same, and the items take turns.
@@ -196,7 +196,7 @@ func TestObserveOwnBudget(t *testing.T) {
 		}
 		return &http.Response{Request: r, StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}))
-	svc.SetConcurrencyShare(func(configured int) int { return configured / 2 })
+	svc.SetConcurrencyShare(func(configured int) int { return configured / 8 })
 	for i := 1; i <= all; i++ {
 		h.job(int64(i), keep.Job{})
 	}

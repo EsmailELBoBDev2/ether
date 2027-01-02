@@ -57,15 +57,17 @@ func parallelCalls(kind string) int {
 
 // reserveTorBox takes the request's place in TorBox's budgets. Play waits for
 // one; other work is refused once two thirds are used, which leaves the rest
-// for Play.
+// for Play. Keep comes back when all of that is free again: it reads the account
+// on every return, so one return for many titles saves requests.
 func (p *accountPacer) reserveTorBox(ctx context.Context, link bool) error {
-	background := yieldsToPlay(ctx) || core.KeepWork(ctx)
+	keep := core.KeepWork(ctx)
+	background := keep || yieldsToPlay(ctx)
 	for {
 		p.mu.Lock()
 		now, until := p.clock(), p.until
 		var next time.Time
 		if !now.Before(until) {
-			next = p.torBoxSlot(now, link, background)
+			next = p.torBoxSlot(now, link, background, keep)
 		}
 		p.mu.Unlock()
 		switch {
@@ -73,7 +75,7 @@ func (p *accountPacer) reserveTorBox(ctx context.Context, link bool) error {
 			return p.throttleErrorAt(until)
 		case next.IsZero():
 			return nil
-		case core.KeepWork(ctx):
+		case keep:
 			return &core.SourceCooldownError{Account: p.kind, Until: next, Cause: core.ErrWaitingForSlot}
 		case background:
 			return core.ErrBudgetExhausted
@@ -91,8 +93,9 @@ func (p *accountPacer) reserveTorBox(ctx context.Context, link bool) error {
 }
 
 // torBoxSlot takes a place in every budget the request counts against, or
-// returns when all of them have one. Called under p.mu.
-func (p *accountPacer) torBoxSlot(now time.Time, link, background bool) time.Time {
+// returns when all of them have one; with whole set, when they are empty. Called
+// under p.mu.
+func (p *accountPacer) torBoxSlot(now time.Time, link, background, whole bool) time.Time {
 	free := func(times *[]time.Time, limit int, window time.Duration) time.Time {
 		if p.share != nil {
 			limit = p.share(limit)
@@ -103,8 +106,11 @@ func (p *accountPacer) torBoxSlot(now time.Time, link, background bool) time.Tim
 		for len(*times) > 0 && !now.Before((*times)[0].Add(window)) {
 			*times = (*times)[1:]
 		}
-		if n := len(*times); n >= max(limit, 1) {
-			return (*times)[n-max(limit, 1)].Add(window)
+		limit = max(limit, 1)
+		if n := len(*times); n >= limit && whole {
+			return (*times)[n-1].Add(window)
+		} else if n >= limit {
+			return (*times)[n-limit].Add(window)
 		}
 		return time.Time{}
 	}

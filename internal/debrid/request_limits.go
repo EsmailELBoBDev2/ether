@@ -32,12 +32,29 @@ func (p *accountPacer) callsPerMinute() int {
 		// with a cached hint and Keep's own add window come out of it.
 		return 250 - addsPerMinute - 2*rdHintedAddsPerMinute
 	case config.DebridAllDebrid:
-		// Documented: 600 a minute. 100 are left for retries and other apps.
-		return 500 - addsPerMinute
+		return 600 - addsPerMinute // documented: 600 a minute
+	case config.DebridDebridLink:
+		// It documents no number. The Riven project paces itself to 60.
+		return 60 - addsPerMinute
 	case config.DebridEasyDebrid, config.DebridDebrider:
 		return 60 // conservative Ether limit until the upstream budget is known
 	}
 	return 120
+}
+
+// sharedCallsPerMinute is the budget of a kind whose adds and other requests
+// count against one limit, or 0. Premiumize and Offcloud document no number;
+// theirs are what Debrid Media Manager paces itself to.
+func sharedCallsPerMinute(kind string) int {
+	switch kind {
+	case config.DebridTorBox:
+		return torBoxCallsPerMinute
+	case config.DebridPremiumize:
+		return 300
+	case config.DebridOffcloud:
+		return 150
+	}
+	return 0
 }
 
 // parallelCalls is how many API calls an account of this kind has in flight
@@ -55,17 +72,22 @@ func parallelCalls(kind string) int {
 	return providerParallel
 }
 
-// reserveTorBox takes the request's place in TorBox's budgets. Play waits for
-// one; other work is refused once two thirds are used, which leaves the rest
-// for Play.
-func (p *accountPacer) reserveTorBox(ctx context.Context, link bool) error {
+// reserveShared takes the request's place in the budget of its kind, if that
+// has a shared one, and in TorBox's for links. Play waits for a place; other
+// work is refused once two thirds are used, which leaves the rest for Play.
+func (p *accountPacer) reserveShared(ctx context.Context, link bool) error {
+	limit := sharedCallsPerMinute(p.kind)
+	if limit == 0 {
+		return nil
+	}
+	link = link && p.kind == config.DebridTorBox
 	background := yieldsToPlay(ctx) || core.KeepWork(ctx)
 	for {
 		p.mu.Lock()
 		now, until := p.clock(), p.until
 		var next time.Time
 		if !now.Before(until) {
-			next = p.torBoxSlot(now, link, background)
+			next = p.sharedSlot(now, limit, link, background)
 		}
 		p.mu.Unlock()
 		switch {
@@ -90,9 +112,9 @@ func (p *accountPacer) reserveTorBox(ctx context.Context, link bool) error {
 	}
 }
 
-// torBoxSlot takes a place in every budget the request counts against, or
+// sharedSlot takes a place in every budget the request counts against, or
 // returns when all of them have one. Called under p.mu.
-func (p *accountPacer) torBoxSlot(now time.Time, link, background bool) time.Time {
+func (p *accountPacer) sharedSlot(now time.Time, limit int, link, background bool) time.Time {
 	free := func(times *[]time.Time, limit int, window time.Duration) time.Time {
 		limit = p.windowLimit(limit, background)
 		if *times = keepWindow(*times, now, window); len(*times) >= limit {
@@ -100,7 +122,7 @@ func (p *accountPacer) torBoxSlot(now time.Time, link, background bool) time.Tim
 		}
 		return time.Time{}
 	}
-	next := free(&p.torBoxCalls, torBoxCallsPerMinute, time.Minute)
+	next := free(&p.sharedCalls, limit, time.Minute)
 	if link {
 		if at := free(&p.torBoxLinks, torBoxLinksPerWindow, torBoxLinkWindow); at.After(next) {
 			next = at
@@ -109,7 +131,7 @@ func (p *accountPacer) torBoxSlot(now time.Time, link, background bool) time.Tim
 	if !next.IsZero() {
 		return next
 	}
-	p.torBoxCalls = append(p.torBoxCalls, now)
+	p.sharedCalls = append(p.sharedCalls, now)
 	if link {
 		p.torBoxLinks = append(p.torBoxLinks, now)
 	}

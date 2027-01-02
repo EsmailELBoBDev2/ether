@@ -95,7 +95,7 @@ type accountPacer struct {
 	reads                                           keepReadWindow
 	mu                                              sync.Mutex
 	adds, other                                     []time.Time
-	torBoxCalls, torBoxLinks                        []time.Time
+	sharedCalls, torBoxLinks                        []time.Time
 	waiting, spacingWaiters, foreground, background int
 	until, lastLimited                              time.Time
 	reportedRecovery                                time.Time

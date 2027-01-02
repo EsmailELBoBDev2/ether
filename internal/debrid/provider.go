@@ -931,10 +931,8 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 			}
 			defer release()
 		}
-		if pace.kind == config.DebridTorBox {
-			if err := pace.reserveTorBox(ctx, class == "link"); err != nil {
-				return 0, nil, err
-			}
+		if err := pace.reserveShared(ctx, class == "link"); err != nil {
+			return 0, nil, err
 		}
 		pace.noteAttempt(ctx, class, r.retry)
 	}

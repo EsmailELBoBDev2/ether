@@ -62,6 +62,17 @@ func storageOf(dir *os.File) storage {
 	return storageFor(dir)
 }
 
+// windowsDriveRemote is DRIVE_REMOTE, the drive type of a network drive.
+const windowsDriveRemote = 4
+
+// windowsNetworkVolume decides from what Windows reports about a volume whether
+// it counts as network storage. WinFsp names the volumes of rclone, sshfs-win
+// and other FUSE programs "FUSE" or "FUSE-…" and may still call the drive a
+// fixed disk, so the drive type alone does not tell.
+func windowsNetworkVolume(driveType uint32, fileSystem string) bool {
+	return driveType == windowsDriveRemote || fileSystem == "FUSE" || strings.HasPrefix(fileSystem, "FUSE-")
+}
+
 // Only persist the digest. SMB mount sources can include account names.
 func storageID(kind string, fields ...string) string {
 	return fmt.Sprintf("%s:%x", kind, sha256.Sum256([]byte(strings.Join(fields, "\x00"))))

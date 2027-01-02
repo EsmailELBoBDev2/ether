@@ -352,11 +352,11 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		any("/status/sessions/terminate/player", s.ownerOnly(s.handleTerminate))
 
 		// Playback
-		get(transcodeRoot+"/:/transcode/universal/decision", s.handleDecision)
-		get(transcodeRoot+"/:/transcode/universal/start.m3u8", s.handleStartHLS)
-		get(transcodeRoot+"/:/transcode/universal/start.mpd", s.handleStartDASH)
-		get(transcodeRoot+"/:/transcode/universal/start", s.handleStartHTTP)
-		get(transcodeRoot+"/:/transcode/universal/start.{ext:mkv|mp3|aac|m4a|flac|opus|ogg|wav|mp4}", s.handleStartHTTP)
+		get(transcodeRoot+"/:/transcode/universal/decision", s.noteAsked(s.handleDecision))
+		get(transcodeRoot+"/:/transcode/universal/start.m3u8", s.noteAsked(s.handleStartHLS))
+		get(transcodeRoot+"/:/transcode/universal/start.mpd", s.noteAsked(s.handleStartDASH))
+		get(transcodeRoot+"/:/transcode/universal/start", s.noteAsked(s.handleStartHTTP))
+		get(transcodeRoot+"/:/transcode/universal/start.{ext:mkv|mp3|aac|m4a|flac|opus|ogg|wav|mp4}", s.noteAsked(s.handleStartHTTP))
 		get(transcodeRoot+"/:/transcode/universal/session/{session}/{stream:[0-9]+}/header", s.handleDASHInit)
 		get(transcodeRoot+"/:/transcode/universal/session/{session}/{stream:[0-9]+}/{segment}", s.handleDASHSegment)
 		get(transcodeRoot+"/:/transcode/universal/session/{session}/*", s.handleTranscodeSession)

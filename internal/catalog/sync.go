@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/schedule"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -672,19 +673,22 @@ func dropStored(backlog []uint64, stored map[int64]bool) []uint64 {
 	return out
 }
 
+// The walks ask for softcore titles also with the switch off: that is how a
+// stored title gets its mark, and it is hidden from the answer.
+
 // popularityWalk reads titles by popularity; under a popularity bar each
 // slice stops at the first title under both bars.
 func (c *Catalog) popularityWalk(tv bool) walkSpec {
 	cfg := c.config()
 	return walkSpec{tv: tv, pass: "popularity", stopBelow: cfg.MinPopularity > 0,
-		params: tmdb.DiscoverParams{SortBy: "popularity.desc", IncludeAdult: cfg.IncludeAdult}}
+		params: tmdb.DiscoverParams{SortBy: "popularity.desc", IncludeSoftcore: true}}
 }
 
 // voteWalk reads every title at or above the vote bar.
 func (c *Catalog) voteWalk(tv bool) walkSpec {
 	cfg := c.config()
 	return walkSpec{tv: tv, pass: "votes",
-		params: tmdb.DiscoverParams{SortBy: "vote_count.desc", VoteCountGTE: cfg.MinVotes, IncludeAdult: cfg.IncludeAdult}}
+		params: tmdb.DiscoverParams{SortBy: "vote_count.desc", VoteCountGTE: cfg.MinVotes, IncludeSoftcore: true}}
 }
 
 // walkFallback is the sync without an export: /discover alone. A
@@ -1002,25 +1006,12 @@ func (c *Catalog) collectionDetailKeys(ctx context.Context, now int64, after cor
 	if len(sources) == 0 {
 		return nil, nil
 	}
-	rows, err := store.WorkDB(ctx, c.db).QueryContext(ctx, `SELECT DISTINCT t.key
+	return rowset.Values[core.RatingKey](store.WorkDB(ctx, c.db).QueryContext(ctx, `SELECT DISTINCT t.key
 		FROM collections_members cm JOIN catalog_titles t ON t.key=cm.key
 		WHERE cm.shared=1 AND (`+strings.Join(sources, " OR ")+`)
 		AND t.browsable=1 AND t.detail=0 AND t.adult=0 AND t.tmdb_id>0 AND t.manual_type=''
 		AND t.release_known=1 AND t.released_ts<=? AND t.key>?
-		ORDER BY t.key LIMIT ?`, now, after, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var keys []core.RatingKey
-	for rows.Next() {
-		var key core.RatingKey
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		keys = append(keys, key)
-	}
-	return keys, rows.Err()
+		ORDER BY t.key LIMIT ?`, now, after, limit))
 }
 
 // warmQuery is one read of WarmDetails; its limit is the last argument, which

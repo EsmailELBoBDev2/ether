@@ -230,8 +230,10 @@ func isWideCardArtwork(r *http.Request) bool {
 	return on
 }
 
+// isWideCardRow reports a row whose cards carry the title in the picture.
+// Numbered rows count too: Vela draws the number beside the card, not into it.
 func isWideCardRow(row frontend.Row) bool {
-	return row.Layout.Present.Layout == frontend.RowStyleWide && !row.Layout.Present.CleanBackdrop && !row.RankedTop10
+	return row.Layout.Present.Layout == frontend.RowStyleWide && !row.Layout.Present.CleanBackdrop
 }
 
 func (i *instance) titles(r *http.Request, v *frontend.Viewer, token string, ts []frontend.Title) ([]object, error) {
@@ -1322,10 +1324,7 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 			}
 			base["id"] = id
 			base["kind"] = "title"
-			rowTitle := rowTitleWire(row.Layout.Present, title, *e.Title)
-			if art := wideArt[e.Title.Key]; len(art) > 0 {
-				rowTitle["artwork"] = art
-			}
+			rowTitle := rowTitleWire(row.Layout.Present, title, *e.Title, wideArt[e.Title.Key])
 			base["title"] = rowTitle
 			if e.Badge != "" {
 				base["badge"] = e.Badge
@@ -1392,10 +1391,7 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 			if rowTitleExcluded(t) {
 				continue
 			}
-			rowTitle := rowTitleWire(row.Layout.Present, t, ts[n])
-			if art := wideArt[ts[n].Key]; len(art) > 0 {
-				rowTitle["artwork"] = art
-			}
+			rowTitle := rowTitleWire(row.Layout.Present, t, ts[n], wideArt[ts[n].Key])
 			entries = append(entries, object{"id": t["id"], "kind": "title", "title": rowTitle, "receiptToken": ""})
 		}
 	}
@@ -1457,9 +1453,12 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 }
 
 // Row occurrences share fetched card data but own their presentation.
-func rowTitleWire(presentation frontend.RowPresentation, card object, title frontend.Title) object {
+func rowTitleWire(presentation frontend.RowPresentation, card object, title frontend.Title, wideArt []object) object {
 	wire := maps.Clone(card)
 	wire["name"] = title.Title
+	if len(wideArt) > 0 {
+		wire["artwork"] = wideArt
+	}
 	if presentation.Numbered {
 		versionRankedCardArtwork(wire)
 	}
@@ -1778,13 +1777,14 @@ func (i *instance) detailRelatedRows(r *http.Request, v *frontend.Viewer, token 
 	const detailLimit = 50
 	rows, err := snapshots.SnapshotRows(ctx, frontend.RowRequest{Viewer: v, Device: requestDevice(r), Placement: frontend.PlacementDetail, Item: key, Limit: detailLimit})
 	// Sources admit their own background fills during this snapshot read.
-	// The client can poll for the complete set when a source is pending.
+	// Finished rows go out at once. The client shows them and polls for the
+	// rest while a source is pending.
 	defer func() {
 		if incomplete() {
 			frontend.ReportDetailPending(ctx, key, "related")
 		}
 	}()
-	if err != nil || ctx.Err() != nil || incomplete() || len(rows) == 0 {
+	if err != nil || ctx.Err() != nil || len(rows) == 0 {
 		return nil
 	}
 	assignRowKeys(rows)
@@ -1792,7 +1792,7 @@ func (i *instance) detailRelatedRows(r *http.Request, v *frontend.Viewer, token 
 	rowRequest := r.Clone(ctx)
 	rowRequest.SetPathValue("id", "")
 	wires, err := i.rowsToWire(rowRequest, v, token, rows, nil, nil, false, detailLimit)
-	if err != nil || ctx.Err() != nil || incomplete() || len(wires) != len(rows) {
+	if err != nil || ctx.Err() != nil {
 		return nil
 	}
 	return slices.DeleteFunc(wires, func(row object) bool {
@@ -1846,7 +1846,7 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 		query.After = cur.PersonalAfter
 		query.Offset = 0
 	}
-	p, e := i.host.Experience.Children(r.Context(), v, requestDevice(r), k, query)
+	p, e := i.titleChildren(r, v, k, query)
 	if e != nil {
 		fail(w, e, r)
 		return

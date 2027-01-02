@@ -233,6 +233,9 @@ func writeSubtitleArtifactError(w http.ResponseWriter, r *http.Request, err erro
 		problem(w, http.StatusUnprocessableEntity, "urn:ether:problem:subtitle-fonts-unavailable", "Subtitle font attachments unavailable", "Attached font payload exceeds the 48 MiB limit and could not be narrowed to script-referenced font attachments.")
 	case errors.Is(err, frontend.ErrSubtitleAuthoringUnavailable):
 		problem(w, http.StatusUnprocessableEntity, "urn:ether:problem:subtitle-fidelity-unavailable", "Authored subtitle fidelity unavailable", "Complete authored ASS/SSA subtitle styling is unavailable for this stream.")
+	case errors.Is(err, frontend.PlaybackPolicyUnavailable):
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 	case errors.Is(err, frontend.ErrUnauthorized):
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 	case errors.Is(err, frontend.ErrSourceGone):

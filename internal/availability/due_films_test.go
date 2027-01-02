@@ -3,7 +3,10 @@ package availability
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -311,7 +314,8 @@ func TestTheLogDoesntNameAnIndexer(t *testing.T) {
 	x := newEpisodeServer(t, time.Date(2026, 12, 11, 4, 0, 0, 0, time.UTC))
 	var out strings.Builder
 	x.svc.log = slog.New(slog.NewTextHandler(&out, nil))
-	named := errors.New(`indexer "Feed": no such user`)
+	// An error can name the indexer, its address and its key.
+	named := fmt.Errorf(`indexer "Feed": no such user: %w`, &url.Error{Op: "Get", URL: "https://releases.example/api?apikey=K3Y", Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}})
 	var answer error
 	searched := 0
 	x.skipping(func() error { searched++; return answer })
@@ -325,12 +329,12 @@ func TestTheLogDoesntNameAnIndexer(t *testing.T) {
 	x.down = named
 	x.until("2026-12-11 12:00")
 	log := out.String()
-	for _, line := range []string{"gap in a release feed given up", "release feed sync failed"} {
+	for _, line := range []string{"gap in a release feed given up", "release feed sync failed", `kind="connection failed"`} {
 		if !strings.Contains(log, line) {
 			t.Errorf("the log lacks %q", line)
 		}
 	}
-	if searched == 0 || strings.Contains(log, "Feed") || strings.Contains(log, "no such user") {
+	if searched == 0 || strings.Contains(log, "Feed") || strings.Contains(log, "no such user") || strings.Contains(log, "releases.example") || strings.Contains(log, "K3Y") {
 		t.Errorf("%d searches, log: %s", searched, log)
 	}
 }

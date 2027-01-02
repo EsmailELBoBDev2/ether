@@ -17,6 +17,7 @@ type titlePageTestSource struct {
 	testEditions
 	lookups atomic.Int64
 	refills atomic.Int64
+	files   atomic.Uint64
 	run     func(context.Context, frontend.ResolveRequest)
 	info    frontend.MediaInfo
 }
@@ -24,6 +25,8 @@ type titlePageTestSource struct {
 func (*titlePageTestSource) Variants(context.Context, frontend.ResolveRequest, int) ([]frontend.ReleaseVariant, error) {
 	return nil, nil
 }
+
+func (s *titlePageTestSource) OwnFilesRevision(*frontend.Title) uint64 { return s.files.Load() }
 
 func (s *titlePageTestSource) RefillSearchCache(*frontend.Title) <-chan struct{} {
 	s.refills.Add(1)
@@ -184,6 +187,17 @@ func TestTitlePageTriggerAndLeanRefresh(t *testing.T) {
 		}
 		if n := len(playback.opened); playback.opened[n-1] != fightClub.Key || playback.opened[n-2] != bbS1.Key {
 			t.Fatalf("pages opened %v; a refresh is not a page", playback.opened)
+		}
+
+		// What was looked up named a file of the library as it was then.
+		source.files.Add(1)
+		if r := f.get(t, movie, headers...); strings.Contains(r.Body.String(), `videoResolution="720"`) {
+			t.Fatal("a page kept the facts of a file after the library changed")
+		}
+		f.get(t, movie+detailOptions, headers...)
+		synctest.Wait()
+		if got := source.lookups.Load(); got != 2 {
+			t.Fatalf("%d lookups after the library changed, want a second one", got)
 		}
 	})
 }

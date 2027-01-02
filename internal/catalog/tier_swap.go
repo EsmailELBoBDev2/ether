@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -895,19 +896,9 @@ func finishTierExchange(ctx context.Context, db *sql.DB) error {
 // tierIndexes are the explicit indexes in the schema that where selects.
 func tierIndexes(ctx context.Context, q store.Querier, where string) ([]tierIndexDef, error) {
 	rows, err := q.QueryContext(ctx, `SELECT name,sql FROM main.sqlite_schema s WHERE type='index' AND sql IS NOT NULL AND `+where+` ORDER BY name`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []tierIndexDef
-	for rows.Next() {
-		var d tierIndexDef
-		if err := rows.Scan(&d.Name, &d.SQL); err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	return out, rows.Err()
+	return rowset.Collect(rows, err, func(d *tierIndexDef) error {
+		return rows.Scan(&d.Name, &d.SQL)
+	})
 }
 
 // settleTierSwap ends what a tier migration of an earlier release left half

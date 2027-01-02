@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -378,5 +379,49 @@ func TestFailedHealthBypassesConsoleAuthentication(t *testing.T) {
 	}
 	if w := get(g, http.MethodGet, RecoveryPrefix+"details"); w.Code != http.StatusForbidden {
 		t.Fatalf("recovery bypassed console authentication: %d", w.Code)
+	}
+}
+
+// An app keeps its socket open for as long as it runs. A stop waits for a request that
+// will finish, and not for the socket.
+func TestCloseDoesNotWaitForOpenSockets(t *testing.T) {
+	for name, header := range map[string][2]string{
+		"socket":       {"Upgrade", "WebSocket"},
+		"event stream": {"Accept", "text/event-stream"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, _ := newGate(t)
+			arrived, end := make(chan string, 2), map[string]chan struct{}{"/open": make(chan struct{}), "/work": make(chan struct{})}
+			g.Open(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				arrived <- r.URL.Path
+				<-end[r.URL.Path]
+			}))
+			var served sync.WaitGroup
+			for path := range end {
+				r := httptest.NewRequest(http.MethodGet, path, nil)
+				if path == "/open" {
+					r.Header.Set(header[0], header[1])
+				} else { // a call that is answered as an event
+					r = httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+					r.Header.Set("Accept", "text/event-stream")
+				}
+				served.Go(func() { g.ServeHTTP(httptest.NewRecorder(), r) })
+			}
+			<-arrived
+			<-arrived
+			idle := g.BeginClose()
+			select {
+			case <-idle:
+				t.Fatal("the stop did not wait for a request that was being answered")
+			default:
+			}
+			close(end["/work"])
+			<-idle
+			close(end["/open"])
+			served.Wait()
+			if n := g.active.Load(); n != 0 {
+				t.Fatalf("%d requests counted after all had ended", n)
+			}
+		})
 	}
 }

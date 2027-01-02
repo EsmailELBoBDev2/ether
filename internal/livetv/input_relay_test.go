@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -264,8 +265,8 @@ func TestFFmpegArgvCarriesNoProviderURLOrHeaders(t *testing.T) {
 					// A continuous encoder's raw frames, never provider data.
 					continue
 				}
-				if i >= 2 && args[i-2] == "-f" && args[i-1] == "lavfi" {
-					// A synthetic source (the startup feature probe), never provider data.
+				if f := slices.Index(args[:i], "-f"); f >= 0 && args[f+1] == "lavfi" && !strings.Contains(args[i+1], "://") {
+					// A synthetic source (the startup feature probes), never provider data.
 					continue
 				}
 				inputs = append(inputs, args[i+1])

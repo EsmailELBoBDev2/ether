@@ -768,6 +768,8 @@ const (
 	// wideDesignParam goes with wideCardImageParam: the version of the owner's
 	// design of the card. Without it the card is the plain one.
 	wideDesignParam = "wideDesign"
+	// wideArtParam goes with it too: which pictures of the card had arrived.
+	wideArtParam = "wideArt"
 )
 
 func (s *Server) wideCardOverlaysAvailable() bool {
@@ -775,7 +777,7 @@ func (s *Server) wideCardOverlaysAvailable() bool {
 	return d != nil && d.Overlays != nil
 }
 
-func appendWideCardParam(raw, design string) string {
+func appendWideCardParam(raw, design, art string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || !strings.HasPrefix(raw, "/library/metadata/") {
 		return raw
@@ -792,6 +794,9 @@ func appendWideCardParam(raw, design string) string {
 	if design != "" {
 		q.Set(wideDesignParam, design)
 	}
+	if art != "" {
+		q.Set(wideArtParam, art)
+	}
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -806,12 +811,12 @@ func heroCardMetadata(items []model.Metadata) {
 		if m.Type != "movie" && m.Type != "show" {
 			continue
 		}
-		m.Art = appendWideCardParam(m.Art, "")
+		m.Art = appendWideCardParam(m.Art, "", m.WideArtVersion)
 		if len(m.Image) > 0 {
 			images := slices.Clone(m.Image)
 			for j := range images {
 				if images[j].Type == "background" {
-					images[j].URL = appendWideCardParam(images[j].URL, "")
+					images[j].URL = appendWideCardParam(images[j].URL, "", m.WideArtVersion)
 				}
 			}
 			m.Image = images
@@ -827,14 +832,14 @@ func wideCardMetadata(items []model.Metadata) {
 		if m.Type != "movie" && m.Type != "show" {
 			continue
 		}
-		m.Thumb = appendWideCardParam(m.Thumb, m.WideCardVersion)
-		m.Art = appendWideCardParam(m.Art, m.WideCardVersion)
+		m.Thumb = appendWideCardParam(m.Thumb, m.WideCardVersion, m.WideArtVersion)
+		m.Art = appendWideCardParam(m.Art, m.WideCardVersion, m.WideArtVersion)
 		if len(m.Image) > 0 {
 			images := slices.Clone(m.Image)
 			for j := range images {
 				switch images[j].Type {
 				case "coverPoster", "background", "coverArt":
-					images[j].URL = appendWideCardParam(images[j].URL, m.WideCardVersion)
+					images[j].URL = appendWideCardParam(images[j].URL, m.WideCardVersion, m.WideArtVersion)
 				}
 			}
 			m.Image = images

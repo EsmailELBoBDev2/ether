@@ -530,6 +530,19 @@ func viewerLanguageFormatName(m viewerLanguageMatch) string {
 	}
 }
 
+// episodeTitleLanguages names the languages catalogue episode titles are
+// known in: the catalogue's and the series' original.
+func episodeTitleLanguages(catalogLang string, t *core.Title) []string {
+	var out []string
+	if base, _, _ := strings.Cut(strings.TrimSpace(catalogLang), "-"); base != "" {
+		out = append(out, base)
+	}
+	if orig := titleOriginalLanguage(t); orig != "" && !slices.Contains(out, orig) {
+		out = append(out, orig)
+	}
+	return out
+}
+
 // localizedEpisodeTitle reports a release dubbed into a language that is
 // neither the catalogue's nor the title's original: its name carries the
 // episode title in that language ("S06E06.La.resa.dei.conti.ITA.ENG"), so
@@ -626,8 +639,13 @@ func candidateTrackPreference(
 	inferAddonOrder bool,
 	langMatch viewerLanguageMatch,
 ) int {
+	plain, unnamed := unnamedTracks(langRel)
 	if preferOriginal {
-		return originalAudioPreference(langRel, t, original)
+		preference := originalAudioPreference(langRel, t, original)
+		if unnamed {
+			preference = max(preference, originalAudioPreference(plain, t, original))
+		}
+		return preference
 	}
 	if langActive && !inferAddonOrder && len(wanted) > 0 &&
 		(prefLang != "" || anyProbedAudio && titleOriginalLanguage(t) != "") {
@@ -640,11 +658,29 @@ func candidateTrackPreference(
 				return releaseparse.LanguageMatch(lang, wanted[0]) != releaseparse.LanguageNoMatch
 			})
 		}
+		// An untagged name counts as the original language.
+		if !matchesPreferred && unnamed && len(probedLangs) == 0 {
+			orig := titleOriginalLanguage(t)
+			matchesPreferred = orig != "" && releaseparse.LanguageMatch(orig, wanted[0]) != releaseparse.LanguageNoMatch
+		}
 		if matchesPreferred {
 			return 1
 		}
 	}
 	return 0
+}
+
+// unnamedTracks returns rel without its audio tags when they only say that
+// it has several tracks (MULTi, DUAL) and name none. Such a name ranks no
+// lower than one saying nothing until a probe has read the tracks.
+func unnamedTracks(rel core.Release) (core.Release, bool) {
+	if len(rel.Info.Languages) == 0 || slices.ContainsFunc(rel.Info.Languages, func(l string) bool {
+		return l != releaseparse.LanguageMulti && l != releaseparse.LanguageDual
+	}) {
+		return rel, false
+	}
+	rel.Info.Languages = nil
+	return rel, true
 }
 
 // releaseHasWantedSubtitles uses container evidence before listing hints.

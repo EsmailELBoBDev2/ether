@@ -1526,6 +1526,11 @@ func (s *Service) filterForUserWithStatuses(ctx context.Context, keys []core.Rat
 			exposure = f
 		}
 	}
+	if judge, ok := s.cat.(interface {
+		JudgeTogether(context.Context, []core.RatingKey) context.Context
+	}); ok && exposure != nil {
+		ctx = judge.JudgeTogether(ctx, keys)
+	}
 	var pluginAllowed map[core.RatingKey]bool
 	checkPlugins := user != nil && !user.IsOwner && s.pluginMemberAccess != nil
 	if checkPlugins {

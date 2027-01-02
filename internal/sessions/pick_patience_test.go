@@ -24,7 +24,6 @@ type hangingPick struct {
 func (p *hangingPick) CopySilent(*core.User, core.RatingKey, core.ClientCaps) bool {
 	return p.silent || p.noted
 }
-func (p *hangingPick) ReleaseSilent(core.RatingKey, string) bool { return p.noted }
 func (p *hangingPick) NoteReleaseSilent(_ *core.User, _ core.RatingKey, _ core.ClientCaps, r core.Release) {
 	p.noted = r.ID == "picked"
 }
@@ -72,9 +71,10 @@ func TestAPickedVersionHasItsTimeAndThenGivesWay(t *testing.T) {
 		{"its disk hangs", "ready", 0, false, true, "fallback-release", core.LocalStartupLimit + frontend.PickedSilentWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db := store.OpenTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				ctx := t.Context()
+				// Opened here: a connection holds timers, and those can't leave held time.
+				db := store.OpenTest(t)
 				active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
 				bus := NewEventBus(nil, active)
 				playback := &hangingPick{sourceChangedPlayback: &sourceChangedPlayback{fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4}, exactRelease: "picked"}, opensAfter: tc.opensAfter, arrives: tc.arrives, disk: tc.disk, silent: tc.other == "silent"}
@@ -96,7 +96,7 @@ func TestAPickedVersionHasItsTimeAndThenGivesWay(t *testing.T) {
 					ProjectVersionSlots: func(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error) {
 						return []core.ReleaseVariant{slot}, nil
 					},
-					LookupVersionRelease: func(core.RatingKey, string) (core.Release, bool) {
+					LookupVersionRelease: func(context.Context, core.RatingKey, string) (core.Release, bool) {
 						return core.Release{ID: "picked", Info: core.ReleaseInfo{Height: 2160}}, true
 					},
 					VersionSourceUnavailable: func(_ core.RatingKey, r core.Release) bool {

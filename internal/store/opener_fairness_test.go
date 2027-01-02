@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -160,6 +162,31 @@ func awaitOpenerMarkerRelease(t *testing.T, ctx context.Context, db *sql.DB) {
 			t.Fatalf("the open that gave up still holds its marker on backend %d", pid)
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+}
+
+// brokenByCancel is a connection whose first statement is under way when the
+// open gives up: the driver then only says that the connection broke.
+type brokenByCancel struct {
+	driver.Conn
+	giveUp context.CancelFunc
+}
+
+func (c brokenByCancel) Connect(context.Context) (driver.Conn, error) { return c, nil }
+func (c brokenByCancel) Driver() driver.Driver                        { return nil }
+func (c brokenByCancel) Close() error                                 { return nil }
+func (c brokenByCancel) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	c.giveUp()
+	return nil, driver.ErrBadConn
+}
+
+func TestOpenThatGivesUpDuringAStatementSaysSo(t *testing.T) {
+	ctx, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	db := sql.OpenDB(brokenByCancel{giveUp: giveUp})
+	defer db.Close()
+	if _, _, err := beginPostgresMigration(ctx, db, slog.New(slog.DiscardHandler)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the open that gave up returned %v", err)
 	}
 }
 

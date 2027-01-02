@@ -264,7 +264,8 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 	if cfg.RuntimeParams["application_name"] == "" {
 		cfg.RuntimeParams["application_name"] = "ether"
 	}
-	commits := &postgresCatalogueCommitObserver{}
+	watch := newPGWatch(cfg, log)
+	commits := &postgresCatalogueCommitObserver{readMode: watch.readMode}
 	watchCommit := stdlib.OptionBeforeConnect(commits.configure)
 	schema, transfer := ctx.Value(postgresTransferSchemaKey{}).(string)
 	_, compiles := cfg.RuntimeParams["jit"]
@@ -286,7 +287,6 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 		_, err := conn.Exec(ctx, `SELECT set_config('search_path',$1,false)`, quoteIdent(schema))
 		return err
 	})}
-	watch := newPGWatch(cfg, log)
 	people, silence := forPeople(cfg), postgresSilence
 	if transfer {
 		people, silence = cfg, postgresWorkSilence // the move goes through these pools, and nobody else does
@@ -416,6 +416,11 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 	defer func() {
 		if err != nil {
 			release()
+			// An ended ctx breaks the connection under the statement, and the
+			// driver may name only that. The caller gave up; say so.
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
 		}
 	}()
 	var since time.Time
@@ -455,12 +460,16 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 			if !since.IsZero() {
 				log.Info("database: the other schema or index work is done; migrating", "waited", time.Since(since).Round(time.Millisecond))
 			}
+			// An error aborts this migration transaction. Keep its reads
+			// independent of PostgreSQL's dynamic shared memory, and leave
+			// the session's query and maintenance settings for other work.
+			if _, err := tx.ExecContext(ctx, postgresMigrationReadMode); err != nil {
+				_ = tx.Rollback()
+				return nil, nil, err
+			}
 			return tx, release, nil
 		}
 		if err := tx.Rollback(); err != nil {
-			if ctx.Err() != nil {
-				err = ctx.Err() // the end of ctx has rolled it back already
-			}
 			return nil, nil, err
 		}
 		if since.IsZero() {
@@ -483,6 +492,8 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 // (beginPostgresMigration); the second half is the schema's hash, as for
 // migrationLockKey.
 const openerWaitingKey int32 = 0x4574686f
+
+const postgresMigrationReadMode = `SET LOCAL max_parallel_workers_per_gather = 0`
 
 // The pause between two tries for the migration lock starts short, since
 // most holders keep it for a moment, and grows to a second.

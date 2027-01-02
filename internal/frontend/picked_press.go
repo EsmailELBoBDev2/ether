@@ -20,15 +20,11 @@ const (
 	SilentTitleWait = 3 * time.Second
 )
 
-// SilentCopies is what the playback manager knows of copies that send nothing. It keeps a
-// note for each of them for two minutes, whoever tried it.
+// SilentCopies is what the playback manager knows of copies that send nothing during this start.
 type SilentCopies interface {
 	// CopySilent is for the title: a picked version then gets SilentTitleWait.
 	CopySilent(*core.User, core.RatingKey, core.ClientCaps) bool
-	// ReleaseSilent is for one copy: it does not take over for a picked version. A press
-	// on that copy itself always asks it.
-	ReleaseSilent(core.RatingKey, string) bool
-	// NoteReleaseSilent also ends what this viewer's app still prepares of it: the next
+	// NoteReleaseSilent ends what this viewer's app still prepares of it: the next
 	// press asks it anew.
 	NoteReleaseSilent(*core.User, core.RatingKey, core.ClientCaps, core.Release)
 }
@@ -85,17 +81,24 @@ func (p *PickedPress) waitedForDisk(from, to time.Time) bool {
 // no copy gets anywhere by then; silent 0 is never. look says whether one does, and
 // whether an own file waits for its disk. It has to say twice in a row that nothing comes:
 // a copy that has just opened delivers nothing for a moment either.
+//
+// Both limits are for a copy that is still being opened. Once it is open (NoteCopyOpened)
+// nothing more has to arrive, and what is left would look silent: the context then ends
+// only with its caller.
 func (p *PickedPress) Limit(ctx context.Context, silent, last time.Duration, look func() (arriving, disk bool)) (context.Context, context.CancelFunc) {
 	const every = 100 * time.Millisecond
 	ctx, cancel := context.WithCancel(ctx)
+	opened := make(chan struct{})
+	ctx = core.OnCopyOpened(ctx, sync.OnceFunc(func() { close(opened) }))
 	go func() {
-		defer cancel()
 		tick := time.NewTicker(every)
 		defer tick.Stop()
 		quiet := false
 		for before := time.Now(); ; {
 			select {
 			case <-ctx.Done():
+				return
+			case <-opened:
 				return
 			case <-tick.C:
 			}
@@ -107,6 +110,7 @@ func (p *PickedPress) Limit(ctx context.Context, silent, last time.Duration, loo
 			quiet = !arriving && !disk
 			took := p.Took(now)
 			if last > 0 && took >= last || silent > 0 && took >= silent && quiet && was {
+				cancel()
 				return
 			}
 		}

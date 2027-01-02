@@ -19,6 +19,9 @@ func (d *Features) SelectArtwork(ctx context.Context, viewer *core.User, t *core
 	if d == nil || d.Overlays == nil || viewer == nil || t == nil {
 		return out
 	}
+	if d.WideArt != nil {
+		out.WideArtVersion = d.WideArt(t)
+	}
 	cfg, _ := d.Overlays.Settings(ctx)
 	out.Enabled = cfg.Enabled
 	out.PinnedChildPath = d.Overlays.PinnedChildArtworkPath(ctx, t)

@@ -78,8 +78,12 @@ type hlsIngest struct {
 	media   time.Duration
 	skipped int64
 	// taken is how much of this origin, from its first segment on, is behind lastMSN.
-	taken     time.Duration
+	taken time.Duration
+	// skip is how much of a new origin is on the timeline already, from another.
+	skip      time.Duration
 	uncounted bool // numbers are missing in between, so taken says nothing
+	// offered is how much of taken is still to be accepted, the part asked about included.
+	offered time.Duration
 
 	lastMSN     int64
 	lastURI     string
@@ -115,6 +119,7 @@ func (in *hlsIngest) rebase(origin hlsOrigin) {
 	in.origin = origin
 	in.position, in.renewing = sourcePosition{}, false
 	in.lastMSN, in.lastURI, in.taken, in.uncounted = -1, "", 0, false
+	in.skip = 0
 	in.gapNext = true
 	in.failMSN, in.failures = -1, 0
 	in.maps = map[string]string{}
@@ -255,7 +260,11 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			case segs[0].msn > in.lastMSN:
 				// Lost media between reloads.
 				from = 0
-				in.gapNext = true
+				lost := segs[0].msn - in.lastMSN - 1
+				if in.live && lost > 0 {
+					in.log.Warn("owned live relay lost pieces of its own copy or encoder", "pieces", lost, "after", in.lastMSN)
+				}
+				in.gapNext = in.gapNext || lost > 0 || !in.live
 			case segs[len(segs)-1].msn >= in.lastMSN:
 				// Same numbering, rotated URIs (signed segment URLs).
 				from = int(in.lastMSN + 1 - segs[0].msn)
@@ -287,6 +296,14 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			in.gapNext = true
 			continue
 		}
+		if in.skip > s.dur/2 {
+			in.skip -= s.dur
+			in.lastMSN, in.lastURI = s.msn, s.uri
+			in.taken += s.dur
+			in.lastNew, in.lastDur, progress = time.Now(), s.dur, true
+			continue
+		}
+		in.skip = 0
 		if in.overTarget(s.dur) {
 			return progress, &passthroughOversize{s}
 		}
@@ -337,14 +354,23 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 		disc := s.disc && (in.lastMSN >= 0 || in.position.valid)
 		in.lastMSN, in.lastURI = s.msn, s.uri
 		in.taken += s.dur
+		in.offered = s.dur
 		for _, part := range parts {
-			if in.accept != nil && !in.accept(part) {
+			accepted := in.accept == nil || in.accept(part)
+			in.offered -= part.dur
+			if !accepted {
 				in.gapNext = true
 				continue
 			}
 			part.disc = part.disc || in.gapNext || disc
 			part.rebase = in.rebaseMedia
 			in.gapNext, disc = false, false
+			// Renewal matches the original source. Publication may replace
+			// seg.data with a copy on the viewer's clock.
+			if in.passthrough {
+				in.position = sourcePosition{segment: s, valid: true, hasMSN: m.hasSequence, digest: sha256.Sum256(seg.data)}
+				in.renewing = false
+			}
 			if batchOpening {
 				opening = append(opening, part)
 				if len(opening) == browserOpeningSegments {
@@ -356,10 +382,6 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 				in.tl.ingest(part)
 			}
 			in.media += part.dur
-			if in.passthrough {
-				in.position = sourcePosition{segment: s, valid: true, hasMSN: m.hasSequence, digest: sha256.Sum256(seg.data)}
-				in.renewing = false
-			}
 			progress = true
 		}
 	}

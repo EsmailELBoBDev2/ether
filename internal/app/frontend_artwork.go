@@ -208,6 +208,11 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 		}
 		return out, ready
 	}
+	waitWideArt := func() {}
+	if a.wideArt != nil {
+		waitWideArt = a.wideArt.start(ctx)
+		source.WideArt = a.wideArt.read
+	}
 	source.Generated = a.titlePosters()
 	source.Collages = &artworkservice.LibraryCollageCache{Dir: filepath.Join(a.localCacheRoot(), "library-collages")}
 	// source.Read binds a copy of source: everything Read uses is set above.
@@ -253,7 +258,7 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 	a.artworkIdle = append(a.artworkIdle, metadata.Idle)
 	source.Metadata = metadata.Get
 	source.BindMetadata(metadata)
-	return source, func() { variants.Wait(); pluginVariants.Wait(); metadata.Wait(); workers.Wait() }
+	return source, func() { variants.Wait(); waitWideArt(); pluginVariants.Wait(); metadata.Wait(); workers.Wait() }
 }
 
 func (a *App) sharedPluginArtworkItem(ctx context.Context, viewer *core.User, _ core.Device, key core.RatingKey) (*core.Title, []frontend.Image, error) {

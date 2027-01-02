@@ -1422,6 +1422,22 @@ func (s *State) Progress(ctx context.Context, userID int64, key core.RatingKey, 
 	return err
 }
 
+// QueueProgress keeps a running film's latest position in the existing
+// ordered watch outbox while its coordinator cannot renew promptly.
+func (s *State) QueueProgress(ctx context.Context, userID int64, key core.RatingKey, offset, duration time.Duration, status string) error {
+	if frontend.TimelineStored(ctx) {
+		return nil
+	}
+	if s.progress == nil {
+		return core.ErrNotAvailable
+	}
+	w := progressWrite{at: s.now(), offset: max(0, offset), duration: duration, state: status, origin: originFrom(ctx), timelineState: frontend.TimelineStatus(ctx), skipResume: s.shouldSkipResume(ctx, key), discAuthored: core.DiscNavigation(ctx)}
+	if !s.progress.Enqueue(progressKey{user: userID, key: key}, w) {
+		return core.ErrNotAvailable
+	}
+	return nil
+}
+
 func (s *State) submitProgress(ctx context.Context, userID int64, key core.RatingKey, offset, duration time.Duration, state string) (bool, error) {
 	if frontend.TimelineStored(ctx) {
 		return false, nil

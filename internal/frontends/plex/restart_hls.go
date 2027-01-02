@@ -186,6 +186,9 @@ func (s *Server) loadRestartHLS(ctx context.Context, id string, viewer int64, cl
 }
 
 func (s *Server) readRestartableTranscode(r *http.Request, id string) (*transcodeEntry, bool) {
+	if p := FromContext(r.Context()).film; p != nil && p.ID == id {
+		return filmEntry(p), true
+	}
 	if e, ok := s.transcodes.get(id); ok {
 		return e, true
 	}
@@ -344,6 +347,8 @@ func (s *Server) restartPlexHLS(ctx context.Context, pr *Request, b restartHLSBi
 	s.transcodes.put(entry)
 	req.InputURL = playback.InputURL(ps.ID)
 	req.ResumeHint = 0
+	// The player holds the init of the encoder this one follows.
+	req.InitElsewhere = true
 	if req.RestartPosition > 0 {
 		req.RestartPosition = ps.SourcePosition(position)
 	}
@@ -362,6 +367,7 @@ func (s *Server) restartPlexHLS(ctx context.Context, pr *Request, b restartHLSBi
 		s.reportBrokerTimeline(frontend.WithTimelineStored(ctx), pr, b.Item, position, req.Info.Duration, "playing", b.ID)
 	}
 	s.saveRestartHLS(entry, hs, req)
+	s.saveFilm(ctx, entry, req, hs)
 }
 
 // A suffix or multipart range does not identify a forward playback position.

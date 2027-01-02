@@ -47,6 +47,21 @@ func NoteProviderAsked(ctx context.Context) {
 	}
 }
 
+type copyOpenedKey struct{}
+
+// OnCopyOpened asks to be told when the copy that a caller waits for under the returned
+// context is open and read, so that only its admission is left.
+func OnCopyOpened(ctx context.Context, opened func()) context.Context {
+	return context.WithValue(ctx, copyOpenedKey{}, opened)
+}
+
+// NoteCopyOpened is the playback manager's side of OnCopyOpened.
+func NoteCopyOpened(ctx context.Context) {
+	if opened, ok := ctx.Value(copyOpenedKey{}).(func()); ok {
+		opened()
+	}
+}
+
 // SourceTransfer forwards incoming bytes to the callers currently waiting
 // for a shared transfer. A caller with several waiters counts each byte once.
 type SourceTransfer struct {

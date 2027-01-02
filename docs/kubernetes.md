@@ -14,10 +14,12 @@ and a separate persistent config volume for each pod ordinal. The default pool
 is one full node. For availability, use at least two public full/server nodes,
 replicated PostgreSQL managed independently, and enough source/transcode/delivery
 capacity for the intended failure. With two or more of them, also
-[keep each viewer on one pod](#keep-each-viewer-on-one-pod); without that, Vela
-can't start playback. Kubernetes and a singleton PostgreSQL pod do
+[keep each viewer on one pod](#keep-each-viewer-on-one-pod). Kubernetes and a singleton PostgreSQL pod do
 not make the database highly available. Redis and a shared media filesystem are
 not required. Media bytes never pass through PostgreSQL.
+
+For a server already running on SQLite, [move it into the chart](#move-an-existing-server-into-the-chart)
+before creating the cluster key.
 
 ## Prepare the namespace and trusted inputs
 
@@ -61,6 +63,31 @@ Secret values must never appear in Helm values, ConfigMaps, shell arguments,
 CI artifacts, application logs or screenshots. `kubectl create secret` above
 reads files; its normal output contains the resource name only. Do not add
 `-o yaml` or shell tracing to credential setup commands.
+
+## Move an existing server into the chart
+
+1. Make a backup. The console's **Create cluster** makes a portable backup
+   automatically. The command below doesn't. Stop and disable the old server
+   so it can't restart with the same Plex identity.
+2. Copy the entire data folder to a new private directory, including
+   `config.json`, `.credentials-key`, `ether.db` and any SQLite side files.
+   Include `certs/plexdirect.crt`, `certs/plexdirect.key` and `certs/cert-state.json`
+   so Ether can share the managed certificate and renewal state.
+3. Point the URL file above at an empty PostgreSQL database. Create the
+   namespace and the database and authority Secrets as above. Run init on
+   the copy with Ether stopped. Use the copied key's **32 raw bytes** in
+   place of a new `ether-cluster` Secret key.
+
+   ```sh
+   ETHER_DATABASE_URL="$(cat /secure/database-url)" ether cluster init --data-dir /secure/ether-copy
+   kubectl -n ether create secret generic ether-cluster --from-file=cluster-key=/secure/ether-copy/.credentials-key
+   ```
+
+4. Set `bootstrap: false` for every pool, including `pools.full`. Install
+   with fresh per-pod volumes. Leave the old server stopped. Kept artwork
+   and stored release files stay in the old data folder.
+5. Check the public port, frontend ports and local cache size on each
+   server. Match the exposed ports to the listeners before sending traffic.
 
 ## Install and scale
 
@@ -459,9 +486,17 @@ not publish a console service.
 
 ### Keep each viewer on one pod
 
-With two or more full or server pods, requests from one viewer must keep reaching
-the same pod. A Vela session lives on the pod that opened it, and another pod
-answers that it doesn't know it. Without affinity, Vela says **Playback couldn't be
+With two or more full or server pods, let requests from one viewer keep reaching
+the same pod where you can. A playback runs on the pod that opened it. Another pod
+that is asked for it passes the request on over the private connection between the
+pods, which the chart always sets up. That costs an extra step for every request,
+and disc menus, trailers and previews are not passed on: they need the pod that
+opened them.
+
+Full nodes set up without the chart and without `ETHER_DEPLOYMENT_FILE` have that
+connection only while one of them has a working graphics card, a node with a single
+role is running, or Live TV is set to one node. Set `ETHER_PRIVATE_PORT` to a fixed
+port on every node, so that the pods can reach each other there. Without the connection, a request that reaches another node fails, and Vela says **Playback couldn't be
 started**.
 
 With Traefik, set a sticky cookie on the API Service that the Ingress points to,

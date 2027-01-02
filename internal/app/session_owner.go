@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httputil"
@@ -51,7 +53,7 @@ type carriedSessions struct {
 func (c *carriedSessions) begin(session string) (end func(), ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.all >= carriedRequests || c.count[session] >= carriedPerSession {
+	if c.all >= carriedRequests || session != "" && c.count[session] >= carriedPerSession {
 		return nil, false
 	}
 	if c.count == nil {
@@ -82,8 +84,8 @@ func (a *App) forwardSessionRequest(w http.ResponseWriter, r *http.Request, node
 	guard := a.deployment.getGuard()
 	peer, endpoint, ok := a.fullServerPeer(r.Context(), node)
 	if !ok {
-		// No such server runs. Its playbacks went with it, and the app opens the
-		// film anew at once when it hears that this one doesn't exist.
+		// The caller checks the sealed binding before deciding whether
+		// this play can be recovered here.
 		return core.ErrNotFound
 	}
 	origin, err := url.Parse(endpoint)
@@ -95,7 +97,7 @@ func (a *App) forwardSessionRequest(w http.ResponseWriter, r *http.Request, node
 	if err != nil {
 		return core.ErrSessionOwnerGone
 	}
-	transport, err := outbound.New(endpoint, conf, 5*time.Second, func(ctx context.Context, state tls.ConnectionState) error {
+	transport, err := outbound.New(endpoint, conf, peerConnectLimit, func(ctx context.Context, state tls.ConnectionState) error {
 		return guard.RecheckServer(ctx, state, peer, host)
 	})
 	if err != nil {
@@ -124,12 +126,36 @@ func (a *App) forwardSessionRequest(w http.ResponseWriter, r *http.Request, node
 			for name := range resp.Header {
 				w.Header().Del(name) // the owner's answer counts, not what is set here already
 			}
+			frontend.TellRelayed(w)
 			return nil
 		},
 		FlushInterval: -1,
 		ErrorHandler:  func(_ http.ResponseWriter, _ *http.Request, err error) { failed = err },
 	}
-	proxy.ServeHTTP(w, r)
+	// A failed transport can close the body before the broker learns
+	// that it may take over. Keep the original small command available
+	// for local authentication after lease expiry.
+	request := r
+	const commandLimit = 1 << 20
+	if a.plays != nil && r.Body != nil && r.Body != http.NoBody && r.ContentLength <= commandLimit &&
+		(r.Method == http.MethodPost || r.Method == http.MethodDelete || r.Method == http.MethodPut) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, commandLimit+1))
+		if err != nil {
+			return err
+		}
+		if len(body) <= commandLimit {
+			r.Body.Close()
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			request = r.Clone(r.Context())
+			request.Body = io.NopCloser(bytes.NewReader(body))
+		} else {
+			r.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
+		}
+	}
+	proxy.ServeHTTP(w, request)
 	if failed != nil && r.Context().Err() == nil {
 		a.log.Warn("the server that holds a playback session does not answer", "node", node, "err", failed)
 		return errors.Join(core.ErrSessionOwnerGone, failed)
@@ -140,12 +166,15 @@ func (a *App) forwardSessionRequest(w http.ResponseWriter, r *http.Request, node
 // receiveSessionRequest answers an app's request that another server handed on.
 func (a *App) receiveSessionRequest(w http.ResponseWriter, r *http.Request, peer nodewire.Identity) {
 	if a.privateMemberRole(r.Context(), peer, config.RoleServer) != nil {
-		http.Error(w, "denied", http.StatusForbidden)
+		// The app behind it has not been judged, so it asks again.
+		frontend.SetSessionServerGone(w)
+		http.Error(w, "server not accepted", http.StatusServiceUnavailable)
 		return
 	}
 	protocol, session := frontend.Protocol(r.Header.Get(sessionRequestProtocol)), r.Header.Get(sessionRequestID)
 	original, err := clusterplayback.CarriedRequest(r)
-	if err != nil || protocol == "" || session == "" {
+	// A play that is only being started has no ID yet.
+	if err != nil || protocol == "" {
 		http.Error(w, "scope", http.StatusBadRequest)
 		return
 	}
@@ -167,5 +196,6 @@ func (a *App) receiveSessionRequest(w http.ResponseWriter, r *http.Request, peer
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	handler.ServeHTTP(w, original)
+	// An app's own request, whichever server it reached first.
+	handler.ServeHTTP(w, original.WithContext(frontend.ByViewer(original.Context())))
 }

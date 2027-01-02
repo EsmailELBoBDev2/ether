@@ -227,10 +227,9 @@ func TestSameKeyRenderCoalescingAndIndependentCancellation(t *testing.T) {
 func TestAPanicWhileDrawingEndsOnlyThatPicture(t *testing.T) {
 	for _, busy := range []bool{false, true} {
 		c := newPosterCache(Options{RenderConcurrency: 1, PlaybackBusy: func() bool { return busy }})
-		broken := func(context.Context) ([]byte, error) {
-			var none *image.RGBA
-			return none.Pix, nil
-		}
+		// A panic of Go's own, not a nil access: Go 1.27.5 cannot survive a
+		// hardware fault on some Windows processors (golang/go#81238).
+		broken := func(context.Context) ([]byte, error) { panic("broken picture") }
 		for range 3 {
 			if data, err := c.get(t.Context(), "broken", broken); err == nil || data != nil {
 				t.Fatalf("busy %t: %d bytes, error %v", busy, len(data), err)

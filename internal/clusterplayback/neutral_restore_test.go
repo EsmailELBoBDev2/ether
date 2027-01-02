@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -206,6 +207,8 @@ func testNeutralControls(t *testing.T, loseOwner bool) {
 			if err = db.QueryRow(`SELECT binding FROM clusterplayback_neutral_bindings WHERE session=?`, opened.ID).Scan(&ciphertext); err != nil || strings.Contains(ciphertext, grant) {
 				t.Fatal("snapshot not sealed", err)
 			}
+			// An app's request is marked as its viewer's where it enters a server.
+			asApp := frontend.ByViewer(ctx)
 			fetched := map[int]int{}
 			fetch := func(broker *sessions.Broker, n int) {
 				t.Helper()
@@ -226,13 +229,17 @@ func testNeutralControls(t *testing.T, loseOwner bool) {
 			if !loseOwner {
 				wrong := access
 				wrong.Device.ID = "wrong-device"
-				if err = brokers[1].Stop(ctx, wrong, opened.ID); err != core.ErrUnauthorized {
+				if err = brokers[1].Stop(asApp, wrong, opened.ID); err != core.ErrUnauthorized {
 					t.Fatal("foreign stop", err)
 				}
-				if err = brokers[1].Report(ctx, access, opened.ID, frontend.Timeline{State: "playing", Position: 7 * time.Second, Sequence: 1}); err != nil || progress.Load() != int64(7*time.Second) {
+				if record, lookupErr := ledger.Lookup(ctx, opened.ID); lookupErr != nil || record.Retired || !brokers[0].HasBinding(opened.ID) {
+					t.Fatal("foreign stop ended the play", record.Retired, lookupErr)
+				}
+				fetch(brokers[0], 3)
+				if err = brokers[1].Report(asApp, access, opened.ID, frontend.Timeline{State: "playing", Position: 7 * time.Second, Sequence: 1}); err != nil || progress.Load() != int64(7*time.Second) {
 					t.Fatal("cross-replica progress", err, progress.Load())
 				}
-				remotePath, streamErr := brokers[1].StartStream(ctx, access, opened.ID, request)
+				remotePath, streamErr := brokers[1].StartStream(asApp, access, opened.ID, request)
 				if streamErr != nil || remotePath != path {
 					t.Fatal("cross-replica stream", remotePath, streamErr)
 				}
@@ -256,11 +263,11 @@ func testNeutralControls(t *testing.T, loseOwner bool) {
 					t.Fatal("seek was not delivered", ctx.Err())
 				}
 				if protocol == "jellyfin" {
-					if err = brokers[1].Report(ctx, access, opened.ID, frontend.Timeline{State: "stopped", Position: 12 * time.Second, Sequence: 2}); err != nil {
+					if err = brokers[1].Report(asApp, access, opened.ID, frontend.Timeline{State: "stopped", Position: 12 * time.Second, Sequence: 2}); err != nil {
 						t.Fatal("cross-replica stopped timeline", err)
 					}
 				}
-				if err = brokers[1].Stop(ctx, access, opened.ID); err != nil {
+				if err = brokers[1].Stop(asApp, access, opened.ID); err != nil {
 					t.Fatal("cross-replica stop", err)
 				}
 				for i := 0; i < 100; i++ {
@@ -338,9 +345,25 @@ func testNeutralControls(t *testing.T, loseOwner bool) {
 			if denied.Code == 200 {
 				t.Fatal("wrong media grant installed session")
 			}
+			// A running server takes an expired coordination over from a loop of
+			// its own. A request for a lost play waits for that.
+			maintain, stopMaintaining := context.WithCancel(ctx)
+			var maintaining sync.WaitGroup
+			defer func() { stopMaintaining(); maintaining.Wait() }()
+			maintaining.Go(func() {
+				for tick := time.NewTicker(250 * time.Millisecond); ; {
+					select {
+					case <-maintain.Done():
+						tick.Stop()
+						return
+					case <-tick.C:
+						_ = runtimes[3].MaintainCoordination(maintain)
+					}
+				}
+			})
 			wrong := access
 			wrong.Device.ID = "wrong-device"
-			if _, err = brokers[1].StartStream(ctx, wrong, opened.ID, request); err != core.ErrUnauthorized {
+			if _, err = brokers[1].StartStream(asApp, wrong, opened.ID, request); err != core.ErrUnauthorized {
 				t.Fatal("wrong device restored", err)
 			}
 
@@ -350,10 +373,10 @@ func testNeutralControls(t *testing.T, loseOwner bool) {
 			} else {
 				wrong.Protocol = "jellyfin"
 			}
-			if err = brokers[1].Report(ctx, wrong, opened.ID, frontend.Timeline{State: "playing"}); err != core.ErrUnauthorized {
+			if err = brokers[1].Report(asApp, wrong, opened.ID, frontend.Timeline{State: "playing"}); err != core.ErrUnauthorized {
 				t.Fatal("cross-protocol restored", err)
 			}
-			if err = brokers[1].Report(ctx, access, opened.ID, frontend.Timeline{State: "playing", Position: 7 * time.Second, Sequence: 1}); err != nil || progress.Load() != int64(7*time.Second) {
+			if err = brokers[1].Report(asApp, access, opened.ID, frontend.Timeline{State: "playing", Position: 7 * time.Second, Sequence: 1}); err != nil || progress.Load() != int64(7*time.Second) {
 				t.Fatal("restored progress", err, progress.Load())
 			}
 			coordinator, err = runtimes[3].CurrentCoordinator(ctx, opened.ID)
@@ -361,7 +384,7 @@ func testNeutralControls(t *testing.T, loseOwner bool) {
 				t.Fatal("takeover", coordinator, err)
 			}
 
-			restoredPath, err := brokers[1].StartStream(ctx, access, opened.ID, request)
+			restoredPath, err := brokers[1].StartStream(asApp, access, opened.ID, request)
 			if err != nil || restoredPath != path {
 				t.Fatal("playlist path changed", restoredPath, err)
 			}
@@ -393,7 +416,7 @@ func testNeutralControls(t *testing.T, loseOwner bool) {
 			if loadErr != nil {
 				t.Fatal(loadErr)
 			}
-			if err = brokers[1].Stop(ctx, access, opened.ID); err != nil {
+			if err = brokers[1].Stop(asApp, access, opened.ID); err != nil {
 				t.Fatal(err)
 			}
 			if err = runtimes[3].SaveNeutralBinding(ctx, opened.ID, string(protocol), 9, access.Device.ID, priorSnapshot); err == nil {

@@ -211,6 +211,10 @@ func (s *httpSession) SwapInput(ctx context.Context, inputURL string, info core.
 	return nil
 }
 
+// ContinuousOutput marks the output as one long response. See
+// core.ContinuousOutput.
+func (s *httpSession) ContinuousOutput() bool { return true }
+
 func (s *httpSession) LastAccess() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -49,12 +49,12 @@ func TestConvertedVideoPlansTheSameWithoutTheIndex(t *testing.T) {
 	}
 }
 
-func TestWithoutUnusedKeyframesKeepsTheCallersIndex(t *testing.T) {
+func TestForAnotherNodeKeepsTheCallersIndex(t *testing.T) {
 	converted := core.HLSRequest{
 		Info:     core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "hevc"}}, Keyframes: unevenKeyframes(1025)},
 		Decision: core.Decision{Kind: core.DecisionTranscode},
 	}
-	if got := WithoutUnusedKeyframes(converted); len(got.Info.Keyframes) != 0 {
+	if got := ForAnotherNode(converted); len(got.Info.Keyframes) != 0 {
 		t.Fatalf("converted video kept %d keyframes", len(got.Info.Keyframes))
 	}
 	if len(converted.Info.Keyframes) != 1025 {
@@ -62,12 +62,12 @@ func TestWithoutUnusedKeyframesKeepsTheCallersIndex(t *testing.T) {
 	}
 	copied := converted
 	copied.Decision.VideoCopy = true
-	if got := WithoutUnusedKeyframes(copied); len(got.Info.Keyframes) != 1025 {
+	if got := ForAnotherNode(copied); len(got.Info.Keyframes) != 1025 {
 		t.Fatalf("copied video lost the index: %d", len(got.Info.Keyframes))
 	}
 	ladder := converted
 	ladder.QualityVariants = []core.QualityVariant{{Decision: core.Decision{VideoCopy: true}}}
-	if got := WithoutUnusedKeyframes(ladder); len(got.Info.Keyframes) != 1025 {
+	if got := ForAnotherNode(ladder); len(got.Info.Keyframes) != 1025 {
 		t.Fatalf("a copied quality variant lost the index: %d", len(got.Info.Keyframes))
 	}
 }

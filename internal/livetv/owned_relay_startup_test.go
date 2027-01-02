@@ -77,6 +77,22 @@ func TestHLSCopyReservesProviderCadenceBeforeFirstPlaylist(t *testing.T) {
 	}
 }
 
+// A 4.044 s piece under a fixed target of 4 is one a player takes: lengths are
+// rounded to whole seconds. Holding it back made the picture stand still.
+func TestHLSCopyTakesACutThatRoundsToItsTarget(t *testing.T) {
+	tl := newOwnedTimeline("hls-copy", slog.New(slog.DiscardHandler), func() time.Time { return time.Unix(1_000_000, 0) }, 0, nil)
+	tl.expectStart(1, 2*time.Second)
+	tl.ingest(&ownedSegment{dur: 4 * time.Second, ext: "m4s"})
+	if got := tl.targetDuration(); got != 4*time.Second {
+		t.Fatalf("target = %v, want 4s", got)
+	}
+	for cut, want := range map[time.Duration]bool{4044 * time.Millisecond: true, 4499 * time.Millisecond: true, 4500 * time.Millisecond: false} {
+		if _, fits := tl.fitRelayCut(cut, 0); fits != want {
+			t.Errorf("%v fits = %t, want %t", cut, fits, want)
+		}
+	}
+}
+
 type hangingRelay struct {
 	startingLiveRelay
 	closing, letGo, closed chan struct{}

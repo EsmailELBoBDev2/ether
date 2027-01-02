@@ -307,8 +307,10 @@ func (s *Service) directPayload(ctx context.Context, rel core.Release, mediaLink
 		}
 		// A host may return a larger prefix than the single byte requested.
 		// It must still start at zero and describe a consistent interval.
+		// A longer Content-Length than that interval is the host's mistake
+		// (the body is not read here); a shorter one is a cut answer.
 		if resp.StatusCode != http.StatusPartialContent || text || size <= 0 || short ||
-			!validRange || r.first != 0 || r.last >= size || (resp.ContentLength > 0 && resp.ContentLength-1 != r.last) {
+			!validRange || r.first != 0 || r.last >= size || (resp.ContentLength > 0 && resp.ContentLength-1 < r.last) {
 			if pending {
 				resp.Body.Close()
 				return nil, fmt.Errorf("debrid: stream from %s: %w", link.Host, core.ErrPreparing)
@@ -512,7 +514,7 @@ func (s *Service) directRequest(hc *http.Client, req *http.Request, p Payload) (
 		release()
 		return nil, err
 	}
-	resp.Body = &providerBody{ReadCloser: resp.Body, release: release}
+	resp.Body = &providerBody{ReadCloser: core.ProviderBody(req.Context(), resp.Body), release: release}
 	return resp, nil
 }
 

@@ -139,7 +139,7 @@ func TestWideCardURLsAndCleanBackdropOptOut(t *testing.T) {
 	f.srv.setDiscovery(&frontend.DiscoveryFeatures{
 		Overlays: overlays,
 		SelectArtworkFn: func(_ context.Context, _ *core.User, t *core.Title, _ string) frontend.DiscoveryArtworkSelection {
-			return frontend.DiscoveryArtworkSelection{Title: t, WideCardVersion: "a1"}
+			return frontend.DiscoveryArtworkSelection{Title: t, WideCardVersion: "a1", WideArtVersion: "b2"}
 		},
 	})
 	const wantDesign = wideDesignParam + "=a1"
@@ -184,7 +184,8 @@ func TestWideCardURLsAndCleanBackdropOptOut(t *testing.T) {
 			{"coverPoster", imageURL(item, "coverPoster")},
 			{"background", imageURL(item, "background")},
 		} {
-			if !strings.Contains(field.val, wantParam) || !strings.Contains(field.val, wantDesign) {
+			if !strings.Contains(field.val, wantParam) || !strings.Contains(field.val, wantDesign) ||
+				!strings.Contains(field.val, wideArtParam+"=b2") {
 				t.Fatalf("%s: %s=%q, want %s and %s", label, field.name, field.val, wantParam, wantDesign)
 			}
 		}
@@ -199,7 +200,8 @@ func TestWideCardURLsAndCleanBackdropOptOut(t *testing.T) {
 			{"art", item.Art},
 			{"background", imageURL(item, "background")},
 		} {
-			if !strings.Contains(field.val, wantParam) || strings.Contains(field.val, wideDesignParam) {
+			if !strings.Contains(field.val, wantParam) || strings.Contains(field.val, wideDesignParam) ||
+				!strings.Contains(field.val, wideArtParam+"=b2") {
 				t.Fatalf("%s: %s=%q, want %s without the design for rows", label, field.name, field.val, wantParam)
 			}
 		}

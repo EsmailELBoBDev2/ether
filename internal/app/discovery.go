@@ -211,31 +211,10 @@ func (a *App) buildDiscovery() {
 		deps.Visibility = vis
 		return discoveryLibraryAllowed(experience.BindLibraryTitleScope(vis, deps))(ctx, u, titles)
 	}
-	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerArtworkVersion: a.studioOwnerArtworkVersion, OwnerArtwork: a.studioOwnerArtwork, MediuxAttribution: a.studioMediuxAttribution, SkipTitleLayers: a.studioSkipTitleLayers, CollectionSubject: a.studioCollectionSubject, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, Highlights: a.overlayHighlights, SashEvidence: a.overlaySashEvidence, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PickerVariants: a.posterPickerVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
-		p, err := a.personalize.Taste(ctx, u)
-		if err != nil {
-			return nil
-		}
-		var tags []string
-		for _, g := range p.Genres {
-			if g.Weight > 0 {
-				tags = append(tags, strings.ToLower(g.Name))
-			}
-		}
-		for _, person := range p.People {
-			if person.Weight > 0 {
-				tags = append(tags, strings.ToLower(person.Name))
-			}
-		}
-		for _, kw := range p.Keywords {
-			if kw.Weight > 0 {
-				tags = append(tags, strings.ToLower(kw.Name))
-			}
-		}
-		return tags
-	}})
+	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerArtworkVersion: a.studioOwnerArtworkVersion, OwnerArtwork: a.studioOwnerArtwork, MediuxAttribution: a.studioMediuxAttribution, SkipTitleLayers: a.studioSkipTitleLayers, CollectionSubject: a.studioCollectionSubject, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, Highlights: a.overlayHighlights, SashEvidence: a.overlaySashEvidence, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PickerVariants: a.posterPickerVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: a.personalize.TasteTags})
 	a.closers = append(a.closers, a.ratings.CacheSettings(a.clusterNode()), a.overlays.CacheSettings(a.clusterNode()), a.overlays.Close)
-	a.discoveryFeatures = &discovery.Features{Watchlist: a.watchlist, Ratings: a.ratings, Overlays: a.overlays, Personal: a.discoveryPersonal, LLM: a.llm, Localize: a.localizedMetadata}
+	a.wideArt = newWideArt(a)
+	a.discoveryFeatures = &discovery.Features{WideArt: a.wideArt.version, Watchlist: a.watchlist, Ratings: a.ratings, Overlays: a.overlays, Personal: a.discoveryPersonal, LLM: a.llm, Localize: a.localizedMetadata}
 	a.lang = langfeat.New(langfeat.Options{
 		Dir:           filepath.Join(a.localCacheRoot(), "langfeat"),
 		Gates:         a.languageGates,
@@ -397,7 +376,7 @@ func (a *App) prepareOverlayPage(ctx context.Context, u *core.User, titles []cor
 		}
 		if len(qKeys) > 0 {
 			if a.playback != nil {
-				if obs, err := a.playback.ObservedMediaInfoMany(ctx, u.ID, qKeys); err == nil {
+				if obs, err := a.playback.ObservedMediaInfoMany(ctx, u, qKeys); err == nil {
 					for _, k := range qKeys {
 						next.qualityChecked[k] = true
 						if o := obs[k]; o != nil {
@@ -488,7 +467,7 @@ func (a *App) overlayFacts(ctx context.Context, u *core.User, t *core.Title, sta
 				applyOverlayQuality(&f, info)
 			}
 		} else if a.playback != nil {
-			if observed, err := a.playback.ObservedMediaInfo(ctx, u.ID, t.Key); err == nil && observed != nil {
+			if observed, err := a.playback.ObservedMediaInfo(ctx, u, t.Key); err == nil && observed != nil {
 				applyOverlayQuality(&f, observed.Info)
 			}
 		} else if a.brokerPlayback != nil {

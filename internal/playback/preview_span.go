@@ -219,12 +219,9 @@ func previewPointAt(points []IndexPoint, at time.Duration) int {
 // readPreviewSpan reads one range at preview priority with a single request
 // to the source. With an error it returns what came before it.
 func (m *Manager) readPreviewSpan(ctx context.Context, g *generation, off, length int64) ([]byte, error) {
-	g.backgroundRequests.Add(1)
-	defer g.backgroundRequests.Add(-1)
 	var out bytes.Buffer
 	out.Grow(int(length))
-	_, rerr, werr := m.copyFrom(context.WithValue(ctx, singleReadKey{}, true), &out, g, off, length,
-		func(n int) { g.backgroundReadBytes.Add(int64(n)) }, true)
+	_, rerr, werr := m.copyFrom(context.WithValue(ctx, singleReadKey{}, true), &out, g, off, length, nil, true)
 	return out.Bytes(), errors.Join(rerr, werr)
 }
 

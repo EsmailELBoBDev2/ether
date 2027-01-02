@@ -15,6 +15,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -130,19 +131,9 @@ func (s *Service) judgeSearchItems(ctx context.Context, q SearchQuery, policy Ti
 		return nil, err
 	}
 	rows, err := store.QueryRead(ctx, s.catalogueReader(ctx), "SELECT key,name_rank,score,popularity FROM ("+rank.SQL+")", rank.Args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []searchRankRow
-	for rows.Next() {
-		var row searchRankRow
-		if err := rows.Scan(&row.key, &row.name, &row.score, &row.popularity); err != nil {
-			return nil, err
-		}
-		out = append(out, row)
-	}
-	return out, rows.Err()
+	return rowset.Collect(rows, err, func(row *searchRankRow) error {
+		return rows.Scan(&row.key, &row.name, &row.score, &row.popularity)
+	})
 }
 
 // wordNamedItems are the items of a library whose name may be word: its
@@ -220,19 +211,9 @@ func (s *Service) walkByPopularity(ctx context.Context, library core.LibraryID, 
 	read := func(where, order string, args ...any) ([]item, error) {
 		chunks++
 		rows, err := store.QueryRead(ctx, s.catalogueReader(ctx), from+where+" ORDER BY "+order+" LIMIT ?", append(append([]any{int64(library)}, args...), commonWordChunk)...)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		var items []item
-		for rows.Next() {
-			var it item
-			if err := rows.Scan(&it.popularity, &it.key, &it.ref); err != nil {
-				return nil, err
-			}
-			items = append(items, it)
-		}
-		return items, rows.Err()
+		return rowset.Collect(rows, err, func(it *item) error {
+			return rows.Scan(&it.popularity, &it.key, &it.ref)
+		})
 	}
 	hand := func(items []item) error {
 		refs := make([]core.ItemRef, len(items))

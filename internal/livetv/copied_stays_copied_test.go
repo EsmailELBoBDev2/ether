@@ -97,6 +97,7 @@ func TestARunningCopyStaysCopied(t *testing.T) {
 	}{
 		{name: "TS, a cut after 3.9 s", cuts: with(3.9, 2, 2), aired: 8},
 		{name: "MP4, a cut of 2.56 s", container: transcode.ContainerFMP4, cuts: with(2.56, 2, 2), aired: 8},
+		{name: "MP4, long GOP then ordinary cuts", container: transcode.ContainerFMP4, cuts: with(4.98, 6.1, 2, 2), aired: 9},
 		{name: "MP4, a cut of 4 s", container: transcode.ContainerFMP4, cuts: with(4, 2, 2), aired: 8},
 		{name: "a gap of 5 s between keyframes, three times", cuts: with(5, 2, 5, 2, 5, 2), aired: 11},
 		{name: "a keyframe every 10 s", cuts: with(10, 10, 10, 2), aired: 9},

@@ -104,7 +104,6 @@ func (m *Manager) fetchAlternate(ctx context.Context, s *session, alt core.Relea
 		profile := m.selectProfile(s.caps, &s.user, s.ident.key)
 		ctx = core.WithFetchSources(ctx, s.title, releasepolicy.Sources(profile))
 	}
-	ctx = core.WithDebridFailover(ctx)
 	if alt.Protocol == core.ProtocolTorrent {
 		if ctx.Value(refusingSourceRecoveryKey{}) == true {
 			// Protect the request time available to alternatives while a

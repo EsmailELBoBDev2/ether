@@ -1229,11 +1229,6 @@ export function groupBy<T>(items: T[], key: (t: T) => string): Map<string, T[]> 
   return out;
 }
 
-export function nextNumber(channels: Pick<Channel, "number">[]): string {
-  const max = channels.reduce((n, c) => Math.max(n, Math.floor(parseFloat(c.number) || 0)), 0);
-  return String(max + 1);
-}
-
 export function programmingMode(c: Channel): "movies" | "collection" | "genre" | "mix" {
   if (c.sources?.length) return "mix";
   return c.collection ? "collection" : c.filter ? "genre" : "movies";

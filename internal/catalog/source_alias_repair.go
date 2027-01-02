@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -162,19 +163,9 @@ func findPackedAliasPairs(ctx context.Context, tx *sql.Tx, keys []core.RatingKey
 	AND m.old_key<c.kind*1000000000000000+900000250000000
 	AND NOT EXISTS (SELECT 1 FROM catalog_identity_alias a WHERE a.old_key=m.old_key)
 	ORDER BY m.canonical_key,m.old_key`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var pairs []sourceAliasPair
-	for rows.Next() {
-		var p sourceAliasPair
-		if err := rows.Scan(&p.old, &p.next); err != nil {
-			return nil, err
-		}
-		pairs = append(pairs, p)
-	}
-	return pairs, rows.Err()
+	return rowset.Collect(rows, err, func(p *sourceAliasPair) error {
+		return rows.Scan(&p.old, &p.next)
+	})
 }
 
 func (c *Catalog) reconcilePackedPair(ctx context.Context, tx *sql.Tx, from, to core.RatingKey) (sourceAliasWrite, error) {

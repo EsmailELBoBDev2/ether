@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/namematch"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -232,19 +233,9 @@ func (c *Catalog) MatchPeople(ctx context.Context, terms []string, limit int) ([
 	}
 	// No name: the most credited people, from catalog_person_names_credits.
 	rows, err := c.db.QueryContext(ctx, `SELECT person_tmdb, name, credits FROM catalog_person_names WHERE credits>0 ORDER BY credits DESC, person_tmdb LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []PersonMatch
-	for rows.Next() {
-		var m PersonMatch
-		if err := rows.Scan(&m.TMDB, &m.Name, &m.Credits); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
+	return rowset.Collect(rows, err, func(m *PersonMatch) error {
+		return rows.Scan(&m.TMDB, &m.Name, &m.Credits)
+	})
 }
 
 func (c *Catalog) matchPeopleSQL(terms []string, limit int) (string, []any) {
@@ -365,19 +356,9 @@ func (c *Catalog) MatchLibraryPeople(ctx context.Context, f core.Filter, terms [
 		reader = customReader
 	}
 	rows, err := reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []core.LibraryPersonCredit
-	for rows.Next() {
-		var credit core.LibraryPersonCredit
-		if err := rows.Scan(&credit.PersonID, &credit.Key); err != nil {
-			return nil, err
-		}
-		out = append(out, credit)
-	}
-	return out, rows.Err()
+	return rowset.Collect(rows, err, func(credit *core.LibraryPersonCredit) error {
+		return rows.Scan(&credit.PersonID, &credit.Key)
+	})
 }
 
 // SearchPeople returns up to limit credited people matching terms, ordered by relevance.

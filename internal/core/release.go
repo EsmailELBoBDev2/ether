@@ -777,16 +777,6 @@ func FindProfile(profiles []QualityProfile, name string) (QualityProfile, bool) 
 	return QualityProfile{}, false
 }
 
-// MediaApplies reports whether a rule's media scope applies when choosing
-// for media. An empty media means the caller has no title context and
-// accepts any scope.
-func MediaApplies(scope, media string) bool {
-	if media == MediaAny {
-		return true
-	}
-	return scope == MediaAny || scope == media
-}
-
 // ProfileImport records where a synced quality profile came from. Manual
 // profiles leave it nil; a profile with Import set is updated in place by
 // the guide sync instead of being duplicated.

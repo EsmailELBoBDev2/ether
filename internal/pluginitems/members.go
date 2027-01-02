@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -220,20 +221,7 @@ func (s *Service) SkipDisplayMembers(ctx context.Context, q DisplayMemberQuery, 
 }
 
 func (s *Service) displayMemberBoundary(ctx context.Context, where string, args []any, after, offset int) ([]int, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT m.position"+displayMemberWindow(where), append(args, after, 2, offset)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var positions []int
-	for rows.Next() {
-		var position int
-		if err := rows.Scan(&position); err != nil {
-			return nil, err
-		}
-		positions = append(positions, position)
-	}
-	return positions, rows.Err()
+	return rowset.Values[int](s.db.QueryContext(ctx, "SELECT m.position"+displayMemberWindow(where), append(args, after, 2, offset)...))
 }
 
 // CountMembersMany counts the stored members of explicit lists in batches.

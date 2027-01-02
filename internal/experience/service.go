@@ -225,10 +225,8 @@ type ServiceDeps struct {
 	// (Filters=IsFavorite, IncludeItemTypes=Episode) from the viewer's favorite
 	// rows, in episode key order. Optional; without it the listing reads the
 	// favorite keys in process.
-	FavoriteEpisodes FavoriteEpisodeDeps
-	AddedTimes       func(context.Context, []core.RatingKey) (map[core.RatingKey]time.Time, error)
-	// RecentAir is the indexed date-added window. Nil keeps the catalogue scan.
-	RecentAir           func(context.Context, core.MediaType, int, int) ([]core.Title, bool, error)
+	FavoriteEpisodes    FavoriteEpisodeDeps
+	AddedTimes          func(context.Context, []core.RatingKey) (map[core.RatingKey]time.Time, error)
 	LatestGroupedBrowse func(context.Context, core.Filter, int) ([]core.Title, error)
 	// CountUnplayedAired counts aired episodes with no play. Nil keeps the episode list.
 	CountUnplayedAired func(context.Context, int64, []core.RatingKey, string) (map[core.RatingKey]int, error)

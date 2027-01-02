@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/rowset"
 )
 
 // Changing the schema beside viewers.
@@ -112,20 +114,7 @@ func droppedObjects(ctx context.Context, q queryer, tables ...string) ([]dropped
 // keyIndexes lists the indexes SQLite made for table's own constraints. They
 // have no statement, and cannot be dropped alone.
 func keyIndexes(ctx context.Context, q queryer, table string) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NULL AND rootpage<>0 ORDER BY rowid`, table)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		out = append(out, name)
-	}
-	return out, rows.Err()
+	return rowset.Values[string](q.QueryContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NULL AND rootpage<>0 ORDER BY rowid`, table))
 }
 
 // DropSQLiteTablesTurn takes a turn toward taking tables out that nobody uses any more
@@ -162,49 +151,6 @@ func DropSQLiteTablesTurn(ctx context.Context, db *sql.DB, tables ...string) (bo
 		return false, nil
 	}
 	return true, nil
-}
-
-// DropSQLiteTables takes tables out in the caller's transaction and reports whether it is
-// done. In a chunk of an online upgrade they only get the name of a retired table, which
-// takes a moment, and go afterwards in turns of their own (resumeSwaps). Elsewhere nobody
-// waits, and they are dropped.
-func DropSQLiteTables(ctx context.Context, tx *sql.Tx, tables ...string) (bool, error) {
-	online := ctx.Value(chunkPaceKey{}) != nil
-	restore := func() error { return nil }
-	if online {
-		var err error
-		if restore, err = legacyAlterTable(ctx, tx); err != nil {
-			return false, err
-		}
-	}
-	err := func() error {
-		for _, table := range tables {
-			if exists, err := sqliteTableExists(ctx, tx, table); err != nil {
-				return err
-			} else if !exists {
-				continue
-			}
-			if online {
-				if left, err := sqliteTableExists(ctx, tx, newTableSwap(table).retired); err != nil {
-					return err
-				} else if left {
-					return errOnlinePutOff // of the last time
-				}
-				if err := retireSQLiteTable(ctx, tx, table); err != nil {
-					return err
-				}
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `DROP TABLE main.`+quoteIdent(table)); err != nil {
-				return err
-			}
-		}
-		return nil
-	}()
-	if rerr := restore(); err == nil {
-		err = rerr
-	}
-	return err == nil, err
 }
 
 // groupTurn runs, in one commit, what the index-only steps can do in one turn:

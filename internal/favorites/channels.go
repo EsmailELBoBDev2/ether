@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -29,20 +30,7 @@ func ChannelIDs(ctx context.Context, db *sql.DB, viewerID int64, limit int) ([]s
 		query += " LIMIT ?"
 		args = append(args, limit)
 	}
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return rowset.Values[string](db.QueryContext(ctx, query, args...))
 }
 
 // choseChannels is beside a viewer's KindChannel among favorites_kind_revisions once they

@@ -13,12 +13,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
-// EvidenceWindow is a proof window, not a delay: an eligible release unlocks a
-// title immediately. Older catalogue entries do not need a scan.
-func EvidenceWindow(t core.Title, now time.Time) bool {
-	return evidenceWindow(t, now, config.Availability{})
-}
-
 func evidenceWindow(t core.Title, now time.Time, cfg config.Availability) bool {
 	if t.ManualType != "" || t.Released.IsZero() || t.Key.Kind() == core.KindLocal {
 		return false

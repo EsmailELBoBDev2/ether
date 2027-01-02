@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/rowset"
 	"github.com/braedonsaunders/ether/internal/schedule"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -1005,25 +1006,12 @@ func (c *Catalog) collectionDetailKeys(ctx context.Context, now int64, after cor
 	if len(sources) == 0 {
 		return nil, nil
 	}
-	rows, err := store.WorkDB(ctx, c.db).QueryContext(ctx, `SELECT DISTINCT t.key
+	return rowset.Values[core.RatingKey](store.WorkDB(ctx, c.db).QueryContext(ctx, `SELECT DISTINCT t.key
 		FROM collections_members cm JOIN catalog_titles t ON t.key=cm.key
 		WHERE cm.shared=1 AND (`+strings.Join(sources, " OR ")+`)
 		AND t.browsable=1 AND t.detail=0 AND t.adult=0 AND t.tmdb_id>0 AND t.manual_type=''
 		AND t.release_known=1 AND t.released_ts<=? AND t.key>?
-		ORDER BY t.key LIMIT ?`, now, after, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var keys []core.RatingKey
-	for rows.Next() {
-		var key core.RatingKey
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		keys = append(keys, key)
-	}
-	return keys, rows.Err()
+		ORDER BY t.key LIMIT ?`, now, after, limit))
 }
 
 // warmQuery is one read of WarmDetails; its limit is the last argument, which

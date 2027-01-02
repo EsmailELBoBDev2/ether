@@ -57,17 +57,15 @@ func parallelCalls(kind string) int {
 
 // reserveTorBox takes the request's place in TorBox's budgets. Play waits for
 // one; other work is refused once two thirds are used, which leaves the rest
-// for Play. Keep comes back when all of that is free again: it reads the account
-// on every return, so one return for many titles saves requests.
+// for Play.
 func (p *accountPacer) reserveTorBox(ctx context.Context, link bool) error {
-	keep := core.KeepWork(ctx)
-	background := keep || yieldsToPlay(ctx)
+	background := yieldsToPlay(ctx) || core.KeepWork(ctx)
 	for {
 		p.mu.Lock()
 		now, until := p.clock(), p.until
 		var next time.Time
 		if !now.Before(until) {
-			next = p.torBoxSlot(now, link, background, keep)
+			next = p.torBoxSlot(now, link, background)
 		}
 		p.mu.Unlock()
 		switch {
@@ -75,7 +73,7 @@ func (p *accountPacer) reserveTorBox(ctx context.Context, link bool) error {
 			return p.throttleErrorAt(until)
 		case next.IsZero():
 			return nil
-		case keep:
+		case core.KeepWork(ctx):
 			return &core.SourceCooldownError{Account: p.kind, Until: next, Cause: core.ErrWaitingForSlot}
 		case background:
 			return core.ErrBudgetExhausted
@@ -93,24 +91,12 @@ func (p *accountPacer) reserveTorBox(ctx context.Context, link bool) error {
 }
 
 // torBoxSlot takes a place in every budget the request counts against, or
-// returns when all of them have one; with whole set, when they are empty. Called
-// under p.mu.
-func (p *accountPacer) torBoxSlot(now time.Time, link, background, whole bool) time.Time {
+// returns when all of them have one. Called under p.mu.
+func (p *accountPacer) torBoxSlot(now time.Time, link, background bool) time.Time {
 	free := func(times *[]time.Time, limit int, window time.Duration) time.Time {
-		if p.share != nil {
-			limit = p.share(limit)
-		}
-		if background {
-			limit = limit * 2 / 3
-		}
-		for len(*times) > 0 && !now.Before((*times)[0].Add(window)) {
-			*times = (*times)[1:]
-		}
-		limit = max(limit, 1)
-		if n := len(*times); n >= limit && whole {
-			return (*times)[n-1].Add(window)
-		} else if n >= limit {
-			return (*times)[n-limit].Add(window)
+		limit = p.windowLimit(limit, background)
+		if *times = inWindow(*times, now, window); len(*times) >= limit {
+			return (*times)[len(*times)-limit].Add(window)
 		}
 		return time.Time{}
 	}
@@ -128,4 +114,41 @@ func (p *accountPacer) torBoxSlot(now time.Time, link, background, whole bool) t
 		p.torBoxLinks = append(p.torBoxLinks, now)
 	}
 	return time.Time{}
+}
+
+// keepLinkWait is when Keep may add again, or zero for now. It asks for a link
+// right after an add, and an add whose link is refused costs more readings of
+// the account. So no add leaves without one, and Keep then waits for its whole
+// share instead of coming back for each link.
+func (p *accountPacer) keepLinkWait() time.Time {
+	if p.kind != config.DebridTorBox {
+		return time.Time{}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.torBoxLinks = inWindow(p.torBoxLinks, p.clock(), torBoxLinkWindow)
+	if n := len(p.torBoxLinks); n >= p.windowLimit(torBoxLinksPerWindow, true) {
+		return p.torBoxLinks[n-1].Add(torBoxLinkWindow)
+	}
+	return time.Time{}
+}
+
+// windowLimit is this node's part of limit, and of that what work other than
+// Play may use.
+func (p *accountPacer) windowLimit(limit int, background bool) int {
+	if p.share != nil {
+		limit = p.share(limit)
+	}
+	if background {
+		limit = limit * 2 / 3
+	}
+	return max(limit, 1)
+}
+
+// inWindow is times without those that are window or more ago.
+func inWindow(times []time.Time, now time.Time, window time.Duration) []time.Time {
+	for len(times) > 0 && !now.Before(times[0].Add(window)) {
+		times = times[1:]
+	}
+	return times
 }

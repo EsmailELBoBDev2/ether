@@ -95,6 +95,40 @@ func TestSpreadPlay(t *testing.T) {
 	}
 }
 
+// The other title closes while the quieter server is still being tested: its
+// own server is free again, so the new play has no reason left to move.
+func TestSpreadPlayStaysOnceItsServerIsFree(t *testing.T) {
+	e, f, raw, own, _, _ := rerouteWaveFixture(t, "spread-freed")
+	allowSpread(e, true)
+	quiet, token, hold := newMediaServer(t, 4<<20), payloadToken(t, raw), make(chan struct{})
+	quiet.issue(token)
+	quiet.gate[token+"|"+probeRangeAt(0)] = hold
+	recordFreshestFirst(e, []*mediaServer{quiet})
+	other, err := e.Open(context.Background(), "neighbour", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := other.(*httpSource).f
+	g.mu.Lock()
+	g.use = hostUse{addr: dialAddr(own), at: e.now(), peak: 4}
+	g.mu.Unlock()
+
+	done := f.spreadPlay()
+	if done == nil {
+		t.Fatal("no search while the server is full")
+	}
+	asked := waitUntil(time.Second, func() bool { return quiet.requests.Load() > 0 })
+	other.Close()
+	close(hold)
+	<-done
+	if !asked {
+		t.Fatal("the quieter server was never tested")
+	}
+	if p, _ := f.payload(); p.URL != own || p.OnReplayEdge {
+		t.Fatalf("moved to %s although its own server was free", dialAddr(p.URL))
+	}
+}
+
 func TestSpreadPlayStartsWithPlay(t *testing.T) {
 	e, f, raw, own, _, _ := rerouteWaveFixture(t, "spread-open")
 	allowSpread(e, true)

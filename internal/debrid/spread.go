@@ -14,6 +14,10 @@ const (
 	spreadProbes = 2 // quieter servers one Play may try
 )
 
+// edgeWantedKey carries a func() bool that is asked once more before a
+// search moves the title to the server it found.
+type edgeWantedKey struct{}
+
 // hostUse is the most connections a title's playback recently needed at once,
 // and on which server.
 type hostUse struct {
@@ -73,7 +77,8 @@ func (e *Engine) hostFull(load map[string]int, raw string) bool {
 
 // spreadPlay looks for a quieter server when other titles already need every
 // connection to this one's. The title starts on its own server without waiting
-// and moves only to one that delivered a sample in time. A title that somebody
+// and moves only to one that delivered a sample in time, and only if its own
+// server is still full by then. A title that somebody
 // is playing stays where it is. The channel closes when the search ends; it is
 // nil when there was no reason for one.
 func (f *remoteFile) spreadPlay() <-chan struct{} {
@@ -123,6 +128,8 @@ func (f *remoteFile) spreadPlay() <-chan struct{} {
 				skip[p.Provider+"|"+u] = true
 			}
 		}
+		stillFull := func() bool { return f.e.hostFull(f.e.hostLoad(f), p.URL) }
+		ctx := context.WithValue(ctx, edgeWantedKey{}, stillFull)
 		usable := func(u string) bool { return u != "" }
 		if _, replayed := f.rerouteWave(ctx, p.URL, usable, 0, skip, false, spreadProbes); replayed {
 			now, _ := f.payload()

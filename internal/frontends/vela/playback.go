@@ -1847,6 +1847,29 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	return s.portSnapshot(w, func(copy *playSession) { i.refreshRestartedOutput(r.Context(), i.access(r, v), id, copy) }), nil
 }
 
+// playerSeekReasons are why Vela's player jumps: what the viewer did, what the
+// device asked for, or what Vela did by itself.
+var playerSeekReasons = []string{"step", "timeline", "timeline-select", "timeline-hold", "live", "start-over", "chapter", "system", "recovery", "reopen", "window", "player"}
+
+// playerSeekAttrs is a jump as the log tells it, nil without one.
+func playerSeekAttrs(raw json.RawMessage) []any {
+	var seek *struct {
+		Reason                 string
+		FromSeconds, ToSeconds float64
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &seek) != nil || seek == nil {
+		return nil
+	}
+	reason := seek.Reason
+	if !slices.Contains(playerSeekReasons, reason) {
+		reason = "other"
+	}
+	at := func(sec float64) time.Duration {
+		return durationFromSeconds(min(sec, (30 * 24 * time.Hour).Seconds())).Round(time.Millisecond)
+	}
+	return []any{"seek", reason, "seekFrom", at(seek.FromSeconds), "seekTo", at(seek.ToSeconds)}
+}
+
 func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	v, s := i.session(w, r)
 	if s == nil {
@@ -1858,7 +1881,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		ThroughputBps                              json.RawMessage
 		State, SelectedPathID                      string
 		AudioTrackID, SubtitleTrackID, Error       json.RawMessage
-		AudioShaping                               json.RawMessage
+		AudioShaping, Seek                         json.RawMessage
 	}
 	if body(r, &b) != nil {
 		problem(w, 400, "request", "invalid_request")
@@ -2037,7 +2060,8 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	if shapingChanged {
 		s.plan["audioShaping"] = shaping
 	}
-	if b.State != s.observedState {
+	seek := playerSeekAttrs(b.Seek)
+	if b.State != s.observedState || seek != nil {
 		attrs := []any{"session", s.id, "state", b.State, "previous", s.observedState, "position", pos.Round(time.Millisecond)}
 		if !s.observedAt.IsZero() {
 			attrs = append(attrs, "after", time.Since(s.observedAt).Round(time.Millisecond))
@@ -2045,8 +2069,10 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		if clientError != nil {
 			attrs = append(attrs, "errorClass", clientError.Class)
 		}
-		slog.Info("vela player state", attrs...)
-		s.observedState, s.observedAt = b.State, time.Now()
+		slog.Info("vela player state", append(attrs, seek...)...)
+		if b.State != s.observedState {
+			s.observedState, s.observedAt = b.State, time.Now()
+		}
 	}
 	tracksChanged := subtitleIndex != nil && s.plan["selectedSubtitleTrackId"] != subtitleID
 	if subtitleIndex != nil {

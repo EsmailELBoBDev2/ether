@@ -824,7 +824,7 @@ export function DebridSources({
                 value={draft.moreConnections ?? false}
                 onChange={(moreConnections) => set({ moreConnections })}
                 help={t(
-                  "Raises the limit for each download server from 4 connections to 20 with TorBox, or 32 with Real-Debrid and AllDebrid. The zurg project measured these limits. TorBox recommends 4 or fewer.",
+                  "Raises the limit for each download server from 4 connections to 16 with TorBox, or 32 with Real-Debrid and AllDebrid. The zurg project measured the limit of 32. TorBox recommends 4 or fewer.",
                 )}
               />
             ) : null}

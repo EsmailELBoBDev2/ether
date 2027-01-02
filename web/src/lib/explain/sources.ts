@@ -445,7 +445,7 @@ export const entries: Record<string, Explain> = {
     label: msg("Allow more connections per server"),
     summary: msg("Lets more viewers watch from the same download server at once."),
     what: msg(
-      "Raises the limit for each download server from 4 connections to 20 with TorBox, or 32 with Real-Debrid and AllDebrid. The zurg project measured these limits. TorBox recommends 4 or fewer.",
+      "Raises the limit for each download server from 4 connections to 16 with TorBox, or 32 with Real-Debrid and AllDebrid. The zurg project measured the limit of 32. TorBox recommends 4 or fewer.",
     ),
     default: msg("Off."),
   },

@@ -81,10 +81,11 @@ func (c *connCap) responseDone(addr string) {
 const defaultHostConnections = 4
 
 // moreHostConnections are the limits of a provider's download servers once an
-// account of it allows more. The zurg project measured them: each server refuses
-// the next connection.
+// account of it allows more. TorBox lets a file be downloaded with up to 16
+// connections. The zurg project measured the others: each server refuses the
+// next connection.
 var moreHostConnections = map[string]int{
-	config.DebridTorBox:     20,
+	config.DebridTorBox:     16,
 	config.DebridRealDebrid: 32,
 	config.DebridAllDebrid:  32,
 }

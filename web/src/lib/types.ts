@@ -307,7 +307,7 @@ export interface DebridProvider {
   throughputMbps?: number;
   /** TorBox only: a new play may move to a less busy download server. */
   spreadPlays?: boolean;
-  /** TorBox, Real-Debrid and AllDebrid: 20 or 32 connections to each server, not 4. */
+  /** TorBox, Real-Debrid and AllDebrid: 16 or 32 connections to each server, not 4. */
   moreConnections?: boolean;
 }
 

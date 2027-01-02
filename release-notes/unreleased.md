@@ -44,4 +44,4 @@
 - Import a PostersPlus share link as an editable design in Posters Studio. Textless posters can use editable title lettering when a clearlogo is unavailable. Shading is left out when the poster already has its title printed on it, with an option to turn it back on for that layer.
 - **All libraries** in a viewer’s limits stays on after a reload when only some libraries are shared with that viewer in Plex.
 - TorBox accounts have a new option that moves a new play to a less busy download server instead of waiting for a free connection to its own.
-- A new option for TorBox, Real-Debrid and AllDebrid accounts raises the limit for each download server from 4 to 20 (TorBox) or 32 connections.
+- A new option for TorBox, Real-Debrid and AllDebrid accounts raises the limit for each download server from 4 to 16 (TorBox) or 32 connections.

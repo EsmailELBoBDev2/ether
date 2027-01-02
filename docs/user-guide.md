@@ -356,12 +356,14 @@ debrid files normally share, counts for each TorBox server separately, with at
 most 16 connections to all of them together.
 
 **Allow more connections per server** (off by default) raises the limit for each
-download server from 4 to 20 with TorBox, or to 32 with Real-Debrid and AllDebrid,
+download server from 4 to 16 with TorBox, or to 32 with Real-Debrid and AllDebrid,
 so more people can watch from the same one. The **Connections per file** total
-and the 16 above don't apply to these servers then. The zurg project measured
-that a server refuses connections past these limits, and TorBox itself recommends
-4 or fewer. If a server refuses a connection, Ether opens only one to it for three
-minutes. With both options on, a new TorBox play moves once its server has 20.
+and the 16 for all TorBox servers together don't apply to these servers then.
+TorBox allows up to 16 connections for one file but recommends 4 or fewer for
+download managers. The zurg project measured that Real-Debrid and AllDebrid
+servers refuse connections past 32. If a server refuses a connection, Ether opens
+only one to it for three minutes. With both options on, a new TorBox play moves
+once its server has 16.
 
 Torrents whose video is inside RAR archives are skipped. A result that only
 offers a `.torrent` link costs one indexer download to read its hash.

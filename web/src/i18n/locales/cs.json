@@ -1,7 +1,6 @@
 {
   "m_001c2f97c2bbca": "Ve vašich složkách",
   "m_01705388f5ae21": "První volba",
-  "m_01ecc9a70b925c": "Když ostatní tituly už potřebují všechna připojení k serveru TorBox, nové přehrávání se přesune na méně vytížený. Ether ten server nejdřív vyzkouší. Tituly, které už se přehrávají, zůstanou, kde jsou.",
   "m_0291c9687fd8c5": "Při vytížení použít volnější server",
   "m_03600156a6d6ab": "Zvuk nebyl ve vzorku slyšet",
   "m_0657e9aa89151f": "Tato nahrávka je na serveru, který je offline. Půjde znovu přehrát, až bude server zpět.",
@@ -13,6 +12,7 @@
   "m_0bd7d3963df97c": "Změna názvu stanice: {previous} → {station}, {date}",
   "m_0c5d2057b40b14": "{rate} sn./s",
   "m_11236ec6368882": "Nezměřeno",
+  "m_11aefc59cdc3f2": "Nové přehrávání, které by čekalo na volné připojení ke svému serveru TorBox, se místo toho přesune na méně vytížený. Ether ten server nejdřív vyzkouší. Pokud se připojení uvolní dřív, titul zůstane, kde je.",
   "m_17436b42124c14": "Mimo vaše složky",
   "m_179faa9124e9b7": "Zobrazí se po přehrání kanálu z této skupiny.",
   "m_1a71b16b0a2869": "U událostí plynulý pohyb, jinak ostřejší obraz.",

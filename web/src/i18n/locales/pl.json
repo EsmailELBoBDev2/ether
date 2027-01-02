@@ -1,7 +1,6 @@
 {
   "m_001c2f97c2bbca": "We własnych folderach",
   "m_01705388f5ae21": "Pierwszy wybór",
-  "m_01ecc9a70b925c": "Gdy inne tytuły zajmują już wszystkie połączenia z serwerem TorBox, nowe odtwarzanie przechodzi na mniej obciążony. Ether najpierw testuje ten serwer. Tytuły, które już są odtwarzane, zostają na swoim miejscu.",
   "m_0291c9687fd8c5": "Użyj mniej obciążonego serwera, gdy jeden jest zajęty",
   "m_03600156a6d6ab": "W próbce nie było słychać dźwięku",
   "m_0657e9aa89151f": "To nagranie jest na serwerze, który jest offline. Będzie można je odtworzyć, gdy serwer wróci.",
@@ -13,6 +12,7 @@
   "m_0bd7d3963df97c": "Zmiana nazwy stacji: {previous} → {station}, {date}",
   "m_0c5d2057b40b14": "{rate} kl./s",
   "m_11236ec6368882": "Brak pomiaru",
+  "m_11aefc59cdc3f2": "Nowe odtwarzanie, które musiałoby czekać na wolne połączenie ze swoim serwerem TorBox, przechodzi na mniej obciążony. Ether najpierw testuje ten serwer. Jeśli połączenie zwolni się wcześniej, tytuł zostaje na swoim miejscu.",
   "m_17436b42124c14": "Poza własnymi folderami",
   "m_179faa9124e9b7": "Pojawi się po odtworzeniu kanału z tej grupy.",
   "m_1a71b16b0a2869": "Płynny ruch podczas wydarzeń, ostrzejszy obraz w pozostałych przypadkach.",

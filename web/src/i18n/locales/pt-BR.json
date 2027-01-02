@@ -1,7 +1,6 @@
 {
   "m_001c2f97c2bbca": "Nas suas próprias pastas",
   "m_01705388f5ae21": "Primeira opção",
-  "m_01ecc9a70b925c": "Quando outros títulos já precisam de todas as conexões com um servidor do TorBox, uma nova reprodução vai para um menos ocupado. O Ether testa esse servidor primeiro. Os títulos que já estão em reprodução ficam onde estão.",
   "m_0291c9687fd8c5": "Usar um servidor mais livre quando um estiver ocupado",
   "m_03600156a6d6ab": "Não foi possível ouvir som na amostra",
   "m_0657e9aa89151f": "Esta gravação está em um servidor que está offline. Ela volta a tocar quando o servidor voltar.",
@@ -13,6 +12,7 @@
   "m_0bd7d3963df97c": "Nome do canal alterado: {previous} → {station}, {date}",
   "m_0c5d2057b40b14": "{rate} fps",
   "m_11236ec6368882": "Não medido",
+  "m_11aefc59cdc3f2": "Uma nova reprodução que teria de esperar por uma conexão livre com o servidor do TorBox vai para um menos ocupado. O Ether testa esse servidor primeiro. Se uma conexão ficar livre antes, o título fica onde está.",
   "m_17436b42124c14": "Fora das suas próprias pastas",
   "m_179faa9124e9b7": "Aparece após a reprodução de um canal deste grupo.",
   "m_1a71b16b0a2869": "Movimento fluido em eventos e imagem mais nítida nos demais casos.",

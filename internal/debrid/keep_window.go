@@ -24,7 +24,7 @@ func (p *accountPacer) separateKeepReads() bool {
 	return p.kind == "torbox" || p.kind == "offcloud"
 }
 
-// TorBox and Offcloud ordinarily have no local minute window. Count
+// TorBox's window for all requests is reserveTorBox; Offcloud has none. Count
 // ordinary requests in flight only so Keep yields between page reads.
 func (p *accountPacer) enterRead(ctx context.Context, path string) (func(), error) {
 	p.mu.Lock()

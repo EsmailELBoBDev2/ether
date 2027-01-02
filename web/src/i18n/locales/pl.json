@@ -1,5 +1,7 @@
 {
+  "m_0008d29f055f7c": "Pozwala większej liczbie widzów oglądać jednocześnie z tego samego serwera TorBox.",
   "m_001c2f97c2bbca": "We własnych folderach",
+  "m_00bec4bb7a0a8a": "Podnosi limit dla każdego serwera TorBox z 4 do 20 połączeń. Projekt zurg przetestował ten limit z TorBox, ale TorBox zaleca najwyżej 4. Tylko jedna z tych dwóch opcji może być włączona, więc włączenie jednej wyłącza drugą.",
   "m_01705388f5ae21": "Pierwszy wybór",
   "m_0291c9687fd8c5": "Użyj mniej obciążonego serwera, gdy jeden jest zajęty",
   "m_03600156a6d6ab": "W próbce nie było słychać dźwięku",
@@ -16391,6 +16393,7 @@
   "m_1ef9eb6a381cc0": "Poprzedni stan",
   "m_1efa7eaaa7c06a": "Pobieranie kodu parowania…",
   "m_1efa7ec992e844": "Sumy · {period}",
+  "m_1efadc34f02ecd": "Zezwalaj na więcej połączeń z serwerem",
   "m_1efb260fb4c650": "Pomijaj tytuły widoczne już na Stronie głównej",
   "m_1efbc2b397b308": "Pokaż nieudane przenoszenie",
   "m_1efc6504b15cf8": "Kończenie trwających żądań…",

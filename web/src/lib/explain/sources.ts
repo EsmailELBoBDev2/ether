@@ -441,6 +441,14 @@ export const entries: Record<string, Explain> = {
     ),
     default: msg("Off."),
   },
+  "debrid-more-connections": {
+    label: msg("Allow more connections per server"),
+    summary: msg("Lets more viewers watch from the same TorBox server at once."),
+    what: msg(
+      "Raises the limit for each TorBox server from 4 to 20 connections. The zurg project tested this limit with TorBox, but TorBox recommends 4 or fewer. Only one of these two options can be on, so turning on one turns off the other.",
+    ),
+    default: msg("Off."),
+  },
   "debrid-name": {
     label: msg("Name"),
     summary: msg("The name shown for this debrid account."),

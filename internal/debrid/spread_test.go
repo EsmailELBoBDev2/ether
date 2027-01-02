@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -388,5 +390,91 @@ func TestSpreadPlayReturnsAnUnusedConnection(t *testing.T) {
 	case <-returned:
 	case <-time.After(edgeProbeBudget + 5*time.Second):
 		t.Fatal("the connection was never returned")
+	}
+}
+
+// The raised limit holds for TorBox's servers only, and the other option wins.
+func TestMoreConnections(t *testing.T) {
+	e, f, _, _, _, _ := rerouteWaveFixture(t, "more")
+	set := func(more, spread bool) {
+		cfg := e.svc.Config()
+		cfg.Providers[0].MoreConnections, cfg.Providers[0].SpreadPlays = more, spread
+		e.svc.UpdateConfig(cfg)
+	}
+	const server, elsewhere = "nexus-001.ceur.tb-cdn.st:443", "cdn.example:443"
+	p, _ := f.payload()
+	for _, tc := range []struct {
+		name         string
+		more, spread bool
+		want         int
+		budget       string
+	}{
+		{"off", false, false, defaultHostConnections, mediaBudget},
+		{"on", true, false, moreHostConnections, ""},
+		{"both", true, true, defaultHostConnections, mediaBudget + " " + server},
+	} {
+		set(tc.more, tc.spread)
+		if got, _ := e.limit.current(server); got != tc.want {
+			t.Errorf("%s: limit of a TorBox server = %d, want %d", tc.name, got, tc.want)
+		}
+		if got, _ := e.limit.current(elsewhere); got != defaultHostConnections {
+			t.Errorf("%s: limit of another host = %d", tc.name, got)
+		}
+		if got := e.budget(p, server); got != tc.budget {
+			t.Errorf("%s: budget %q, want %q", tc.name, got, tc.budget)
+		}
+	}
+	set(true, false)
+	var held []func()
+	for i := range moreHostConnections {
+		host, ok := e.gate.tryAcquire(server)
+		shared, free := e.tryMediaSlot(e.budget(p, server))
+		if !ok || !free {
+			t.Fatalf("connection %d refused below the limit", i+1)
+		}
+		held = append(held, host, shared)
+	}
+	if _, ok := e.gate.tryAcquire(server); ok {
+		t.Error("a connection past the limit was admitted")
+	}
+	for _, release := range held {
+		release()
+	}
+	// A refusal still lowers it.
+	e.limit.reduce(server)
+	if got, _ := e.limit.current(server); got != 1 {
+		t.Errorf("limit after a refusal = %d, want 1", got)
+	}
+}
+
+type namedPool struct {
+	name string
+	used *[]string
+}
+
+func (p namedPool) RoundTrip(*http.Request) (*http.Response, error) {
+	*p.used = append(*p.used, p.name)
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+}
+
+func (p namedPool) CloseIdleConnections() { *p.used = append(*p.used, "close "+p.name) }
+
+func TestHostPools(t *testing.T) {
+	var used []string
+	pools := hostPools{namedPool{"usual", &used}, namedPool{"more", &used}, func(addr string) bool { return addr == "raised.example:443" }}
+	for _, u := range []string{"https://raised.example/a", "https://other.example/a"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := pools.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	pools.CloseIdleConnections()
+	if want := []string{"more", "usual", "close usual", "close more"}; !slices.Equal(used, want) {
+		t.Fatalf("pools used = %v, want %v", used, want)
 	}
 }

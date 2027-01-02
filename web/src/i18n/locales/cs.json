@@ -1,5 +1,7 @@
 {
+  "m_0008d29f055f7c": "Umožní více divákům sledovat současně ze stejného serveru TorBox.",
   "m_001c2f97c2bbca": "Ve vašich složkách",
+  "m_00bec4bb7a0a8a": "Zvýší limit pro každý server TorBox ze 4 na 20 připojení. Projekt zurg tento limit s TorBoxem otestoval, ale TorBox doporučuje nejvýše 4. Zapnutá může být jen jedna z těchto dvou možností, takže zapnutí jedné vypne druhou.",
   "m_01705388f5ae21": "První volba",
   "m_0291c9687fd8c5": "Při vytížení použít volnější server",
   "m_03600156a6d6ab": "Zvuk nebyl ve vzorku slyšet",
@@ -16391,6 +16393,7 @@
   "m_1ef9eb6a381cc0": "Předchozí stav",
   "m_1efa7eaaa7c06a": "Získávání párovacího kódu…",
   "m_1efa7ec992e844": "Součty · {period}",
+  "m_1efadc34f02ecd": "Povolit více připojení na server",
   "m_1efb260fb4c650": "Vynechat tituly ze stránky Domů",
   "m_1efbc2b397b308": "Zobrazit neúspěšný přesun",
   "m_1efc6504b15cf8": "Dokončování probíhajících požadavků…",

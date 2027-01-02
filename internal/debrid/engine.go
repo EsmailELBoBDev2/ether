@@ -281,13 +281,23 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	e.backgroundRange = make(chan struct{}, 1)
 	limit := newConnCap(defaultHostConnections)
 	limit.dialGap = 250 * time.Millisecond
+	if svc != nil {
+		limit.raised = e.moreConnectionsTo
+	}
 	var owned []*http.Client
-	client := func() *http.Client {
+	pool := func(conns int) *http.Client {
 		base := newDebridClient(0)
 		t := base.Transport.(*http.Transport)
 		configureStreamingTransport(t, limit, e.wrapProviderDial)
+		t.MaxConnsPerHost = conns
 		guard := &safefetch.Guard{Dial: t.DialContext, RequireProxyDNSOrigin: true}
-		guarded := guard.Client(base)
+		return guard.Client(base)
+	}
+	client := func() *http.Client {
+		guarded := pool(limit.limit)
+		if limit.raised != nil {
+			guarded.Transport = hostPools{guarded.Transport, pool(moreHostConnections).Transport, limit.raised}
+		}
 		guarded.Transport = capTransport{guarded.Transport, limit}
 		owned = append(owned, guarded)
 		if opts.WrapMediaTransport != nil {

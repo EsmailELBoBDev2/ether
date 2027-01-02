@@ -167,6 +167,9 @@ type DebridProvider struct {
 	// of waiting for a connection to its own. Only TorBox links stand
 	// on several servers; other kinds ignore it.
 	SpreadPlays bool `json:"spreadPlays,omitempty"`
+	// MoreConnections raises the connection limit of each TorBox server. It is
+	// the alternative to SpreadPlays, which wins if both are set.
+	MoreConnections bool `json:"moreConnections,omitempty"`
 }
 
 // DebridProviderProblem describes an invalid persisted account.

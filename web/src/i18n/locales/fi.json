@@ -1,5 +1,7 @@
 {
+  "m_0008d29f055f7c": "Useampi katsoja voi katsoa samalta TorBox-palvelimelta yhtä aikaa.",
   "m_001c2f97c2bbca": "Omissa kansioissasi",
+  "m_00bec4bb7a0a8a": "Nostaa kunkin TorBox-palvelimen rajan 4 yhteydestä 20 yhteyteen. zurg-projekti on testannut tämän rajan TorBoxilla, mutta TorBox suosittelee enintään 4 yhteyttä. Vain toinen näistä kahdesta asetuksesta voi olla päällä, joten toisen ottaminen käyttöön poistaa toisen käytöstä.",
   "m_01705388f5ae21": "Ensisijainen valinta",
   "m_0291c9687fd8c5": "Käytä vapaampaa palvelinta, kun yksi on kuormittunut",
   "m_03600156a6d6ab": "Näytteessä ei kuulunut ääntä",
@@ -15724,6 +15726,7 @@
   "m_1ef9eb6a381cc0": "Aiempi tila",
   "m_1efa7eaaa7c06a": "Haetaan pariliitoskoodia…",
   "m_1efa7ec992e844": "Yhteensä · {period}",
+  "m_1efadc34f02ecd": "Salli enemmän yhteyksiä palvelinta kohden",
   "m_1efb260fb4c650": "Ohita Etusivulla jo näkyvät nimikkeet",
   "m_1efbc2b397b308": "Näytä epäonnistunut siirto",
   "m_1efc6504b15cf8": "Viimeistellään käynnissä olevat pyynnöt…",

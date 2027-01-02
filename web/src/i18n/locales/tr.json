@@ -1,5 +1,7 @@
 {
+  "m_0008d29f055f7c": "Daha fazla izleyicinin aynı TorBox sunucusundan aynı anda izlemesini sağlar.",
   "m_001c2f97c2bbca": "Kendi klasörlerinizde",
+  "m_00bec4bb7a0a8a": "Her TorBox sunucusunun sınırını 4 bağlantıdan 20 bağlantıya çıkarır. zurg projesi bu sınırı TorBox ile test etti, ancak TorBox en fazla 4 bağlantı önerir. Bu iki seçenekten yalnızca biri açık olabilir; birini açmak diğerini kapatır.",
   "m_01705388f5ae21": "İlk tercih",
   "m_0291c9687fd8c5": "Sunucu yoğunken daha sakin bir sunucu kullan",
   "m_03600156a6d6ab": "Örnekte ses duyulmadı",
@@ -15712,6 +15714,7 @@
   "m_1ef9eb6a381cc0": "Önceki durum",
   "m_1efa7eaaa7c06a": "Eşleştirme kodu alınıyor…",
   "m_1efa7ec992e844": "Toplamlar · {period}",
+  "m_1efadc34f02ecd": "Sunucu başına daha fazla bağlantıya izin ver",
   "m_1efb260fb4c650": "Ana Sayfa'da gösterilen başlıkları atla",
   "m_1efbc2b397b308": "Başarısız taşımayı göster",
   "m_1efc6504b15cf8": "Devam eden istekler tamamlanıyor…",

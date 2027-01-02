@@ -3,6 +3,8 @@ package debrid
 import (
 	"context"
 	"fmt"
+	"net"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -51,11 +53,38 @@ func (e *Engine) spreads(p Payload) bool {
 // budget names the connection budget a request to addr counts against. An
 // account that spreads its plays has one for each server: with a common one, a
 // full server would use it up, and a title would wait on the next server too.
+// An account with more connections has none: its servers' limit is the budget.
 func (e *Engine) budget(p Payload, addr string) string {
-	if addr == "" || !e.spreads(p) {
+	switch {
+	case addr == "":
 		return mediaBudget
+	case e.spreads(p):
+		return mediaBudget + " " + addr
+	case p.Kind == config.DebridTorBox && e.limit.raised != nil && e.limit.raised(addr) && e.moreConnections(p.Provider):
+		return ""
 	}
-	return mediaBudget + " " + addr
+	return mediaBudget
+}
+
+// moreConnections reports an account whose owner raised the limit of each of
+// its servers.
+func (e *Engine) moreConnections(provider string) bool {
+	account := e.svc.entryByID(provider)
+	if account == nil {
+		return false
+	}
+	c := account.config()
+	return c.Kind == config.DebridTorBox && c.MoreConnections && !c.SpreadPlays
+}
+
+// moreConnectionsTo reports a server of TorBox's CDN while an account has the
+// raised limit. TorBox counts the connections of a server, not of an account.
+func (e *Engine) moreConnectionsTo(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || !torBoxCDNHost(host) {
+		return false
+	}
+	return slices.ContainsFunc(e.svc.active(), func(account *entry) bool { return e.moreConnections(account.config().ID) })
 }
 
 // spreadTotal is the budget that requests with a budget for each server also
@@ -70,7 +99,7 @@ const (
 // the budget is for one server.
 func (e *Engine) mediaSlot(ctx context.Context, budget string, urgent func() bool, preempt context.CancelFunc) (func(), error) {
 	server, err := e.mediaGate.acquire(ctx, budget, urgent, preempt)
-	if err != nil || budget == mediaBudget {
+	if err != nil || budget == mediaBudget || budget == "" {
 		return server, err
 	}
 	total, err := e.mediaGate.acquire(ctx, spreadTotal, urgent, preempt)
@@ -84,7 +113,7 @@ func (e *Engine) mediaSlot(ctx context.Context, budget string, urgent func() boo
 // tryMediaSlot is mediaSlot without the wait.
 func (e *Engine) tryMediaSlot(budget string) (func(), bool) {
 	server, ok := e.mediaGate.tryAcquire(budget)
-	if !ok || budget == mediaBudget {
+	if !ok || budget == mediaBudget || budget == "" {
 		return server, ok
 	}
 	total, ok := e.mediaGate.tryAcquire(spreadTotal)

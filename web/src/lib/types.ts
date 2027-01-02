@@ -307,6 +307,8 @@ export interface DebridProvider {
   throughputMbps?: number;
   /** TorBox only: a new play may move to a less busy download server. */
   spreadPlays?: boolean;
+  /** TorBox only, instead of spreadPlays: 20 connections to each server, not 4. */
+  moreConnections?: boolean;
 }
 
 export interface DebridConfig {

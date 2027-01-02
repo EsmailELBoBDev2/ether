@@ -44,6 +44,26 @@ func (tr capTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// hostPools keeps hosts with a raised limit in a pool of their own, as a
+// transport has one limit for all its hosts.
+type hostPools struct {
+	usual, more http.RoundTripper
+	raised      func(addr string) bool
+}
+
+func (p hostPools) RoundTrip(req *http.Request) (*http.Response, error) {
+	if p.raised(dialAddr(req.URL.Scheme + "://" + req.URL.Host)) {
+		return p.more.RoundTrip(req)
+	}
+	return p.usual.RoundTrip(req)
+}
+
+func (p hostPools) CloseIdleConnections() {
+	for _, tr := range []http.RoundTripper{p.usual, p.more} {
+		capTransport{RoundTripper: tr}.CloseIdleConnections()
+	}
+}
+
 func (c *connCap) responseDone(addr string) {
 	c.mu.Lock()
 	lim, _ := c.limitLocked(addr)
@@ -59,6 +79,10 @@ func (c *connCap) responseDone(addr string) {
 // host-specific limits. No operator tuning is needed.
 const defaultHostConnections = 4
 
+// moreHostConnections is the limit of a TorBox server whose account allows
+// more. The zurg project measured that the 21st connection to one is refused.
+const moreHostConnections = 20
+
 const resetCooldown = 3 * time.Minute
 
 // connCap counts open connections per dial address and makes a dial wait,
@@ -66,6 +90,7 @@ const resetCooldown = 3 * time.Minute
 // the limit. A dial that waits only for its spacing leaves them alone.
 type connCap struct {
 	limit     int
+	raised    func(addr string) bool // may be nil; reports a host with moreHostConnections
 	closeIdle func()
 	log       *slog.Logger
 
@@ -106,6 +131,9 @@ func torBoxCDNRegion(host string) string {
 // reduction ends.
 func (c *connCap) limitLocked(addr string) (int, time.Time) {
 	limit := c.limit
+	if c.raised != nil && c.raised(addr) {
+		limit = moreHostConnections
+	}
 	until, ok := c.reduced[addr]
 	if !ok {
 		return limit, time.Time{}

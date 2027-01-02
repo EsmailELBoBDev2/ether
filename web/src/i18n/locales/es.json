@@ -1,5 +1,7 @@
 {
+  "m_0008d29f055f7c": "Permite que más espectadores vean a la vez desde el mismo servidor de TorBox.",
   "m_001c2f97c2bbca": "En tus propias carpetas",
+  "m_00bec4bb7a0a8a": "Sube el límite de cada servidor de TorBox de 4 a 20 conexiones. El proyecto zurg probó este límite con TorBox, pero TorBox recomienda 4 como máximo. Solo una de estas dos opciones puede estar activada, así que al activar una se desactiva la otra.",
   "m_01705388f5ae21": "Primera opción",
   "m_0291c9687fd8c5": "Usar un servidor más libre cuando uno esté ocupado",
   "m_03600156a6d6ab": "No se oyó sonido en la muestra",
@@ -16052,6 +16054,7 @@
   "m_1ef9eb6a381cc0": "Estado anterior",
   "m_1efa7eaaa7c06a": "Obteniendo un código de vinculación…",
   "m_1efa7ec992e844": "Totales · {period}",
+  "m_1efadc34f02ecd": "Permitir más conexiones por servidor",
   "m_1efb260fb4c650": "Omitir títulos que ya aparecen en Inicio",
   "m_1efbc2b397b308": "Ver el traslado fallido",
   "m_1efc6504b15cf8": "Terminando las solicitudes en curso…",

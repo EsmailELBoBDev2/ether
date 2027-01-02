@@ -1,5 +1,7 @@
 {
+  "m_0008d29f055f7c": "Låter fler tittare titta från samma TorBox-server samtidigt.",
   "m_001c2f97c2bbca": "I dina egna mappar",
+  "m_00bec4bb7a0a8a": "Höjer gränsen för varje TorBox-server från 4 till 20 anslutningar. Projektet zurg har testat gränsen med TorBox, men TorBox rekommenderar högst 4. Bara ett av de här två alternativen kan vara på, så när du slår på det ena stängs det andra av.",
   "m_01705388f5ae21": "Förstahandsval",
   "m_0291c9687fd8c5": "Använd en lugnare server när en är upptagen",
   "m_03600156a6d6ab": "Inget ljud hördes i klippet",
@@ -15724,6 +15726,7 @@
   "m_1ef9eb6a381cc0": "Tidigare status",
   "m_1efa7eaaa7c06a": "Hämtar en parkopplingskod…",
   "m_1efa7ec992e844": "Totalt · {period}",
+  "m_1efadc34f02ecd": "Tillåt fler anslutningar per server",
   "m_1efb260fb4c650": "Hoppa över titlar som redan visas på Hem",
   "m_1efbc2b397b308": "Visa misslyckad flytt",
   "m_1efc6504b15cf8": "Slutför pågående begäranden…",

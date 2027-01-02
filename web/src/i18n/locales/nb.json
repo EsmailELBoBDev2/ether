@@ -1,5 +1,7 @@
 {
+  "m_0008d29f055f7c": "Lar flere seere se fra samme TorBox-server samtidig.",
   "m_001c2f97c2bbca": "I dine egne mapper",
+  "m_00bec4bb7a0a8a": "Hever grensen for hver TorBox-server fra 4 til 20 tilkoblinger. Prosjektet zurg har testet denne grensen med TorBox, men TorBox anbefaler høyst 4. Bare ett av disse to valgene kan være på, så når du slår på det ene, slås det andre av.",
   "m_01705388f5ae21": "Førstevalg",
   "m_0291c9687fd8c5": "Bruk en roligere server når én er opptatt",
   "m_03600156a6d6ab": "Ingen lyd hørt i utdraget",
@@ -15724,6 +15726,7 @@
   "m_1ef9eb6a381cc0": "Tidligere status",
   "m_1efa7eaaa7c06a": "Henter en paringskode…",
   "m_1efa7ec992e844": "Totalt · {period}",
+  "m_1efadc34f02ecd": "Tillat flere tilkoblinger per server",
   "m_1efb260fb4c650": "Hopp over titler som allerede vises på Hjem",
   "m_1efbc2b397b308": "Vis mislykket flytting",
   "m_1efc6504b15cf8": "Fullfører pågående forespørsler …",

@@ -1,5 +1,7 @@
 {
+  "m_0008d29f055f7c": "Laat meer kijkers tegelijk vanaf dezelfde TorBox-server kijken.",
   "m_001c2f97c2bbca": "In je eigen mappen",
+  "m_00bec4bb7a0a8a": "Verhoogt de limiet voor elke TorBox-server van 4 naar 20 verbindingen. Het project zurg heeft deze limiet met TorBox getest, maar TorBox raadt er hoogstens 4 aan. Slechts één van deze twee opties kan aan staan, dus als je de ene inschakelt, gaat de andere uit.",
   "m_01705388f5ae21": "Eerste keuze",
   "m_0291c9687fd8c5": "Rustigere server gebruiken als er een druk is",
   "m_03600156a6d6ab": "Geen geluid gehoord in het fragment",
@@ -15724,6 +15726,7 @@
   "m_1ef9eb6a381cc0": "Vorige status",
   "m_1efa7eaaa7c06a": "Koppelcode ophalen…",
   "m_1efa7ec992e844": "Totalen · {period}",
+  "m_1efadc34f02ecd": "Meer verbindingen per server toestaan",
   "m_1efb260fb4c650": "Sla titels over die al op Home staan",
   "m_1efbc2b397b308": "Mislukte verhuizing bekijken",
   "m_1efc6504b15cf8": "Lopende verzoeken afronden…",

@@ -1,5 +1,7 @@
 {
+  "m_0008d29f055f7c": "Permite que mais pessoas assistam ao mesmo tempo pelo mesmo servidor do TorBox.",
   "m_001c2f97c2bbca": "Nas suas próprias pastas",
+  "m_00bec4bb7a0a8a": "Aumenta o limite de cada servidor do TorBox de 4 para 20 conexões. O projeto zurg testou esse limite com o TorBox, mas o TorBox recomenda no máximo 4. Só uma destas duas opções pode ficar ativada, então ativar uma desativa a outra.",
   "m_01705388f5ae21": "Primeira opção",
   "m_0291c9687fd8c5": "Usar um servidor mais livre quando um estiver ocupado",
   "m_03600156a6d6ab": "Não foi possível ouvir som na amostra",
@@ -16056,6 +16058,7 @@
   "m_1ef9eb6a381cc0": "Status anterior",
   "m_1efa7eaaa7c06a": "Obtendo um código de pareamento…",
   "m_1efa7ec992e844": "Totais · {period}",
+  "m_1efadc34f02ecd": "Permitir mais conexões por servidor",
   "m_1efb260fb4c650": "Omitir títulos já exibidos no Início",
   "m_1efbc2b397b308": "Ver migração malsucedida",
   "m_1efc6504b15cf8": "Concluindo as solicitações em andamento…",

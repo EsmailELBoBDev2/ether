@@ -807,15 +807,34 @@ export function DebridSources({
               help={t("0 measures account capacity automatically.")}
             />
             {draft.kind === "torbox" ? (
-              <BoolRow
-                setting="debrid-spread-plays"
-                label={t("Use a quieter server when one is busy")}
-                value={draft.spreadPlays ?? false}
-                onChange={(spreadPlays) => set({ spreadPlays })}
-                help={t(
-                  "A new play that would wait for a free connection to its TorBox server moves to a less busy one instead. Ether tests that server first. If a connection frees up sooner, the title stays where it is.",
-                )}
-              />
+              <>
+                <BoolRow
+                  setting="debrid-spread-plays"
+                  label={t("Use a quieter server when one is busy")}
+                  value={draft.spreadPlays ?? false}
+                  onChange={(spreadPlays) =>
+                    set(spreadPlays ? { spreadPlays, moreConnections: false } : { spreadPlays })
+                  }
+                  help={t(
+                    "A new play that would wait for a free connection to its TorBox server moves to a less busy one instead. Ether tests that server first. If a connection frees up sooner, the title stays where it is.",
+                  )}
+                />
+                <BoolRow
+                  setting="debrid-more-connections"
+                  label={t("Allow more connections per server")}
+                  value={draft.moreConnections ?? false}
+                  onChange={(moreConnections) =>
+                    set(
+                      moreConnections
+                        ? { moreConnections, spreadPlays: false }
+                        : { moreConnections },
+                    )
+                  }
+                  help={t(
+                    "Raises the limit for each TorBox server from 4 to 20 connections. The zurg project tested this limit with TorBox, but TorBox recommends 4 or fewer. Only one of these two options can be on, so turning on one turns off the other.",
+                  )}
+                />
+              </>
             ) : null}
             <TextRow
               setting="debrid-name"

@@ -7,6 +7,7 @@
   "m_06eff0d4e5207e": "Tarkempi kuva ensin.",
   "m_07f73bdc09138e": "{height} riviä",
   "m_0858d8cc0713eb": "Omat ryhmät ohittavat tarjoajan ryhmät. Voimassa seuraavasta kanavan valinnasta alkaen.",
+  "m_09515d255f2c7a": "Ether laskee silloin yhteysrajansa erikseen jokaiselle TorBox-palvelimelle, joten se voi avata yhteensä enemmän yhteyksiä TorBoxiin.",
   "m_0a4ef360ad07d5": "Uusi toisto voi siirtyä pois TorBox-palvelimelta, jota muut katsojat kuormittavat.",
   "m_0ad3e79e05c822": "Manuaalinen järjestys",
   "m_0bd7d3963df97c": "Kanavan nimi vaihtui: {previous} → {station}, {date}",

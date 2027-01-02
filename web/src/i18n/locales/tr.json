@@ -7,6 +7,7 @@
   "m_06eff0d4e5207e": "Önce daha net görüntü.",
   "m_07f73bdc09138e": "{height} satır",
   "m_0858d8cc0713eb": "Özel gruplar sağlayıcı gruplarından önce gelir. Sonraki kanal seçiminde uygulanır.",
+  "m_09515d255f2c7a": "Ether bu durumda bağlantı sınırını her TorBox sunucusu için ayrı sayar, bu yüzden TorBox’a toplamda daha fazla bağlantı açabilir.",
   "m_0a4ef360ad07d5": "Yeni bir oynatmanın, diğer izleyicilerin yoğunlaştırdığı TorBox sunucusundan ayrılmasını sağlar.",
   "m_0ad3e79e05c822": "Elle sıralama",
   "m_0bd7d3963df97c": "Kanal adı değişti: {previous} → {station}, {date}",

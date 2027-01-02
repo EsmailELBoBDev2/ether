@@ -7,6 +7,7 @@
   "m_06eff0d4e5207e": "Das schärfere Bild zuerst.",
   "m_07f73bdc09138e": "{height} Zeilen",
   "m_0858d8cc0713eb": "Eigene Gruppen haben Vorrang vor Anbietergruppen. Gilt ab der nächsten Senderwahl.",
+  "m_09515d255f2c7a": "Ether zählt sein Verbindungslimit dann für jeden TorBox-Server einzeln und kann insgesamt mehr Verbindungen zu TorBox öffnen.",
   "m_0a4ef360ad07d5": "Eine neue Wiedergabe kann einen TorBox-Server verlassen, den andere Zuschauer auslasten.",
   "m_0ad3e79e05c822": "Manuelle Reihenfolge",
   "m_0bd7d3963df97c": "Sendername geändert: {previous} → {station}, {date}",

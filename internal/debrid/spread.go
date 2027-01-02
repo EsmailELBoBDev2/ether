@@ -47,6 +47,26 @@ func (e *Engine) spreads(p Payload) bool {
 	return account != nil && account.config().SpreadPlays
 }
 
+// budget names the connection budget a request to addr counts against. An
+// account that spreads its plays has one for each server: with a common one, a
+// full server would use it up, and a title would wait on the next server too.
+func (e *Engine) budget(p Payload, addr string) string {
+	if addr == "" || !e.spreads(p) {
+		return mediaBudget
+	}
+	return mediaBudget + " " + addr
+}
+
+// budgetOf is budget for the title that a request reads.
+func (e *Engine) budgetOf(ctx context.Context, addr string) string {
+	f, _ := ctx.Value(fileWarmYieldKey{}).(*remoteFile)
+	if f == nil {
+		return mediaBudget
+	}
+	p, _ := f.payload()
+	return e.budget(p, addr)
+}
+
 // newPlay lets a pressed Play move until its server serves it. A title that
 // somebody is already playing stays where it is.
 func (f *remoteFile) newPlay() {

@@ -7,6 +7,7 @@
   "m_06eff0d4e5207e": "Nejdřív ostřejší obraz.",
   "m_07f73bdc09138e": "{height} řádků",
   "m_0858d8cc0713eb": "Vlastní skupiny mají přednost před skupinami poskytovatele. Platí od příštího naladění.",
+  "m_09515d255f2c7a": "Ether pak počítá limit připojení pro každý server TorBox zvlášť, takže může celkem otevřít více připojení k TorBoxu.",
   "m_0a4ef360ad07d5": "Nové přehrávání se může přesunout ze serveru TorBox, který vytěžují ostatní diváci.",
   "m_0ad3e79e05c822": "Ruční pořadí",
   "m_0bd7d3963df97c": "Změna názvu stanice: {previous} → {station}, {date}",

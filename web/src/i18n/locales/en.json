@@ -4766,6 +4766,7 @@
   "m_094fde255f3167": "The viewer has no Plex account.",
   "m_0950681e0eb1fc": "How long Ether keeps a paused stream after the app stops reporting it.",
   "m_0950ed8e831b8c": "A household with its own Plex server beside Ether.",
+  "m_09515d255f2c7a": "Ether then counts its connection limit for each TorBox server separately, so it can open more connections to TorBox in total.",
   "m_09515e8ba534ab": "Extra addresses apps outside your home can use to reach this server.",
   "m_0951bb401e0316": "Key saved",
   "m_0954f0e5ff23d2": "Indexers and built-in sites",

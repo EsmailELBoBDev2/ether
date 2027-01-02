@@ -7,6 +7,7 @@
   "m_06eff0d4e5207e": "L’image la plus nette en premier.",
   "m_07f73bdc09138e": "{height} lignes",
   "m_0858d8cc0713eb": "Les groupes personnels priment sur ceux du fournisseur. Applicable à la prochaine sélection de chaîne.",
+  "m_09515d255f2c7a": "Ether compte alors sa limite de connexions séparément pour chaque serveur TorBox et peut donc ouvrir plus de connexions à TorBox au total.",
   "m_0a4ef360ad07d5": "Permet à une nouvelle lecture de quitter un serveur TorBox occupé par d’autres spectateurs.",
   "m_0ad3e79e05c822": "Ordre manuel",
   "m_0bd7d3963df97c": "Nom de la chaîne modifié : {previous} → {station}, {date}",

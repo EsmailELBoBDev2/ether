@@ -7,6 +7,7 @@
   "m_06eff0d4e5207e": "Najpierw ostrzejszy obraz.",
   "m_07f73bdc09138e": "{height} linii",
   "m_0858d8cc0713eb": "Własne grupy mają pierwszeństwo przed grupami dostawcy. Zmiana obowiązuje od następnego wyboru kanału.",
+  "m_09515d255f2c7a": "Ether liczy wtedy limit połączeń osobno dla każdego serwera TorBox, więc łącznie może otworzyć więcej połączeń z TorBox.",
   "m_0a4ef360ad07d5": "Pozwala nowemu odtwarzaniu opuścić serwer TorBox zajęty przez innych widzów.",
   "m_0ad3e79e05c822": "Kolejność ręczna",
   "m_0bd7d3963df97c": "Zmiana nazwy stacji: {previous} → {station}, {date}",

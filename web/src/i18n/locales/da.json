@@ -7,6 +7,7 @@
   "m_06eff0d4e5207e": "Det skarpeste billede først.",
   "m_07f73bdc09138e": "{height} linjer",
   "m_0858d8cc0713eb": "Egne grupper går forud for udbyderens grupper. Gælder ved næste kanalvalg.",
+  "m_09515d255f2c7a": "Ether tæller så sin forbindelsesgrænse for hver TorBox-server for sig og kan derfor åbne flere forbindelser til TorBox i alt.",
   "m_0a4ef360ad07d5": "Lader en ny afspilning flytte fra en TorBox-server, som andre seere holder travl.",
   "m_0ad3e79e05c822": "Manuel rækkefølge",
   "m_0bd7d3963df97c": "Stationsnavn ændret: {previous} → {station}, {date}",

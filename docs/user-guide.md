@@ -350,7 +350,8 @@ by default, on the TorBox account) helps a new play that would have to wait for
 one of them. While it waits, Ether tests the other servers that this account
 has used before, one after the other. If one passes before a connection is free,
 the title plays from there until it ends. Otherwise it stays on the original
-server.
+server. With this option on, the **Connections per file** limit, which all open
+debrid files normally share, counts for each TorBox server separately.
 
 Torrents whose video is inside RAR archives are skipped. A result that only
 offers a `.torrent` link costs one indexer download to read its hash.

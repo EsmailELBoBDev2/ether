@@ -436,6 +436,9 @@ export const entries: Record<string, Explain> = {
     what: msg(
       "A new play that would wait for a free connection to its TorBox server moves to a less busy one instead. Ether tests that server first. If a connection frees up sooner, the title stays where it is.",
     ),
+    impact: msg(
+      "Ether then counts its connection limit for each TorBox server separately, so it can open more connections to TorBox in total.",
+    ),
     default: msg("Off."),
   },
   "debrid-name": {

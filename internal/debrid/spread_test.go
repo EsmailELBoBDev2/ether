@@ -6,18 +6,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// holdServer takes n connections to a server, as other titles would.
-func holdServer(t *testing.T, e *Engine, addr string, n int) []func() {
+// holdServer takes n connections to a server, as other titles of the account
+// would: on the server itself and of the budget they count against.
+func holdServer(t *testing.T, e *Engine, f *remoteFile, addr string, n int) []func() {
 	t.Helper()
-	var held []func()
-	for range n {
-		release, ok := e.gate.tryAcquire(addr)
-		if !ok {
+	p, _ := f.payload()
+	take := func(g *hostGate, key string) (release func()) {
+		if !waitUntil(5*time.Second, func() (ok bool) { // an answered read returns its connection soon
+			release, ok = g.tryAcquire(key)
+			return ok
+		}) {
 			t.Fatal("no connection left to hold")
 		}
+		return release
+	}
+	var held []func()
+	for range n {
+		host, shared := take(e.gate, addr), take(e.mediaGate, e.budget(p, addr))
+		release := func() { host(); shared() }
 		t.Cleanup(release)
 		held = append(held, release)
 	}
@@ -78,9 +88,9 @@ func TestSpreadPlay(t *testing.T) {
 			if tc.pressed {
 				reader = pressPlay(t, e, "spread", raw)
 			}
-			held := holdServer(t, e, dialAddr(own), tc.held)
+			held := holdServer(t, e, f, dialAddr(own), tc.held)
 			if tc.bothFull {
-				holdServer(t, e, dialAddr(quiet.URL), defaultHostConnections)
+				holdServer(t, e, f, dialAddr(quiet.URL), defaultHostConnections)
 			}
 			if !tc.moves { // the read has to be served by its own server in the end
 				free := time.AfterFunc(wait, held[0])
@@ -115,6 +125,25 @@ func TestSpreadPlay(t *testing.T) {
 	}
 }
 
+// Only an account that spreads its plays counts connections for each server.
+func TestSpreadPlayBudget(t *testing.T) {
+	e, f, _, own, _, _ := rerouteWaveFixture(t, "spread-budget")
+	p, _ := f.payload()
+	if a, b := e.budget(p, dialAddr(own)), e.budget(p, "other:443"); a != mediaBudget || b != mediaBudget {
+		t.Fatalf("option off: budgets %q and %q, want the common one", a, b)
+	}
+	cfg := e.svc.Config()
+	cfg.Providers[0].SpreadPlays = true
+	e.svc.UpdateConfig(cfg)
+	if a, b := e.budget(p, dialAddr(own)), e.budget(p, "other:443"); a == b || a == mediaBudget || b == mediaBudget {
+		t.Fatalf("option on: budgets %q and %q, want one for each server", a, b)
+	}
+	p.Kind = config.DebridRealDebrid
+	if got := e.budget(p, dialAddr(own)); got != mediaBudget {
+		t.Fatalf("another service: budget %q, want the common one", got)
+	}
+}
+
 // A title its own server already serves stays there when that server fills up.
 func TestSpreadPlayLeavesAServedTitle(t *testing.T) {
 	e, f, raw, own, _, _ := rerouteWaveFixture(t, "spread-served")
@@ -126,7 +155,7 @@ func TestSpreadPlayLeavesAServedTitle(t *testing.T) {
 	recordFreshestFirst(e, []*mediaServer{quiet})
 	reader, buf := pressPlay(t, e, "spread-served", raw), make([]byte, testBlock)
 	readBlock(t, reader, buf, 1<<20)
-	held := holdServer(t, e, dialAddr(own), defaultHostConnections)
+	held := holdServer(t, e, f, dialAddr(own), defaultHostConnections)
 	free := time.AfterFunc(400*time.Millisecond, held[0])
 	defer free.Stop()
 	readBlock(t, reader, buf, 3<<20)
@@ -150,7 +179,7 @@ func TestSpreadPlayTriesTheNextServers(t *testing.T) {
 	works.issue(token)
 	recordFreshestFirst(e, []*mediaServer{refuses, hangs, alsoRefuses, works})
 	reader := pressPlay(t, e, "spread-next", raw)
-	holdServer(t, e, dialAddr(own), defaultHostConnections)
+	holdServer(t, e, f, dialAddr(own), defaultHostConnections)
 	readBlock(t, reader, make([]byte, testBlock), 1<<20)
 	if p, _ := f.payload(); dialAddr(p.URL) != dialAddr(works.URL) {
 		t.Fatalf("server = %s, want the last one, %s", dialAddr(p.URL), dialAddr(works.URL))
@@ -174,7 +203,7 @@ func TestSpreadPlayEndsWithItsReads(t *testing.T) {
 	defer close(hold)
 	recordFreshestFirst(e, []*mediaServer{quiet})
 	reader := pressPlay(t, e, "spread-left", raw)
-	holdServer(t, e, dialAddr(own), defaultHostConnections)
+	holdServer(t, e, f, dialAddr(own), defaultHostConnections)
 	ctx, leave := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer leave()
 	if _, err := reader.ReadAtContext(ctx, make([]byte, testBlock), 1<<20); err == nil {
@@ -199,7 +228,7 @@ func TestSpreadPlayStaysOnceItsServerIsFree(t *testing.T) {
 	defer close(hold)
 	recordFreshestFirst(e, []*mediaServer{quiet})
 	reader := pressPlay(t, e, "spread-freed", raw)
-	held := holdServer(t, e, dialAddr(own), defaultHostConnections)
+	held := holdServer(t, e, f, dialAddr(own), defaultHostConnections)
 	tested := make(chan bool, 1)
 	go func() {
 		tested <- waitUntil(time.Second, func() bool { return quiet.requests.Load() > 0 })

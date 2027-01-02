@@ -4108,7 +4108,8 @@ type admittedRequest struct {
 	start, end, size int64
 }
 
-// All media requests share the configured budget. The separate host gate
+// All media requests share the configured budget, apart from those of an
+// account that spreads its plays (budget). The separate host gate
 // still enforces the CDN's socket limit and its temporary cooldowns.
 const mediaBudget = "debrid media"
 
@@ -4265,7 +4266,8 @@ fileAdmission:
 		<-slots
 		return nil, timing{}, err
 	}
-	shared, err := e.mediaGate.acquire(gated(ctx), mediaBudget, priorityFor(ctx), preempt)
+	budget := e.budgetOf(ctx, addr)
+	shared, err := e.mediaGate.acquire(gated(ctx), budget, priorityFor(ctx), preempt)
 	if err != nil {
 		host()
 		<-slots
@@ -4394,7 +4396,7 @@ fileAdmission:
 			<-slots
 			return
 		}
-		hedgeShared, ok := e.mediaGate.tryAcquire(mediaBudget)
+		hedgeShared, ok := e.mediaGate.tryAcquire(budget)
 		if !ok {
 			hedgeHost()
 			<-slots
@@ -5579,7 +5581,7 @@ func (s *httpSource) noteSlowFilm() {
 	}
 	p, _ := s.f.payload()
 	s.f.e.gate.watchesSlowFilm(dialAddr(p.URL))
-	s.f.e.mediaGate.watchesSlowFilm(mediaBudget)
+	s.f.e.mediaGate.watchesSlowFilm(s.f.e.budget(p, dialAddr(p.URL)))
 }
 
 type refillBatchKey struct{}

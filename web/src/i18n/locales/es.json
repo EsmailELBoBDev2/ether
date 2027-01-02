@@ -7,6 +7,7 @@
   "m_06eff0d4e5207e": "Primero la imagen más nítida.",
   "m_07f73bdc09138e": "{height} líneas",
   "m_0858d8cc0713eb": "Los grupos propios tienen prioridad sobre los del proveedor. Se aplica al volver a sintonizar.",
+  "m_09515d255f2c7a": "Ether cuenta entonces su límite de conexiones por separado para cada servidor de TorBox, así que puede abrir más conexiones a TorBox en total.",
   "m_0a4ef360ad07d5": "Permite que una reproducción nueva deje un servidor de TorBox que otros espectadores mantienen ocupado.",
   "m_0ad3e79e05c822": "Orden manual",
   "m_0bd7d3963df97c": "Cambio de nombre del canal: {previous} → {station}, {date}",

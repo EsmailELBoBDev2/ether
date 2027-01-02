@@ -196,7 +196,7 @@ func TestObserveOwnBudget(t *testing.T) {
 		}
 		return &http.Response{Request: r, StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}))
-	svc.SetConcurrencyShare(func(configured int) int { return configured / 8 })
+	svc.SetConcurrencyShare(func(configured int) int { return max(configured/8, 2) })
 	for i := 1; i <= all; i++ {
 		h.job(int64(i), keep.Job{})
 	}

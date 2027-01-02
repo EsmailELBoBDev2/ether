@@ -2079,6 +2079,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				!errors.Is(resolveErr, errHealthBudget) && !errors.Is(resolveErr, core.ErrForegroundOnly) &&
 				!errors.Is(resolveErr, core.ErrPreparing) && !errors.Is(resolveErr, core.ErrDownloadQueued) &&
 				!errors.Is(resolveErr, core.ErrBudgetExhausted) {
+				s.log.InfoContext(ctx, "picked version not available", "release", shown.Name, "cause", resolveErr)
 				resolveErr = offer.Unavailable()
 				p.trace.Err = resolveErr.Error()
 			}

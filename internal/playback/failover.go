@@ -1460,6 +1460,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		return nil, s.pickedVersionUnavailable(lastErr, false)
 	}
 	if s.offer.Release.ID != "" {
+		m.log.WarnContext(ctx, "no copy of the picked version opened", "session", s.id, "release", s.offer.Release.Name, "tried", len(tried), "cause", lastErr)
 		return nil, s.offer.Unavailable()
 	}
 	if capFallbackAttempted && lastCapErr != nil {
@@ -2650,6 +2651,11 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		allowed := s.versionFallback.Allows(res.Release, mi) ||
 			(slotLanguage != "" && s.versionFallback.AllowsUntagged(res.Release, mi))
 		if !allowed || (s.offer.SameTier && res.Release.ID == s.offer.Release.ID) {
+			attrs := []any{"session", s.id, "release", res.Release.Name, "picked", s.offer.Release.Name, "same", res.Release.ID == s.offer.Release.ID, "audio", releasepolicy.ProbedAudioLanguages(mi.Streams)}
+			if v := mi.Video(); v != nil {
+				attrs = append(attrs, "width", v.Width, "height", v.Height, "codec", v.Codec)
+			}
+			m.log.InfoContext(ctx, "opened copy is not the picked version", attrs...)
 			m.dropGeneration(g)
 			return nil, s.offer.Unavailable()
 		}
@@ -4642,6 +4648,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			if core.SourceRetryAt(cooldown).After(m.now()) {
 				lastErr = cooldown
 			} else if s.offer.Release.ID != "" && core.SourceRetryAt(lastErr).IsZero() {
+				log.Warn("no copy of the picked version opened", "release", s.offer.Release.Name, "cause", lastErr)
 				lastErr = s.offer.Unavailable()
 			} else if lastErr == nil {
 				lastErr = core.ErrNotAvailable

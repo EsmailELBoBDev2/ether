@@ -1777,13 +1777,14 @@ func (i *instance) detailRelatedRows(r *http.Request, v *frontend.Viewer, token 
 	const detailLimit = 50
 	rows, err := snapshots.SnapshotRows(ctx, frontend.RowRequest{Viewer: v, Device: requestDevice(r), Placement: frontend.PlacementDetail, Item: key, Limit: detailLimit})
 	// Sources admit their own background fills during this snapshot read.
-	// The client can poll for the complete set when a source is pending.
+	// Finished rows go out at once. The client shows them and polls for the
+	// rest while a source is pending.
 	defer func() {
 		if incomplete() {
 			frontend.ReportDetailPending(ctx, key, "related")
 		}
 	}()
-	if err != nil || ctx.Err() != nil || incomplete() || len(rows) == 0 {
+	if err != nil || ctx.Err() != nil || len(rows) == 0 {
 		return nil
 	}
 	assignRowKeys(rows)
@@ -1791,7 +1792,7 @@ func (i *instance) detailRelatedRows(r *http.Request, v *frontend.Viewer, token 
 	rowRequest := r.Clone(ctx)
 	rowRequest.SetPathValue("id", "")
 	wires, err := i.rowsToWire(rowRequest, v, token, rows, nil, nil, false, detailLimit)
-	if err != nil || ctx.Err() != nil || incomplete() || len(wires) != len(rows) {
+	if err != nil || ctx.Err() != nil {
 		return nil
 	}
 	return slices.DeleteFunc(wires, func(row object) bool {

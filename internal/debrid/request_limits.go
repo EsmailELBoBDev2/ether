@@ -95,7 +95,7 @@ func (p *accountPacer) reserveTorBox(ctx context.Context, link bool) error {
 func (p *accountPacer) torBoxSlot(now time.Time, link, background bool) time.Time {
 	free := func(times *[]time.Time, limit int, window time.Duration) time.Time {
 		limit = p.windowLimit(limit, background)
-		if *times = inWindow(*times, now, window); len(*times) >= limit {
+		if *times = keepWindow(*times, now, window); len(*times) >= limit {
 			return (*times)[len(*times)-limit].Add(window)
 		}
 		return time.Time{}
@@ -126,7 +126,7 @@ func (p *accountPacer) keepLinkWait() time.Time {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.torBoxLinks = inWindow(p.torBoxLinks, p.clock(), torBoxLinkWindow)
+	p.torBoxLinks = keepWindow(p.torBoxLinks, p.clock(), torBoxLinkWindow)
 	if n := len(p.torBoxLinks); n >= p.windowLimit(torBoxLinksPerWindow, true) {
 		return p.torBoxLinks[n-1].Add(torBoxLinkWindow)
 	}
@@ -143,12 +143,4 @@ func (p *accountPacer) windowLimit(limit int, background bool) int {
 		limit = limit * 2 / 3
 	}
 	return max(limit, 1)
-}
-
-// inWindow is times without those that are window or more ago.
-func inWindow(times []time.Time, now time.Time, window time.Duration) []time.Time {
-	for len(times) > 0 && !now.Before(times[0].Add(window)) {
-		times = times[1:]
-	}
-	return times
 }

@@ -393,56 +393,68 @@ func TestSpreadPlayReturnsAnUnusedConnection(t *testing.T) {
 	}
 }
 
-// The raised limit holds for TorBox's servers only, and the other option wins.
+// The raised limit holds for the servers of the account's provider only, and
+// also while its plays may move.
 func TestMoreConnections(t *testing.T) {
 	e, f, _, _, _, _ := rerouteWaveFixture(t, "more")
-	set := func(more, spread bool) {
+	set := func(kind string, more, spread bool) {
 		cfg := e.svc.Config()
-		cfg.Providers[0].MoreConnections, cfg.Providers[0].SpreadPlays = more, spread
+		cfg.Providers[0].Kind, cfg.Providers[0].MoreConnections, cfg.Providers[0].SpreadPlays = kind, more, spread
 		e.svc.UpdateConfig(cfg)
 	}
-	const server, elsewhere = "nexus-001.ceur.tb-cdn.st:443", "cdn.example:443"
+	servers := map[string]string{
+		config.DebridTorBox:     "nexus-001.ceur.tb-cdn.st:443",
+		config.DebridRealDebrid: "42.download.real-debrid.com:443",
+		config.DebridAllDebrid:  "l4m5n6.debrid.it:443",
+		"":                      "cdn.example:443",
+	}
+	for kind, limit := range moreHostConnections {
+		if limit > mostHostConnections {
+			t.Errorf("%s: %d connections do not fit the pool", kind, limit)
+		}
+		for _, more := range []bool{false, true} {
+			set(kind, more, false)
+			p, _ := f.payload()
+			p.Kind = kind
+			for of, server := range servers {
+				want, budget := defaultHostConnections, mediaBudget
+				if more && of == kind {
+					want, budget = limit, ""
+				}
+				if got, _ := e.limit.current(server); got != want {
+					t.Errorf("%s, more %v: limit of %s = %d, want %d", kind, more, server, got, want)
+				}
+				if got := e.budget(p, server); got != budget {
+					t.Errorf("%s, more %v: budget of %s = %q, want %q", kind, more, server, got, budget)
+				}
+			}
+		}
+	}
+
+	// With both options, each server has the raised limit and nothing else counts.
+	set(config.DebridTorBox, true, true)
 	p, _ := f.payload()
-	for _, tc := range []struct {
-		name         string
-		more, spread bool
-		want         int
-		budget       string
-	}{
-		{"off", false, false, defaultHostConnections, mediaBudget},
-		{"on", true, false, moreHostConnections, ""},
-		{"both", true, true, defaultHostConnections, mediaBudget + " " + server},
-	} {
-		set(tc.more, tc.spread)
-		if got, _ := e.limit.current(server); got != tc.want {
-			t.Errorf("%s: limit of a TorBox server = %d, want %d", tc.name, got, tc.want)
-		}
-		if got, _ := e.limit.current(elsewhere); got != defaultHostConnections {
-			t.Errorf("%s: limit of another host = %d", tc.name, got)
-		}
-		if got := e.budget(p, server); got != tc.budget {
-			t.Errorf("%s: budget %q, want %q", tc.name, got, tc.budget)
-		}
-	}
-	set(true, false)
+	p.Kind = config.DebridTorBox
 	var held []func()
-	for i := range moreHostConnections {
-		host, ok := e.gate.tryAcquire(server)
-		shared, free := e.tryMediaSlot(e.budget(p, server))
-		if !ok || !free {
-			t.Fatalf("connection %d refused below the limit", i+1)
+	for _, server := range []string{"nexus-001.ceur.tb-cdn.st:443", "nexus-002.ceur.tb-cdn.st:443"} {
+		for i := range moreHostConnections[config.DebridTorBox] {
+			host, ok := e.gate.tryAcquire(server)
+			shared, free := e.tryMediaSlot(e.budget(p, server))
+			if !ok || !free {
+				t.Fatalf("connection %d to %s refused below the limit", i+1, server)
+			}
+			held = append(held, host, shared)
 		}
-		held = append(held, host, shared)
-	}
-	if _, ok := e.gate.tryAcquire(server); ok {
-		t.Error("a connection past the limit was admitted")
+		if _, ok := e.gate.tryAcquire(server); ok {
+			t.Error("a connection past the limit was admitted")
+		}
 	}
 	for _, release := range held {
 		release()
 	}
 	// A refusal still lowers it.
-	e.limit.reduce(server)
-	if got, _ := e.limit.current(server); got != 1 {
+	e.limit.reduce(servers[config.DebridTorBox])
+	if got, _ := e.limit.current(servers[config.DebridTorBox]); got != 1 {
 		t.Errorf("limit after a refusal = %d, want 1", got)
 	}
 }
@@ -461,7 +473,12 @@ func (p namedPool) CloseIdleConnections() { *p.used = append(*p.used, "close "+p
 
 func TestHostPools(t *testing.T) {
 	var used []string
-	pools := hostPools{namedPool{"usual", &used}, namedPool{"more", &used}, func(addr string) bool { return addr == "raised.example:443" }}
+	pools := hostPools{namedPool{"usual", &used}, namedPool{"more", &used}, func(addr string) int {
+		if addr == "raised.example:443" {
+			return mostHostConnections
+		}
+		return 0
+	}}
 	for _, u := range []string{"https://raised.example/a", "https://other.example/a"} {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, u, nil)
 		if err != nil {

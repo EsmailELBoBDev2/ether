@@ -296,7 +296,7 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	client := func() *http.Client {
 		guarded := pool(limit.limit)
 		if limit.raised != nil {
-			guarded.Transport = hostPools{guarded.Transport, pool(moreHostConnections).Transport, limit.raised}
+			guarded.Transport = hostPools{guarded.Transport, pool(mostHostConnections).Transport, limit.raised}
 		}
 		guarded.Transport = capTransport{guarded.Transport, limit}
 		owned = append(owned, guarded)

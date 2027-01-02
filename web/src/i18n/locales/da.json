@@ -1,8 +1,7 @@
 {
-  "m_0008d29f055f7c": "Lader flere seere se fra den samme TorBox-server på én gang.",
   "m_001c2f97c2bbca": "I dine egne mapper",
-  "m_00bec4bb7a0a8a": "Hæver grænsen for hver TorBox-server fra 4 til 20 forbindelser. Projektet zurg har testet denne grænse med TorBox, men TorBox anbefaler højst 4. Kun én af de to indstillinger kan være slået til, så når du slår den ene til, slås den anden fra.",
   "m_01705388f5ae21": "Førstevalg",
+  "m_0288fa1002b363": "Lader flere seere se fra den samme downloadserver på én gang.",
   "m_0291c9687fd8c5": "Brug en roligere server, når én er travl",
   "m_03600156a6d6ab": "Ingen lyd hørt i prøven",
   "m_0657e9aa89151f": "Denne optagelse ligger på en server, som er offline. Den kan afspilles igen, når serveren er tilbage.",
@@ -20,6 +19,7 @@
   "m_179faa9124e9b7": "Vises, når en kanal i gruppen er blevet afspillet.",
   "m_1a71b16b0a2869": "Flydende bevægelse til begivenheder og skarpere billede til resten.",
   "m_1b29628f9400a9": "Foretræk højere billedhastighed fra 720p.",
+  "m_1bca18b2ee9cde": "Hæver grænsen for hver downloadserver fra 4 forbindelser til 20 med TorBox eller 32 med Real-Debrid og AllDebrid. Projektet zurg har målt disse grænser. TorBox anbefaler højst 4.",
   "m_1ce16747a21be5": "Flydende bevægelse",
   "m_015cdf26711150": "Fornyet",
   "m_0216f8c750b3bf": "Begivenhedsplan",

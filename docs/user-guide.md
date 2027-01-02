@@ -355,12 +355,13 @@ ends. Otherwise it stays on the original server. With this option on, the **Conn
 debrid files normally share, counts for each TorBox server separately, with at
 most 16 connections to all of them together.
 
-**Allow more connections per server** is the alternative, also off by default.
-It raises the limit for each TorBox server from 4 to 20, so more people can watch
-from the same one, and nothing moves. The zurg project measured that TorBox
-refuses the 21st connection to a server, but TorBox itself recommends 4 or fewer.
-If TorBox refuses a connection, Ether opens only one to that server for three
-minutes. Only one of the two options can be on.
+**Allow more connections per server** (off by default) raises the limit for each
+download server from 4 to 20 with TorBox, or to 32 with Real-Debrid and AllDebrid,
+so more people can watch from the same one. The **Connections per file** total
+and the 16 above don't apply to these servers then. The zurg project measured
+that a server refuses connections past these limits, and TorBox itself recommends
+4 or fewer. If a server refuses a connection, Ether opens only one to it for three
+minutes. With both options on, a new TorBox play moves once its server has 20.
 
 Torrents whose video is inside RAR archives are skipped. A result that only
 offers a `.torrent` link costs one indexer download to read its hash.

@@ -3,7 +3,6 @@ package debrid
 import (
 	"context"
 	"fmt"
-	"net"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -58,33 +57,36 @@ func (e *Engine) budget(p Payload, addr string) string {
 	switch {
 	case addr == "":
 		return mediaBudget
+	case e.moreConnections(p.Provider, mediaHostKind(addr)):
+		return ""
 	case e.spreads(p):
 		return mediaBudget + " " + addr
-	case p.Kind == config.DebridTorBox && e.limit.raised != nil && e.limit.raised(addr) && e.moreConnections(p.Provider):
-		return ""
 	}
 	return mediaBudget
 }
 
-// moreConnections reports an account whose owner raised the limit of each of
-// its servers.
-func (e *Engine) moreConnections(provider string) bool {
+// moreConnections reports an account of that kind whose owner raised the limit
+// of each of its servers.
+func (e *Engine) moreConnections(provider, kind string) bool {
+	if kind == "" || e.svc == nil {
+		return false
+	}
 	account := e.svc.entryByID(provider)
 	if account == nil {
 		return false
 	}
 	c := account.config()
-	return c.Kind == config.DebridTorBox && c.MoreConnections && !c.SpreadPlays
+	return c.Kind == kind && c.MoreConnections
 }
 
-// moreConnectionsTo reports a server of TorBox's CDN while an account has the
-// raised limit. TorBox counts the connections of a server, not of an account.
-func (e *Engine) moreConnectionsTo(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil || !torBoxCDNHost(host) {
-		return false
+// moreConnectionsTo is the raised limit of a provider's server while an account
+// has it, or 0. Providers count the connections of a server, not of an account.
+func (e *Engine) moreConnectionsTo(addr string) int {
+	kind := mediaHostKind(addr)
+	if kind == "" || !slices.ContainsFunc(e.svc.active(), func(account *entry) bool { return e.moreConnections(account.config().ID, kind) }) {
+		return 0
 	}
-	return slices.ContainsFunc(e.svc.active(), func(account *entry) bool { return e.moreConnections(account.config().ID) })
+	return moreHostConnections[kind]
 }
 
 // spreadTotal is the budget that requests with a budget for each server also

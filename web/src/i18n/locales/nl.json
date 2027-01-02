@@ -1,8 +1,7 @@
 {
-  "m_0008d29f055f7c": "Laat meer kijkers tegelijk vanaf dezelfde TorBox-server kijken.",
   "m_001c2f97c2bbca": "In je eigen mappen",
-  "m_00bec4bb7a0a8a": "Verhoogt de limiet voor elke TorBox-server van 4 naar 20 verbindingen. Het project zurg heeft deze limiet met TorBox getest, maar TorBox raadt er hoogstens 4 aan. Slechts één van deze twee opties kan aan staan, dus als je de ene inschakelt, gaat de andere uit.",
   "m_01705388f5ae21": "Eerste keuze",
+  "m_0288fa1002b363": "Laat meer kijkers tegelijk vanaf dezelfde downloadserver kijken.",
   "m_0291c9687fd8c5": "Rustigere server gebruiken als er een druk is",
   "m_03600156a6d6ab": "Geen geluid gehoord in het fragment",
   "m_0657e9aa89151f": "Deze opname staat op een server die offline is. Hij kan weer worden afgespeeld zodra de server terug is.",
@@ -20,6 +19,7 @@
   "m_179faa9124e9b7": "Verschijnt nadat een zender uit deze groep is afgespeeld.",
   "m_1a71b16b0a2869": "Vloeiende beweging bij evenementen, scherper beeld voor de rest.",
   "m_1b29628f9400a9": "Geef vanaf 720p de voorkeur aan een hogere beeldsnelheid.",
+  "m_1bca18b2ee9cde": "Verhoogt de limiet voor elke downloadserver van 4 verbindingen naar 20 bij TorBox, of 32 bij Real-Debrid en AllDebrid. Het project zurg heeft deze limieten gemeten. TorBox raadt hoogstens 4 aan.",
   "m_1ce16747a21be5": "Vloeiende beweging",
   "m_015cdf26711150": "Verlengd",
   "m_0216f8c750b3bf": "Evenementenschema",

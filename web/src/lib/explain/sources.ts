@@ -443,9 +443,9 @@ export const entries: Record<string, Explain> = {
   },
   "debrid-more-connections": {
     label: msg("Allow more connections per server"),
-    summary: msg("Lets more viewers watch from the same TorBox server at once."),
+    summary: msg("Lets more viewers watch from the same download server at once."),
     what: msg(
-      "Raises the limit for each TorBox server from 4 to 20 connections. The zurg project tested this limit with TorBox, but TorBox recommends 4 or fewer. Only one of these two options can be on, so turning on one turns off the other.",
+      "Raises the limit for each download server from 4 connections to 20 with TorBox, or 32 with Real-Debrid and AllDebrid. The zurg project measured these limits. TorBox recommends 4 or fewer.",
     ),
     default: msg("Off."),
   },

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
@@ -48,11 +49,11 @@ func (tr capTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // transport has one limit for all its hosts.
 type hostPools struct {
 	usual, more http.RoundTripper
-	raised      func(addr string) bool
+	raised      func(addr string) int
 }
 
 func (p hostPools) RoundTrip(req *http.Request) (*http.Response, error) {
-	if p.raised(dialAddr(req.URL.Scheme + "://" + req.URL.Host)) {
+	if p.raised(dialAddr(req.URL.Scheme+"://"+req.URL.Host)) > 0 {
 		return p.more.RoundTrip(req)
 	}
 	return p.usual.RoundTrip(req)
@@ -79,9 +80,35 @@ func (c *connCap) responseDone(addr string) {
 // host-specific limits. No operator tuning is needed.
 const defaultHostConnections = 4
 
-// moreHostConnections is the limit of a TorBox server whose account allows
-// more. The zurg project measured that the 21st connection to one is refused.
-const moreHostConnections = 20
+// moreHostConnections are the limits of a provider's download servers once an
+// account of it allows more. The zurg project measured them: each server refuses
+// the next connection.
+var moreHostConnections = map[string]int{
+	config.DebridTorBox:     20,
+	config.DebridRealDebrid: 32,
+	config.DebridAllDebrid:  32,
+}
+
+// mostHostConnections is the highest of them.
+const mostHostConnections = 32
+
+// mediaHostKind names the provider whose download server addr is, if its limit
+// can be raised.
+func mediaHostKind(addr string) string {
+	host, _, err := net.SplitHostPort(strings.ToLower(addr))
+	if err != nil {
+		return ""
+	}
+	switch host = strings.TrimSuffix(host, "."); {
+	case torBoxCDNHost(host):
+		return config.DebridTorBox
+	case strings.HasSuffix(host, ".download.real-debrid.com"):
+		return config.DebridRealDebrid
+	case strings.HasSuffix(host, ".debrid.it"):
+		return config.DebridAllDebrid
+	}
+	return ""
+}
 
 const resetCooldown = 3 * time.Minute
 
@@ -90,7 +117,7 @@ const resetCooldown = 3 * time.Minute
 // the limit. A dial that waits only for its spacing leaves them alone.
 type connCap struct {
 	limit     int
-	raised    func(addr string) bool // may be nil; reports a host with moreHostConnections
+	raised    func(addr string) int // may be nil; the raised limit of a host, or 0
 	closeIdle func()
 	log       *slog.Logger
 
@@ -131,8 +158,8 @@ func torBoxCDNRegion(host string) string {
 // reduction ends.
 func (c *connCap) limitLocked(addr string) (int, time.Time) {
 	limit := c.limit
-	if c.raised != nil && c.raised(addr) {
-		limit = moreHostConnections
+	if c.raised != nil {
+		limit = max(limit, c.raised(addr))
 	}
 	until, ok := c.reduced[addr]
 	if !ok {

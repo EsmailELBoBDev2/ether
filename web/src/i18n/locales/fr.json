@@ -1,8 +1,7 @@
 {
-  "m_0008d29f055f7c": "Permet à plus de spectateurs de regarder en même temps depuis le même serveur TorBox.",
   "m_001c2f97c2bbca": "Dans vos propres dossiers",
-  "m_00bec4bb7a0a8a": "Fait passer la limite de chaque serveur TorBox de 4 à 20 connexions. Le projet zurg a testé cette limite avec TorBox, mais TorBox recommande 4 connexions au maximum. Une seule de ces deux options peut être activée : activer l’une désactive l’autre.",
   "m_01705388f5ae21": "Premier choix",
+  "m_0288fa1002b363": "Permet à plus de spectateurs de regarder en même temps depuis le même serveur de téléchargement.",
   "m_0291c9687fd8c5": "Utiliser un serveur plus libre quand l’un est occupé",
   "m_03600156a6d6ab": "Aucun son entendu dans l’extrait",
   "m_0657e9aa89151f": "Cet enregistrement se trouve sur un serveur hors ligne. Il pourra être lu de nouveau quand le serveur sera de retour.",
@@ -20,6 +19,7 @@
   "m_179faa9124e9b7": "S’affiche après la lecture d’une chaîne de ce groupe.",
   "m_1a71b16b0a2869": "Mouvement fluide pour les événements, image plus nette dans les autres cas.",
   "m_1b29628f9400a9": "Privilégier une cadence plus élevée à partir de 720p.",
+  "m_1bca18b2ee9cde": "Fait passer la limite de chaque serveur de téléchargement de 4 connexions à 20 avec TorBox, ou à 32 avec Real-Debrid et AllDebrid. Le projet zurg a mesuré ces limites. TorBox recommande 4 connexions au maximum.",
   "m_1ce16747a21be5": "Mouvement fluide",
   "m_015cdf26711150": "Renouvelée",
   "m_0216f8c750b3bf": "Calendrier des événements",

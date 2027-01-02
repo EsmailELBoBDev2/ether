@@ -77,6 +77,31 @@ type detailVariantCacheKey struct {
 	Generation               uint64 // a menu begun before an invalidation is not found after it
 }
 
+// detailSettings is the fingerprint of the quality and resolver settings of one
+// configuration.
+type detailSettings struct {
+	revision uint64
+	sum      [32]byte
+}
+
+// detailSettingsSum encodes those settings once per configuration. Every title
+// of a page asks for it.
+func (s *Service) detailSettingsSum() ([32]byte, error) {
+	s.cfgMu.RLock()
+	quality, resolver, revision := s.quality, s.rcfg, s.cfgRevision
+	s.cfgMu.RUnlock()
+	if kept := s.detailSettings.Load(); kept != nil && kept.revision == revision {
+		return kept.sum, nil
+	}
+	encoded, err := json.Marshal([]any{quality, resolver})
+	if err != nil {
+		return [32]byte{}, err
+	}
+	sum := sha256.Sum256(encoded)
+	s.detailSettings.Store(&detailSettings{revision, sum})
+	return sum, nil
+}
+
 func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots bool) ([32]byte, error) {
 	ck := detailVariantCacheKey{
 		ClientDeliveryBudgetKbps: req.ClientDeliveryBudgetKbps,
@@ -134,7 +159,11 @@ func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots boo
 		}
 	}
 	videoOff, remoteCap := s.transcodeSettingsFor(req.Client)
-	encoded, err := json.Marshal([]any{keyBuf.Bytes(), decoderMaps, s.qualityCfg(), s.resolverCfg(), s.playbackAccounts(), videoOff, remoteCap})
+	settings, err := s.detailSettingsSum()
+	if err != nil {
+		return [32]byte{}, err
+	}
+	encoded, err := json.Marshal([]any{keyBuf.Bytes(), decoderMaps, settings[:], s.playbackAccounts(), videoOff, remoteCap})
 	if err != nil {
 		return [32]byte{}, err
 	}

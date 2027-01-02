@@ -598,6 +598,8 @@ type Service struct {
 	now             func() time.Time
 
 	cfgMu                sync.RWMutex
+	cfgRevision          uint64 // counts UpdateConfig
+	detailSettings       atomic.Pointer[detailSettings]
 	rcfg                 config.Resolver
 	quality              config.Quality // without what matters for kept titles only (withoutUpgrades)
 	keepUpgrades         map[string]*core.ProfileUpgrade
@@ -919,6 +921,7 @@ func withProbedAudioLanguages(rel core.Release, probedLangs []string) core.Relea
 func (s *Service) UpdateConfig(cfg config.Config) {
 	key, holders := sourcesKey(cfg), copyHolders(cfg)
 	s.cfgMu.Lock()
+	s.cfgRevision++
 	s.rcfg = cfg.Resolver
 	s.quality, s.keepUpgrades = withoutUpgrades(cfg.Quality)
 	s.keepFallbacks = fallbackRules(cfg.Quality)

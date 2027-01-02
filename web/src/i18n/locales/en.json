@@ -946,6 +946,7 @@
     "one": "Ether stopped unexpectedly {count} time",
     "other": "Ether stopped unexpectedly {count} times"
   },
+  "m_01ecc9a70b925c": "When other titles already need every connection to a TorBox server, a new play moves to a less busy one. Ether tests that server first. Titles that are already playing stay where they are.",
   "m_01ecee8e4958d8": "Both, for a viewer who also uses Trakt apps.",
   "m_01edfc9989e925": "No language preference yet.",
   "m_01eec7a6082f8a": "Couldn't look up ratings",
@@ -1320,6 +1321,7 @@
   "m_02909f654e6cc0": "Volume must be between 0 and 1.",
   "m_0290eb2b45ddde": "Not in progress for the viewer",
   "m_0291b40b0c6b49": "Undo everything this plugin did?",
+  "m_0291c9687fd8c5": "Use a quieter server when one is busy",
   "m_02934a1bb1a034": "Save flow",
   "m_0293767ba6fcf4": "No limit rules apply here yet.",
   "m_0293aa414b5655": "Using tools that listen to Plex webhooks.",
@@ -5271,6 +5273,7 @@
   "m_0a4ca650c7e762": "Viewers find the badges cluttered on large shows.",
   "m_0a4ded85cfbeca": "A home connection whose public address devices see, for example through a VPN or hairpin routing.",
   "m_0a4e54b46dcb5c": "Already on this page",
+  "m_0a4ef360ad07d5": "Lets a new play move off a TorBox server that other viewers keep busy.",
   "m_0a4f37f6f6895a": "This release has no playable file for this title",
   "m_0a4f49f814a682": "Ether → Trakt",
   "m_0a4f72b87d40be": "Limit presets",

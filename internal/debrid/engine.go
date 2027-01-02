@@ -489,6 +489,7 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 			e.releaseFile(f)
 			return nil, err
 		}
+		f.spreadPlay()
 	}
 	if !p.IsDirect() && !p.IsPluginProvider() {
 		s.speedAccount = e.svc.entryByID(p.Provider)
@@ -1200,6 +1201,7 @@ type remoteFile struct {
 	edgeCursorKey   string             // provider whose candidates were last probed for this file
 	edgeCursorHost  string             // last actual probe; next wave starts after this host
 	rerouteAt       time.Time          // next link-regeneration wave allowed after a host failure
+	use             hostUse            // what playback recently needed of its server
 	rerouteSem      chan struct{}      // one reroute wave at a time; waiters reuse its result
 	discardWhenIdle bool
 	mediaHealthyKey string // a shared cooldown must not interrupt another healthy file
@@ -3674,6 +3676,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			f.serverErrors.answered(try, status)
 		}
 		if err == nil {
+			f.noteHostUse(ctx, payload)
 			silenceFrom(ctx).answered(time.Now(), resp.StatusCode)
 		}
 		if errors.Is(err, errServerAsked) {

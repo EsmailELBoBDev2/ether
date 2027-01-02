@@ -64,6 +64,7 @@ import {
 } from "./delivery-choice";
 import { debridMark } from "./marks";
 import {
+  BoolRow,
   OrderButtons,
   RecordDrawer,
   NumRow,
@@ -805,6 +806,17 @@ export function DebridSources({
               onChange={(throughputMbps) => set({ throughputMbps })}
               help={t("0 measures account capacity automatically.")}
             />
+            {draft.kind === "torbox" ? (
+              <BoolRow
+                setting="debrid-spread-plays"
+                label={t("Use a quieter server when one is busy")}
+                value={draft.spreadPlays ?? false}
+                onChange={(spreadPlays) => set({ spreadPlays })}
+                help={t(
+                  "When other titles already need every connection to a TorBox server, a new play moves to a less busy one. Ether tests that server first. Titles that are already playing stay where they are.",
+                )}
+              />
+            ) : null}
             <TextRow
               setting="debrid-name"
               label={t("Name")}

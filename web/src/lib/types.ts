@@ -305,6 +305,8 @@ export interface DebridProvider {
   enabled: boolean;
   /** Fixed account capacity in Mbps. 0 uses automatic measurement. */
   throughputMbps?: number;
+  /** TorBox only: a new play may move to a less busy download server. */
+  spreadPlays?: boolean;
 }
 
 export interface DebridConfig {

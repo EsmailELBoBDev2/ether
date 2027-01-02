@@ -430,6 +430,14 @@ export const entries: Record<string, Explain> = {
     suggestion: msg("Leave at 0 to measure automatically unless you know the exact speed."),
     default: msg("0 (measure)."),
   },
+  "debrid-spread-plays": {
+    label: msg("Use a quieter server when one is busy"),
+    summary: msg("Lets a new play move off a TorBox server that other viewers keep busy."),
+    what: msg(
+      "When other titles already need every connection to a TorBox server, a new play moves to a less busy one. Ether tests that server first. Titles that are already playing stay where they are.",
+    ),
+    default: msg("Off."),
+  },
   "debrid-name": {
     label: msg("Name"),
     summary: msg("The name shown for this debrid account."),

@@ -343,6 +343,14 @@ account's capacity, set `throughputMbps` on its entry in `debrid.providers`
 in `config.json`. Use a positive whole number in Mbps, or use `0` to measure
 automatically.
 
+TorBox serves files from many download servers and limits each one
+separately. Ether opens at most four connections to a server, and everybody
+who watches from it shares them. **Use a quieter server when one is busy** (off
+by default, on the TorBox account) lets a new play move when other titles
+already need all four. Playback starts on the original server while Ether tests
+another one that this account has used before. If the test fails or takes more
+than two seconds, the title stays where it is.
+
 Torrents whose video is inside RAR archives are skipped. A result that only
 offers a `.torrent` link costs one indexer download to read its hash.
 

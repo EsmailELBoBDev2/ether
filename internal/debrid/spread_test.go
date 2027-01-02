@@ -3,6 +3,7 @@ package debrid
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -15,9 +16,9 @@ import (
 func holdServer(t *testing.T, e *Engine, f *remoteFile, addr string, n int) []func() {
 	t.Helper()
 	p, _ := f.payload()
-	take := func(g *hostGate, key string) (release func()) {
+	take := func(try func(string) (func(), bool), key string) (release func()) {
 		if !waitUntil(5*time.Second, func() (ok bool) { // an answered read returns its connection soon
-			release, ok = g.tryAcquire(key)
+			release, ok = try(key)
 			return ok
 		}) {
 			t.Fatal("no connection left to hold")
@@ -26,7 +27,7 @@ func holdServer(t *testing.T, e *Engine, f *remoteFile, addr string, n int) []fu
 	}
 	var held []func()
 	for range n {
-		host, shared := take(e.gate, addr), take(e.mediaGate, e.budget(p, addr))
+		host, shared := take(e.gate.tryAcquire, addr), take(e.tryMediaSlot, e.budget(p, addr))
 		release := func() { host(); shared() }
 		t.Cleanup(release)
 		held = append(held, release)
@@ -142,6 +143,64 @@ func TestSpreadPlayBudget(t *testing.T) {
 	if got := e.budget(p, dialAddr(own)); got != mediaBudget {
 		t.Fatalf("another service: budget %q, want the common one", got)
 	}
+}
+
+// All servers together get no more than the total; a play then waits where it is.
+func TestSpreadPlayTotal(t *testing.T) {
+	e, f, _, own, _, _ := rerouteWaveFixture(t, "spread-total")
+	cfg := e.svc.Config()
+	cfg.Providers[0].SpreadPlays = true
+	e.svc.UpdateConfig(cfg)
+	p, _ := f.payload()
+	var held []func()
+	defer func() {
+		for _, release := range held {
+			release()
+		}
+	}()
+	for i := range spreadTotalConnections {
+		release, ok := e.tryMediaSlot(e.budget(p, fmt.Sprintf("s%d:443", i/defaultConnections)))
+		if !ok {
+			t.Fatalf("connection %d refused below the total", i+1)
+		}
+		held = append(held, release)
+	}
+	next := e.budget(p, "next:443")
+	if _, ok := e.tryMediaSlot(next); ok {
+		t.Fatal("a connection past the total was admitted")
+	}
+	f.newPlay()
+	if f.spreadFrom(dialAddr(own)) != nil {
+		t.Fatal("searched for another server while none could take the play")
+	}
+	// Other services and accounts keep their own budget.
+	if release, ok := e.tryMediaSlot(mediaBudget); !ok {
+		t.Fatal("the total held up the common budget")
+	} else {
+		release()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := e.mediaSlot(ctx, next, func() bool { return true }, nil); err == nil {
+		t.Fatal("a queued connection past the total was admitted")
+	}
+	held[0]()
+	held = held[1:]
+	// The refused requests must not have kept their server's connections.
+	for i := range defaultConnections {
+		release, ok := e.mediaGate.tryAcquire(next)
+		if !ok {
+			t.Fatalf("server connection %d was not returned", i+1)
+		}
+		held = append(held, release)
+	}
+	held[len(held)-1]()
+	held = held[:len(held)-1]
+	release, err := e.mediaSlot(t.Context(), next, func() bool { return true }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
 }
 
 // A title its own server already serves stays there when that server fills up.

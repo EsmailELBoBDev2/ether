@@ -324,7 +324,10 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	e.gate.log = e.log
 	if svc != nil {
 		e.mediaGate = newHostGate(limit)
-		e.mediaGate.limit = func(string) (int, time.Time) {
+		e.mediaGate.limit = func(budget string) (int, time.Time) {
+			if budget == spreadTotal {
+				return spreadTotalConnections, time.Time{}
+			}
 			_, configured, _ := e.tuning()
 			return configured, time.Time{}
 		}
@@ -4267,7 +4270,7 @@ fileAdmission:
 		return nil, timing{}, err
 	}
 	budget := e.budgetOf(ctx, addr)
-	shared, err := e.mediaGate.acquire(gated(ctx), budget, priorityFor(ctx), preempt)
+	shared, err := e.mediaSlot(gated(ctx), budget, priorityFor(ctx), preempt)
 	if err != nil {
 		host()
 		<-slots
@@ -4396,7 +4399,7 @@ fileAdmission:
 			<-slots
 			return
 		}
-		hedgeShared, ok := e.mediaGate.tryAcquire(budget)
+		hedgeShared, ok := e.tryMediaSlot(budget)
 		if !ok {
 			hedgeHost()
 			<-slots

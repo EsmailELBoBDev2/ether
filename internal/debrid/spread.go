@@ -57,6 +57,43 @@ func (e *Engine) budget(p Payload, addr string) string {
 	return mediaBudget + " " + addr
 }
 
+// spreadTotal is the budget that requests with a budget for each server also
+// count against together. TorBox once allowed 16 connections from one address
+// (changelog v3.5) and has not said whether that still holds.
+const (
+	spreadTotal            = mediaBudget + " total"
+	spreadTotalConnections = 16
+)
+
+// mediaSlot waits for a connection of the budget, and of the common total if
+// the budget is for one server.
+func (e *Engine) mediaSlot(ctx context.Context, budget string, urgent func() bool, preempt context.CancelFunc) (func(), error) {
+	server, err := e.mediaGate.acquire(ctx, budget, urgent, preempt)
+	if err != nil || budget == mediaBudget {
+		return server, err
+	}
+	total, err := e.mediaGate.acquire(ctx, spreadTotal, urgent, preempt)
+	if err != nil {
+		server()
+		return nil, err
+	}
+	return func() { total(); server() }, nil
+}
+
+// tryMediaSlot is mediaSlot without the wait.
+func (e *Engine) tryMediaSlot(budget string) (func(), bool) {
+	server, ok := e.mediaGate.tryAcquire(budget)
+	if !ok || budget == mediaBudget {
+		return server, ok
+	}
+	total, ok := e.mediaGate.tryAcquire(spreadTotal)
+	if !ok {
+		server()
+		return nil, false
+	}
+	return func() { total(); server() }, true
+}
+
 // budgetOf is budget for the title that a request reads.
 func (e *Engine) budgetOf(ctx context.Context, addr string) string {
 	f, _ := ctx.Value(fileWarmYieldKey{}).(*remoteFile)
@@ -123,6 +160,9 @@ func (f *remoteFile) spreadFrom(addr string) *spreadSearch {
 	p, _ := f.payload()
 	if dialAddr(p.URL) != addr || !f.e.spreads(p) {
 		return nil
+	}
+	if f.e.mediaGate.full(spreadTotal) {
+		return nil // it would wait on any server
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

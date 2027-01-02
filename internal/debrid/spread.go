@@ -9,11 +9,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 )
 
-const (
-	// spreadWindow is how long after Play a title counts as new.
-	spreadWindow = 30 * time.Second
-	spreadProbes = 2 // quieter servers one Play may try
-)
+// spreadWindow is how long after Play a title counts as new, and the longest
+// one search runs.
+const spreadWindow = 30 * time.Second
 
 // errPlaySpread takes a queued read off a full server; rangeGet sends it to the
 // server its title moved to.
@@ -33,9 +31,9 @@ const (
 // their own. Whichever answers first wins.
 type spreadSearch struct {
 	state atomic.Int32
+	reads atomic.Int32       // that queue for the title's own server
 	stop  context.CancelFunc // ends the search
 	moved context.Context    // ends when the title has moved
-	done  chan struct{}
 }
 
 // stay ends the search: the title's own server serves it.
@@ -80,16 +78,16 @@ func (e *Engine) spreadWhileQueued(ctx context.Context, addr string) (context.Co
 	if s == nil {
 		return ctx, none
 	}
+	s.reads.Add(1)
 	queued, cancel := context.WithCancel(ctx)
 	unhook := context.AfterFunc(s.moved, cancel)
 	return queued, func(admitted bool) bool {
 		unhook()
 		cancel()
-		if admitted {
-			s.stay()
-			return false
+		if last := s.reads.Add(-1) == 0; admitted || last && s.moved.Err() == nil {
+			s.stay() // served, or nobody waits any more
 		}
-		return s.moved.Err() != nil && ctx.Err() == nil
+		return !admitted && s.moved.Err() != nil && ctx.Err() == nil
 	}
 }
 
@@ -115,16 +113,17 @@ func (f *remoteFile) spreadFrom(addr string) *spreadSearch {
 		return nil
 	}
 	f.playedAt = time.Time{}
-	// A recovery waits for this search, so all of it gets one probe's time.
-	// Closing the title or a new link ends it, like a discovery.
-	ctx, cancel := context.WithTimeout(context.WithValue(f.ctx, edgeDiscoveryKey{}, true), edgeProbeBudget)
+	// The servers this account has used are tested one by one, each with a
+	// probe's time, for as long as a read queues. A connection to the title's
+	// own server ends the search at once, as does closing the title or a new
+	// link.
+	ctx, cancel := context.WithTimeout(context.WithValue(f.ctx, edgeDiscoveryKey{}, true), spreadWindow)
 	moved, markMoved := context.WithCancel(context.Background())
-	s := &spreadSearch{stop: cancel, moved: moved, done: make(chan struct{})}
+	s := &spreadSearch{stop: cancel, moved: moved}
 	f.spread, f.discovering, f.huntCancel = s, true, cancel
 	seq := f.huntSeq
 	f.huntSeq++
 	go func() {
-		defer close(s.done)
 		defer cancel()
 		if f.moveToQuieter(ctx, p, s) {
 			markMoved()
@@ -155,7 +154,7 @@ func (f *remoteFile) moveToQuieter(ctx context.Context, p Payload, s *spreadSear
 		return s.state.CompareAndSwap(spreadSearching, spreadMoving)
 	})
 	usable := func(u string) bool { return u != "" }
-	_, replayed := f.rerouteWave(ctx, p.URL, usable, 0, skip, false, spreadProbes)
+	_, replayed := f.rerouteWave(ctx, p.URL, usable, 0, skip, false, max(1, len(hosts)))
 	if replayed {
 		now, _ := f.payload()
 		f.e.log.Info("debrid play moved to a quieter media host", "release", f.id,

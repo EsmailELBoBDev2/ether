@@ -35,6 +35,17 @@ func pressPlay(t *testing.T, e *Engine, title string, raw []byte) readAtContexte
 	return src.(readAtContexter)
 }
 
+func searchEnded(t *testing.T, f *remoteFile) {
+	t.Helper()
+	if !waitUntil(5*time.Second, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return !f.discovering
+	}) {
+		t.Fatal("the search never ended")
+	}
+}
+
 func TestSpreadPlay(t *testing.T) {
 	const wait = 400 * time.Millisecond // until the title's own server has a connection
 	for _, tc := range []struct {
@@ -83,9 +94,7 @@ func TestSpreadPlay(t *testing.T) {
 			f.mu.Lock()
 			s := f.spread
 			f.mu.Unlock()
-			if s != nil {
-				<-s.done
-			}
+			searchEnded(t, f)
 			want := own
 			if tc.moves {
 				want = quiet.URL
@@ -103,6 +112,57 @@ func TestSpreadPlay(t *testing.T) {
 				t.Fatal("the search still blocks a recovery")
 			}
 		})
+	}
+}
+
+// Broken servers do not end the search: it goes on to the next one while the
+// title still queues for its own.
+func TestSpreadPlayTriesTheNextServers(t *testing.T) {
+	e, f, raw, own, _, _ := rerouteWaveFixture(t, "spread-next")
+	cfg := e.svc.Config()
+	cfg.Providers[0].SpreadPlays = true
+	e.svc.UpdateConfig(cfg)
+	token, hold := payloadToken(t, raw), make(chan struct{})
+	refuses, hangs, alsoRefuses, works := newMediaServer(t, 4<<20), newMediaServer(t, 4<<20), newMediaServer(t, 4<<20), newMediaServer(t, 4<<20)
+	hangs.issue(token)
+	hangs.gate[token+"|"+probeRangeAt(0)] = hold
+	defer close(hold)
+	works.issue(token)
+	recordFreshestFirst(e, []*mediaServer{refuses, hangs, alsoRefuses, works})
+	reader := pressPlay(t, e, "spread-next", raw)
+	holdServer(t, e, dialAddr(own), defaultHostConnections)
+	readBlock(t, reader, make([]byte, testBlock), 1<<20)
+	if p, _ := f.payload(); dialAddr(p.URL) != dialAddr(works.URL) {
+		t.Fatalf("server = %s, want the last one, %s", dialAddr(p.URL), dialAddr(works.URL))
+	}
+	for i, m := range []*mediaServer{refuses, hangs, alsoRefuses} {
+		if m.requests.Load() == 0 {
+			t.Errorf("server %d was not tested", i)
+		}
+	}
+}
+
+// The viewer gives up while the title queues: nothing keeps searching.
+func TestSpreadPlayEndsWithItsReads(t *testing.T) {
+	e, f, raw, own, _, _ := rerouteWaveFixture(t, "spread-left")
+	cfg := e.svc.Config()
+	cfg.Providers[0].SpreadPlays = true
+	e.svc.UpdateConfig(cfg)
+	quiet, token, hold := newMediaServer(t, 4<<20), payloadToken(t, raw), make(chan struct{})
+	quiet.issue(token)
+	quiet.gate[token+"|"+probeRangeAt(0)] = hold
+	defer close(hold)
+	recordFreshestFirst(e, []*mediaServer{quiet})
+	reader := pressPlay(t, e, "spread-left", raw)
+	holdServer(t, e, dialAddr(own), defaultHostConnections)
+	ctx, leave := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer leave()
+	if _, err := reader.ReadAtContext(ctx, make([]byte, testBlock), 1<<20); err == nil {
+		t.Fatal("read from a full server")
+	}
+	searchEnded(t, f)
+	if p, _ := f.payload(); p.URL != own {
+		t.Fatalf("moved to %s with nobody waiting", dialAddr(p.URL))
 	}
 }
 
@@ -129,10 +189,7 @@ func TestSpreadPlayStaysOnceItsServerIsFree(t *testing.T) {
 	if !<-tested {
 		t.Fatal("the quieter server was never tested")
 	}
-	f.mu.Lock()
-	s := f.spread
-	f.mu.Unlock()
-	<-s.done
+	searchEnded(t, f)
 	if p, _ := f.payload(); p.URL != own || p.OnReplayEdge {
 		t.Fatalf("moved to %s although its own server was free first", dialAddr(p.URL))
 	}

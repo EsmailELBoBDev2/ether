@@ -27,7 +27,7 @@ function stub(state: State, putStatus = 200) {
 it("allows 4K on one phone", async () => {
   const fetchMock = stub({ locked: false, devices: [phone] });
   render(<PhonesIn4K token="viewer" />);
-  const toggle = await screen.findByRole("switch", { name: "Allow 4K on My phone" });
+  const toggle = await screen.findByRole("switch", { name: "Prefer 4K on My phone" });
   expect(toggle).not.toBeChecked();
   fireEvent.click(toggle);
   await waitFor(() => expect(screen.getByRole("switch")).toBeChecked());
@@ -63,5 +63,7 @@ it("shows nothing without such a phone", async () => {
 it("says when downloads have a lower limit", async () => {
   stub({ locked: false, downloadMaxHeight: 1080, devices: [phone] });
   render(<PhonesIn4K token="viewer" />);
-  expect(await screen.findByText("Downloads stay at up to 1080p.")).toBeInTheDocument();
+  expect(
+    await screen.findByText("This is for playing. Downloads stay at up to 1080p."),
+  ).toBeInTheDocument();
 });

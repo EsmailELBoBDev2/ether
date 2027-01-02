@@ -571,13 +571,13 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
             />
             <SettingsRow
               setting="viewer-phones-4k"
-              title={t("Can allow 4K on their phones and tablets")}
+              title={t("Can prefer 4K on their phones and tablets")}
               description={t(
                 "On their own page, for their own Android phones and tablets. Your quality limits still apply.",
               )}
               control={
                 <Switch
-                  aria-label={t("Can allow 4K on their phones and tablets")}
+                  aria-label={t("Can prefer 4K on their phones and tablets")}
                   checked={!p.devices4kOff}
                   onChange={(e) => patchPolicy({ devices4kOff: !e.target.checked })}
                 />

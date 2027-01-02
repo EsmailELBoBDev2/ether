@@ -49,12 +49,12 @@ export function PhonesIn4K({ token }: { token: string }) {
 
   return (
     <SettingsSection
-      title={t("4K on your phones and tablets")}
+      title={t("Prefer 4K on your phones and tablets")}
       description={
         phones.locked
           ? t("The server owner turned this off.")
           : t(
-              "Android phones and tablets get up to 1080p unless the app reports more. Turn this on if yours can play 4K. If videos stutter or don't start, turn it off.",
+              "Android phones and tablets get up to 1080p unless the app reports more. Turn this on to get 4K when there is a 4K version. If videos stutter or don't start, turn it off.",
             )
       }
     >
@@ -65,7 +65,7 @@ export function PhonesIn4K({ token }: { token: string }) {
           description={phone.app}
           control={
             <Switch
-              aria-label={t("Allow 4K on {device}", { device: phone.name })}
+              aria-label={t("Prefer 4K on {device}", { device: phone.name })}
               checked={phone.allowed && !phones.locked}
               disabled={phones.locked || busy !== ""}
               onChange={() => void change(phone)}
@@ -75,7 +75,9 @@ export function PhonesIn4K({ token }: { token: string }) {
       ))}
       {phones.downloadMaxHeight && !phones.locked ? (
         <p className="px-5 py-4 text-sm text-fg-muted">
-          {t("Downloads stay at up to {height}p.", { height: phones.downloadMaxHeight })}
+          {t("This is for playing. Downloads stay at up to {height}p.", {
+            height: phones.downloadMaxHeight,
+          })}
         </p>
       ) : null}
       {failed ? (

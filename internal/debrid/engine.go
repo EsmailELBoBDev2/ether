@@ -489,7 +489,7 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 			e.releaseFile(f)
 			return nil, err
 		}
-		f.spreadPlay()
+		f.newPlay()
 	}
 	if !p.IsDirect() && !p.IsPluginProvider() {
 		s.speedAccount = e.svc.entryByID(p.Provider)
@@ -1201,7 +1201,8 @@ type remoteFile struct {
 	edgeCursorKey   string             // provider whose candidates were last probed for this file
 	edgeCursorHost  string             // last actual probe; next wave starts after this host
 	rerouteAt       time.Time          // next link-regeneration wave allowed after a host failure
-	use             hostUse            // what playback recently needed of its server
+	playedAt        time.Time          // a new play that may still move off a full server; zero once it used its chance
+	spread          *spreadSearch      // the search for a quieter server while this title's reads queue
 	rerouteSem      chan struct{}      // one reroute wave at a time; waiters reuse its result
 	discardWhenIdle bool
 	mediaHealthyKey string // a shared cooldown must not interrupt another healthy file
@@ -3676,7 +3677,6 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			f.serverErrors.answered(try, status)
 		}
 		if err == nil {
-			f.noteHostUse(ctx, payload)
 			silenceFrom(ctx).answered(time.Now(), resp.StatusCode)
 		}
 		if errors.Is(err, errServerAsked) {
@@ -3687,8 +3687,8 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 		if relinkFailed || errors.Is(err, errLinkMoved) || errors.Is(err, ErrProviderMediaRefused) {
 			return nil, tm, servedBy{}, err // as a failed link above
 		}
-		if errors.Is(err, errLinkExpired) {
-			lastErr, rerouted = err, true // next attempt relinks at once
+		if errors.Is(err, errLinkExpired) || errors.Is(err, errPlaySpread) {
+			lastErr, rerouted = err, true // next attempt relinks at once, or reads from the new server
 			continue
 		}
 		if err != nil && isAnalysisRead(ctx) && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
@@ -4212,7 +4212,12 @@ fileAdmission:
 		}
 	}
 	preempt, _ := ctx.Value(fetchPreemptKey{}).(context.CancelFunc)
-	host, err := e.gate.acquire(gated(ctx), addr, priorityFor(ctx), preempt)
+	// A new play whose server is full looks for a quieter one while it queues.
+	queued, leave := e.spreadWhileQueued(ctx, addr)
+	host, err := e.gate.acquire(gated(queued), addr, priorityFor(ctx), preempt)
+	if leave(err == nil) {
+		err = errPlaySpread
+	}
 	if err != nil {
 		<-slots
 		return nil, timing{}, err

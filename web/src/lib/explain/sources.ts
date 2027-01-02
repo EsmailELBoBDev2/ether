@@ -434,7 +434,7 @@ export const entries: Record<string, Explain> = {
     label: msg("Use a quieter server when one is busy"),
     summary: msg("Lets a new play move off a TorBox server that other viewers keep busy."),
     what: msg(
-      "When other titles already need every connection to a TorBox server, a new play moves to a less busy one. Ether tests that server first. Titles that are already playing stay where they are.",
+      "A new play that would wait for a free connection to its TorBox server moves to a less busy one instead. Ether tests that server first. If a connection frees up sooner, the title stays where it is.",
     ),
     default: msg("Off."),
   },

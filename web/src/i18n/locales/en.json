@@ -946,7 +946,6 @@
     "one": "Ether stopped unexpectedly {count} time",
     "other": "Ether stopped unexpectedly {count} times"
   },
-  "m_01ecc9a70b925c": "When other titles already need every connection to a TorBox server, a new play moves to a less busy one. Ether tests that server first. Titles that are already playing stay where they are.",
   "m_01ecee8e4958d8": "Both, for a viewer who also uses Trakt apps.",
   "m_01edfc9989e925": "No language preference yet.",
   "m_01eec7a6082f8a": "Couldn't look up ratings",
@@ -9083,6 +9082,7 @@
   "m_11adce24e2dcc0": "Rewatching",
   "m_11addecc53e730": "Use it in a rule →",
   "m_11ae7960e8715d": "Move rule {n} down",
+  "m_11aefc59cdc3f2": "A new play that would wait for a free connection to its TorBox server moves to a less busy one instead. Ether tests that server first. If a connection frees up sooner, the title stays where it is.",
   "m_11af1d3269ce52": "Language rule left out ({rule}).",
   "m_11afb84a95acd5": "Kept already. With a yes it is kept for them too.",
   "m_11afd6269501af": "problem status\u0004Muted",

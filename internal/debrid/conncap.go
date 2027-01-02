@@ -691,6 +691,17 @@ func (g *hostGate) acquire(ctx context.Context, addr string, urgent func() bool,
 	}
 }
 
+// full reports that a new request to addr would have to wait.
+func (g *hostGate) full(addr string) bool {
+	if g == nil || addr == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	lim, _ := g.limit(addr)
+	return g.busy[addr] >= lim || len(g.waiters[addr]) > 0
+}
+
 // tryAcquire takes a spare slot without queueing (speculative hedges).
 func (g *hostGate) tryAcquire(addr string) (func(), bool) {
 	if g == nil || addr == "" {

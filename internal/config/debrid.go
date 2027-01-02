@@ -163,8 +163,8 @@ type DebridProvider struct {
 	Enabled  bool   `json:"enabled"`
 	// ThroughputMbps overrides estimated account capacity (0 measures it).
 	ThroughputMbps uint `json:"throughputMbps,omitempty"`
-	// SpreadPlays lets a new play move to a less busy download server when
-	// other titles need every connection to its own. Only TorBox links stand
+	// SpreadPlays lets a new play move to a less busy download server instead
+	// of waiting for a connection to its own. Only TorBox links stand
 	// on several servers; other kinds ignore it.
 	SpreadPlays bool `json:"spreadPlays,omitempty"`
 }

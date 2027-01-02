@@ -2,31 +2,50 @@ package debrid
 
 import (
 	"context"
+	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 )
 
 const (
-	// spreadWindow is how long a title counts on its server after a playback
-	// read. Players fill their buffer in bursts and then pause.
+	// spreadWindow is how long after Play a title counts as new.
 	spreadWindow = 30 * time.Second
 	spreadProbes = 2 // quieter servers one Play may try
 )
+
+// errPlaySpread takes a queued read off a full server; rangeGet sends it to the
+// server its title moved to.
+var errPlaySpread = fmt.Errorf("debrid: play moved to a quieter server: %w", ErrTransient)
 
 // edgeWantedKey carries a func() bool that is asked once more before a
 // search moves the title to the server it found.
 type edgeWantedKey struct{}
 
-// hostUse is the most connections a title's playback recently needed at once,
-// and on which server.
-type hostUse struct {
-	addr string
-	at   time.Time
-	peak int
+const (
+	spreadSearching int32 = iota
+	spreadMoving          // a quieter server delivered its sample first
+	spreadStaying         // the title's own server had a connection first
+)
+
+// spreadSearch looks for a quieter server while reads of a new play queue for
+// their own. Whichever answers first wins.
+type spreadSearch struct {
+	state atomic.Int32
+	stop  context.CancelFunc // ends the search
+	moved context.Context    // ends when the title has moved
+	done  chan struct{}
 }
 
-// spreads reports an account whose owner lets new plays move off a busy server.
+// stay ends the search: the title's own server serves it.
+func (s *spreadSearch) stay() {
+	if s.state.CompareAndSwap(spreadSearching, spreadStaying) {
+		s.stop()
+	}
+}
+
+// spreads reports an account whose owner lets new plays move off a full server.
 func (e *Engine) spreads(p Payload) bool {
 	if p.Kind != config.DebridTorBox || p.URL == "" || p.IsDirect() || p.IsPluginProvider() || e.svc == nil || e.backoff == nil {
 		return false
@@ -35,107 +54,112 @@ func (e *Engine) spreads(p Payload) bool {
 	return account != nil && account.config().SpreadPlays
 }
 
-// noteHostUse counts a playback read that was just answered. Requests that
-// still wait for a connection to the server hold a slot of the file as well.
-func (f *remoteFile) noteHostUse(ctx context.Context, p Payload) {
-	if !providerPlayback(ctx) || !f.e.spreads(p) {
+// newPlay gives a pressed Play one chance to move. A title that somebody is
+// already playing stays where it is.
+func (f *remoteFile) newPlay() {
+	if f.playback.Load() > 0 {
 		return
 	}
-	addr, now, inUse := dialAddr(p.URL), f.e.now(), len(f.conns)
 	f.mu.Lock()
-	if f.use.addr != addr || now.Sub(f.use.at) > spreadWindow {
-		f.use = hostUse{addr: addr}
-	}
-	f.use.at, f.use.peak = now, max(f.use.peak, inUse)
+	f.playedAt = f.e.now()
 	f.mu.Unlock()
 }
 
-// hostLoad sums what the other titles being played need of each server.
-func (e *Engine) hostLoad(except *remoteFile) map[string]int {
-	now, load := e.now(), map[string]int{}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for f := range e.reading {
-		if f == except {
-			continue
-		}
-		f.mu.Lock()
-		use := f.use
-		f.mu.Unlock()
-		if use.addr != "" && now.Sub(use.at) <= spreadWindow {
-			load[use.addr] += use.peak
-		}
+// spreadWhileQueued is called before a read asks for a connection to addr. If
+// the read of a new play would have to wait, a search for a quieter server runs
+// meanwhile, and the returned context ends when the title has moved there. The
+// caller reports whether its own server had a connection; the answer is whether
+// the read has to go to the new server instead.
+func (e *Engine) spreadWhileQueued(ctx context.Context, addr string) (context.Context, func(admitted bool) bool) {
+	none := func(bool) bool { return false }
+	f, _ := ctx.Value(fileWarmYieldKey{}).(*remoteFile)
+	if f == nil || !providerPlayback(ctx) || !e.gate.full(addr) {
+		return ctx, none
 	}
-	return load
+	s := f.spreadFrom(addr)
+	if s == nil {
+		return ctx, none
+	}
+	queued, cancel := context.WithCancel(ctx)
+	unhook := context.AfterFunc(s.moved, cancel)
+	return queued, func(admitted bool) bool {
+		unhook()
+		cancel()
+		if admitted {
+			s.stay()
+			return false
+		}
+		return s.moved.Err() != nil && ctx.Err() == nil
+	}
 }
 
-func (e *Engine) hostFull(load map[string]int, raw string) bool {
-	addr := dialAddr(raw)
-	limit, _ := e.limit.current(addr)
-	return load[addr] >= limit
-}
-
-// spreadPlay looks for a quieter server when other titles already need every
-// connection to this one's. The title starts on its own server without waiting
-// and moves only to one that delivered a sample in time, and only if its own
-// server is still full by then. A title that somebody
-// is playing stays where it is. The channel closes when the search ends; it is
-// nil when there was no reason for one.
-func (f *remoteFile) spreadPlay() <-chan struct{} {
+// spreadFrom returns the running search for this title, or starts the one a new
+// play may have. It is nil when the title stays on its server.
+func (f *remoteFile) spreadFrom(addr string) *spreadSearch {
 	p, _ := f.payload()
-	if !f.e.spreads(p) || f.playback.Load() > 0 {
-		return nil
-	}
-	load := f.e.hostLoad(f)
-	if !f.e.hostFull(load, p.URL) || f.e.isStored(f.id, p) {
+	if dialAddr(p.URL) != addr || !f.e.spreads(p) {
 		return nil
 	}
 	f.mu.Lock()
-	if f.ctx.Err() != nil || f.closed || f.discovering || f.routeDegraded || f.e.now().Sub(f.use.at) <= spreadWindow {
-		f.mu.Unlock()
+	defer f.mu.Unlock()
+	if s := f.spread; s != nil && s.state.Load() == spreadSearching {
+		return s
+	}
+	if f.playedAt.IsZero() || f.e.now().Sub(f.playedAt) > spreadWindow ||
+		f.ctx.Err() != nil || f.closed || f.discovering || f.routeDegraded {
 		return nil
 	}
 	select {
 	case f.rerouteSem <- struct{}{}:
 	default: // a recovery is already looking for a server
-		f.mu.Unlock()
 		return nil
 	}
+	f.playedAt = time.Time{}
 	// A recovery waits for this search, so all of it gets one probe's time.
 	// Closing the title or a new link ends it, like a discovery.
 	ctx, cancel := context.WithTimeout(context.WithValue(f.ctx, edgeDiscoveryKey{}, true), edgeProbeBudget)
-	f.discovering, f.huntCancel = true, cancel
+	moved, markMoved := context.WithCancel(context.Background())
+	s := &spreadSearch{stop: cancel, moved: moved, done: make(chan struct{})}
+	f.spread, f.discovering, f.huntCancel = s, true, cancel
 	seq := f.huntSeq
 	f.huntSeq++
-	f.mu.Unlock()
-	done := make(chan struct{})
 	go func() {
-		defer close(done)
+		defer close(s.done)
 		defer cancel()
-		defer func() {
-			f.mu.Lock()
-			<-f.rerouteSem
-			f.discovering = false
-			if seq == f.huntSeq-1 {
-				f.huntCancel = nil
-			}
-			f.mu.Unlock()
-		}()
-		skip := make(map[string]bool)
-		hosts := append(f.e.recent.freshest(p.Provider, "", nil, f.e.now()), f.e.svc.knownCDNHosts(ctx, p.Provider)...)
-		for _, host := range hosts {
-			if u := withHost(p.URL, host); f.e.hostFull(load, u) {
-				skip[p.Provider+"|"+u] = true
-			}
+		if f.moveToQuieter(ctx, p, s) {
+			markMoved()
+		} else {
+			s.state.CompareAndSwap(spreadSearching, spreadStaying)
 		}
-		stillFull := func() bool { return f.e.hostFull(f.e.hostLoad(f), p.URL) }
-		ctx := context.WithValue(ctx, edgeWantedKey{}, stillFull)
-		usable := func(u string) bool { return u != "" }
-		if _, replayed := f.rerouteWave(ctx, p.URL, usable, 0, skip, false, spreadProbes); replayed {
-			now, _ := f.payload()
-			f.e.log.Info("debrid play moved to a quieter media host", "release", f.id,
-				"busyHost", urlHost(p.URL), "host", urlHost(now.URL))
+		f.mu.Lock()
+		<-f.rerouteSem
+		f.discovering = false
+		if seq == f.huntSeq-1 {
+			f.huntCancel = nil
 		}
+		f.mu.Unlock()
 	}()
-	return done
+	return s
+}
+
+// moveToQuieter finds a server with a free connection the way a discovery does.
+func (f *remoteFile) moveToQuieter(ctx context.Context, p Payload, s *spreadSearch) bool {
+	skip := make(map[string]bool)
+	hosts := append(f.e.recent.freshest(p.Provider, "", nil, f.e.now()), f.e.svc.knownCDNHosts(ctx, p.Provider)...)
+	for _, host := range hosts {
+		if u := withHost(p.URL, host); f.e.gate.full(dialAddr(u)) {
+			skip[p.Provider+"|"+u] = true
+		}
+	}
+	ctx = context.WithValue(ctx, edgeWantedKey{}, func() bool {
+		return s.state.CompareAndSwap(spreadSearching, spreadMoving)
+	})
+	usable := func(u string) bool { return u != "" }
+	_, replayed := f.rerouteWave(ctx, p.URL, usable, 0, skip, false, spreadProbes)
+	if replayed {
+		now, _ := f.payload()
+		f.e.log.Info("debrid play moved to a quieter media host", "release", f.id,
+			"busyHost", urlHost(p.URL), "host", urlHost(now.URL))
+	}
+	return replayed
 }

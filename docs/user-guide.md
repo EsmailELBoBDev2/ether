@@ -346,11 +346,10 @@ automatically.
 TorBox serves files from many download servers and limits each one
 separately. Ether opens at most four connections to a server, and everybody
 who watches from it shares them. **Use a quieter server when one is busy** (off
-by default, on the TorBox account) lets a new play move when other titles
-already need all four. Playback starts on the original server while Ether tests
-another one that this account has used before. If the test fails or takes more
-than two seconds, or the original server is free again by then, the title stays
-where it is.
+by default, on the TorBox account) helps a new play that would have to wait for
+one of them. While it waits, Ether tests another server that this account has
+used before. If that server passes before a connection is free, the title plays
+from there until it ends. Otherwise it stays on the original server.
 
 Torrents whose video is inside RAR archives are skipped. A result that only
 offers a `.torrent` link costs one indexer download to read its hash.

@@ -813,7 +813,7 @@ export function DebridSources({
                 value={draft.spreadPlays ?? false}
                 onChange={(spreadPlays) => set({ spreadPlays })}
                 help={t(
-                  "When other titles already need every connection to a TorBox server, a new play moves to a less busy one. Ether tests that server first. Titles that are already playing stay where they are.",
+                  "A new play that would wait for a free connection to its TorBox server moves to a less busy one instead. Ether tests that server first. If a connection frees up sooner, the title stays where it is.",
                 )}
               />
             ) : null}

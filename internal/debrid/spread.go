@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 )
@@ -161,9 +162,6 @@ func (f *remoteFile) spreadFrom(addr string) *spreadSearch {
 	if dialAddr(p.URL) != addr || !f.e.spreads(p) {
 		return nil
 	}
-	if f.e.mediaGate.full(spreadTotal) {
-		return nil // it would wait on any server
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if s := f.spread; s != nil && s.state.Load() == spreadSearching {
@@ -207,23 +205,134 @@ func (f *remoteFile) spreadFrom(addr string) *spreadSearch {
 }
 
 // moveToQuieter finds a server with a free connection the way a discovery does.
+// If none has one, it waits for all servers in use at once and tests whichever
+// has a connection first, for as long as the title queues for its own.
 func (f *remoteFile) moveToQuieter(ctx context.Context, p Payload, s *spreadSearch) bool {
-	skip := make(map[string]bool)
-	hosts := append(f.e.recent.freshest(p.Provider, "", nil, f.e.now()), f.e.svc.knownCDNHosts(ctx, p.Provider)...)
-	for _, host := range hosts {
-		if u := withHost(p.URL, host); f.e.gate.full(dialAddr(u)) {
-			skip[p.Provider+"|"+u] = true
+	_, gen := f.payload()
+	servers := make(map[string]string) // address -> visit key
+	for _, host := range append(f.e.recent.freshest(p.Provider, "", nil, f.e.now()), f.e.svc.knownCDNHosts(ctx, p.Provider)...) {
+		if u := withHost(p.URL, host); u != "" && dialAddr(u) != dialAddr(p.URL) {
+			servers[dialAddr(u)] = p.Provider + "|" + u
 		}
 	}
 	ctx = context.WithValue(ctx, edgeWantedKey{}, func() bool {
 		return s.state.CompareAndSwap(spreadSearching, spreadMoving)
 	})
-	usable := func(u string) bool { return u != "" }
-	_, replayed := f.rerouteWave(ctx, p.URL, usable, 0, skip, false, max(1, len(hosts)))
-	if replayed {
-		now, _ := f.payload()
-		f.e.log.Info("debrid play moved to a quieter media host", "release", f.id,
-			"busyHost", urlHost(p.URL), "host", urlHost(now.URL))
+	tested := make(map[string]bool)
+	test := func(wanted func(addr string) bool) bool {
+		visit := make(map[string]bool)
+		for addr, key := range servers {
+			visit[key] = tested[key] || !wanted(addr)
+		}
+		_, moved := f.rerouteWave(ctx, p.URL, func(u string) bool { return u != "" }, 0, visit, false, max(1, len(servers)))
+		for addr, key := range servers {
+			tested[key] = tested[key] || visit[key] && wanted(addr)
+		}
+		if moved {
+			now, _ := f.payload()
+			f.e.log.Info("debrid play moved to a quieter media host", "release", f.id,
+				"busyHost", urlHost(p.URL), "host", urlHost(now.URL))
+		}
+		return moved
 	}
-	return replayed
+	if !f.e.mediaGate.full(spreadTotal) {
+		free := make(map[string]bool)
+		for addr := range servers {
+			free[addr] = !f.e.gate.full(addr)
+		}
+		if test(func(addr string) bool { return free[addr] }) {
+			return true
+		}
+	}
+	for {
+		if _, now := f.payload(); now != gen || ctx.Err() != nil || s.state.Load() != spreadSearching {
+			return false
+		}
+		var busy []string
+		for addr, key := range servers {
+			if !tested[key] && f.e.gate.inUse(addr) {
+				busy = append(busy, addr)
+			}
+		}
+		if len(busy) == 0 {
+			return false
+		}
+		conn := f.e.firstFree(ctx, p, busy)
+		if conn == nil {
+			return false
+		}
+		if test(func(addr string) bool { return addr == conn.addr }) {
+			f.reserve(conn)
+			return true
+		}
+		conn.release()
+		tested[servers[conn.addr]] = true
+	}
+}
+
+// reservedConn is a connection held for a title on the server it moves to.
+type reservedConn struct {
+	addr    string
+	release func()
+}
+
+// firstFree waits for a connection to any of the servers and returns the first.
+// It takes none away from who reads there.
+func (e *Engine) firstFree(ctx context.Context, p Payload, addrs []string) *reservedConn {
+	ctx, cancel := context.WithCancel(context.WithValue(ctx, gateReadKey{}, gateRead{patient: true}))
+	defer cancel()
+	first := make(chan *reservedConn)
+	waiting := func() bool { return true }
+	for _, addr := range addrs {
+		go func() {
+			host, err := e.gate.acquire(ctx, addr, waiting)
+			if err != nil {
+				return
+			}
+			shared, err := e.mediaSlot(ctx, e.budget(p, addr), waiting, nil)
+			if err != nil {
+				host()
+				return
+			}
+			conn := &reservedConn{addr: addr, release: func() { host(); shared() }}
+			select {
+			case first <- conn:
+			case <-ctx.Done():
+				conn.release()
+			}
+		}()
+	}
+	select {
+	case conn := <-first:
+		return conn
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+// reserve keeps the connection for the read that follows the title to its new
+// server, which would otherwise queue there again. Nobody came for it: it goes
+// back after a probe's time.
+func (f *remoteFile) reserve(conn *reservedConn) {
+	if old := f.reserved.Swap(conn); old != nil {
+		old.release()
+	}
+	time.AfterFunc(edgeProbeBudget, func() {
+		if f.reserved.CompareAndSwap(conn, nil) {
+			conn.release()
+		}
+	})
+}
+
+// takeReserved hands that connection to a read of the title.
+func (e *Engine) takeReserved(ctx context.Context, addr string) (release func(), ok bool) {
+	f, _ := ctx.Value(fileWarmYieldKey{}).(*remoteFile)
+	if f == nil || !providerPlayback(ctx) {
+		return nil, false
+	}
+	conn := f.reserved.Load()
+	if conn == nil || conn.addr != addr || !f.reserved.CompareAndSwap(conn, nil) {
+		return nil, false
+	}
+	return conn.release, true
 }

@@ -1212,6 +1212,8 @@ type remoteFile struct {
 	mediaPauseKey   string
 	mediaPause      mediaPause
 
+	reserved atomic.Pointer[reservedConn] // taken on the server the play moved to
+
 	delivered      *lru.Cache[int64, struct{}] // guarded by Engine.historyMu
 	bmu            sync.Mutex
 	flights        map[int64]*blockFlight
@@ -4217,10 +4219,15 @@ fileAdmission:
 	}
 	preempt, _ := ctx.Value(fetchPreemptKey{}).(context.CancelFunc)
 	// A new play whose server is full looks for a quieter one while it queues.
-	queued, leave := e.spreadWhileQueued(ctx, addr)
-	host, err := e.gate.acquire(gated(queued), addr, priorityFor(ctx), preempt)
-	if leave(err == nil) {
-		err = errPlaySpread
+	// Once it has moved, its connection there is kept for it.
+	host, reserved := e.takeReserved(ctx, addr)
+	var err error
+	if !reserved {
+		queued, leave := e.spreadWhileQueued(ctx, addr)
+		host, err = e.gate.acquire(gated(queued), addr, priorityFor(ctx), preempt)
+		if leave(err == nil) {
+			err = errPlaySpread
+		}
 	}
 	if err != nil {
 		<-slots
@@ -4250,6 +4257,7 @@ fileAdmission:
 		// The new link stands on another host: admit it there and check it
 		// once more. A second move fails this request.
 		host()
+		reserved = false
 		if moved {
 			<-slots
 			return nil, timing{}, errLinkMoved
@@ -4270,14 +4278,16 @@ fileAdmission:
 		return nil, timing{}, err
 	}
 	budget := e.budgetOf(ctx, addr)
-	shared, err := e.mediaSlot(gated(ctx), budget, priorityFor(ctx), preempt)
-	if err != nil {
-		host()
-		<-slots
-		return nil, timing{}, err
+	if !reserved {
+		shared, err := e.mediaSlot(gated(ctx), budget, priorityFor(ctx), preempt)
+		if err != nil {
+			host()
+			<-slots
+			return nil, timing{}, err
+		}
+		releaseHost := host
+		host = func() { releaseHost(); shared() }
 	}
-	releaseHost := host
-	host = func() { releaseHost(); shared() }
 	// Bind the first-byte policy after admission, which may replace the link.
 	p, _ := ctx.Value(directKey{}).(Payload)
 	caller, _ := ctx.Value(pluginReadCallerKey{}).(context.Context)

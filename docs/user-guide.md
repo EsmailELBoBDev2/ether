@@ -348,9 +348,10 @@ separately. Ether opens at most four connections to a server, and everybody
 who watches from it shares them. **Use a quieter server when one is busy** (off
 by default, on the TorBox account) helps a new play that would have to wait for
 one of them. While it waits, Ether tests the other servers that this account
-has used before, one after the other. If one passes before a connection is free,
-the title plays from there until it ends. Otherwise it stays on the original
-server. With this option on, the **Connections per file** limit, which all open
+has used before, one after the other. If those are busy too, it waits for all of
+them at once and tests whichever has a free connection first. If a server passes
+before the original one has a connection, the title plays from there until it
+ends. Otherwise it stays on the original server. With this option on, the **Connections per file** limit, which all open
 debrid files normally share, counts for each TorBox server separately, with at
 most 16 connections to all of them together.
 

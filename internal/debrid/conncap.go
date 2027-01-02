@@ -482,6 +482,7 @@ type gateRead struct {
 	near  bool  // the reserve of this file brings it soon as well
 
 	download bool // of the original file, to a device
+	patient  bool // takes the next free connection, never somebody's
 }
 
 func gateReadOf(ctx context.Context, file any, start int64) gateRead {
@@ -619,7 +620,7 @@ func (g *hostGate) acquire(ctx context.Context, addr string, urgent func() bool,
 	}
 	// An admitted warm body must yield too; queue priority alone cannot free
 	// a host whose slots are all occupied by background work.
-	if !w.granted && urgent() && !g.heldLocked(addr, w) {
+	if !w.granted && !w.read.patient && urgent() && !g.heldLocked(addr, w) {
 		var yields *gateWaiter
 		for active := range g.active[addr] {
 			if !until.IsZero() && w.read.near && active.read.file == w.read.file && !active.read.ahead {
@@ -700,6 +701,16 @@ func (g *hostGate) full(addr string) bool {
 	defer g.mu.Unlock()
 	lim, _ := g.limit(addr)
 	return g.busy[addr] >= lim || len(g.waiters[addr]) > 0
+}
+
+// inUse reports that requests to addr run or wait.
+func (g *hostGate) inUse(addr string) bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.busy[addr] > 0 || len(g.waiters[addr]) > 0
 }
 
 // tryAcquire takes a spare slot without queueing (speculative hedges).

@@ -145,9 +145,9 @@ func TestSpreadPlayBudget(t *testing.T) {
 	}
 }
 
-// All servers together get no more than the total; a play then waits where it is.
+// All servers together get no more than the total.
 func TestSpreadPlayTotal(t *testing.T) {
-	e, f, _, own, _, _ := rerouteWaveFixture(t, "spread-total")
+	e, f, _, _, _, _ := rerouteWaveFixture(t, "spread-total")
 	cfg := e.svc.Config()
 	cfg.Providers[0].SpreadPlays = true
 	e.svc.UpdateConfig(cfg)
@@ -168,10 +168,6 @@ func TestSpreadPlayTotal(t *testing.T) {
 	next := e.budget(p, "next:443")
 	if _, ok := e.tryMediaSlot(next); ok {
 		t.Fatal("a connection past the total was admitted")
-	}
-	f.newPlay()
-	if f.spreadFrom(dialAddr(own)) != nil {
-		t.Fatal("searched for another server while none could take the play")
 	}
 	// Other services and accounts keep their own budget.
 	if release, ok := e.tryMediaSlot(mediaBudget); !ok {
@@ -300,5 +296,97 @@ func TestSpreadPlayStaysOnceItsServerIsFree(t *testing.T) {
 	searchEnded(t, f)
 	if p, _ := f.payload(); p.URL != own || p.OnReplayEdge {
 		t.Fatalf("moved to %s although its own server was free first", dialAddr(p.URL))
+	}
+}
+
+// Every server is full: the play starts on whichever has a connection first,
+// and opens none on a server that nobody uses.
+func TestSpreadPlayTakesTheFirstFreeServer(t *testing.T) {
+	e, f, raw, own, _, _ := rerouteWaveFixture(t, "spread-first")
+	cfg := e.svc.Config()
+	cfg.Providers[0].SpreadPlays = true
+	e.svc.UpdateConfig(cfg)
+	token := payloadToken(t, raw)
+	var servers []*mediaServer
+	for range 4 {
+		m := newMediaServer(t, 4<<20)
+		m.issue(token)
+		servers = append(servers, m)
+	}
+	unused := servers[3]
+	recordFreshestFirst(e, servers)
+	reader := pressPlay(t, e, "spread-first", raw)
+	holdServer(t, e, f, dialAddr(own), defaultHostConnections)
+	var held [3][]func()
+	for i := range held {
+		held[i] = holdServer(t, e, f, dialAddr(servers[i].URL), defaultHostConnections)
+	}
+	if !e.mediaGate.full(spreadTotal) {
+		t.Fatal("the fixture leaves connections over")
+	}
+	free := time.AfterFunc(300*time.Millisecond, held[1][0])
+	defer free.Stop()
+	readBlock(t, reader, make([]byte, testBlock), 1<<20)
+	if p, _ := f.payload(); dialAddr(p.URL) != dialAddr(servers[1].URL) {
+		t.Fatalf("server = %s, want the one that was free first, %s", dialAddr(p.URL), dialAddr(servers[1].URL))
+	}
+	for _, i := range []int{0, 2, 3} {
+		if servers[i].requests.Load() != 0 {
+			t.Errorf("server %d was asked", i)
+		}
+	}
+	if unused.requests.Load() != 0 || e.gate.inUse(dialAddr(unused.URL)) {
+		t.Error("opened a connection to a server nobody used")
+	}
+	searchEnded(t, f)
+	// Nothing stays in the other lines, and the connection comes back.
+	if !waitUntil(5*time.Second, func() bool {
+		e.gate.mu.Lock()
+		defer e.gate.mu.Unlock()
+		return len(e.gate.waiters) == 0 && e.gate.busy[dialAddr(servers[1].URL)] == defaultHostConnections-1
+	}) {
+		t.Fatal("the play left a request or a connection behind")
+	}
+}
+
+// The first server with a free connection does not serve the link: the play
+// goes on waiting for the others.
+func TestSpreadPlayWaitsOnAfterABrokenServer(t *testing.T) {
+	e, f, raw, own, _, _ := rerouteWaveFixture(t, "spread-broken")
+	cfg := e.svc.Config()
+	cfg.Providers[0].SpreadPlays = true
+	e.svc.UpdateConfig(cfg)
+	broken, works := newMediaServer(t, 4<<20), newMediaServer(t, 4<<20)
+	works.issue(payloadToken(t, raw))
+	recordFreshestFirst(e, []*mediaServer{broken, works})
+	reader := pressPlay(t, e, "spread-broken", raw)
+	holdServer(t, e, f, dialAddr(own), defaultHostConnections)
+	first := holdServer(t, e, f, dialAddr(broken.URL), defaultHostConnections)
+	second := holdServer(t, e, f, dialAddr(works.URL), defaultHostConnections)
+	tested := make(chan bool, 1)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		first[0]()
+		tested <- waitUntil(5*time.Second, func() bool { return broken.requests.Load() > 0 })
+		second[0]()
+	}()
+	readBlock(t, reader, make([]byte, testBlock), 1<<20)
+	if !<-tested {
+		t.Fatal("the first free server was never tested")
+	}
+	if p, _ := f.payload(); dialAddr(p.URL) != dialAddr(works.URL) {
+		t.Fatalf("server = %s, want %s", dialAddr(p.URL), dialAddr(works.URL))
+	}
+}
+
+// A connection that no read comes for goes back.
+func TestSpreadPlayReturnsAnUnusedConnection(t *testing.T) {
+	_, f, _, _, _, _ := rerouteWaveFixture(t, "spread-unused")
+	returned := make(chan struct{})
+	f.reserve(&reservedConn{addr: "other:443", release: func() { close(returned) }})
+	select {
+	case <-returned:
+	case <-time.After(edgeProbeBudget + 5*time.Second):
+		t.Fatal("the connection was never returned")
 	}
 }
